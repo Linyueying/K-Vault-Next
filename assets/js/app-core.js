@@ -19,7 +19,8 @@
    *   基准：admin.html 的 Intl 版本（带本地化千分位与小数分隔）
    *   opts.zero 用于保留 share.html 「0 时显示『未知大小』」的业务语义
    * ------------------------------------------------------------------ */
-  var SIZE_FMT = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 2 });
+  /** @type {Intl.NumberFormat|undefined} */
+  var SIZE_FMT;
   var SIZE_UNITS = ["B", "KB", "MB", "GB", "TB"];
 
   function formatBytes(bytes, opts) {
@@ -28,6 +29,7 @@
     if (n <= 0) return options.zero !== undefined ? options.zero : "0 B";
     var k = 1024;
     var i = Math.min(SIZE_UNITS.length - 1, Math.floor(Math.log(n) / Math.log(k)));
+    if (!SIZE_FMT) SIZE_FMT = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 2 });
     return SIZE_FMT.format(n / Math.pow(k, i)) + " " + SIZE_UNITS[i];
   }
 
@@ -140,9 +142,33 @@
     }
   }
 
+  /** @param {string} message @param {string} [type]
+   * @param {{action?:()=>void,actionLabel?:string,duration?:number,dialog?:HTMLDialogElement}} [opts]
+   * @returns {boolean} False only if a native modal cannot present a capsule. */
   function showToast(message, type, opts) {
-    initToastStack();
     var options = opts || {};
+    var modal = options.dialog;
+    // Native modal dialogs make the document stack inert. Keep the same capsule markup
+    // in a manual popover owned by that dialog, above its backdrop and outside its scroll.
+    var stack;
+    if (modal) {
+      stack = /** @type {HTMLDivElement|null} */ (modal.querySelector(":scope > .toast-stack[data-dialog-toast]"));
+      if (!stack) {
+        stack = document.createElement("div");
+        stack.className = "toast-stack";
+        stack.setAttribute("data-dialog-toast", "");
+        stack.setAttribute("popover", "manual");
+        stack.setAttribute("aria-live", "polite");
+        stack.setAttribute("aria-relevant", "additions");
+        if (typeof stack.showPopover !== "function") return false;
+        modal.appendChild(stack);
+      }
+      try { if (!stack.matches(":popover-open")) stack.showPopover(); }
+      catch (_) { stack.remove(); return false; }
+    } else {
+      initToastStack();
+      stack = toastStack;
+    }
     var tone = ["success", "error", "warn", "undo"].indexOf(type) === -1 ? "info" : type;
     var text = String(message == null ? "" : message);
     var row = document.createElement("div");
@@ -164,6 +190,10 @@
       clearTimeout(timer);
       row.remove();
       toastRemovers.delete(remove);
+      if (modal) {
+        modal.removeEventListener("close", remove);
+        if (!stack.childElementCount) stack.remove();
+      }
     }
     function dismiss() {
       if (row.classList.contains("is-leaving")) return;
@@ -192,9 +222,11 @@
 
     inner.appendChild(capsule);
     row.appendChild(inner);
-    toastStack.appendChild(row);
+    stack.appendChild(row);
+    if (modal) modal.addEventListener("close", remove, { once: true });
     toastRemovers.add(remove);
     timer = setTimeout(dismiss, options.duration || toastDuration(text));
+    return true;
   }
 
   function clearToasts() {

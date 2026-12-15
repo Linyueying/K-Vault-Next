@@ -305,3 +305,62 @@ test('public file glyphs are distinct in share lists, previews and failed Show m
     await verifyIcon('#cover-work .media-unavailable', 'image');
   });
 });
+
+test('Show keeps cover, filters, pagination and preview in sync across display styles', {
+  skip: !enabled && 'Set KVAULT_PREVIEW_BROWSER=1 or KVAULT_PLAYWRIGHT_MODULE to run Chromium',
+}, async t => {
+  const { chromium } = await import(process.env.KVAULT_PLAYWRIGHT_MODULE || 'playwright-core');
+  const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH, args: ['--no-sandbox'] });
+  t.after(() => browser.close());
+  const { server, origin } = await serveFixtures();
+  t.after(() => { server.closeAllConnections(); return new Promise(resolve => server.close(resolve)); });
+  const item = (id, tag) => ({ id, tag, title: '作品' + id, kind: 'image', src: '/file/healthy.png?' + id });
+  for (const [style, width] of [['journal', 1280], ['gallery', 390], ['filmstrip', 320]]) {
+    const page = await browser.newPage({ viewport: { width, height: 800 }, reducedMotion: 'reduce' });
+    t.after(() => page.close());
+    page.setDefaultTimeout(4000);
+    await page.route('**/*', route => {
+      const url = new URL(route.request().url());
+      if (url.origin !== origin) return route.abort();
+      if (url.pathname !== '/api/show') return route.continue();
+      const more = url.searchParams.get('before') === '7';
+      return route.fulfill({ json: {
+        settings: { style: 'gallery', showShareButton: false, allowDownload: style === 'gallery' },
+        items: more ? [item(3, 'all'), item(4, 'ALL')] : [item(1, '海'), item(2, '海'), item(3, 'all')],
+        next: more ? null : 7,
+      } });
+    });
+    await page.goto(origin + '/show.html?preview_style=' + style);
+    const cover = page.locator('#cover-work [aria-haspopup="dialog"]');
+    await cover.waitFor();
+    await page.getByRole('button', { name: '下一件作品' }).click();
+    assert.equal(await cover.getAttribute('aria-label'), '放大 作品2');
+    await cover.press('ArrowLeft');
+    assert.equal(await cover.getAttribute('aria-label'), '放大 作品1');
+    assert.equal(await page.locator('html').getAttribute('data-show-style'), style);
+    assert.equal(await page.locator('#share-page').isVisible(), false);
+    await page.locator('#show-filter-bar button').filter({ hasText: 'all' }).click();
+    await page.locator('#more-work').click();
+    await page.locator('#more-work').waitFor({ state: 'hidden' });
+    assert.equal(await page.locator('#show-stat-works').textContent(), '04');
+    assert.equal(await page.locator('#journal-grid [aria-haspopup="dialog"]:visible').count(), 2);
+    assert.equal(await page.locator('#show-filter-bar [aria-pressed=true]').count(), 1);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+    await cover.click();
+    assert.equal(await page.locator('#lightbox-title').textContent(), '作品3');
+    assert.equal(await page.locator('#lightbox-download').isVisible(), style === 'gallery');
+    await page.keyboard.press('ArrowRight');
+    assert.equal(await page.locator('#lightbox-title').textContent(), '作品4');
+    await page.keyboard.press('Escape');
+    await page.locator('#show-lightbox').waitFor({ state: 'hidden' });
+    assert.equal(await cover.evaluate(el => el === document.activeElement), true);
+    await page.locator('#show-filter-bar button').first().click();
+    assert.equal(await page.locator('#journal-grid [aria-haspopup="dialog"]:visible').count(), 4);
+    const first = page.locator('#journal-grid [aria-haspopup="dialog"]').first();
+    await first.click();
+    await page.keyboard.press('ArrowRight');
+    assert.equal(await page.locator('#lightbox-title').textContent(), '作品2');
+    await page.getByRole('button', { name: '关闭放大预览' }).click();
+    assert.equal(await first.evaluate(el => el === document.activeElement), true);
+  }
+});

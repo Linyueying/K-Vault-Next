@@ -31,16 +31,15 @@
 .nv-body :is(.nshare,.nf-inline-filter) .kv-segment[role=group] .kv-segment__item[aria-pressed=true] { background:var(--nv-soft) }
 .nv-body .kv-segment__count { font-variant-numeric:tabular-nums }
 .nshare .ns-search {
-  min-height:var(--h-ctrl-lg); border:1px solid transparent; border-radius:var(--r-md);
-  background:var(--nv-well); padding-inline:var(--sp-3) var(--sp-1);
+  min-height:var(--h-ctrl-lg); border:1px solid var(--nv-line); border-radius:var(--r-sm);
+  background:var(--nv-panel);
 }
 .nshare .ns-search:focus-within {
-  background:var(--nv-panel); border-color:var(--nv-accent); outline:3px solid var(--nv-soft); outline-offset:0;
+  border-color:var(--focus-ring); outline:3px solid var(--nv-soft); outline-offset:0;
 }
 .nf-view .nf-search input:focus-visible,.nshare .ns-search input:focus-visible { outline:none }
 .nshare .ns-bar .ns-iconbtn {
-  display:grid; place-items:center; border:0; min-height:var(--h-ctrl-lg); width:var(--h-ctrl-lg); flex:none;
-  border-radius:50%; color:var(--nv-accent); background:var(--nv-soft);
+  height:var(--h-ctrl-lg); width:var(--h-ctrl-lg); border-radius:50%; color:var(--nv-accent); background:var(--nv-soft);
 }
 
 /* A real moving thumb for the file area selector. Wrapped and
@@ -103,19 +102,22 @@
 .nf-view .nf-entry .nf-more[aria-expanded=true] { color:var(--nv-accent); background:var(--nv-soft) }
 /* Geometry only: product-controls owns the solid card, separators and command rows. */
 .nf-view .file-action-dialog {
+  /* Anchor coordinates must take effect on the first frame, including reduced motion. */
+  transition-property:none;
   position:fixed; inset:0 auto auto 0; margin:0; padding:0; border:0; overflow:hidden; font:inherit;
   --actions-width:calc(100vw - 24px); width:max-content; min-width:min(196px,var(--actions-width)); max-width:min(264px,var(--actions-width));
 }
 .nf-view .file-action-dialog[open] { display:flex; flex-direction:column }
 .nf-view .file-action-dialog::backdrop { background:transparent; backdrop-filter:none }
 .nf-view .file-action-body { min-height:0; overflow-y:auto; overscroll-behavior:contain; padding:6px 0; overflow-wrap:anywhere }
+/* A menu may cover its trigger while the browser is still painting the tap highlight. */
+.nf-view :is(.nf-more,.file-action-opt) { -webkit-tap-highlight-color:transparent }
+.nf-view .file-action-opt > :is(span,svg) { pointer-events:none }
 .nf-view .file-action-opt:focus-visible { outline-offset:-2px }
 .nf-view .file-action-opt:disabled { background:transparent; cursor:not-allowed }
 .nf-view .file-action-opt.is-danger,.nf-view .file-action-opt.is-danger svg { color:var(--c-danger-strong); opacity:1 }
 .nf-view .file-action-opt.is-danger:hover { background:var(--c-danger-soft) }
 .nf-view .nf-bottom { gap:var(--sp-2); justify-content:center; padding-block:var(--sp-2) }
-.nf-total { color:var(--text-muted); font-size:var(--fs-sm); font-variant-numeric:tabular-nums }
-.nf-view .nf-bottom .nf-batch { background:transparent; box-shadow:none }
 .nv-body .nf3-dialog { border-radius:var(--r-xl); padding:clamp(1rem,3vw,1.5rem); border:1px solid var(--nv-line) }
 
 /* Settings: one symbol for each real settings group; chevrons are disclosure
@@ -141,13 +143,13 @@
 .native-settings .ns-scope,.nshare .ns-badge,.ntx-page-title small { background:var(--nv-soft); border-radius:var(--r-pill); padding:.2rem .55rem }
 .native-settings .ns-scope { flex:none; font-size:var(--fs-xs); color:var(--nv-accent) }
 
-/* Shares and transfers reuse the same icon wells, status chips and empty states. */
-.nshare .ns-toolbar { align-items:center; gap:var(--sp-2) }
-.nshare .nf3-rows:not(:empty),.nshare .ns-empty { border-radius:var(--r-lg); border:1px solid var(--nv-hairline) }
-.nshare .nf3-rows>.ns-row+.ns-row::before { inset-inline-start:4rem }
-.nshare .ns-file-icon { color:var(--nv-accent); background:var(--nv-soft); border-radius:var(--r-sm) }
-.nshare .ns-row-actions .ns-iconbtn { border-radius:var(--r-sm) }
-.nshare .ns-row-actions .ns-iconbtn.is-danger { color:var(--c-danger) }
+/* Match the Settings inset separator to the Files icon and allow Vue
+   to lift outgoing rows out of flow while the retained rows settle. */
+.nshare .nf3-rows>.ns-row+.ns-row::before { inset-inline:calc(var(--ns-gutter) + var(--h-ctrl) + var(--sp-3)) var(--ns-gutter) }
+.nshare .nf3-rows>.ns-row.list-leave-active { position:absolute }
+.nshare .ns-badge.ns-badge--warn { background:color-mix(in srgb,var(--c-warn) 14%,transparent); color:var(--text-sub) }
+.nshare .ns-row-actions :is(.ns-iconbtn.is-danger,.ns-danger-text) { color:color-mix(in srgb,var(--c-danger) 85%,var(--text-main)) }
+html[data-theme=dark] .nshare .ns-row-actions :is(.ns-iconbtn.is-danger,.ns-danger-text) { color:color-mix(in srgb,var(--c-danger) 60%,var(--text-main)) }
 .ntx-inline .ntx-drop {
   border:1px dashed color-mix(in srgb,var(--nv-accent) 45%,transparent); border-radius:var(--r-xl);
   background:linear-gradient(150deg,var(--nv-soft),transparent 82%),var(--nv-panel);
@@ -166,19 +168,17 @@
 }
 .ntx-inline .kv-transfer-progress { height:6px; border-radius:var(--r-pill); background:var(--nv-well) }
 .ntx-inline :is(.ntx-url textarea,.ntx-url input,.ntx-search input) { border-color:transparent; background:var(--nv-well); border-radius:var(--r-sm) }
-.nv-body .nv-empty,.nshare .ns-empty {
+.nv-body .nv-empty {
   display:grid; place-items:center; gap:var(--sp-2); text-align:center; padding:var(--sp-5);
   border-radius:var(--r-lg); background:var(--nv-panel); color:var(--text-muted); font-size:var(--fs-md);
 }
-.nv-body .nv-empty-mark,.nshare .ns-empty>.ns-ico {
+.nv-body .nv-empty-mark {
   width:48px; height:48px; padding:var(--sp-3); color:var(--nv-accent); background:var(--nv-soft);
   border-radius:var(--r-md); fill:none; stroke:currentColor; stroke-width:1.75; stroke-linecap:round; stroke-linejoin:round;
 }
 @media(max-width:680px) {
-  .nshare .ns-toolbar [role=tablist],.ntx-inline .ntx-switch { display:flex; width:100% }
-  .nshare .ns-toolbar [role=tablist] .kv-segment__item,.ntx-inline .ntx-switch .kv-segment__item { flex:1 0 auto; padding-inline:var(--sp-2) }
-  .nshare .ns-toolbar [role=group] { width:100% }
-  .nshare .ns-toolbar [role=group] .kv-segment__item { flex:1 0 auto }
+  .ntx-inline .ntx-switch { display:flex; width:100% }
+  .ntx-inline .ntx-switch .kv-segment__item { flex:1 0 auto; padding-inline:var(--sp-2) }
 }
 @media(max-width:540px) {
   .nv-body .nf3-dialog { border-radius:var(--r-xl) var(--r-xl) 0 0; padding-block-end:max(1rem,env(safe-area-inset-bottom)) }
@@ -192,17 +192,21 @@
 }
 @media(hover:hover) {
   .nshare .ns-row:hover { background:var(--nv-well) }
-  .native-settings .ns-group:hover .ns-chevron { transform:translateX(2px); color:var(--nv-accent) }
+  .native-settings .ns-group:hover .ns-chevron { color:var(--nv-accent) }
 }
 @media(prefers-reduced-motion:no-preference) {
   html:not([data-perf=low]) .nf-view-toggle::before { transition:transform .28s var(--ease-apple) }
   html:not([data-perf=low]) .nf-view .nf-file-areas::before { transition:transform var(--dur-base) var(--ease-fluid) }
   html:not([data-perf=low]) [data-nv-panel-enter=a] { animation:paneItemIn var(--dur-base) var(--ease-fluid) backwards }
   html:not([data-perf=low]) [data-nv-panel-enter=b] { animation:riseInSm var(--dur-base) var(--ease-fluid) backwards }
-  html:not([data-perf=low]) .nf-view .nf-tree[open] .nf-tree-items { animation:rowExpandIn var(--dur-fast) var(--ease-fluid) backwards }
-  html:not([data-perf=low]) .nf-view .file-action-dialog[open] { animation:menuIn var(--dur-base) var(--ease-fluid) backwards }
-  html:not([data-perf=low]) .nf-view .file-action-dialog[open].is-closing { animation:menuOut var(--dur-fast) var(--ease-apple) forwards }
-  html:not([data-perf=low]) .nf-view .nf-picked { animation:pop .26s var(--ease-spring) both }
+  html:not([data-perf=low]) .nf-view .file-action-dialog[open] { animation:nf-menu-in .2s var(--ease-fluid) backwards }
+  @supports (transition-behavior:allow-discrete) and (overlay:auto) {
+    html:not([data-perf=low]) .nf-view .file-action-dialog.is-closing {
+      transition:overlay var(--dur-fast) allow-discrete,display var(--dur-fast) allow-discrete;
+      animation:menuOut var(--dur-fast) var(--ease-apple) forwards
+    }
+  }
+  html:not([data-perf=low]) .nf-view .nf-picked { animation:nf-pick .22s var(--ease-fluid) backwards }
   html:not([data-perf=low]) .nv-body .nf3-dialog[open] { animation:adminFileDialogIn var(--dur-base) var(--ease-fluid) backwards }
   html:not([data-perf=low]) .nv-body .nf3-dialog[open]::backdrop { animation:fadeIn var(--dur-fast) var(--ease-fluid) backwards }
   html:not([data-perf=low]) .nf-browser .nf-entry:not(.nf-item-enter-active,.nf-item-move,.nf-item-still) { transition:background-color .18s ease }
@@ -210,15 +214,74 @@
     transition:background-color .16s ease,color .16s ease,border-color .16s ease,box-shadow .16s ease,transform .12s var(--ease-press);
   }
   html:not([data-perf=low]) .nf-browser .nf-more:active { transform:scale(.92) }
-  html:not([data-perf=low]) .ntx-inline .ntx-options>summary::after,
-  html:not([data-perf=low]) .nv-body :is(.nf-view,.native-settings,.nshare,.ntx-inline)
-    :is(.ns-search,.ns-row,.ns-iconbtn,.ns-chevron) {
-    transition:background-color var(--dur-fast) var(--ease-fluid),box-shadow var(--dur-fast) var(--ease-fluid),transform var(--dur-fast) var(--ease-fluid);
+  html:not([data-perf=low]):not([data-native-covered]) {
+    & .ntx .ntx-options>summary::after,
+    & .native-settings .ns-chevron { transition:transform var(--dur-fast) var(--ease-fluid) }
+    & :is(.ntx .ntx-options>summary,.nshare .ns-metrics summary,.nshare .nf3-actions button[aria-pressed],
+          .nshare .ns-search,.nshare .ns-row:not(.list-move,.list-enter-active,.list-leave-active)) {
+      transition:var(--transition-state)
+    }
+    & .nshare .ns-iconbtn,
+    & .nshare :where(.nshare-panel,.nshare-destination) button:where(:not([class~="btn"],[aria-pressed],.kv-choice-trigger,.kv-command-item)) {
+      transition:var(--transition-press);
+      &:active:not(:disabled) { scale:var(--press-scale); transition-duration:var(--dur-press) }
+    }
+    @media(hover:hover) {
+      & .native-settings .ns-group:hover .ns-chevron { transform:translateX(2px) }
+    }
   }
-  html:not([data-perf=low]) .nv-body :is(.ns-iconbtn,.kv-segment__item,.ns-group):not(:disabled):active { transform:scale(.97) }
 }
+.nshare :is(.ns-metrics summary,.nshare-picker button[aria-pressed]):not(:disabled):active {
+  background:var(--nv-soft); color:var(--nv-accent)
+}
+.ntx .ntx-options>summary:active { color:var(--nv-accent) }
 html[data-perf=low] .nv-body :is(.nf-view,.ntx-inline,.nshare) .kv-segment__item { transition:none }
 @media(forced-colors:active) {
   .nv-body :is(.nf-view,.nshare,.native-settings,.ntx-inline) :is(.kv-segment,.ns-group-mark,.nv-empty,.nf-actions,.file-action-dialog,.ntx-drop,.ntx-config,.ns-groups,.ns-card) { border:1px solid CanvasText }
   .nv-body .kv-segment__item:is([aria-current=true],[aria-pressed=true],[aria-selected=true]) { outline:2px solid Highlight; outline-offset:-2px }
+}
+
+/* On phones the current folder opens the tree. Only its parent and the
+   current folder share the space left by the three trailing controls. */
+@media(max-width:959px) {
+  .nv-body [data-section=files] > .nv-main { padding-top:calc(var(--sp-2) + env(safe-area-inset-top)) }
+  .nf-browser .ambient-glow,.nf-searchline[hidden] { display:none }
+  .nf-view .nf-classic-toolbar { --nf-gap:4px; padding:0; margin-bottom:var(--sp-2) }
+  .nf-browser .nf-pathline { flex-wrap:nowrap; gap:0; min-height:52px }
+  .nf-browser .nf-pathline > button,.nf-browser .nf-options > button {
+    display:grid; place-items:center; flex:none; padding:0; min-width:44px; min-height:44px; color:var(--text-main);
+  }
+  .nf-browser .nf-pathline > button.nf-more { font-size:var(--fs-xl); font-weight:750; letter-spacing:.08em }
+  .nf-browser .nf-pathline > button .nf-glyph { width:21px; height:21px }
+  .nf-pathline > .nf-crumbs,.nf-browser .nf-cross-label { display:flex; align-items:center; gap:var(--sp-2); overflow:visible }
+  .nf-pathline > .nf-crumbs > li+li::before,.nf-browser .nf-tree .nf-nav-item::before { display:none }
+  .nf-pathline > .nf-crumbs > li:first-child:not(:only-child) { width:clamp(66px,calc(100% - 116px),44%) }
+  .nf-pathline > .nf-crumbs > li:last-child { flex:1; justify-content:center }
+  .nf-pathline > .nf-crumbs > li:only-child { justify-content:flex-start }
+  .nf-pathline > .nf-crumbs > li:first-child:not(:last-child) > button,.nf-browser .nf-cross-label button {
+    display:flex; align-items:center; padding:0; gap:2px; color:var(--primary-text); font-size:var(--fs-md); min-height:44px;
+  }
+  .nf-pathline > .nf-crumbs > li:first-child:not(:last-child) > button span { display:block }
+  .nf-browser .nf-tree button.nf-nav-item,.nf-browser .nf-cross-label strong {
+    color:var(--text-main); font-size:var(--fs-xl); font-weight:680; min-height:44px; padding:0; opacity:1;
+  }
+  .nf-browser .nf-cross-label button { flex:none }
+  .nf-browser .nf-cross-label strong { min-height:auto; overflow:hidden; text-overflow:ellipsis }
+  .nf-browser .nf-tree .nf-nav-item .nf-glyph {
+    width:18px; height:18px; padding:3px; border-radius:50%; background:var(--nf-fill); color:var(--text-sub);
+  }
+  .nf-browser .nf-tree .nf-nav-item[aria-expanded=true] .nf-glyph { transform:rotate(180deg) }
+  .nf-browser .nf-options { width:100%; gap:0; margin:0 }
+  .nf-browser .nf-file-sort { margin-right:auto; min-width:0 }
+  .nf-browser .nf-file-sort :is(.kv-choice-trigger,select) { max-width:132px; padding-inline-start:2px; font-size:var(--fs-md); min-height:44px }
+  .nf-browser .nf-options button.nf-select-mode { color:var(--primary-text); font-size:var(--fs-md); padding-inline:var(--sp-2) }
+  .nf-browser .nf-options .nf-glyph { width:18px; height:18px }
+  .nf-browser .nf-options .nf-filter-count { top:0; right:0 }
+  .nv-body .nf-browser .nf-view-toggle { padding:0; background:none }
+  .nv-body .nf-browser .nf-view-toggle::before,.nv-body .nf-browser .nf-view-toggle button[aria-pressed=true] { display:none }
+  .nv-body .nf-browser .nf-view-toggle button.kv-segment__item { width:44px; min-height:44px; color:var(--text-sub) }
+  .nf-browser .nf-search input { font-size:1rem }
+  .nf-browser .nf-list--list .nf-entry { min-height:72px }
+  .nf-browser .nf-list--list .nf-identity strong { font-size:.95rem }
+  .nf-browser .nf-list--list .nf-identity small { font-size:var(--fs-sm); color:var(--text-muted) }
 }

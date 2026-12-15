@@ -4,24 +4,29 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="description" content="在 K-Vault Show 浏览精选图片和视频。">
-  <meta name="theme-color" content="#f7f3eb">
+  <meta name="theme-color" content="#f7fafd">
   <title>Show · K-Vault</title>
   <script>
     (() => {
       const VALID_STYLES = ['journal', 'gallery', 'filmstrip'];
-      const THEME_COLORS = { journal: '#f7f3eb', gallery: '#11100e', filmstrip: '#f4f5f2' };
+      const THEME_COLORS = { journal: '#f7fafd', gallery: '#0c1320', filmstrip: '#f4f5f7' };
       const preview = new URLSearchParams(location.search).get('preview_style');
-      const applyEarlyStyle = (style) => {
+      /**
+       * 首屏与重试沿用相同的预览优先级和主题色。
+       * @param {string} style 展廊预设
+       * @returns {void}
+       */
+      window.applyShowStyle = (style) => {
         const chosen = VALID_STYLES.includes(preview) ? preview : (VALID_STYLES.includes(style) ? style : 'journal');
         document.documentElement.dataset.showStyle = chosen;
         const meta = document.querySelector('meta[name="theme-color"]');
         if (meta) meta.content = THEME_COLORS[chosen] || THEME_COLORS.journal;
       };
-      if (VALID_STYLES.includes(preview)) applyEarlyStyle(preview);
+      if (VALID_STYLES.includes(preview)) window.applyShowStyle(preview);
       window.showStartup = fetch('/api/show', { cache: 'no-store' }).then(async response => {
         if (!response.ok) return null;
         const page = await response.json();
-        applyEarlyStyle(page.settings?.style);
+        window.applyShowStyle(page.settings?.style);
         const first = Array.isArray(page.items) ? page.items[0] : null;
         let coverImage = null;
         if (first?.kind === 'image') {
@@ -41,82 +46,93 @@
   <script defer src="/assets/js/app-core.js"></script>
   <script defer src="/assets/js/download-engine.js"></script>
   <script defer src="/assets/js/show.js"></script>
-<link rel="stylesheet" href="/assets/css/product-controls.css">
-<script type="module" src="/assets/js/product-corner-path.js"></script>
+  <link rel="stylesheet" href="/assets/css/product-controls.css">
+  <script type="module" src="/assets/js/product-corner-path.js"></script>
 </head>
 <body>
   <div class="kv-header-wrap">
-        <header class="kv-header" data-kv-header id="show-header">
-          <a class="kv-brand" href="/" id="show-home-link">
-            <span class="kv-brand__mark"><img src="/assets/img/logo-64.png" alt="K-Vault-Next" onerror="this.onerror=null;this.src='/assets/img/favicon.ico';" /></span>
-            <span class="kv-brand__name" data-brand-name>K-Vault-Next</span>
-            <span class="kv-brand__tag">SHOW</span>
-          </a>
-          <span id="show-nav-title" hidden aria-hidden="true">Show<span>.</span></span>
-          <nav class="kv-nav" aria-label="主导航">
-            <span class="kv-nav__pill" aria-hidden="true"></span>
-            <a href="/">首页</a>
-            <a href="/upload.html">上传</a>
-            <a href="/show" aria-current="page">Show</a>
-            <a href="/vault.html">密码库</a>
-            <a href="/webdav.html">接入</a>
-            <a href="/admin/files">后台</a>
-          </nav>
-          <div class="kv-actions">
-            <div class="share-tools" id="share-tools">
-              <button class="kv-pill-btn" id="share-page" type="button">
-                <svg class="lucide-ico lucide-ico--sm" aria-hidden="true" viewBox="0 0 24 24">
-                  <path d="M12 15V3m-4 4 4-4 4 4M7 11H5v9h14v-9h-2"/>
-                </svg>
-                <span>分享 Show</span>
-              </button>
-              <span id="share-status" class="share-status" role="status"></span>
-            </div>
-            <button class="kv-nav-toggle" type="button" data-kv-nav-toggle aria-label="展开导航菜单" aria-expanded="false">
-              <svg class="lucide-ico" viewBox="0 0 24 24" aria-hidden="true">
-                <path d="M4 7h16" />
-                <path d="M4 12h16" />
-                <path d="M4 17h16" />
-              </svg>
-            </button>
-          </div>
-        </header>
+    <header class="kv-header" data-kv-header id="show-header">
+      <a class="kv-brand" href="/" id="show-home-link">
+        <span class="kv-brand__mark"><img src="/assets/img/logo-64.png" alt="K-Vault-Next" onerror="this.onerror=null;this.src='/assets/img/favicon.ico';" /></span>
+        <span class="kv-brand__name" data-brand-name>K-Vault-Next</span>
+        <span class="kv-brand__tag">SHOW</span>
+      </a>
+      <nav class="kv-nav" aria-label="主导航">
+        <span class="kv-nav__pill" aria-hidden="true"></span>
+        <a href="/">首页</a>
+        <a href="/upload.html">上传</a>
+        <a href="/show" aria-current="page">Show</a>
+        <a href="/vault.html">密码库</a>
+        <a href="/webdav.html">接入</a>
+        <a href="/admin/files">后台</a>
+      </nav>
+      <div class="kv-actions">
+        <button class="kv-pill-btn" id="share-page" type="button" hidden>
+          <svg class="lucide-ico lucide-ico--sm" aria-hidden="true" viewBox="0 0 24 24">
+            <path d="M12 15V3m-4 4 4-4 4 4M7 11H5v9h14v-9h-2"/>
+          </svg>
+          <span>分享展廊</span>
+        </button>
+        <button class="kv-nav-toggle" type="button" data-kv-nav-toggle aria-label="展开导航菜单" aria-expanded="false">
+          <svg class="lucide-ico" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M4 7h16" />
+            <path d="M4 12h16" />
+            <path d="M4 17h16" />
+          </svg>
+        </button>
       </div>
+    </header>
+  </div>
 
-  <main class="wrap">
-    <div class="cover" id="show-cover" hidden>
-      <div id="show-cover-copy" class="cover__copy">
+  <main class="show-page">
+    <section class="cover" id="show-cover" hidden aria-labelledby="show-wordmark">
+      <div id="cover-work">
+        <button type="button" id="cover-open" aria-haspopup="dialog" hidden>
+          <span class="work-media" id="cover-media"></span>
+          <svg class="lucide-ico cover__expand" aria-hidden="true" viewBox="0 0 24 24">
+            <path d="M8 4H4v4m12-4h4v4M4 16v4h4m12-4v4h-4"/>
+          </svg>
+        </button>
+      </div>
+      <div class="cover__copy">
         <p class="cover__tag" id="show-eyebrow">影像手记</p>
-        <div class="cover__wordmark" id="show-title-anchor">
-          <h1 id="show-wordmark">Show<span aria-hidden="true">.</span></h1>
-        </div>
+        <h1 id="show-wordmark">Show<span aria-hidden="true">.</span></h1>
         <p class="cover__intro" id="show-intro">用照片和视频记录值得分享的片刻。</p>
-        <dl class="cover__meta" id="show-cover-meta" aria-label="展厅统计">
-          <div class="cover__stat">
-            <dt>WORKS</dt>
-            <dd id="show-stat-works">—</dd>
-          </div>
-          <div class="cover__stat">
-            <dt>SERIES</dt>
-            <dd id="show-stat-groups">—</dd>
-          </div>
-        </dl>
       </div>
-      <div class="cover__work" id="cover-work"></div>
-    </div>
-
-    <div class="show-filter"><div class="kv-segment kv-segment--wrap" role="group" id="show-filter-bar" aria-label="按标签筛选作品" hidden></div></div>
-
-    <section class="journal" aria-labelledby="journal-title" id="journal" hidden>
-      <div class="journal__header">
-        <h2 id="journal-title">影像集</h2>
+      <div class="cover__pager" hidden>
+        <span id="cover-count" aria-live="polite" aria-atomic="true"></span>
+        <button class="media-button kv-press" type="button" data-step="-1" aria-label="上一件作品">
+          <svg class="lucide-ico" aria-hidden="true" viewBox="0 0 24 24"><path d="M19 12H5m6-6-6 6 6 6"/></svg>
+        </button>
+        <button class="media-button kv-press" type="button" data-step="1" aria-label="下一件作品">
+          <svg class="lucide-ico" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 12h14m-6-6 6 6-6 6"/></svg>
+        </button>
       </div>
-      <div class="journal__grid" id="journal-grid"></div>
     </section>
 
-    <div class="show-status">
+    <section id="journal" aria-labelledby="journal-title" hidden>
+      <div class="journal__header">
+        <div class="journal__heading">
+          <h2 id="journal-title">作品集</h2>
+          <p class="journal__stats" aria-label="已加载">
+            <span id="show-stat-works">—</span> 件作品
+            <span aria-hidden="true">·</span>
+            <span id="show-stat-groups">—</span> 个系列
+          </p>
+        </div>
+        <div class="kv-segment kv-segment--wrap" role="group" id="show-filter-bar" aria-label="按标签筛选作品" hidden></div>
+      </div>
+      <div id="journal-grid"></div>
+    </section>
+
+    <div class="empty-state show-status">
+      <h1>Show<span aria-hidden="true">.</span></h1>
+      <svg class="lucide-ico" aria-hidden="true" viewBox="0 0 24 24">
+        <rect x="3" y="3" width="18" height="18" rx="4"/><circle cx="9" cy="9" r="2"/>
+        <path d="m21 15-4-4a2 2 0 0 0-3 0L5 20"/>
+      </svg>
       <p id="gallery-status" role="status">正在加载作品…</p>
-      <button id="more-work" class="pill" type="button" hidden>查看更多</button>
+      <button id="more-work" class="btn" type="button" hidden>查看更多</button>
       <noscript><p>开启 JavaScript 后即可浏览作品。</p></noscript>
     </div>
   </main>
@@ -138,24 +154,34 @@
     </nav>
   </footer>
 
-  <template id="stack-template">
-    <article class="photo-stack">
-      <div class="stack__heading">
+  <template id="work-template">
+    <button class="work" type="button" aria-haspopup="dialog">
+      <span class="work-media"></span>
+      <span class="work__meta">
+        <strong class="work__title"></strong>
+        <span class="work__label"></span>
+        <span class="work__caption" hidden></span>
+      </span>
+    </button>
+  </template>
+
+  <template id="series-template">
+    <section class="series">
+      <div class="series__header">
+        <span class="series__index"></span>
         <h3></h3>
-      </div>
-      <div class="stack__pile" role="group" aria-roledescription="照片叠" aria-keyshortcuts="ArrowLeft ArrowRight"></div>
-      <div class="stack__details">
-        <div class="stack__text" aria-live="polite" aria-atomic="true">
-          <strong class="stack__title"></strong>
-          <p class="stack__caption" hidden></p>
-        </div>
-        <div class="stack__controls" hidden>
-          <button class="stack__arrow" type="button" data-step="-1" aria-label="上一张">‹</button>
-          <span class="stack__count"></span>
-          <button class="stack__arrow" type="button" data-step="1" aria-label="下一张">›</button>
+        <span class="series__count"></span>
+        <div class="series__nav" hidden>
+          <button class="media-button kv-press" type="button" data-step="-1" aria-label="向左滚动印样">
+            <svg class="lucide-ico" aria-hidden="true" viewBox="0 0 24 24"><path d="m15 6-6 6 6 6"/></svg>
+          </button>
+          <button class="media-button kv-press" type="button" data-step="1" aria-label="向右滚动印样">
+            <svg class="lucide-ico" aria-hidden="true" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg>
+          </button>
         </div>
       </div>
-    </article>
+      <div class="series__works"></div>
+    </section>
   </template>
 
   <dialog class="show-lightbox" aria-labelledby="lightbox-title" id="show-lightbox">
@@ -163,25 +189,29 @@
       <div class="lightbox__bar">
         <span class="lightbox__count"></span>
         <div class="lightbox__bar-actions">
-          <button type="button" class="lightbox__button lightbox__download" id="lightbox-download" aria-label="下载原文件" title="下载原文件" hidden>
+          <button type="button" class="media-button kv-press" id="lightbox-download" aria-label="下载原文件" title="下载原文件" hidden>
             <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
               <path d="M12 4v11m0 0-4-4m4 4 4-4M5 19h14"/>
             </svg>
           </button>
-          <button class="lightbox__button" type="button" aria-label="关闭放大预览" data-close autofocus>×</button>
+          <button class="media-button kv-press" type="button" aria-label="关闭放大预览" data-close autofocus>
+            <svg class="lucide-ico" aria-hidden="true" viewBox="0 0 24 24"><path d="M6 6l12 12M6 18 18 6"/></svg>
+          </button>
         </div>
       </div>
-      <div class="lightbox__media-wrap">
-        <div class="lightbox__media"></div>
-      </div>
+      <div class="lightbox__media"></div>
       <div class="lightbox__footer">
         <div class="lightbox__text" aria-live="polite" aria-atomic="true">
           <h2 id="lightbox-title"></h2>
           <p hidden></p>
         </div>
         <div class="lightbox__controls" hidden>
-          <button class="lightbox__button" type="button" data-step="-1" aria-label="上一张">‹</button>
-          <button class="lightbox__button" type="button" data-step="1" aria-label="下一张">›</button>
+          <button class="media-button kv-press" type="button" data-step="-1" aria-label="上一张">
+            <svg class="lucide-ico" aria-hidden="true" viewBox="0 0 24 24"><path d="m15 6-6 6 6 6"/></svg>
+          </button>
+          <button class="media-button kv-press" type="button" data-step="1" aria-label="下一张">
+            <svg class="lucide-ico" aria-hidden="true" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg>
+          </button>
         </div>
       </div>
     </div>

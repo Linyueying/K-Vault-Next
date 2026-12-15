@@ -632,9 +632,13 @@
         var estimate = await storage.estimate().catch(function () { return {}; });
         if (estimate.quota > 0 && estimate.quota - estimate.usage < totalBytes) return null;
       }
-      var worker = await telegramDownloadWorker();
-      var root = await storage.getDirectory();
-      folder = await root.getDirectoryHandle(SPOOL_DIR_NAME, { create: true });
+      // Opening OPFS needn't wait for worker activation. Don't create a
+      // temporary file until both are ready and the quota check has passed.
+      var [worker, directory] = await Promise.all([
+        telegramDownloadWorker(),
+        storage.getDirectory().then(root => root.getDirectoryHandle(SPOOL_DIR_NAME, { create: true })),
+      ]);
+      folder = directory;
       name = Date.now() + "-" + crypto.randomUUID();
       var handle = await folder.getFileHandle(name, { create: true });
       var writer = await handle.createWritable();
@@ -828,7 +832,7 @@
     if (!rawHeaders) return headers;
     var entries = typeof Headers === "function" ? new Headers(rawHeaders).entries() : Object.entries(rawHeaders);
     for (var pair of entries) {
-      if (!/^(range|if-range)$/i.test(pair[0])) headers[pair[0]] = pair[1];
+      if (!/^(range|if-range|x-kvault-download-start)$/i.test(pair[0])) headers[pair[0]] = pair[1];
     }
     return headers;
   }
@@ -1280,8 +1284,14 @@
   }
 
   function probeDownloadTarget(ctx) {
+    var target = new URL(ctx.url, window.location.href);
+    var probeHeaders = ctx.baseHeaders;
+    if (ctx.opts.requireTelegramChunks && target.origin === new URL(window.location.href).origin &&
+        target.pathname.startsWith("/file/")) {
+      probeHeaders = Object.assign({}, ctx.baseHeaders, { "X-KVault-Download-Start": "1" });
+    }
     return ctx.retrySerial(function () {
-      return ctx.request("HEAD", ctx.baseHeaders, 20000, function (res) {
+      return ctx.request("HEAD", probeHeaders, 20000, function (res) {
         if (ctx.liveMode && res.status === 409 && res.headers.get("X-KVault-Download-Error") === "live-disabled") {
           throw liveUnavailable("站点已关闭实验性流式下载。", "disabled");
         }

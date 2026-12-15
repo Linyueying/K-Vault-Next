@@ -20,15 +20,16 @@ const role={admin:{authenticated:true,authRequired:true},
   guest:{authenticated:false,authRequired:true,uploadBootstrap:publicBootstrap(false)},
   open:{authenticated:true,authRequired:false,uploadBootstrap:publicBootstrap(true)}};
 
-async function createBrowser() {
+async function createBrowser({classicScrollbar=false}={}) {
   const {chromium}=await import(process.env.KVAULT_PLAYWRIGHT_MODULE||'playwright-core');
-  return chromium.launch({executablePath:process.env.CHROME_PATH,args:['--no-sandbox','--disable-dev-shm-usage']});
+  return chromium.launch({executablePath:process.env.CHROME_PATH,args:['--no-sandbox','--disable-dev-shm-usage'],
+    ignoreDefaultArgs:classicScrollbar?['--hide-scrollbars']:undefined});
 }
 
-async function pageFixture(browser,{width=360,theme='dark',auth=role.admin}={}) {
-  const ctx=await browser.newContext({viewport:{width,height:800},colorScheme:theme,reducedMotion:'reduce'});
+async function pageFixture(browser,{width=360,theme='dark',auth=role.admin,seedTheme=true,hasTouch=false}={}) {
+  const ctx=await browser.newContext({viewport:{width,height:800},colorScheme:theme,reducedMotion:'reduce',hasTouch});
   const page=await ctx.newPage(), requests=[], errors=[];
-  await page.addInitScript(theme=>localStorage.setItem('theme',theme),theme);
+  if(seedTheme)await page.addInitScript(theme=>localStorage.setItem('theme',theme),theme);
   page.on('request',r=>requests.push(new URL(r.url()).pathname));
   page.on('pageerror',err=>errors.push(err.message));
   await page.route('**/*',async route=>{
@@ -95,6 +96,274 @@ test('browser: native entry paints before auth and never requests code on sectio
   } finally {await browser.close();}
 });
 
+test('browser: member Home shares one all-files search across breakpoints and preserves the drop and URL targets',
+  {skip:!enabled,timeout:30_000},async()=>{
+  const browser=await createBrowser();
+  const auth={...role.admin,airdrop:{enabled:true,nodes:[{key:'r2',label:'R2',maxBytes:1024}]}};
+  const {ctx,page,requests,errors}=await pageFixture(browser,{width:390,auth});
+  try {
+    await page.goto(origin+'/');
+    const home=page.locator('[data-native-view=home]'),search=page.getByRole('searchbox',{name:'搜索全部文件'});
+    await home.waitFor();
+    await search.fill('   暑期照片 01  ');
+    for(const width of [320,390,800,959,960,1440,390]){
+      await page.setViewportSize({width,height:800});
+      // Check immediately: a stale pixel border-shape can clip a widened banner
+      // for one frame. The rest of the responsive shell may settle afterwards.
+      assert.ok(await page.evaluate(()=>{
+        const i=document.querySelector('.nv-folder-art').getBoundingClientRect();
+        return !!document.elementFromPoint(i.x+i.width/2,i.y+i.height/2)?.closest('[data-native-upload-ready]');
+      }),'folder opens the picker immediately after resizing to '+width+'px');
+      await page.waitForFunction(w=>innerWidth===w&&document.querySelector('.nv-bar').classList.contains('nv-bar--library')===(w<960),width);
+      await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+      assert.equal(await page.getByRole('search').count(),1);
+      assert.equal(await search.inputValue(),'   暑期照片 01  ');
+      assert.equal(await page.locator('[data-global-airdrop]:visible').count(),1);
+      const layout=await home.evaluate(el=>{
+        const box=selector=>el.querySelector(selector).getBoundingClientRect();
+        const upload=box('.nv-home-upload'),types=box('.nv-home-types'),tools=box('.nv-home-tools');
+        const url=box('.nv-home-url a'),air=document.querySelector('[data-global-airdrop]').getBoundingClientRect();
+        const icon=box('.nv-folder-art'),target=document.elementFromPoint(icon.x+icon.width/2,icon.y+icon.height/2);
+        return {
+          overflow:document.documentElement.scrollWidth>innerWidth,
+          bannerPicks:!!target?.closest('[data-native-upload-ready]'),
+          paired:types.left>=upload.right&&Math.abs(types.top-upload.top)<1,
+          reachable:Math.min(url.height,air.height)>=44&&tools.top>=upload.bottom&&
+            document.elementFromPoint(url.x+url.width/2,url.y+url.height/2)?.closest('a')===el.querySelector('.nv-home-url a'),
+        };
+      });
+      assert.deepEqual(layout,{overflow:false,bannerPicks:true,paired:width>=960,reachable:true},'Home at '+width+'px');
+    }
+    assert.equal(requests.some(privateRoute),false);
+    await search.press('Enter');
+    await page.locator('[data-native-view=files]').waitFor();
+    const params=new URL(page.url()).searchParams;
+    assert.equal(params.get('q'),'暑期照片 01');assert.equal(params.get('scope'),'all');
+    assert.equal(await page.locator('.nv-bar .nv-search:visible').count(),0);
+    await page.goBack();await home.waitFor();await search.waitFor();
+    await home.getByRole('link',{name:'URL 转存'}).click();
+    await page.locator('#ntx-tab-url[aria-selected=true]').waitFor();
+    assert.deepEqual(errors,[]);
+  } finally {await ctx.close();await browser.close();}
+});
+
+test('browser: a fast foreground check masks private content without flashing a retry, and a refused list stays stopped',
+  {skip:!enabled,timeout:30_000},async()=>{
+  const browser=await createBrowser();
+  const gate=Promise.withResolvers(),started=Promise.withResolvers();
+  let checks=0,reads=0;
+  const {page,ctx,errors}=await pageFixture(browser,{width:390,theme:'light',hasTouch:true,auth:()=>{
+    if(++checks===2){started.resolve();return gate.promise;}
+    return role.admin;
+  }});
+  try {
+    page.setDefaultTimeout(5000);
+    await page.route('**/api/manage/shares*',route=>route.fulfill({status:++reads===1?403:500,json:{}}));
+    await page.goto(origin+'/');
+    const home=page.locator('[data-native-view=home]');
+    await home.waitFor();
+    await page.clock.install();
+    await page.clock.pauseAt(new Date(Date.now()+2000));
+    await page.evaluate(()=>{
+      for(const visibilityState of ['hidden','visible']){
+        Object.defineProperty(document,'visibilityState',{configurable:true,value:visibilityState});
+        document.dispatchEvent(new Event('visibilitychange'));
+      }
+    });
+    await started.promise;
+    await page.clock.fastForward(500);
+    assert.equal(await home.isVisible(),false);
+    assert.ok(await page.getByRole('progressbar',{name:'会话验证'}).isVisible());
+    assert.equal(await page.locator('.nv-recheck').count(),0);
+    gate.resolve(role.admin);
+    await home.waitFor();
+    await page.clock.fastForward(2000);
+    assert.equal(await page.locator('.nv-check-progress').count(),0);
+    assert.equal(await page.locator('.nv-recheck').count(),0);
+    await page.clock.resume();
+    await page.locator(layout+' a[data-section="shares"]').click();
+    await page.getByText(/此列表未能读取/).waitFor();
+    assert.deepEqual([reads,checks],[1,3]);
+    assert.deepEqual(errors,[]);
+  } finally {gate.resolve(role.admin);await ctx.close();await browser.close();}
+});
+
+test('browser: foreground verification offers a visible retry and masks private views until admitted',
+  {skip:!enabled,timeout:45_000},async()=>{
+  const browser=await createBrowser();
+  try {
+    for(const [width,identity,path] of [[320,role.guest,'/?upload=1'],[1440,role.admin,'/?view=files']]){
+      const hanging=Promise.withResolvers(),started=Promise.withResolvers(),late=Promise.withResolvers();
+      let attempt=0;
+      const {page,ctx,requests,errors}=await pageFixture(browser,{width,auth:()=>{
+        attempt++;
+        if(attempt===2){started.resolve();return hanging.promise;}
+        if(attempt===4)return new Response('',{status:401});
+        if(attempt===6)return late.promise;
+        return identity;
+      }});
+      try {
+        page.setDefaultTimeout(5000);
+        const writes=[];
+        page.on('request',r=>{if(r.method()!=='GET')writes.push(r.method());});
+        await page.goto(origin+path);
+        const view=page.locator(identity===role.admin?'[data-native-view=files]':'[data-native-view=home]');
+        await view.waitFor();
+        const resume=()=>page.evaluate(()=>{
+          for(const visibilityState of ['hidden','visible']){
+            Object.defineProperty(document,'visibilityState',{configurable:true,value:visibilityState});
+            document.dispatchEvent(new Event('visibilitychange'));
+          }
+        });
+        await resume();await started.promise;
+        const panel=page.locator('.nv-recheck');
+        await panel.getByRole('status').waitFor();
+        const retry=panel.getByRole('button',{name:'重新验证'});
+        assert.ok(await retry.evaluate(el=>{
+          const r=el.getBoundingClientRect();
+          return r.height>=44&&r.left>=0&&r.right<=innerWidth&&el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+        }));
+        assert.equal(await view.isVisible(),false);
+        assert.equal(await page.locator('.nv-bar').isVisible(),false);
+        await retry.click();await view.waitFor();
+        hanging.resolve({authenticated:false,authRequired:true});
+        assert.equal(await panel.count(),0);
+        assert.equal(attempt,3);
+        await resume();
+        await page.locator('.nv-error').waitFor();
+        assert.equal(await page.locator('[data-native-view]').count(),0);
+        await page.locator('.nv-error').getByRole('button',{name:'重试'}).click();
+        await view.waitFor();
+        assert.equal(attempt,5);
+        await page.clock.install();
+        await resume();await panel.waitFor();
+        await page.clock.fastForward(12_001);
+        await page.locator('.nv-error').waitFor();
+        assert.equal(await page.locator('[data-native-view]').count(),0);
+        await page.locator('.nv-error').getByRole('button',{name:'重试'}).click();
+        await view.waitFor();
+        late.resolve({authenticated:false,authRequired:true});
+        assert.equal(attempt,7);
+        if(identity===role.guest)assert.equal(requests.some(privateRoute),false);
+        assert.deepEqual(writes,[]);assert.deepEqual(errors,[]);
+      } finally {hanging.resolve(identity);late.resolve(identity);await ctx.close();}
+    }
+  } finally {await browser.close();}
+});
+
+test('browser: member Home links to verified transfers only until the queue is cleared',
+  {skip:!enabled,timeout:30_000},async()=>{
+  const browser=await createBrowser();
+  try {
+    const {page,ctx,requests,errors}=await pageFixture(browser,{width:320,hasTouch:true});
+    const release=Promise.withResolvers();
+    try {
+      await page.route('**/api/manage/upload/options',r=>r.fulfill({json:{options:[
+        {id:'r2',label:'R2',maxBytes:1048576,directThreshold:65536,supportsChunkUpload:true}]}}));
+      const name='transfer-fixture.txt';
+      await page.route('**/api/manage/upload/direct',async r=>{
+        await release.promise;
+        return r.fulfill({json:[{src:'/file/'+name,fileName:name,size:7}]});
+      });
+      await page.goto(origin+'/');
+      const home=page.locator('.nv-home'),jump=home.getByRole('link',{name:/查看队列/});
+      const goHome=async()=>{await page.locator(layout+' a[data-section=home]').click();await home.waitFor();};
+      await home.waitFor();
+      assert.equal(await jump.count(),0);
+      const choosing=page.waitForEvent('filechooser');
+      await home.getByRole('button',{name:'选择文件上传'}).tap();
+      await (await choosing).setFiles({name,mimeType:'text/plain',buffer:Buffer.from('fixture')});
+      const card=page.locator('.kv-transfer-card').filter({hasText:name});
+      await card.waitFor();await goHome();
+      assert.equal(await jump.count(),0,'unconfirmed tasks are not receipts');
+      release.resolve();
+      await jump.waitFor();
+      assert.match(await jump.innerText(),/已完成 1 项传输/);
+      assert.doesNotMatch(await home.innerText(),/transfer-fixture/);
+      assert.ok(!requests.some(u=>u==='/api/manage/list'||u==='/api/manage/folders'));
+      assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+      await jump.click();
+      await page.locator('#ntx-tab-queue[aria-selected=true]').waitFor();await card.waitFor();
+      await page.getByRole('button',{name:/清理已结束/}).click();
+      await page.getByRole('button',{name:'确认清理'}).click();
+      await card.waitFor({state:'detached'});await goHome();
+      assert.equal(await jump.count(),0,'local history must not repopulate the shortcut');
+      assert.deepEqual(errors,[]);
+    } finally {release.resolve();await ctx.close();}
+  } finally {await browser.close();}
+});
+
+test('browser: a running upload survives a matching foreground check without another send',
+  {skip:!enabled,timeout:35_000},async()=>{
+  const browser=await createBrowser();
+  const release=Promise.withResolvers(),check=Promise.withResolvers(),started=Promise.withResolvers();
+  try {
+    const {page,ctx,errors}=await pageFixture(browser,{width:390});
+    try {
+      page.setDefaultTimeout(6000);
+      const fileName='foreground-fixture.txt',viewerTag='a'.repeat(64),headers=[];
+      let uploads=0;
+      await page.route('**/api/auth/check?upload=1',async r=>{
+        headers.push(r.request().headers()['x-kvault-continuity']);
+        if(headers.length===2){started.resolve();await check.promise;}
+        await r.fulfill({json:{...role.admin,viewerTag}});
+      });
+      await page.route('**/api/manage/upload/options',r=>r.fulfill({json:{options:[{
+        id:'r2',label:'R2',maxBytes:1048576,directThreshold:65536,supportsChunkUpload:true}]}}));
+      await page.route('**/api/manage/upload/direct',async r=>{
+        uploads++;
+        await release.promise;
+        await r.fulfill({json:[{src:'/file/'+fileName,fileName,size:7}]});
+      });
+      await page.goto(origin+'/?view=transfers');
+      const view=page.locator('[data-native-transfer-view]');
+      const choosing=page.waitForEvent('filechooser');
+      await view.getByRole('button',{name:'选择文件',exact:true}).click();
+      const sent=page.waitForRequest('**/api/manage/upload/direct');
+      await (await choosing).setFiles({name:fileName,mimeType:'text/plain',buffer:Buffer.from('fixture')});
+      await sent;
+      const card=view.locator('.kv-transfer-card').filter({hasText:fileName});
+      await card.waitFor();
+      const immediate=await card.evaluate(el=>{
+        const frame=()=>{
+          const main=el.closest('.nv-main'),bar=document.querySelector('.nv-bar');
+          return [getComputedStyle(el).visibility,getComputedStyle(main).opacity,main.inert,bar.inert];
+        };
+        const frames=[frame()];
+        for(const visibilityState of ['hidden','visible']){
+          Object.defineProperty(document,'visibilityState',{configurable:true,value:visibilityState});
+          document.dispatchEvent(new Event('visibilitychange'));
+          frames.push(frame());
+        }
+        return frames;
+      });
+      await started.promise;
+      assert.deepEqual(headers,['1','1']);
+      assert.deepEqual(immediate,[['visible','1',false,false],['hidden','0',true,true],['hidden','0',true,true]]);
+      const cover=page.locator('.nv-recheck');
+      await cover.waitFor();
+      assert.equal(await card.isVisible(),false);
+      assert.ok(await cover.evaluate(el=>{
+        const retry=el.querySelector('button'),r=retry.getBoundingClientRect();
+        const underlying=document.querySelector('[data-native-transfer-view] button:not([disabled])');
+        underlying.focus();
+        return document.activeElement!==underlying && el.contains(document.elementFromPoint(8,8)) &&
+          retry.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+      }));
+      assert.equal(uploads,1);
+      check.resolve();
+      await card.waitFor();
+      assert.equal(await page.locator('.nv-main[inert],.nv-bar[inert]').count(),0);
+      release.resolve();
+      await card.getByRole('link',{name:'打开文件',exact:true}).waitFor();
+      assert.equal(uploads,1);
+      assert.deepEqual(headers,['1','1']);
+      assert.equal(await page.evaluate(tag=>JSON.stringify([localStorage,sessionStorage,history.state,location.href]).includes(tag),viewerTag),false);
+      assert.deepEqual(errors,[]);
+    } finally {release.resolve();check.resolve();await ctx.close();}
+  } finally {await browser.close();}
+});
+
 test('browser: old share and upload bookmarks retain one primary selection and never dispatch a write on Back',
   {skip:!enabled,timeout:45_000},async()=>{
   const browser=await createBrowser();
@@ -152,8 +421,121 @@ test('browser: signed-out users see promo, guest and open credentials cannot ope
         await page.locator('[data-native-upload-ready]').waitFor();
         assert.equal(await page.locator(layout+' a[data-section="files"]').getAttribute('aria-disabled'),'true');
         assert.equal(await page.locator('[data-native-view="files"]').count(),0);
+        assert.equal(await page.getByRole('search').count(),0);
         assert.equal(requests.some(privateRoute),false);
       } finally {await f.ctx.close();}
+    }
+  } finally {await browser.close();}
+});
+
+test('browser: desktop search clears the real list, restores history and respects local scope',
+  {skip:!enabled,timeout:45_000},async()=>{
+  const browser=await createBrowser();
+  try {
+    for(const width of [960,1440]){
+      const {ctx,page,errors}=await pageFixture(browser,{width});
+      try {
+        const top=page.getByRole('searchbox',{name:'搜索全部文件'}),local=page.getByRole('searchbox',{name:'搜索文件名'});
+        await page.route('**/api/manage/list?*',route=>{
+          const p=new URL(route.request().url()).searchParams;
+          return route.fulfill({json:{success:true,keys:[{name:p.has('q')?'匹配.txt':'全部.txt',metadata:{}}],after:null,hasMore:false}});
+        });
+        await page.goto(origin+'/');
+        await top.fill('  匹配  ');await top.press('Enter');
+        await page.getByText('匹配.txt',{exact:true}).first().waitFor();
+        assert.equal(await local.inputValue(),'匹配');
+        await top.fill('');await top.press('Enter');
+        assert.equal(new URL(page.url()).searchParams.has('q'),false);
+        await page.getByText('全部.txt',{exact:true}).first().waitFor();
+        assert.equal(await local.inputValue(),'');
+        assert.equal(await page.locator('[data-global-upload]:visible').count(),0);
+        assert.equal(await page.getByRole('button',{name:'上传到当前目录'}).count(),1);
+        assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
+        await page.goBack();await page.getByText('匹配.txt',{exact:true}).first().waitFor();
+        assert.equal(await top.inputValue(),'匹配');assert.equal(await local.inputValue(),'匹配');
+        await page.goForward();await page.getByText('全部.txt',{exact:true}).first().waitFor();
+        assert.equal(await top.inputValue(),'');
+        await page.goto(origin+'/?view=files&scope=all&storage=r2&q=bookmark');
+        await local.waitFor();
+        assert.equal(await top.inputValue(),'bookmark');
+        await top.fill('   ');await page.locator('.nv-search button').click();
+        const cleared=new URL(page.url()).searchParams;
+        assert.equal(cleared.has('q'),false);assert.equal(cleared.get('storage'),'r2');assert.equal(cleared.get('scope'),'all');
+        await page.goto(origin+'/?view=files&folder=notes&q=local');
+        await local.waitFor();assert.equal(await local.inputValue(),'local');
+        assert.equal(await top.inputValue(),'');
+        await top.press('Enter');
+        assert.equal(new URL(page.url()).searchParams.get('q'),'local');
+        await local.fill('');await local.press('Enter');
+        assert.equal(new URL(page.url()).searchParams.get('folder'),'notes');
+        assert.equal(new URL(page.url()).searchParams.has('q'),false);
+        assert.equal(await local.getAttribute('placeholder'),'搜索当前目录');
+        assert.deepEqual(errors,[]);
+      } finally {await ctx.close();}
+    }
+  } finally {await browser.close();}
+});
+
+test('browser: cross-folder results and Trash offer explicit root upload, never inherit or guess a folder',
+  {skip:!enabled,timeout:45_000},async()=>{
+  const browser=await createBrowser();
+  const {ctx,page,errors}=await pageFixture(browser,{width:960});
+  try {
+    const writes=[];
+    page.on('request',r=>{if(!['GET','HEAD'].includes(r.method()))writes.push(new URL(r.url()).pathname);});
+    const entry=origin+'/?view=files&folder=notes';
+    const root=page.getByRole('button',{name:'上传到根目录',exact:true});
+    await page.route('**/api/manage/folders*',r=>r.fulfill({json:{folders:[{path:'notes'}]}}));
+    for(const mode of ['scope=all&q=report','type=image','tool=trash']){
+      await page.goto(entry+'&'+mode);
+      await root.waitFor();
+      assert.equal(await page.getByRole('button',{name:'上传到当前目录'}).count(),0);
+      assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
+      const picker=page.waitForEvent('filechooser');
+      await root.click();await picker;
+      await page.getByRole('button',{name:'去文件区选择目录，当前：根目录'}).waitFor();
+    }
+    await page.goto(entry);
+    const local=page.getByRole('button',{name:'上传到当前目录'});
+    await local.waitFor();assert.equal(await root.count(),0);
+    const picker=page.waitForEvent('filechooser');
+    await local.click();await picker;
+    await page.getByRole('button',{name:'去文件区选择目录，当前：notes'}).waitFor();
+    await page.goto(entry+'&folder=conflict&scope=all&q=report');
+    await page.locator('[data-native-view=files]').waitFor();
+    assert.equal(await page.locator('[data-global-upload]:visible').count(),0);
+    assert.deepEqual(writes,[]);assert.deepEqual(errors,[]);
+  } finally {await ctx.close();await browser.close();}
+});
+
+test('browser: guest and open touch navigation hides private controls without disabling allowed actions',
+  {skip:!enabled,timeout:45_000},async()=>{
+  const browser=await createBrowser();
+  try {
+    for(const [width,auth] of [[320,role.guest],[390,role.open],[960,role.guest],[390,role.admin]]){
+      const {ctx,page,requests,errors}=await pageFixture(browser,{width,auth,hasTouch:true});
+      try {
+        await page.goto(origin+'/?upload=1');
+        await page.locator('[data-native-upload-ready]').waitFor();
+        const admin=auth===role.admin;
+        assert.deepEqual(await page.locator(layout+' a:visible').evaluateAll(items=>items.map(a=>a.dataset.section)),
+          admin?['home','files','shares','transfers','settings']:['home','transfers','settings']);
+        if(!admin)assert.equal(await page.getByRole('search').count(),0);
+        await page.locator(layout+' [data-section=settings]').tap();
+        if(admin)await page.locator('[data-settings-group=device]').tap();
+        await page.locator('label[for=ns-live]').waitFor();
+        assert.equal(await page.locator('#ns-parallelUpload,#ns-overflowFallback').count(),admin?2:0);
+        assert.equal(await page.getByRole('link',{name:'登录以管理文件和分享'}).count(),auth===role.guest?1:0);
+        assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
+        if(admin)await page.locator('label[for=ns-parallelUpload]').tap();
+        await page.locator('label[for=ns-live]').tap();
+        assert.deepEqual(await page.evaluate(()=>['parallelUpload','liveEngine'].map(k=>localStorage.getItem(k))),[admin?'1':null,'0']);
+        await page.locator(layout+' [data-section=home]').tap();
+        const picker=page.waitForEvent('filechooser');
+        await page.locator('[data-native-upload-ready]').tap();await picker;
+        if(!admin)assert.equal(requests.some(privateRoute),false);
+        assert.deepEqual(errors,[]);
+      } finally {await ctx.close();}
     }
   } finally {await browser.close();}
 });
@@ -166,9 +548,17 @@ test('browser: failure does not fetch private data and explicit retry restores a
     const f=await pageFixture(browser,{auth:()=>++attempts===1?new Response('test-only failure',{status:503}):role.admin});
     try {
       const {page,requests}=f;
-      await page.goto(origin+'/');
+      const returnTo='/?view=home#retry-fixture';
+      await page.goto(origin+returnTo);
       await page.locator(rootSelector+'[data-auth-state=error]').waitFor();
       assert.equal(requests.some(privateRoute),false);
+      const login=page.locator('.nv-error').getByRole('link',{name:'登录工作台',exact:true});
+      const url=new URL(await login.getAttribute('href'),origin);
+      assert.equal(url.origin,origin);
+      assert.equal(url.pathname,'/login.html');
+      assert.equal(url.searchParams.get('redirect'),returnTo);
+      assert.ok(await login.evaluate(el=>el.matches('a.btn')&&el.getBoundingClientRect().height>=44),
+        'The login link must keep a visible, touch-sized button surface');
       await page.getByRole('button',{name:/重试/}).click();
       await page.locator(rootSelector+'[data-auth-state=admin]').waitFor();
       await page.locator('[data-native-upload-ready]').waitFor();
@@ -220,6 +610,54 @@ test('browser: background/foreground recheck immediately retires private top-lay
   } finally {await f.ctx.close();await browser.close();}
 });
 
+test('browser: AirDrop is warmed only for admitted capabilities; a failed room asset retries without losing the scanned code',
+  {skip:!enabled,timeout:45_000},async()=>{
+  const browser=await createBrowser();
+  let caps={enabled:true,guestAllowed:false,guestReceiveAllowed:false};
+  const {ctx,page,requests,errors}=await pageFixture(browser,{auth:()=>({...role.guest,airdrop:caps})});
+  const room=()=>requests.filter(p=>/^\/assets\/(?:css\/(?:native-workspace-)?airdrop\.css|js\/airdrop(?:-wire)?\.js)$/.test(p));
+  try {
+    await page.goto(origin+'/?upload=1');
+    await page.locator('[data-native-upload-ready]').waitFor();
+    assert.deepEqual(room(),[]);
+    assert.equal(await page.locator('[data-global-airdrop]').count(),0);
+    caps={...caps,guestReceiveAllowed:true};
+    await page.evaluate(()=>{
+      for(const state of ['hidden','visible']){
+        Object.defineProperty(document,'visibilityState',{configurable:true,value:state});
+        document.dispatchEvent(new Event('visibilitychange'));
+      }
+    });
+    await page.waitForFunction(()=>window.AirdropPanel&&window.KVaultAirdropWire);
+    await page.locator('[data-global-airdrop]').click();
+    await page.getByRole('textbox',{name:'连接码'}).waitFor();
+    assert.equal(new Set(room()).size,4);assert.equal(room().length,4);
+    assert.equal(requests.some(privateRoute),false);
+
+    const start=room().length;
+    await page.route('**/assets/js/airdrop.js',r=>r.abort(),{times:1});
+    await page.goto(origin+'/?airdrop=246810');
+    await page.locator('.toast.error').filter({hasText:'隔空投送加载失败'}).waitFor();
+    assert.equal(await page.locator('[data-native-airdrop]').count(),0);
+    assert.equal(requests.includes('/api/airdrop/join'),false);
+    const joining=page.waitForRequest(r=>new URL(r.url()).pathname==='/api/airdrop/join');
+    const gate=Promise.withResolvers();
+    await page.route('**/assets/js/airdrop.js',async r=>{await gate.promise;await r.fallback();},{times:1});
+    const retry=page.locator('.nv-home-receive button');
+    try {
+      await retry.click();
+      await page.locator('[data-global-airdrop][aria-busy=true]').waitFor();
+      assert.equal(await retry.textContent(),'正在加载…');
+      await retry.click();
+    } finally {gate.resolve();}
+    assert.equal((await joining).postDataJSON().code,'246810');
+    await page.locator('[data-global-airdrop][aria-busy=false]').waitFor();
+    assert.equal(requests.filter(p=>p==='/api/airdrop/join').length,1);
+    assert.equal(room().length-start,5,'only the failed file was fetched twice');
+    assert.equal(requests.some(privateRoute),false);assert.deepEqual(errors,[]);
+  } finally {await ctx.close();await browser.close();}
+});
+
 test('browser: native AirDrop keeps keyboard focus and centers the receiver inside the visual viewport',
   {skip:!enabled,timeout:30_000},async()=>{
   const browser=await createBrowser();
@@ -252,7 +690,7 @@ test('browser: native AirDrop keeps keyboard focus and centers the receiver insi
 test('browser: one dock tracks rapid switches, Back and resize; private views never overlap or wait for motion',
   {skip:!enabled,timeout:50_000},async()=>{
   const browser=await createBrowser();
-  const f=await pageFixture(browser,{width:390,theme:'light'});
+  const f=await pageFixture(browser,{width:390,theme:'light',auth:{...role.admin,airdrop:{enabled:true,nodes:[]}}});
   try {
     const {page,errors}=f;
     await page.emulateMedia({reducedMotion:'no-preference'});
@@ -262,8 +700,12 @@ test('browser: one dock tracks rapid switches, Back and resize; private views ne
     const aligned=async()=>page.waitForFunction(()=>{
       const nav=document.querySelector('.nv-dock'),link=nav.querySelector('[aria-current="page"]');
       const marker=getComputedStyle(nav,'::before'),matrix=new DOMMatrixReadOnly(marker.transform);
-      return Math.abs(matrix.m41-link.offsetLeft)<1 && Math.abs(matrix.m42-link.offsetTop)<1 &&
-        Math.abs(parseFloat(marker.width)-link.offsetWidth)<1 && Math.abs(parseFloat(marker.height)-link.offsetHeight)<1;
+      const center=matrix.m41+parseFloat(marker.left)+parseFloat(marker.width)/2;
+      const top=matrix.m42+parseFloat(marker.top);
+      const expectedTop=innerWidth<960?link.offsetTop-1:link.offsetTop+link.offsetHeight-3;
+      return Math.abs(center-(link.offsetLeft+link.offsetWidth/2))<1 &&
+        Math.abs(top-expectedTop)<1 && parseFloat(marker.height)===3 &&
+        parseFloat(marker.width)<link.offsetWidth;
     },null,{timeout:3000});
     const step=section=>page.evaluate(async target=>{
       const nav=document.querySelector('.nv-dock');
@@ -273,7 +715,7 @@ test('browser: one dock tracks rapid switches, Back and resize; private views ne
       const current=visible[0],lens=getComputedStyle(nav,'::before');
       const subject=current.querySelector('.nf-content') || current;
       return {active:nav.querySelector('[aria-current="page"]').dataset.section,
-        visible:visible.map(el=>el.dataset.nativeView),motion:getComputedStyle(subject).animationName,
+        visible:visible.map(el=>el.dataset.nativeView),motion:subject.getAnimations().find(a=>a.id==='nf-return')?.id||getComputedStyle(subject).animationName,
         direction:subject.getAttribute('data-nv-enter'),travel:lens.transitionProperty==='transform'&&parseFloat(lens.transitionDuration)>0,
         overflow:document.documentElement.scrollWidth>innerWidth+1};
     },section);
@@ -284,25 +726,48 @@ test('browser: one dock tracks rapid switches, Back and resize; private views ne
     assert.deepEqual(selected,{active:'settings',visible:['settings'],motion:'nv-page-reveal',direction:'next',travel:true,overflow:false});
     const back=await step('home');
     assert.equal(back.direction,'previous');assert.deepEqual(back.visible,['home']);
-    assert.equal((await step('files')).motion,'kv-content-in');
+    assert.equal((await step('files')).motion,'nf-return');
     await aligned();
     await page.locator('[data-nv-enter]').waitFor({state:'detached'});
+    await page.waitForFunction(()=>!document.getAnimations().some(a=>a.id==='nf-return'));
     assert.equal((await step('files')).motion,'none','same link does not replay');
     await page.goBack(); await page.locator('[data-native-view=home]').waitFor(); await aligned();
     assert.equal(await retained.evaluate(el=>el===document.querySelector('[data-native-view=files]')),true);
-    for (const width of [320,1440]) {
+    for (const width of [320,959,960,1440]) {
       await page.setViewportSize({width,height:820}); await aligned();
       assert.equal(await dock.count(),1);
+      const nav=await dock.evaluate(el=>{
+        const rect=el.getBoundingClientRect();
+        const links=[...el.querySelectorAll('a')].map(a=>a.getBoundingClientRect());
+        return {edges:[rect.left,rect.right,rect.bottom],width:innerWidth,height:innerHeight,
+          position:getComputedStyle(el).position,blur:getComputedStyle(el).backdropFilter,
+          target:links.every(b=>b.width>=44&&b.height>=44&&b.left>=0&&b.right<=innerWidth),
+          overflow:document.documentElement.scrollWidth>innerWidth};
+      });
+      assert.ok(nav.target&&!nav.overflow);
+      assert.equal(nav.blur,'none');
+      if(width<960)assert.deepEqual([nav.position,...nav.edges],['fixed',0,nav.width,nav.height]);
+      else {
+        assert.equal(nav.position,'relative');
+        const actions=await page.locator('.nv-bar .nv-global-actions').boundingBox();
+        const search=await page.locator('.nv-bar .nv-search').boundingBox();
+        assert.ok(actions&&search&&nav.edges[1]<=search.x+1&&search.x+search.width<=actions.x+1);
+      }
     }
+    await page.emulateMedia({forcedColors:'active'});
+    assert.equal(await dock.evaluate(el=>getComputedStyle(el,'::before').display),'none');
+    assert.equal(await dock.locator('a[aria-current="page"]').evaluate(el=>getComputedStyle(el).outlineStyle),'solid');
+    await page.emulateMedia({forcedColors:'none'});
+
     await page.emulateMedia({reducedMotion:'reduce'});
     assert.deepEqual(await step('settings'),{active:'settings',visible:['settings'],motion:'none',direction:null,travel:false,overflow:false});
     await page.emulateMedia({reducedMotion:'no-preference'});
-    assert.equal((await step('files')).motion,'kv-content-in');
+    assert.equal((await step('files')).motion,'nf-return');
     await page.evaluate(()=>document.documentElement.dataset.perf='low');
     await page.locator('[data-nv-enter]').waitFor({state:'detached',timeout:2000});
     assert.deepEqual(await step('home'),{active:'home',visible:['home'],motion:'none',direction:null,travel:false,overflow:false});
     await page.evaluate(()=>delete document.documentElement.dataset.perf);
-    assert.equal((await step('files')).motion,'kv-content-in');
+    assert.equal((await step('files')).motion,'nf-return');
     const concealed=await page.evaluate(()=>{
       Object.defineProperty(document,'visibilityState',{configurable:true,get:()=> 'hidden'});
       document.dispatchEvent(new Event('visibilitychange'));
@@ -334,21 +799,27 @@ test('browser: Files replaces folders in place without stale rows, a second vert
       await r.fulfill({json:{keys,after:null}});
     });
     await page.goto(origin+'/?view=files');
-    await page.locator('.nf-entry').nth(39).waitFor();
+    await page.locator('.nf-skeleton').waitFor();
+    assert.equal(await page.locator('.nf-content .nf-entry').count(),0,'files wait for the folder index');
+    folders.resolve();
+    await page.locator('.nf-skeleton').waitFor({state:'detached'});
+    await page.locator('.nf-content .nf-entry').nth(39).waitFor();
     await page.waitForFunction(()=>!document.querySelector('[data-nv-enter],.nf-item-enter-active'));
     const height=await page.locator('.nf-list').evaluate(el=>el.offsetHeight);
     await page.evaluate(()=>{
       window.frames=[];
       window.entrances=[];
-      document.addEventListener('animationstart',event=>{
-        if(event.animationName==='kv-content-in')window.entrances.push([event.target.className,event.target.querySelectorAll('.nf-entry').length]);
-      });
+      const animate=Element.prototype.animate;
+      Element.prototype.animate=function(frames,options){
+        if(options?.id==='nf-directory-in')window.entrances.push([this.className,this.querySelectorAll('.nf-entry').length]);
+        return animate.call(this,frames,options);
+      };
       const sample=()=>{
-        const list=document.querySelector('.nf-list');
+        const list=document.querySelector('.nf-content:not([data-nf-exit]) .nf-list');
         const prefix=document.querySelector('.nf-crumbs li + li')?'child-':'root-';
         const stale=[...list.querySelectorAll('[data-file-origin] .nf-identity strong')].some(el=>!el.textContent.startsWith(prefix));
         window.frames.push([list.childElementCount,document.querySelectorAll('.nf-item-move').length,
-          new DOMMatrixReadOnly(getComputedStyle(list).transform).m42,document.querySelector('.nf-search').getBoundingClientRect().top,scrollY,stale]);
+          new DOMMatrixReadOnly(getComputedStyle(list).transform).m42,document.querySelector('.nf-search-toggle').getBoundingClientRect().top,scrollY,stale]);
         window.raf=requestAnimationFrame(sample);
       };
       sample();
@@ -360,21 +831,32 @@ test('browser: Files replaces folders in place without stale rows, a second vert
       assert.ok(box);
       await page.mouse.click(box.x+box.width/2,box.y+box.height/2);
     };
-    folders.resolve();
     await page.locator('.nf-dir').first().waitFor();
     await tap(page.locator('.nf-dir .nf-main').first());
     await page.locator('.nf-crumbs li + li').waitFor();
-    assert.equal(await page.locator('.nf-entry').count(),0,'the previous directory cannot stay clickable while reading');
+    assert.equal(await page.locator('.nf-content:not([inert]) .nf-entry').count(),0,'the previous directory cannot stay clickable while reading');
     assert.ok(await page.locator('.nf-stage').evaluate(el=>el.offsetHeight)>=height,'the original height survives a slow response');
     // Deliberately outlast 160ms: no wasted reveal on a loading placeholder.
     await page.waitForTimeout(210);
     assert.deepEqual(await page.evaluate(()=>window.entrances),[]);
     assert.ok(await page.locator('.nf-sheet').evaluate(el=>el.offsetHeight)>=height);
+    const commands=page.getByRole('button',{name:'更多操作',exact:true});
+    const share=page.getByRole('button',{name:'分享当前目录'});
+    await commands.click();
+    assert.equal(await share.count(),0,'the tree alone cannot authorize current-folder actions');
+    assert.equal(await page.getByRole('button',{name:'回收当前目录'}).count(),0);
+    assert.equal(await page.getByRole('button',{name:'核对当前目录'}).count(),0);
+    await page.keyboard.press('Escape');
+    await page.locator('.file-action-dialog').waitFor({state:'detached'});
     child.resolve();
-    await page.locator('.nf-entry').nth(39).waitFor();
+    await page.locator('.nf-content:not([inert]) .nf-entry').nth(39).waitFor();
     await page.waitForFunction(()=>window.entrances.length>0);
-    await page.locator('.nf-content[data-nv-enter]').waitFor({state:'detached'});
+    await page.waitForFunction(()=>!document.getAnimations().some(a=>a.id==='nf-directory-in'));
     assert.deepEqual(await page.evaluate(()=>window.entrances),[['nf-content',40]]);
+    await commands.click();
+    await share.waitFor();
+    await page.keyboard.press('Escape');
+    await page.locator('.file-action-dialog').waitFor({state:'detached'});
     for(const mode of ['grid','list']){
       await tap(page.locator('.nf-view-toggle button').nth(mode==='grid'?0:1));
       await page.locator('.nf-list--'+mode+' .nf-entry').nth(39).waitFor();
@@ -388,7 +870,88 @@ test('browser: Files replaces folders in place without stale rows, a second vert
   } finally {folders.resolve();child.resolve();await browser.close();}
 });
 
-test('browser: scrolled Files keeps long folders in place, exposes short ones below the bar and restores expanded parents',
+test('browser: returning to uncached root waits for both responses and reveals once in reverse',
+  {skip:!enabled,timeout:25_000},async()=>{
+  const browser=await createBrowser();
+  try {
+    for(const width of [390,1200]){
+      const {page,ctx,errors}=await pageFixture(browser,{width});
+      const rootFiles=Promise.withResolvers();
+      try {
+        page.setDefaultTimeout(4000);
+        await page.emulateMedia({reducedMotion:'no-preference'});
+        await page.route('**/api/manage/folders*',r=>r.fulfill({json:{folders:[{path:'child'}]}}));
+        await page.route('**/api/manage/list?*',async r=>{
+          const folder=new URL(r.request().url()).searchParams.get('folder');
+          if(!folder)await rootFiles.promise;
+          return r.fulfill({json:{keys:[{name:(folder||'root')+'.txt',metadata:{folderPath:folder}}],after:null}});
+        });
+        await page.goto(origin+'/?view=files&folder=child');
+        await page.getByText('child.txt',{exact:true}).waitFor();
+        await page.locator('.nf-sync').waitFor({state:'detached'});
+        const initial=await page.locator('.nf-crumbs button').first().evaluate(async back=>{
+          window.entrances=[];
+          const animate=Element.prototype.animate;
+          Element.prototype.animate=function(frames,options){
+            if(options?.id==='nf-directory-in')window.entrances.push([frames[0].transform,options.duration]);
+            return animate.call(this,frames,options);
+          };
+          back.click();await window.Vue.nextTick();
+          return [document.querySelectorAll('.nf-content:not([inert]) .nf-dir').length,
+            document.querySelector('.nf-content[data-nf-exit]')?.inert];
+        });
+        assert.deepEqual(initial,[0,true]);
+        await page.locator('.nf-skeleton').waitFor();
+        assert.deepEqual(await page.evaluate(()=>window.entrances),[]);
+        rootFiles.resolve();
+        await page.getByText('root.txt',{exact:true}).waitFor();
+        await page.locator('.nf-dir').waitFor();
+        assert.deepEqual(await page.evaluate(()=>window.entrances),[['translateX(-16px)',240]]);
+        assert.deepEqual(errors,[]);
+      } finally {rootFiles.resolve();await ctx.close();}
+    }
+  } finally {await browser.close();}
+});
+
+test('browser: a search replaces its results without painting departing rows underneath',
+  {skip:!enabled,timeout:25_000},async()=>{
+  const browser=await createBrowser();
+  try {
+    const {page,errors}=await pageFixture(browser,{width:1200});
+    await page.emulateMedia({reducedMotion:'no-preference'});
+    await page.route('**/api/manage/list?*',r=>{
+      const q=new URL(r.request().url()).searchParams.get('q');
+      const keys=(q?['match.txt']:['before.txt','match.txt','after.txt']).map(name=>({name,metadata:{folderPath:''}}));
+      return r.fulfill({json:{keys,after:null}});
+    });
+    await page.goto(origin+'/?view=files');
+    await page.getByText('before.txt',{exact:true}).waitFor();
+    for(const mode of ['grid','list']){
+      await page.locator('.nf-view-toggle button').nth(mode==='grid'?0:1).click();
+      const result=await page.evaluate(async()=>{
+        const form=document.querySelector('form.nf-search'),input=form.querySelector('input');
+        const root=document.querySelector('.nf-content');
+        const settled=new Promise(resolve=>{
+          const observer=new MutationObserver(()=>{
+            if(root.inert||!location.search.includes('match'))return;
+            observer.disconnect();
+            resolve([[...root.querySelectorAll('strong')].map(el=>el.textContent),
+              root.getAnimations({subtree:true}).some(a=>a.id==='nf-remove')]);
+          });
+          observer.observe(root,{attributes:true,childList:true,subtree:true});
+        });
+        input.value='match';input.dispatchEvent(new Event('input'));form.requestSubmit();
+        return settled;
+      });
+      assert.deepEqual(result,[['match.txt'],false]);
+      await page.locator('form.nf-search').getByRole('button',{name:'清除',exact:true}).click();
+      await page.getByText('before.txt',{exact:true}).waitFor();
+    }
+    assert.deepEqual(errors,[]);
+  }finally{await browser.close();}
+});
+
+test('browser: Files opens long and short children at the top and restores expanded parents',
   {skip:!enabled,timeout:60_000},async()=>{
   const browser=await createBrowser();
   try {
@@ -415,32 +978,35 @@ test('browser: scrolled Files keeps long folders in place, exposes short ones be
         const center=el=>el.evaluate(e=>{scrollTo(0,scrollY+e.getBoundingClientRect().top-innerHeight/2);return scrollY;});
         const tap=async el=>{
           const b=await el.boundingBox();
-          assert.ok(b&&b.y>0&&b.y+b.height<page.viewportSize().height);
-          await page.mouse.click(b.x+b.width/2,b.y+b.height/2);
+          // The mobile breadcrumb can be partly above the viewport at scrollY=32.
+          // Tap its visible part without Playwright scrolling it into view.
+          assert.ok(b&&b.y+b.height>0&&b.y+b.height<page.viewportSize().height);
+          await page.mouse.click(b.x+b.width/2,(Math.max(0,b.y)+b.y+b.height)/2);
         };
         await page.goto(origin+'/?view=files');
         await folder('D23').waitFor();await settled();
         const longY=await center(folder('D23'));
         await tap(folder('D23'));await folder('T0').waitFor();await settled();
-        assert.ok(longY>0);assert.equal(await y(),longY,'a long destination retains exactly the same page offset');
-        await page.goBack();await folder('D23').waitFor();await settled();
+        assert.ok(longY>0);assert.equal(await y(),0,'a long child opens at the top');
+        await page.goBack();await folder('D23').waitFor();await settled();assert.equal(await y(),longY);
         await page.getByRole('button',{name:'显示更多条目'}).click();
         await folder('D64').waitFor();await settled();
         const parentY=await center(folder('D64'));
         await tap(folder('D64'));
         await folder('E23').waitFor();await settled();
         assert.ok(parentY>0);
-        assert.equal(await y(),Math.min(parentY,await page.evaluate(()=>document.documentElement.scrollHeight-innerHeight)));
+        assert.equal(await y(),0,'entering from the expanded slice also resets scroll');
         const childY=await center(folder('E23'));
         await folder('E23').evaluate(el=>el.focus({preventScroll:true}));
         await page.keyboard.press('Enter');
         await page.locator('.nf-crumbs [aria-current=location]').filter({hasText:'E23'}).waitFor();
-        assert.equal(await y(),childY,'no focus or scroll reset while waiting');
-        assert.equal(await page.locator('.nf-entry').count(),0);
+        assert.equal(await y(),0,'keyboard navigation resets scroll before the response');
+        assert.ok(await page.locator('.nf-crumbs').evaluate(el=>el.getBoundingClientRect().top>=0));
+        assert.equal(await page.locator('.nf-content:not([inert]) .nf-entry').count(),0);
         children.resolve();
         await page.locator('.nf-stage .nv-empty').waitFor();await settled();
         const shortY=await y();
-        assert.ok(shortY>0&&shortY<=childY);
+        assert.equal(shortY,0);
         assert.ok(await page.locator('.nf-stage .nv-empty').evaluate(el=>{
           const r=el.getBoundingClientRect();
           return r.top>=Math.max(0,document.querySelector('.nv-bar').getBoundingClientRect().bottom)-1 && r.bottom<innerHeight &&
@@ -452,16 +1018,51 @@ test('browser: scrolled Files keeps long folders in place, exposes short ones be
         }
         await page.evaluate(()=>scrollTo(0,64));
         await tap(folder('D0'));await page.locator('.nf-crumbs [aria-current=location]').filter({hasText:'D0'}).waitFor();
-        assert.equal(await y(),64,'a shallow scroll must not be forced to the list or to the page top');
+        assert.equal(await y(),0,'even a shallow offset must reset on entry');
         await page.evaluate(()=>scrollTo(0,32));short.resolve();
         await page.locator('.nf-stage .nv-empty').waitFor();await settled();
         assert.equal(await y(),32,'a late result cannot undo scrolling during a read');
         await tap(page.locator('.nf-crumbs button').first());await folder('D0').waitFor();await settled();
-        assert.equal(await y(),32);assert.equal(new URL(page.url()).searchParams.has('folder'),false);
+        assert.equal(await y(),64,'breadcrumb restores the cached parent');assert.equal(new URL(page.url()).searchParams.has('folder'),false);
         assert.deepEqual(errors,[]);
       } finally {children.resolve();short.resolve();await ctx.close();}
     }
   } finally {await browser.close();}
+});
+
+test('browser: Files restores expanded search results without a cached directory snapshot',
+  {skip:!enabled,timeout:20_000},async()=>{
+  const browser=await createBrowser();
+  const returning=Promise.withResolvers();
+  try {
+    const {page,errors}=await pageFixture(browser,{width:390});
+    const folders=Array.from({length:90},(_,i)=>({path:'Group'+i}));
+    await page.route('**/api/manage/folders*',r=>r.fulfill({json:{folders}}));
+    let searches=0;
+    await page.route('**/api/manage/list?*',async r=>{
+      if(new URL(r.request().url()).searchParams.has('q')&&++searches>1)await returning.promise;
+      return r.fulfill({json:{keys:[],after:null}});
+    });
+    await page.goto(origin+'/?view=files&q=Group');
+    await page.getByRole('button',{name:'显示更多条目'}).click();
+    const child=page.getByRole('button',{name:'打开文件夹 Group68',exact:true});
+    const top=await child.evaluate(el=>{
+      el.scrollIntoView({block:'center',behavior:'instant'});
+      return scrollY;
+    });
+    assert.ok(top>page.viewportSize().height);
+    await child.click();
+    await page.locator('.nf-stage .nv-empty').waitFor();
+    assert.equal(await page.evaluate(()=>scrollY),0);
+    await page.goBack();
+    await page.locator('.nf-skeleton').waitFor();
+    assert.equal(await page.evaluate(()=>scrollY),top);
+    await page.evaluate(()=>scrollBy(0,-80));
+    returning.resolve();
+    await child.waitFor();
+    assert.equal(await page.evaluate(()=>scrollY),top-80);
+    assert.deepEqual(errors,[]);
+  }finally{returning.resolve();await browser.close();}
 });
 
 test('browser: retained file tiles and rows stay in place on every frame of tab return and Back',
@@ -482,11 +1083,17 @@ test('browser: retained file tiles and rows stay in place on every frame of tab 
         await page.goto(origin+'/');
         await page.locator(rootSelector+'[data-auth-state=admin]').waitFor();
         await page.locator(layout+' a[data-section=files]').click();
-        await page.locator('.nf-list--'+mode+' .nf-entry').last().waitFor();
-        await page.waitForFunction(()=>!document.querySelector('[data-nv-enter],.nf-item-enter-active'));
-        const top=()=>page.locator('.nf-search').evaluate(el=>el.getBoundingClientRect().top);
-        const before=await top();
+        await page.locator('.nf-skeleton').waitFor();
+        const placeholder=await page.locator('.nf-skeleton').evaluate(el=>el.childElementCount);
         folders.resolve();
+        await page.locator('.nf-skeleton').waitFor({state:'detached'});
+        await page.locator('.nf-content .nf-list--'+mode+' .nf-entry').last().waitFor();
+        await page.waitForFunction(()=>!document.getAnimations().some(a=>a.id==='nf-reveal'));
+        await page.waitForFunction(()=>!document.querySelector('[data-nv-enter],.nf-item-enter-active'));
+        const visible=await page.locator('.nf-content .nf-entry').evaluateAll(rows=>rows.filter(row=>row.getBoundingClientRect().top<innerHeight).length);
+        assert.equal(placeholder,visible,'skeleton matches rows in the first viewport');
+        const top=()=>page.locator(width<960?'.nf-search-toggle':'.nf-search').evaluate(el=>el.getBoundingClientRect().top);
+        const before=await top();
         await page.locator('.nf-tree').waitFor();
         assert.equal(await top(),before,'folder control arriving late must not push down the toolbar');
         const result=await page.evaluate(async()=>{
@@ -496,7 +1103,7 @@ test('browser: retained file tiles and rows stay in place on every frame of tab 
             await window.Vue.nextTick();
           };
           const view=find('[data-native-view=files]'),sheet=find('.nf-content'),surface=find('.nf-sheet'),rows=[...find('.nf-list').children];
-          const elements=[find('.nf-file-areas'),find('.nf-search'),surface,rows[0],rows[16],rows.at(-1)];
+          const elements=[find('.nf-file-areas')||find('.nf-crumbs'),find('.nf-search-toggle')||find('.nf-search'),surface,rows[0],rows[16],rows.at(-1)];
           const coords=()=>elements.map(e=>e.getBoundingClientRect().top);
           scrollTo(0,480);
           const y=scrollY,expected=coords();
@@ -519,12 +1126,12 @@ test('browser: retained file tiles and rows stay in place on every frame of tab 
               unexpected ||= getComputedStyle(surface).opacity!=='1' || pose.m42 < -.01 || pose.m42>4.01 || !!pose.m41 || getComputedStyle(view).animationName!=='none' ||
                 !!view.querySelector('.nf-item-enter-active,.nf-item-move') || rows.some(el=>!el.isConnected);
               drift=Math.max(drift,Math.abs(scrollY-y),...coords().map((v,i)=>Math.abs(v-expected[i]-(i>=3?pose.m42:0))));
-            } while(sheet.hasAttribute('data-nv-enter'));
+            } while(sheet.getAnimations().some(a=>a.id==='nf-return'));
           }
           const select=find('.nf-file-sort select');
           select.value='dateAsc';select.dispatchEvent(new Event('change',{bubbles:true}));
           await window.Vue.nextTick();
-          return {y,drift,unexpected,sortMoves:!!find('.nf-item-move'),current:find('.nv-dock [aria-current=page]').dataset.section};
+          return {y,drift,unexpected,sortMoves:sheet.getAnimations({subtree:true}).some(a=>a.id==='nf-move'),current:find('.nv-dock [aria-current=page]').dataset.section};
         });
         assert.ok(result.y>0);
         assert.equal(result.unexpected,false,'only the incoming sheet may play one short reveal');
@@ -536,7 +1143,7 @@ test('browser: retained file tiles and rows stay in place on every frame of tab 
     }
   } finally {await browser.close();}
 });
-test('browser: Files uses one short reveal, retained keys, and position-only sorting without a stagger',
+test('browser: Files morphs visible icons once, preserves keys, and sorts without a stagger',
   {skip:!enabled,timeout:30_000},async()=>{
   const browser=await createBrowser();
   try {
@@ -545,33 +1152,42 @@ test('browser: Files uses one short reveal, retained keys, and position-only sor
       TimeStamp:1000-i,fileSize:68,storageType:'r2',folderPath:''}}));
     await page.emulateMedia({reducedMotion:'no-preference'});
     await page.route('**/api/manage/list?*',r=>r.fulfill({json:{keys,after:null}}));
+    await page.addInitScript(()=>localStorage.setItem('adminViewMode','grid'));
     await page.goto(origin+'/?view=files');
-    await page.locator('.nf-entry').nth(39).waitFor();
+    // The inert, fading placeholder also has .nf-entry rows on slower first reads.
+    await page.locator('.nf-content .nf-entry').nth(39).waitFor();
     const cold=await page.evaluate(()=>[...document.querySelectorAll('[data-nv-enter],.nf-item-enter-active')].length);
     assert.equal(cold,0,'no per-row entrance on the primary read');
     const measured=await page.evaluate(async()=>{
       const el=s=>document.querySelector(s),tick=()=>window.Vue.nextTick();
-      const row=el('.nf-entry'), sheet=el('.nf-content');
+      const row=el('.nf-content .nf-entry'), sheet=el('.nf-content');
       el('.nf-view-toggle button:last-child').click(); await tick();
-      const anim=sheet.getAnimations().find(a=>a.animationName==='kv-content-in');
-      const timing=anim.effect.getTiming(),initial=anim.effect.getKeyframes()[0];
-      const unchanged=row===el('.nf-entry')&&!el('.nf-item-enter-active');
+      const effects=()=>sheet.getAnimations({subtree:true}).filter(a=>a.id);
+      const anim=effects().find(a=>a.id==='nf-icon');
+      const unchanged=row===el('.nf-content .nf-entry')&&!sheet.getAnimations().length;
+      const duration=anim.effect.getTiming().duration;
       el('.nf-view-toggle button:first-child').click(); await tick();
-      const count=sheet.getAnimations().filter(a=>a.animationName==='kv-content-in').length;
-      await Promise.allSettled(sheet.getAnimations().map(a=>a.finished));
+      const cancelled=anim.playState==='idle';
+      const icons=effects().filter(a=>a.id==='nf-icon');
+      const bounded=icons.length>0&&icons.length<40&&new Set(icons.map(a=>a.effect.target)).size===icons.length;
+      await Promise.allSettled(effects().map(a=>a.finished));
       el('.nf-bottom button').click(); await tick();
-      const entering=[...sheet.querySelectorAll('.nf-item-enter-active')];
-      const props=entering.map(e=>{const c=getComputedStyle(e);return [c.transitionDuration,c.transitionDelay,new DOMMatrixReadOnly(c.transform).m42];});
+      const size=sheet.querySelectorAll('.nf-entry').length;
       const selected=el('.nf-file-sort select');
       selected.value='dateAsc'; selected.dispatchEvent(new Event('change',{bubbles:true})); await tick();
-      const moved=el('.nf-item-move'),css=getComputedStyle(moved);
-      return {duration:timing.duration,fill:timing.fill,offset:new DOMMatrixReadOnly(initial.transform).m42,
-        opacity:Number(initial.opacity),unchanged,count,props,move:[css.transitionDuration,css.transitionProperty],
+      const moves=effects().filter(a=>a.id==='nf-move');
+      return {duration,unchanged,cancelled,bounded,size,moved:moves.length>0&&moves.every(a=>
+        a.effect.getTiming().duration===280&&a.effect.getTiming().delay===0&&a.effect.getKeyframes().every(f=>!!f.transform)),
         last:sheet.querySelector('.nf-entry:last-child')===row};
     });
-    assert.deepEqual(measured,{duration:160,fill:'backwards',offset:4,opacity:.6,unchanged:true,count:1,
-      props:Array.from({length:3},()=>['0.24s, 0.16s','0s, 0s',4]),move:['0.24s','transform'],last:true});
-    await page.waitForFunction(()=>!document.querySelector('.nf-item-move,.nf-item-enter-active,[data-nv-enter]'));
+    assert.deepEqual(measured,{duration:320,unchanged:true,cancelled:true,bounded:true,size:43,moved:true,last:true});
+    await page.setViewportSize({width:2560,height:3200});
+    const count=await page.evaluate(async()=>{
+      document.querySelector('.nf-view-toggle button:last-child').click();
+      await window.Vue.nextTick();
+      return document.querySelector('.nf-content').getAnimations({subtree:true}).filter(a=>a.id).length;
+    });
+    assert.ok(count>0&&count<=64,'bounded large-screen FLIP count: '+count);
     assert.deepEqual(errors,[]);
   } finally {await browser.close();}
 });
@@ -581,7 +1197,7 @@ test('browser: Files commands float above list and grid, restore focus and retir
   const browser=await createBrowser();
   try {
     for(const [width,theme,mode] of [[320,'light','list'],[390,'dark','grid'],[1200,'light','grid']]){
-      const {page,ctx,errors}=await pageFixture(browser,{width,theme});
+      const {page,ctx,errors}=await pageFixture(browser,{width,theme,hasTouch:width<960});
       try {
         const name='菜单回归.pdf',writes=[];
         page.setDefaultTimeout(5000);
@@ -612,16 +1228,67 @@ test('browser: Files commands float above list and grid, restore focus and retir
             el.querySelectorAll('.file-action-group').length,el.querySelectorAll('.kv-command-item svg').length,
             style.animationName,document.activeElement?.textContent];
         });
-        assert.deepEqual(snapshot,[true,theme==='light'?'rgb(255, 255, 255)':'rgb(30, 41, 59)',true,4,8,
-          width===390?'menuIn':'none','下载']);
+        assert.deepEqual(snapshot,[true,theme==='light'?'rgb(255, 255, 255)':'rgb(30, 41, 59)',true,4,7,
+          width===390?'nf-menu-in':'none','下载']);
+        assert.equal(await menu.getByRole('button',{name:/加入所选|移出所选/}).count(),0);
         await page.keyboard.press('End');assert.ok(await focus(menu.locator('.is-danger')));
         await page.keyboard.press('ArrowDown');assert.ok(await focus(menu.getByRole('button',{name:'下载'})));
-        await page.keyboard.press('Escape');await menu.waitFor({state:'detached'});assert.ok(await focus(file));
+        if(width===390){
+          const released=await menu.evaluate(el=>{
+            el.dispatchEvent(new Event('cancel',{cancelable:true}));
+            return !el.matches(':modal')&&!el.open;
+          });
+          assert.ok(released,'the menu must release the page before menuOut finishes');
+        }else await page.keyboard.press('Escape');
+        await menu.waitFor({state:'detached'});assert.ok(await focus(file));
         await folder.click();await menu.getByRole('button',{name:'重命名文件夹'}).waitFor();
         await page.mouse.click(2,2);await menu.waitFor({state:'detached'});assert.ok(await focus(folder));
-        await file.click();await menu.getByRole('button',{name:'移入回收站'}).click();
+        const panel=page.locator('dialog.nf-folder-dialog[open]');
+        if(width===320){
+          await file.click();await menu.getByRole('button',{name:'重命名',exact:true}).click();
+          const input=panel.getByLabel('新名称');
+          assert.equal(await input.inputValue(),name);
+          assert.equal(await input.getAttribute('maxlength'),'180');
+          await input.fill('资料.pdf');await panel.getByRole('button',{name:'下一步'}).click();
+          await panel.getByText(/资料\.pdf/).waitFor();await page.keyboard.press('Escape');
+          await file.click();await menu.getByRole('button',{name:'移动到…'}).click();
+          const move=panel.getByRole('button',{name:'移动到此处'});
+          assert.ok(await move.isDisabled());
+          await panel.getByRole('button',{name:'目录',exact:true}).click();
+          await move.click();await panel.getByText(/从「根目录」移动到「目录」/).waitFor();
+          await page.keyboard.press('Escape');
+        }
+        if(width<960){
+          assert.equal(await file.evaluate(el=>getComputedStyle(el).webkitTapHighlightColor),'rgba(0, 0, 0, 0)');
+          await file.tap();
+        }else await file.click();
+        const trash=menu.getByRole('button',{name:'移入回收站',exact:true});
+        if(width<960){
+          const tap=await trash.evaluate(async button=>{
+            await Promise.allSettled(button.closest('dialog').getAnimations().map(a=>a.finished));
+            const icon=button.querySelector('svg');
+            const b=icon.getBoundingClientRect(),x=b.x+b.width/2,y=b.y+b.height/2;
+            return {x,y,rowOwnsTap:document.elementFromPoint(x,y)===button,
+              highlights:[button,icon].map(el=>getComputedStyle(el).webkitTapHighlightColor)};
+          });
+          assert.deepEqual(tap.highlights,['rgba(0, 0, 0, 0)','rgba(0, 0, 0, 0)']);
+          assert.ok(tap.rowOwnsTap,'the decorative icon should not be its own tap target');
+          await page.touchscreen.tap(tap.x,tap.y);
+        }else await trash.click();
         await page.getByRole('button',{name:'确认：移入回收站'}).waitFor();
-        assert.equal(await menu.count(),0);await page.keyboard.press('Escape');
+        assert.equal(await panel.locator('.btn--danger-solid').count(),1);
+        assert.equal(await menu.count(),0);
+        if(width===390){
+          const hit=await file.evaluate(async trigger=>{
+            const dialog=document.querySelector('.nf3-dialog[open]');
+            await Promise.allSettled(dialog.getAnimations().map(a=>a.finished));
+            dialog.dispatchEvent(new Event('cancel',{cancelable:true}));
+            await window.Vue.nextTick();
+            const b=trigger.getBoundingClientRect();
+            return !dialog.open&&trigger.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2));
+          });
+          assert.ok(hit,'the closing dialog and backdrop must release pointer input immediately');
+        }else await page.keyboard.press('Escape');
         await page.waitForFunction(()=>document.activeElement?.classList.contains('nf-more'));
         assert.ok(await focus(file));assert.deepEqual(writes,[]);
         await file.click();await menu.waitFor();await page.goBack();await page.locator('[data-native-view=home]').waitFor();
@@ -649,6 +1316,7 @@ test('browser: Files keeps the original glyphs and order across layouts, selecti
         const keys=['合同.pdf','资料.zip','录音.mp3'].map((name,i)=>({name,
           metadata:{fileName:name,fileSize:420,folderPath:'',TimeStamp:1000-i,storageType:'r2'}}));
         await page.route('**/api/manage/list?*',r=>r.fulfill({json:{keys,after:null}}));
+        await page.addInitScript(()=>localStorage.setItem('adminViewMode','grid'));
         await page.goto(origin+'/?view=files');
         await page.locator('.nf-entry').nth(3).waitFor();
         const icons=()=>page.locator('.nf-entry .nf-icon').evaluateAll(nodes=>nodes.map(el=>[
@@ -666,22 +1334,24 @@ test('browser: Files keeps the original glyphs and order across layouts, selecti
         await page.locator('.nf-select-mode').click();
         await folder.locator('input').check();
         assert.equal(await folder.evaluate(el=>el.offsetHeight),height);
-        await page.locator('.nf-select-mode').click();
+        await page.getByRole('button',{name:'退出选择'}).click();
         const animated=await page.evaluate(async()=>{
           document.querySelector('.nf-view-toggle button:last-child').click();
           await window.Vue.nextTick();
-          return getComputedStyle(document.querySelector('.nf-content')).animationName==='kv-content-in';
+          return document.querySelector('.nf-content').getAnimations({subtree:true}).some(a=>a.id==='nf-icon');
         });
         assert.equal(animated,motion==='no-preference');
         assert.deepEqual(await icons(),original);
         await page.locator('.nf-view-toggle button').first().click();
         await page.locator('.nf-list--grid').first().waitFor();
         assert.deepEqual(await icons(),original);
-        await page.getByRole('link',{name:'我的收藏',exact:true}).click();
+        if(width<960)await page.getByRole('button',{name:'更多操作',exact:true}).click();
+        const destination=width<960?'button':'link';
+        await page.getByRole(destination,{name:'我的收藏',exact:true}).click();
         const query=new URL(page.url()).searchParams;
         assert.equal(query.get('favorite'),'1');
         assert.equal(query.get('scope'),'all');
-        await page.getByRole('link',{name:'全部文件',exact:true}).click();
+        await page.getByRole(destination,{name:'全部文件',exact:true}).click();
         await folder.waitFor();
         await page.locator('.nf-tree button').first().click();
         await page.locator('.nf-tree-items').waitFor();
@@ -709,26 +1379,36 @@ test('browser: classic Files toolbar, filters, selection bar and directional vie
           }}],after:null}});
         });
         await page.route('**/api/manage/folders',r=>r.fulfill({json:{folders:[{path:'相册',fileCount:3}]}}));
+        await page.addInitScript(()=>localStorage.setItem('adminViewMode','grid'));
         await page.goto(origin+'/?view=files');
         const files=page.locator('.nf-browser');
         await files.getByText('3 个文件',{exact:true}).waitFor();
         await files.locator('[data-file-origin]').waitFor();
+        if(width<960){
+          assert.equal(await files.locator('.nf-search').isVisible(),false);
+          await files.getByRole('button',{name:'展开搜索'}).click();
+          assert.ok(await files.locator('.nf-search input').evaluate(el=>el===document.activeElement));
+        }
+        await page.waitForFunction(()=>!document.querySelector('.nf-searchline').getAnimations().length);
         const search=await files.locator('.nf-search').boundingBox();
         const actions=await files.locator('.nf-classic-actions').boundingBox();
         assert.ok(search.y+search.height<=actions.y && search.width>actions.width*.75);
+        if(width<960)await files.getByRole('button',{name:'关闭搜索'}).click();
         assert.equal(await files.evaluate(el=>el.scrollWidth<=el.clientWidth),true);
-        for(const [mode,direction] of [['list','forward'],['grid','back']]){
+        for(const mode of ['list','grid']){
           const effect=await files.evaluate(async(el,mode)=>{
             el.querySelectorAll('.nf-view-toggle button')[mode==='list'?1:0].click();
             await window.Vue.nextTick();
-            const list=el.querySelector('.nf-list');
-            return [list.className,getComputedStyle(list.firstElementChild).animationName];
+            const list=el.querySelector('.nf-content > .nf-list');
+            return [list.classList.contains('nf-list--'+mode),getComputedStyle(list.firstElementChild).animationName,
+              list.getAnimations({subtree:true}).some(a=>a.id==='nf-label')];
           },mode);
-          if(motion!=='reduce')assert.match(effect[0],new RegExp('view-'+direction+'-enter-active'));
-          assert.equal(effect[1],motion==='reduce'?'none':'paneItemIn');
+          assert.deepEqual(effect,[true,'none',motion!=='reduce']);
         }
-        await files.locator('.nf-select-mode').click();
+        assert.equal(await files.locator('.nf-bottom').count(),0,'a complete list has no duplicate selection footer');
+        await files.getByRole('button',{name:'选择',exact:true}).click();
         await files.locator('[data-file-origin] .nf-main').click();
+        assert.equal(await files.locator('.nf-bottom').count(),0,'selection does not add a second footer');
         const bar=files.locator('.nf-selection-bar');
         await bar.getByRole('button',{name:'下载所选文件'}).waitFor();
         // Vue can retire the enter class before the CSS animation's finished
@@ -739,9 +1419,9 @@ test('browser: classic Files toolbar, filters, selection bar and directional vie
           return el.isConnected && !el.inert && box.width>0 && box.height>0 && box.top>=0 &&
             el.getAnimations().every(a=>a.playState==='finished') && getComputedStyle(el).opacity==='1' &&
             el.scrollWidth<=el.clientWidth && box.left>=0 && box.right<=innerWidth &&
-            box.bottom<=(getComputedStyle(dock).position==='fixed'?dock.getBoundingClientRect().top:innerHeight);
+            box.bottom<=innerHeight && (innerWidth>=960 || dock.getClientRects().length===0);
         }));
-        await bar.getByRole('button',{name:'退出选择'}).click();
+        await files.getByRole('button',{name:'退出选择'}).click();
         await bar.waitFor({state:'detached'});
         assert.equal(reads.length,1);
         await files.locator('.nf-filter-trigger').click();
@@ -762,7 +1442,7 @@ test('browser: classic Files toolbar, filters, selection bar and directional vie
   } finally {await browser.close();}
 });
 
-test('browser: same-query Files refresh holds scroll through a sparse continuation, never old rows',
+test('browser: same-query Files refresh releases fresh rows during sparse reads and bounds inert snapshots',
   {skip:!enabled,timeout:45_000},async()=>{
   const browser=await createBrowser();
   try {
@@ -791,7 +1471,8 @@ test('browser: same-query Files refresh holds scroll through a sparse continuati
         const idle=()=>page.locator('.nf-sync').waitFor({state:'detached'});
         await page.goto(origin+'/?view=files&q=report');
         const button=page.getByRole('button',{name:'刷新文件列表',exact:true});
-        await button.waitFor();await idle();
+        const moreMenu=page.getByRole('button',{name:'更多操作',exact:true});
+        await (width<960?moreMenu:button).waitFor();await idle();
         if(!empty){
           await page.getByRole('button',{name:'读取下一批'}).click();
           await anchor.waitFor();await idle();
@@ -802,13 +1483,20 @@ test('browser: same-query Files refresh holds scroll through a sparse continuati
         if(!empty)assert.ok(before>0);
         refresh=true;
         // Do not let a locator's automatic scroll-to-button hide a page clamp.
+        if(width<960)await moreMenu.evaluate(el=>el.click());
         await button.evaluate(el=>el.click());
         await page.locator('.nf-sync').waitFor();
-        assert.equal(await page.locator('.nf-entry').count(),0);
+        assert.equal(await page.locator('.nf-content[inert] .nf-entry').count(),empty?0:40);
         assert.equal(await y(),before);
+        if(width===1440){
+          await page.locator('.nf-skeleton').waitFor({timeout:2000});
+          assert.equal(await page.locator('.nf-content .nf-entry').count(),0,'retire an unresponsive snapshot');
+          assert.equal(await y(),before);
+        }
         first.resolve();
-        await page.getByText('report-0.txt',{exact:true}).waitFor();
-        assert.equal(await page.locator('.nf-entry').count(),5,'show the first page before the continuation');
+        await page.locator('.nf-content:not([inert])').getByText('report-0.txt',{exact:true}).waitFor({timeout:2500});
+        assert.equal(await page.locator('.nf-content .nf-entry').count(),5,'show the first usable page before continuation');
+        assert.equal(await page.locator('.nf-sync').count(),1);
         assert.equal(await y(),before,'a partial result must not collapse the old viewport');
         if(!empty)await page.evaluate(()=>scrollBy(0,-90));
         const moved=await y();
@@ -823,4 +1511,963 @@ test('browser: same-query Files refresh holds scroll through a sparse continuati
       } finally {first.resolve();more.resolve();await ctx.close();}
     }
   } finally {await browser.close();}
+});
+
+test('browser: mobile Files owns the directory commands, with a single dock and account in Settings',
+  {skip:!enabled,timeout:25_000},async()=>{
+  const browser=await createBrowser();
+  try {
+    const auth={...role.admin,airdrop:{enabled:true,nodes:[]}};
+    const {page,errors}=await pageFixture(browser,{width:320,theme:'light',auth});
+    const writes=[];
+    page.on('request',req=>{
+      if(['POST','PUT','PATCH','DELETE'].includes(req.method()))writes.push(new URL(req.url()).pathname);
+    });
+    page.setDefaultTimeout(4000);
+    await page.route('**/api/manage/folders*',r=>r.fulfill({json:{folders:[{path:'模块'}]}}));
+    await page.goto(origin+'/?view=files&folder='+encodeURIComponent('模块'));
+    const files=page.locator('.nf-browser'),account=page.locator('.nv-account summary');
+    await files.locator('.nf-tree button:enabled').first().waitFor();
+    await files.locator('.nf-sync').waitFor({state:'detached'});
+    assert.equal(await page.locator('.nv-bar').evaluate(el=>el.offsetHeight),0);
+    assert.equal(await page.locator('.nv-dock:visible').count(),1);
+    assert.equal(await files.locator('.nf-context-actions').isVisible(),false);
+    assert.ok(await files.locator('.nf-list--list').count());
+    const menu=files.locator('.file-action-dialog[open]');
+    const add=files.getByRole('button',{name:'添加',exact:true});
+    await add.click();
+    for(const name of ['上传文件','新建文件夹','隔空投送'])assert.ok(await menu.getByRole('button',{name}).isEnabled());
+    await menu.getByRole('button',{name:'新建文件夹',exact:true}).click();
+    const create=files.getByRole('dialog',{name:'新建文件夹',exact:true});
+    await create.getByLabel('新文件夹名称',{exact:true}).fill('取消后不应创建');
+    await create.getByRole('button',{name:'取消',exact:true}).click();
+    await create.waitFor({state:'detached'});
+    assert.ok(await add.evaluate(el=>document.activeElement===el),'cancel returns focus to 添加');
+    await files.getByRole('button',{name:'更多操作'}).click();
+    await menu.waitFor();
+    const position=await menu.evaluate(el=>el.matches(':modal')&&el.getBoundingClientRect().left>=10);
+    assert.ok(position,'the menu must open next to its trigger on the first frame');
+    for(const name of ['分享当前目录','核对当前目录','回收当前目录'])assert.ok(await menu.getByRole('button',{name}).isVisible());
+    await page.keyboard.press('Escape');
+    await page.locator('.nv-dock [data-section=settings]').click();
+    await account.click();
+    await page.getByRole('button',{name:'退出登录'}).waitFor();
+    await page.setViewportSize({width:1200,height:800});
+    await page.locator('.nv-bar .nv-account summary').waitFor();
+    assert.equal(await account.count(),1);
+    assert.deepEqual(writes,[],'cancelling a filled form must not submit a write');
+    assert.deepEqual(errors,[]);
+  } finally {await browser.close();}
+});
+
+test('browser: Files folder switcher shows hierarchy and separates opening a folder from expanding it',
+  {skip:!enabled,timeout:45_000},async()=>{
+  const browser=await createBrowser();
+  try {
+    for(const [width,theme,motion,low] of [[320,'dark','reduce',false],[390,'light','no-preference',false],[1440,'dark','no-preference',true]]){
+      const {page,ctx,errors}=await pageFixture(browser,{width,theme});
+      try {
+        await page.emulateMedia({reducedMotion:motion});
+        if(low)await page.addInitScript(()=>localStorage.setItem('liveEngine','0'));
+        page.setDefaultTimeout(4500);
+        const parent='00 学习',child=parent+'/课程', other='01 文档', grandson=child+'/'+ '超过正常长度的文件夹名称'.repeat(4);
+        const folders=[parent,child,grandson,other,...Array.from({length:43},(_,i)=>'目录 '+(i+10))]
+          .map(path=>({path,fileCount:0}));
+        await page.route('**/api/manage/folders',r=>r.fulfill({json:{folders}}));
+        await page.route('**/api/manage/list?*',r=>{
+          const folder=new URL(r.request().url()).searchParams.get('folder')||'';
+          return r.fulfill({json:{keys:[{name:'report.pdf',metadata:{fileName:'课程讲义.pdf',folderPath:folder,storageType:'r2'}}],after:null}});
+        });
+        await page.goto(origin+'/?view=files&folder='+encodeURIComponent(child));
+        const trigger=page.locator('.nf-tree button.nf-nav-item');
+        await trigger.and(page.locator(':enabled')).waitFor();
+        const url=page.url(), listReads=()=>page.evaluate(()=>performance.getEntriesByType('resource').filter(x=>x.name.includes('/api/manage/list?')).length);
+        await page.locator('.nf-sheet[aria-busy=false]').waitFor();
+        const before=await listReads(), y=await page.locator('.nf-sheet').evaluate(el=>el.getBoundingClientRect().top);
+        await trigger.click();
+        const panel=page.getByRole('navigation',{name:'切换目录'});
+        await panel.waitFor();
+        assert.equal(await trigger.getAttribute('aria-controls'),'nf-folder-switcher');
+        assert.equal(await panel.locator('[aria-current=location]').count(),1);
+        await panel.getByRole('button',{name:'课程',exact:true}).waitFor();
+        assert.equal(await panel.getByRole('button',{name:'课程',exact:true}).getAttribute('aria-current'),'location');
+        const toggle=panel.getByRole('button',{name:'展开 '+child,exact:true});
+        assert.ok((await toggle.boundingBox()).width>=44);
+        assert.ok((await panel.getByRole('button',{name:'课程',exact:true}).boundingBox()).height>=44);
+        await toggle.click();
+        const leaf=panel.locator('.nf-folder-destination').filter({hasText:'超过正常长度'});
+        await leaf.waitFor();
+        assert.equal(page.url(),url);
+        assert.equal(await listReads(),before,'expanding a branch is local');
+        assert.equal(await page.locator('.nf-sheet').evaluate(el=>el.getBoundingClientRect().top),y);
+        assert.ok(await panel.evaluate(el=>el.scrollWidth<=el.clientWidth+1&&el.getBoundingClientRect().right<=innerWidth));
+        assert.ok(await leaf.evaluate(el=>{const text=el.querySelector('.nf-switcher-name');return text.scrollWidth>text.clientWidth;}));
+        await panel.getByRole('button',{name:'收起 '+child,exact:true}).click();
+        await leaf.waitFor({state:'detached'});
+        await panel.getByRole('button',{name:'显示更多目录',exact:true}).click();
+        assert.equal(await panel.locator('.nf-tree-row').count(),46);
+        await panel.getByRole('button',{name:'课程',exact:true}).focus();
+        await page.keyboard.press('Escape');
+        await panel.waitFor({state:'hidden'});
+        assert.ok(await trigger.evaluate(el=>document.activeElement===el));
+        await trigger.click();
+        await panel.getByRole('button',{name:other,exact:true}).click();
+        await page.waitForURL(u=>u.searchParams.get('folder')===other);
+        await panel.waitFor({state:'hidden'});
+        assert.deepEqual(errors,[]);
+      } finally {await ctx.close();}
+    }
+  } finally {await browser.close();}
+});
+
+test('browser: device theme switches immediately and survives reload',
+  {skip:!enabled,timeout:35_000},async()=>{
+  const browser=await createBrowser();
+  try {
+    for(const width of [390,1440]){
+      const hasTouch=width===390;
+      const {page,ctx,errors}=await pageFixture(browser,{width,theme:'light',seedTheme:false,hasTouch});
+      try {
+        page.setDefaultTimeout(4000);
+        await page.goto(origin+'/?view=settings');
+        await page.getByRole('link',{name:/本机偏好/}).click();
+        const trigger=page.locator('.ns-choice').filter({has:page.locator('#ns-theme')}).locator('.kv-choice-trigger');
+        const choices=page.getByRole('radiogroup',{name:'外观主题',exact:true});
+        const card=page.locator('.ns-options');
+        const color=()=>card.evaluate(el=>getComputedStyle(el).backgroundColor);
+        const light=await color();
+        async function choose(label,mode){
+          const option=choices.getByText(label,{exact:true});
+          if(hasTouch){await trigger.tap();await option.tap();}
+          else {await trigger.click();await option.click();}
+          await choices.waitFor({state:'hidden'});
+          await page.waitForFunction(mode=>document.documentElement.dataset.theme===mode,mode);
+          assert.equal(await page.evaluate(()=>localStorage.getItem('theme')),mode);
+          assert.equal(await trigger.getAttribute('aria-label'),'外观主题：'+label);
+        }
+        await choose('深色','dark');
+        const capsule=page.locator('.toast-stack[aria-live=polite] .toast.success');
+        assert.equal(await capsule.innerText(),'外观偏好已保存到本机。');
+        assert.equal(await page.locator('.ns-note').count(),0,'confirmed preferences use no duplicate inline notice');
+        await page.waitForFunction(light=>getComputedStyle(document.querySelector('.ns-options')).backgroundColor!==light,light);
+        await choose('浅色','light');
+        await page.waitForFunction(light=>getComputedStyle(document.querySelector('.ns-options')).backgroundColor===light,light);
+        await choose('深色','dark');
+        await page.reload();
+        await page.waitForFunction(()=>document.documentElement.dataset.theme==='dark');
+        await trigger.waitFor();
+        assert.equal(await trigger.getAttribute('aria-label'),'外观主题：深色');
+        await trigger.press('ArrowDown');
+        await choices.getByRole('radio',{name:'深色',exact:true}).press('Home');
+        await choices.getByRole('radio',{name:'浅色',exact:true}).press('Enter');
+        await choices.waitFor({state:'hidden'});
+        assert.equal(await page.locator('html').getAttribute('data-theme'),'light');
+        assert.ok(await trigger.evaluate(el=>document.activeElement===el));
+        assert.deepEqual(errors,[]);
+      } finally {await ctx.close();}
+    }
+  } finally {await browser.close();}
+});
+
+test('browser: desktop transfer surfaces align with the workspace without stretching URL fields',
+  {skip:!enabled,timeout:35_000},async()=>{
+  const browser=await createBrowser();
+  try {
+    for(const width of [390,959,960,1440]){
+      const {page,ctx,errors}=await pageFixture(browser,{width});
+      try {
+        page.setDefaultTimeout(4000);
+        await page.goto(origin+'/?view=transfers');
+        const view=page.locator('[data-native-transfer-view]');
+        const panel=view.getByRole('tabpanel');
+        const viewWidth=async locator=>(await locator.boundingBox()).width;
+        const equalWidth=async(a,b)=>assert.ok(Math.abs(await viewWidth(a)-await viewWidth(b))<2);
+        await panel.locator('.ntx-drop').waitFor();
+        if(width>=960)await equalWidth(panel,view);
+        else if(width===959)assert.equal(await viewWidth(panel),832,'preserve the tablet width');
+        else await equalWidth(panel,view);
+        await equalWidth(panel.locator('.ntx-drop'),panel);
+        await equalWidth(panel.locator('.ntx-empty'),panel);
+        await view.getByRole('tab',{name:'URL 转存',exact:true}).click();
+        const form=panel.locator('.ntx-url');
+        const input=form.getByLabel('文件直链');
+        await input.waitFor();
+        await equalWidth(form,panel);
+        if(width>=960) assert.ok(await viewWidth(input)<=42*16+1);
+        if(width===390) assert.ok(await viewWidth(input)>await viewWidth(form)-40);
+        await input.fill('https://example.invalid/test.bin');
+        assert.ok(await view.getByRole('button',{name:'加入转存队列'}).isEnabled());
+        await view.getByRole('tab',{name:'本机历史',exact:true}).click();
+        await panel.locator('.ntx-history').waitFor();
+        if(width>=960)await equalWidth(panel,view);
+        assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+        assert.deepEqual(errors,[]);
+      } finally {await ctx.close();}
+    }
+  } finally {await browser.close();}
+});
+
+test('browser: desktop workbench keeps the same width when only the long view needs a scrollbar',
+  {skip:!enabled,timeout:35_000},async()=>{
+  const browser=await createBrowser({classicScrollbar:true});
+  try {
+    for(const width of [1100,1440]){
+      const {page,ctx,errors}=await pageFixture(browser,{width});
+      try {
+        await page.setViewportSize({width,height:900});
+        page.setDefaultTimeout(4500);
+        // Exercise a classic scrollbar even where the host browser uses overlays.
+        await page.addInitScript(()=>{
+          localStorage.setItem('adminViewMode','list');
+          const style=document.createElement('style');
+          style.textContent='html::-webkit-scrollbar { width: 17px }';
+          document.addEventListener('DOMContentLoaded',()=>document.head.append(style),{once:true});
+        });
+        await page.route('**/api/manage/list?*',r=>r.fulfill({json:{
+          keys:Array.from({length:24},(_,i)=>({name:'scrollbar-'+i+'.txt',
+            metadata:{TimeStamp:1000-i,fileSize:42,folderPath:'',storageType:'r2'}})),after:null
+        }}));
+        await page.goto(origin+'/?view=settings');
+        const nav=page.locator(layout);
+        const snapshot=()=>page.evaluate(()=>{
+          const root=document.documentElement,main=document.querySelector('.nv-main'),bar=document.querySelector('.nv-bar-inner');
+          return {gutter:innerWidth-root.clientWidth,overflows:root.scrollHeight>innerHeight,
+            horizontal:root.scrollWidth>root.clientWidth,
+            rects:[main,bar,document.body].map(el=>{const r=el.getBoundingClientRect();return [r.left,r.width];})};
+        });
+        await page.locator('.ns-groups').waitFor();
+        const short=await snapshot();
+        assert.equal(short.overflows,false);
+        await nav.getByRole('link',{name:'文件',exact:true}).click();
+        await page.locator('.nf-entry[data-file-origin]').nth(13).waitFor();
+        const long=await snapshot();
+        assert.equal(long.overflows,true);
+        assert.ok(long.gutter>0,'test uses a width-consuming scrollbar');
+        assert.deepEqual(short.rects.slice(1),long.rects.slice(1),'header and document keep the same geometry');
+        const center=([left,w])=>left+w/2;
+        assert.equal(center(short.rects[0]),center(long.rects[0]),'the content center does not move');
+        if(width===1100)assert.deepEqual(short.rects[0],long.rects[0]);
+        // Very wide Files has an intentionally wider maximum than Settings.
+        assert.equal(short.horizontal||long.horizontal,false);
+        await nav.getByRole('link',{name:'设置',exact:true}).click();
+        await page.locator('.ns-groups').waitFor();
+        assert.deepEqual(await snapshot(),short);
+        await page.setViewportSize({width:390,height:900});
+        assert.equal(await page.locator('html').evaluate(el=>getComputedStyle(el).scrollbarGutter),'auto');
+        assert.deepEqual(errors,[]);
+      } finally {await ctx.close();}
+    }
+  } finally {await browser.close();}
+});
+
+test('browser: confirmed transfer actions share one surface and retain separate open and copy controls',
+  {skip:!enabled,timeout:45_000},async()=>{
+  const browser=await createBrowser();
+  try {
+    for(const [width,theme,touch,motion,low] of [[320,'dark',true,'reduce',false],[390,'light',true,'no-preference',false],[1440,'light',false,'no-preference',true]]){
+      const {page,ctx,errors}=await pageFixture(browser,{width,theme,hasTouch:touch});
+      const release=Promise.withResolvers();
+      try {
+        page.setDefaultTimeout(6000);
+        await page.emulateMedia({reducedMotion:motion});
+        if(low)await page.addInitScript(()=>localStorage.setItem('liveEngine','0'));
+        await ctx.addInitScript(()=>{
+          const clipboard={writeText:async value=>{window.copiedTransferFixture=value;}};
+          Object.defineProperty(navigator,'clipboard',{value:clipboard});
+        });
+        await ctx.route('**/file/transfer-fixture.txt',r=>r.fulfill({contentType:'text/plain',body:'fixture'}));
+        await page.route('**/api/manage/upload/options',r=>r.fulfill({json:{options:[{
+          id:'r2',label:'R2',maxBytes:1048576,directThreshold:65536,supportsChunkUpload:true}]}}));
+        const fileName='transfer-fixture.txt';
+        const link='/file/'+fileName;
+        let uploads=0;
+        await page.route('**/api/manage/upload/direct',async r=>{
+          uploads++;
+          await release.promise;
+          return r.fulfill({json:[{src:link,fileName,size:7}]});
+        });
+        await page.goto(origin+'/?view=transfers');
+        const view=page.locator('[data-native-transfer-view]');
+        const choosing=page.waitForEvent('filechooser');
+        await view.getByRole('button',{name:'选择文件',exact:true}).click();
+        await (await choosing).setFiles({name:fileName,mimeType:'text/plain',buffer:Buffer.from('fixture')});
+        const card=view.locator('.kv-transfer-card').filter({hasText:fileName});
+        const group=card.getByRole('group',{name:'回执操作'});
+        await card.waitFor();
+        assert.equal(await group.count(),0,'no receipt actions until upload is confirmed');
+        const stack=page.locator('.toast-stack[aria-live=polite]');
+        assert.equal(await stack.locator('.toast').count(),0,'selecting a file is not a success');
+        release.resolve();
+        const open=group.getByRole('link',{name:'打开文件',exact:true});
+        const copy=group.getByRole('button',{name:'复制链接',exact:true});
+        await open.waitFor();
+        const receipt=stack.locator('.toast.success').filter({hasText:'上传成功'});
+        await receipt.waitFor();
+        const shape=await receipt.evaluate(el=>{
+          const b=el.getBoundingClientRect(),css=getComputedStyle(el);
+          const surface=document.body.getBoundingClientRect(),bar=document.querySelector('.nv-bar').getBoundingClientRect();
+          return {inside:b.left>=0&&b.right<=surface.right&&b.top>=bar.bottom&&b.top<bar.bottom+40,
+            centered:Math.abs(b.x+b.width/2-surface.x-surface.width/2)<1,
+            pill:parseFloat(css.borderRadius)>=b.height/2&&(!css.cornerShape||['round','superellipse(1)'].includes(css.cornerShape)),
+            animation:css.animationName,passive:css.pointerEvents==='none'};
+        });
+        assert.deepEqual(shape,{inside:true,centered:true,pill:true,animation:low||motion==='reduce'?'none':'toastCapsuleIn',passive:true});
+        assert.equal(await open.getAttribute('target'),'_blank');
+        assert.equal(await open.getAttribute('rel'),'noopener noreferrer');
+        const boxes=await group.evaluate(el=>[...el.children].map(c=>{
+          const b=c.getBoundingClientRect();
+          return [b.left,b.right,b.top,b.width,b.height];
+        }));
+        assert.equal(boxes.length,2);
+        assert.ok(boxes.every(([l,r,,,h])=>r-l>=44&&h>=44));
+        assert.equal(boxes[0][1],boxes[1][0]);
+        assert.equal(boxes[0][2],boxes[1][2]);
+        assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+        if(touch)await copy.tap();
+        else {
+          await open.focus();
+          await page.keyboard.press('Tab');
+          assert.ok(await copy.evaluate(el=>document.activeElement===el&&el.matches(':focus-visible')));
+          await page.keyboard.press('Enter');
+        }
+        assert.equal(await page.evaluate(()=>window.copiedTransferFixture),origin+link);
+        await stack.locator('.toast.success').filter({hasText:'已复制链接。'}).waitFor();
+        assert.equal(await view.getByText('已复制链接。',{exact:true}).count(),0,'avoid duplicate announcements');
+        assert.equal(await stack.count(),1);
+        assert.doesNotMatch(await stack.innerText(),/transfer-fixture|https:/);
+        if(motion==='no-preference'&&!low){
+          await stack.locator('.toast-row').last().waitFor({state:'detached'});
+          assert.ok(await copy.evaluate(el=>el.isConnected),'dismissal does not replace the receipt');
+        }
+        const [opened]=await Promise.all([page.waitForEvent('popup'),touch?open.tap():open.press('Enter')]);
+        await opened.waitForLoadState();
+        assert.equal(new URL(opened.url()).pathname,link);
+        assert.equal(uploads,1);
+        assert.deepEqual(errors,[]);
+      } finally {release.resolve();await ctx.close();}
+    }
+  } finally {await browser.close();}
+});
+
+test('browser: login stays put on auth service errors and redirects only after confirming the new session',
+  {skip:!enabled,timeout:30_000},async()=>{
+  const browser=await createBrowser();
+  const {page,ctx}=await pageFixture(browser,{});
+  try {
+    page.setDefaultTimeout(5000);
+    let checkMode='preview',loginMode='success',checks=0,posts=0;
+    await page.route('**/api/auth/check',r=>{
+      checks++;
+      if(checkMode==='preview')return r.fulfill({status:403,json:{code:'PREVIEW_AUTH_NOT_CONFIGURED'}});
+      if(checkMode==='unavailable')return r.fulfill({status:503,json:{code:'SESSION_UNAVAILABLE'}});
+      return r.fulfill({json:{authenticated:checkMode==='admitted',authRequired:true}});
+    });
+    await page.route('**/api/auth/login',r=>{
+      posts++;
+      return loginMode==='unavailable'
+        ?r.fulfill({status:503,json:{success:false,code:'SESSION_UNAVAILABLE'}})
+        :r.fulfill({json:{success:true}});
+    });
+    const error=page.locator('#errorText'),button=page.locator('#loginBtn');
+    const stay=()=>assert.equal(new URL(page.url()).pathname,'/login.html');
+    await page.goto(origin+'/login.html?redirect=%2F%3Fview%3Dfiles');
+    await error.getByText(/预览站点没有配置登录/).waitFor();
+    stay();assert.equal(posts,0);
+    await page.locator('#username').fill('session-fixture');
+    await page.locator('#password').fill('test-only');
+    loginMode='unavailable';await button.click();
+    await error.getByText(/会话服务暂不可用/).waitFor();
+    stay();assert.equal(posts,1);
+    loginMode='success';checkMode='anonymous';await button.click();
+    await error.getByText(/未建立会话/).waitFor();
+    stay();assert.equal(posts,2);assert.equal(checks,2);
+    checkMode='admitted';await button.click();
+    await page.waitForURL(url=>url.pathname==='/'&&url.searchParams.get('view')==='files');
+    assert.equal(posts,3);
+  } finally {await ctx.close();await browser.close();}
+});
+
+test('browser: share edits resume only after a fresh matching list, without replaying secrets or writes',
+  {skip:!enabled,timeout:45_000},async()=>{
+  const browser=await createBrowser();
+  try {
+    for(const [width,bundle] of [[320,false],[390,true],[1440,false]]){
+      const original={...role.admin,viewerTag:'a'.repeat(64)};
+      let identity=original;
+      const {page,ctx,errors}=await pageFixture(browser,{width,auth:()=>identity,hasTouch:width<680,theme:bundle?'light':'dark'});
+      const authGate=Promise.withResolvers(),listGate=Promise.withResolvers();
+      try {
+        page.setDefaultTimeout(4000);
+        const file={kvKey:'file.txt',fileName:'file.txt',shareSlug:'file',shareTitle:'原题',active:true};
+        const group={slug:'album',title:'原题',fileCount:3,active:true};
+        const writes=[];
+        let rows=[bundle?group:file],reads=0;
+        page.on('request',r=>{if(r.method()!=='GET')writes.push(r.method());});
+        await page.route(bundle?'**/api/manage/share-bundles*':'**/api/manage/shares*',async r=>{
+          if(++reads===2)await listGate.promise;
+          return r.fulfill({json:{success:true,[bundle?'bundles':'shares']:rows}});
+        });
+        await page.goto(origin+'/?view=shares&tab='+(bundle?'bundles':'files'));
+        const app=page.locator('.nshare'),edit=app.getByRole('button',{name:'编辑',exact:true});
+        const title=app.getByLabel('分享标题',{exact:true}),password=app.locator('input[type=password]');
+        const visibility=hidden=>page.evaluate(h=>{
+          Object.defineProperty(document,'visibilityState',{configurable:true,get:()=>h?'hidden':'visible'});
+          document.dispatchEvent(new Event('visibilitychange'));
+        },hidden);
+        await edit.click();
+        await title.fill('未提交草稿');await password.fill('temporary-only');
+        await app.getByLabel('说明',{exact:true}).fill('公开说明');
+        await app.getByLabel(/^有效天数/).fill('3');
+        if(!bundle)await app.getByLabel(/^短链名/).fill('not-restored');
+        identity=authGate.promise;
+        await visibility(true);
+        await title.waitFor({state:'detached'});
+        await visibility(false);
+        assert.equal(await password.count(),0);
+        authGate.resolve(original);identity=original;
+        await app.locator('.ns-empty.is-loading').waitFor();
+        assert.equal(await title.count(),0);
+        listGate.resolve();
+        await title.waitFor();
+        assert.equal(await title.inputValue(),'未提交草稿');
+        assert.equal(await app.getByLabel('说明',{exact:true}).inputValue(),'公开说明');
+        assert.equal(await app.getByLabel(/^有效天数/).inputValue(),'');
+        if(!bundle)assert.equal(await app.getByLabel(/^短链名/).inputValue(),'file');
+        assert.equal(await password.inputValue(),'');
+        assert.equal(await page.evaluate(()=>[localStorage,sessionStorage].some(store=>
+          Object.keys(store).some(k=>/未提交草稿|temporary-only/.test(store.getItem(k))))),false);
+        await app.getByRole('button',{name:'取消',exact:true}).click();
+        await visibility(true);await visibility(false);await edit.waitFor();
+        assert.equal(await title.count(),0);
+        if(width<680){
+          const more=app.getByRole('button',{name:'更多操作'});
+          assert.equal(await app.getByRole('button',{name:'撤销分享'}).count(),0);
+          await more.focus();await page.keyboard.press('Enter');
+          await app.getByRole('button',{name:'查看分享二维码'}).waitFor();
+          assert.equal(await app.getByRole('link',{name:'查看分享'}).getAttribute('target'),'_blank');
+          assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+          assert.ok(await app.locator('.ns-compact .ns-iconbtn').evaluateAll(nodes=>
+            nodes.length===6&&nodes.every(node=>node.offsetWidth>=44&&node.offsetHeight>=44&&node.scrollWidth<=node.clientWidth)));
+          await page.keyboard.press('Tab');await page.keyboard.press('Escape');
+          assert.equal(await more.getAttribute('aria-expanded'),'false');
+          assert.ok(await more.evaluate(e=>e===document.activeElement));
+        }
+        if(width===320){
+          await edit.click();await title.fill('不能恢复待确认的操作');
+          await app.getByRole('button',{name:'核对并继续'}).click();
+          const confirm=app.getByRole('button',{name:'确认：保存分享更改'});
+          await confirm.waitFor();await visibility(true);await visibility(false);await edit.waitFor();
+          assert.equal(await confirm.count(),0);assert.equal(await title.count(),0);
+          await edit.click();await title.fill('不能覆盖远端变更');
+          rows=[{...file,shareTitle:'已在别处更新'}];
+          await visibility(true);await visibility(false);await edit.waitFor();
+          assert.equal(await title.count(),0);
+        }
+        await edit.click();await title.fill('不要带到另一个目标');
+        rows=[bundle?{...group,slug:'different'}:{...file,kvKey:'different.txt'}];
+        await visibility(true);await visibility(false);await edit.waitFor();
+        assert.equal(await title.count(),0);
+        await edit.click();await title.fill('不要带到另一个会话');
+        identity=width===390?role.admin:{...original,viewerTag:'b'.repeat(64)};
+        await visibility(true);await visibility(false);await edit.waitFor();
+        assert.equal(await title.count(),0);
+        assert.deepEqual(writes,[]);
+        if(width===1440){
+          let submitted;
+          await page.route('**/api/manage/share/different.txt',r=>{
+            submitted=r.request().postDataJSON();
+            return r.fulfill({json:{success:true,action:'update',kvKey:'different.txt',active:true,shareSlug:'file',sharePath:'/s/file'}});
+          });
+          await edit.click();await title.fill('手动保存');await password.fill('not-saved');
+          await visibility(true);await visibility(false);
+          await title.waitFor();await app.getByRole('button',{name:'核对并继续'}).click();
+          assert.deepEqual(writes,[]);
+          await app.getByRole('button',{name:'确认：保存分享更改'}).click();
+          await edit.waitFor();
+          assert.deepEqual(submitted,{action:'update',title:'手动保存'});
+          assert.equal(writes.length,1);
+        }
+        assert.deepEqual(errors,[]);
+      }finally{authGate.resolve(original);listGate.resolve();await ctx.close();}
+    }
+  }finally{await browser.close();}
+});
+
+test('browser: native file dialogs, sharing and site settings use one capsule per confirmed action',
+  {skip:!enabled,timeout:45_000},async()=>{
+  const browser=await createBrowser();
+  try {
+    for(const width of [390,1440]){
+      const {page,ctx,errors}=await pageFixture(browser,{width,theme:width<960?'light':'dark'});
+      try {
+        page.setDefaultTimeout(5000);
+        const writes=[];
+        const share={kvKey:'capsule.txt',fileName:'capsule.txt',sharePath:'/s/capsule',shareSlug:'capsule',active:true,expired:false};
+        let shared=true,brand='Before';
+        await page.route('**/api/manage/folders*',async r=>{
+          if(r.request().method()==='POST'){
+            writes.push('folder');const {path}=r.request().postDataJSON();
+            return r.fulfill({json:{success:true,path}});
+          }
+          return r.fulfill({json:{success:true,folders:[]}});
+        });
+        await page.route('**/api/manage/shares*',r=>r.fulfill({json:{success:true,shares:shared?[share]:[]}}));
+        await page.route('**/api/manage/share/capsule.txt',r=>{
+          writes.push('revoke');shared=false;
+          return r.fulfill({json:{success:true,action:'revoke',kvKey:'capsule.txt',revoked:true,active:false}});
+        });
+        await page.route('**/api/manage/settings',r=>{
+          if(r.request().method()==='POST'){writes.push('settings');brand=r.request().postDataJSON().branding.siteName;}
+          return r.fulfill({json:{success:true,hasKvBinding:true,hasD1Binding:true,
+            branding:{source:'kv',siteName:brand,siteTitle:''}}});
+        });
+        const capsule=label=>page.locator('.toast__text').getByText(label,{exact:true});
+        const onlyCapsule=async label=>{
+          await capsule(label).waitFor();
+          assert.equal(await page.getByText(label,{exact:true}).count(),1,label+' should appear only once');
+        };
+
+        await page.goto(origin+'/?view=files');
+        const files=page.locator('.nf-browser');
+        if(width<960)await files.getByRole('button',{name:'添加',exact:true}).click();
+        await files.getByRole('button',{name:'新建文件夹',exact:true}).click();
+        const folder=page.getByRole('dialog',{name:'新建文件夹',exact:true});
+        await folder.getByLabel('新文件夹名称',{exact:true}).fill('capsule-folder');
+        await folder.getByRole('button',{name:'下一步',exact:true}).click();
+        const submit=folder.getByRole('button',{name:'确认新建',exact:true});
+        await submit.click();
+        await onlyCapsule('文件夹已创建。');
+        const stack=folder.locator('.toast-stack[data-dialog-toast]');
+        assert.ok(await stack.evaluate(el=>el.matches(':popover-open')&&getComputedStyle(el).pointerEvents==='none'));
+        await folder.getByRole('button',{name:'关闭',exact:true}).click();
+        await stack.waitFor({state:'detached'});
+
+        await page.locator(layout+' a[data-section=shares]').click();
+        if(width<=680)await page.getByRole('button',{name:'更多操作',exact:true}).click();
+        await page.getByRole('button',{name:'撤销分享',exact:true}).click();
+        await page.getByRole('button',{name:/^确认/}).click();
+        await onlyCapsule('分享已撤销。');
+
+        await page.locator(layout+' a[data-section=settings]').click();
+        await page.getByRole('link',{name:/站点与展示/}).click();
+        const input=page.getByRole('textbox',{name:'站点名称',exact:true});
+        await input.fill('After');
+        await page.getByRole('button',{name:'检查更改',exact:true}).click();
+        await page.getByRole('button',{name:'确认保存',exact:true}).click();
+        await onlyCapsule('站点设置已保存。');
+        assert.deepEqual(writes,['folder','revoke','settings']);
+        assert.deepEqual(errors,[]);
+      }finally{await ctx.close();}
+    }
+  }finally{await browser.close();}
+});
+
+test('browser: AirDrop clipboard feedback uses only the shared capsule',
+  {skip:!enabled,timeout:20_000},async()=>{
+  const browser=await createBrowser();
+  const auth={...role.admin,airdrop:{enabled:true,nodes:[{key:'r2',label:'R2',maxBytes:1024}]}};
+  const {page,ctx,errors}=await pageFixture(browser,{width:390,auth});
+  try {
+    await page.addInitScript(()=>Object.defineProperty(navigator,'clipboard',{value:{
+      writeText:async code=>{window.copyFixture=code;}}}));
+    await page.route('**/api/airdrop/create',r=>r.fulfill({json:{ok:true,code:'135790',senderToken:'local-fixture',
+      expiresAt:Date.now()+60_000,pairingExpiresAt:Date.now()+60_000}}));
+    await page.route('**/api/airdrop/status*',r=>r.fulfill({json:{ok:true,status:'waiting'}}));
+    await page.goto(origin+'/');
+    await page.locator('[data-global-airdrop]').click();
+    const panel=page.getByRole('dialog',{name:'隔空投送',exact:true});
+    await panel.getByRole('button',{name:/发送文件/}).click();
+    const copy=panel.getByRole('button',{name:'复制连接码',exact:true});
+    await copy.click();
+    const capsule=page.locator('.toast__text').getByText('连接码已复制',{exact:true});
+    await capsule.waitFor({timeout:5000});
+    assert.equal(await page.evaluate(()=>window.copyFixture),'135790');
+    assert.ok(await copy.isVisible());
+    assert.equal(await panel.getByText(/已复制/).count(),0);
+    assert.equal(await page.locator('.toast__text').getByText(/135790|local-fixture/).count(),0);
+    assert.deepEqual(errors,[]);
+  }finally{await ctx.close();await browser.close();}
+});
+
+test('browser: right-hand file selection controls stay separate from menus in list and grid',
+  {skip:!enabled,timeout:45_000},async()=>{
+  const browser=await createBrowser();
+  try {
+    for(const width of [320,390,1440]){
+      const {page,ctx,errors}=await pageFixture(browser,{width,theme:width===390?'dark':'light',hasTouch:width<960});
+      try {
+        page.setDefaultTimeout(4000);
+        await page.addInitScript(()=>localStorage.setItem('adminViewMode','list'));
+        await page.route('**/api/manage/folders*',r=>r.fulfill({json:{folders:[{path:'项目资料',count:1}]}}));
+        await page.route('**/api/manage/list?*',r=>r.fulfill({json:{success:true,keys:[{
+          name:'sample.png',metadata:{fileName:'设计素材.png',mimeType:'image/png',folderPath:'',storageType:'r2',TimeStamp:1234,fileSize:100}
+        }],after:null}}));
+        await page.goto(origin+'/?view=files');
+        const file=page.locator('.nf-entry[data-file-origin="index"]'),folder=page.locator('.nf-entry.nf-dir');
+        const menu=file.getByRole('button',{name:'文件操作：设计素材.png'});
+        const control=file.getByRole('checkbox',{name:'批量选择：设计素材.png'});
+        const dirControl=folder.getByRole('checkbox',{name:'批量选择：项目资料'});
+        const selection=page.locator('.nf-select-mode');
+        await file.waitFor();
+        assert.equal(await control.count(),0);
+
+        await menu.click();
+        assert.equal(await page.getByRole('button',{name:/加入所选|移出所选/}).count(),0);
+        await page.keyboard.press('Escape');
+        assert.equal(await control.count(),0);
+        await selection.click();
+
+        const verifyLayout=async()=>{
+          const box=await control.boundingBox(), dots=await menu.boundingBox();
+          assert.ok(box.width>=44&&box.height>=44&&box.x+box.width<=dots.x+0.25,JSON.stringify({width,box,dots}));
+          const mark=file.locator('.nf-check-mark');
+          const visibleHit=await mark.evaluate(el=>{
+            const box=el.getBoundingClientRect(), input=el.previousElementSibling;
+            return [box.x+1,box.x+box.width/2,box.right-1].every(x=>document.elementFromPoint(x,box.y+box.height/2)===input);
+          });
+          assert.ok(visibleHit,'left edge, center and right edge of the mark hit the native input');
+          assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+        };
+        await verifyLayout();
+        await control.focus();
+        await control.press('Space');
+        assert.ok(await control.isChecked());
+        assert.equal(await file.evaluate(el=>el.classList.contains('is-selected')),true);
+        await dirControl.click();
+        assert.ok(await dirControl.isChecked());
+
+        await page.getByRole('button',{name:'平铺视图',exact:true}).click();
+        await page.locator('.nf-list--grid:not(.nf-skeleton)').waitFor();
+        await verifyLayout();
+        assert.ok(await control.isChecked()&&await dirControl.isChecked(),'view change preserves selection');
+        await menu.click();
+        await page.getByRole('dialog',{name:'文件操作：设计素材.png'}).waitFor();
+        assert.ok(await control.isChecked(),'opening the neighboring menu does not toggle selection');
+        assert.equal(await page.getByRole('button',{name:/加入所选|移出所选/}).count(),0);
+        await page.keyboard.press('Escape');
+        await control.focus();
+        await control.press('Space');
+        assert.ok(!(await control.isChecked()));
+        assert.ok(await dirControl.isChecked());
+        await page.getByRole('button',{name:'退出选择'}).click();
+        await control.waitFor({state:'detached'});
+        assert.equal(await file.locator('.nf-icon .nf-check-mark').count(),0);
+        assert.deepEqual(errors,[]);
+      }finally{await ctx.close();}
+    }
+  }finally{await browser.close();}
+});
+
+test('browser: lightweight batch bar replaces only the mobile dock and preserves batch actions and focus',
+  {skip:!enabled,timeout:45_000},async()=>{
+  const browser=await createBrowser();
+  try {
+    for(const [width,theme] of [[320,'light'],[390,'dark'],[1440,'light']]){
+      const {page,ctx,errors}=await pageFixture(browser,{width,theme,hasTouch:width<960});
+      try {
+        page.setDefaultTimeout(5000);
+        await page.addInitScript(()=>{
+          localStorage.setItem('adminViewMode','list');
+          Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>{window.__copiedBatch=text;}}});
+        });
+        const post=[];
+        page.on('request',r=>{if(['POST','DELETE','PUT','PATCH'].includes(r.method()))post.push(r.url());});
+        await page.route('**/api/manage/folders*',r=>r.fulfill({json:{folders:[{path:'项目资料',count:1}]}}));
+        await page.route('**/api/manage/list?*',r=>r.fulfill({json:{success:true,keys:[{
+          name:'sample.pdf',metadata:{fileName:'说明.pdf',mimeType:'application/pdf',folderPath:'',storageType:'r2',TimeStamp:1234,fileSize:100}
+        }],after:null}}));
+        await page.goto(origin+'/?view=files');
+        const nav=page.locator(layout),shell=page.locator('.nf-browser'),start=shell.getByRole('button',{name:'选择',exact:true});
+        const done=shell.getByRole('button',{name:'退出选择'}),bar=shell.getByRole('group',{name:'批量操作',exact:true});
+        const ctrl=shell.getByRole('checkbox',{name:'批量选择：说明.pdf'}),folder=shell.getByRole('checkbox',{name:'批量选择：项目资料'});
+        const more=bar.getByRole('button',{name:'更多批量操作'}),download=bar.getByRole('button',{name:'下载所选文件'});
+        const move=bar.getByRole('button',{name:'批量移动'}),trash=bar.getByRole('button',{name:'批量移入回收站'});
+        const commands=page.getByRole('dialog',{name:'更多批量操作'});
+        await shell.locator('.nf-entry[data-file-origin]').waitFor();
+        await start.focus();await start.press('Enter');
+        await done.waitFor();
+        assert.ok(await done.evaluate(el=>el===document.activeElement));
+        assert.equal(await nav.isVisible(),width>=960);
+        assert.ok(await more.isDisabled()&&await download.isDisabled());
+        assert.equal(await bar.getByRole('button').count(),4);
+
+        await folder.check();
+        assert.ok(await download.isDisabled());
+        await more.click();
+        assert.ok(await commands.getByRole('button',{name:'复制链接',exact:true}).isDisabled());
+        await page.keyboard.press('Escape');
+        await commands.waitFor({state:'hidden'});
+        assert.ok(await more.evaluate(el=>el===document.activeElement));
+
+        await ctrl.check();
+        assert.equal(await shell.locator('.nf-selection-header [role=status] > span').first().innerText(),'已选 2 项');
+        assert.ok(await download.isEnabled()&&await move.isEnabled()&&await trash.isEnabled());
+        await more.click();
+        await commands.waitFor();
+        const rect=await commands.boundingBox(), dockRect=await bar.boundingBox();
+        assert.ok(rect.y+rect.height<=dockRect.y&&rect.x>=0&&rect.width>100,{rect,dockRect});
+        await commands.getByRole('button',{name:'复制链接',exact:true}).click();
+        await page.waitForFunction(()=>window.__copiedBatch?.endsWith('/file/sample.pdf'));
+        assert.ok(await folder.isChecked()&&await ctrl.isChecked());
+
+        await move.click();
+        const destination=page.getByRole('dialog',{name:'批量移动',exact:true});
+        await destination.waitFor();
+        await destination.getByRole('button',{name:'取消',exact:true}).click();
+        assert.ok(await move.evaluate(el=>el===document.activeElement));
+
+        await trash.click();
+        const review=page.getByRole('dialog',{name:'确认批量回收'});
+        await review.waitFor();
+        await review.getByRole('button',{name:'取消',exact:true}).click();
+        assert.ok(await trash.evaluate(el=>el===document.activeElement));
+        assert.equal(post.length,0,'cancel must not submit a write');
+
+        await more.click();
+        await commands.getByRole('button',{name:'清空选择',exact:true}).click();
+        await ctrl.waitFor();
+        assert.ok(!(await folder.isChecked())&&!(await ctrl.isChecked())&&await more.isDisabled());
+        assert.ok(await done.evaluate(el=>el===document.activeElement));
+        assert.equal(await nav.isVisible(),width>=960);
+        await done.click();
+        await bar.waitFor({state:'detached'});
+        assert.ok(await nav.isVisible());
+        assert.ok(await start.evaluate(el=>el===document.activeElement));
+        assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+        assert.deepEqual(errors,[]);
+      }finally{await ctx.close();}
+    }
+  }finally{await browser.close();}
+});
+
+test('browser: batch recycle exits before HTTP, preserves focus, rolls back only unconfirmed rows and respects motion preferences',
+  {skip:!enabled,timeout:45_000},async()=>{
+  const browser=await createBrowser();
+  try {
+    for(const [width,outcome,mode,view='list'] of [
+      [390,'partial','normal'],[1440,'partial','normal','grid'],[320,'denied','reduce'],[1440,'success','low']
+    ]){
+      const {page,ctx,errors}=await pageFixture(browser,{width,theme:width===390?'dark':'light',hasTouch:width<960});
+      const gate=Promise.withResolvers(), entered=Promise.withResolvers(), writes=[];
+      const files=['a','b','c','d'].map((name,i)=>({name,id:'id-'+name,
+        metadata:{fileName:name,folderPath:'',storageType:'r2',TimeStamp:100-i,fileSize:123}}));
+      let reads=0;
+      try {
+        page.setDefaultTimeout(5000);
+        await page.emulateMedia({reducedMotion:mode==='reduce'?'reduce':'no-preference'});
+        await page.addInitScript(view=>localStorage.setItem('adminViewMode',view),view);
+        await page.route('**/api/manage/list?*',r=>{
+          reads++;
+          // The immediate index may lag behind a receipt. An actual new
+          // version at the same key, however, must not be filtered out.
+          const keys=outcome==='success'&&reads>1?[{...files[0],metadata:{...files[0].metadata,TimeStamp:200}},files[3]]:files;
+          return r.fulfill({json:{keys,after:null}});
+        });
+        await page.route('**/api/manage/trash',async r=>{
+          const body=r.request().postDataJSON();writes.push(body.id);
+          if(writes.length===1){entered.resolve();await gate.promise;}
+          if(outcome==='denied')return r.fulfill({status:409,json:{success:false}});
+          if(outcome==='partial'&&writes.length===2)return r.fulfill({status:503,json:{success:false}});
+          return r.fulfill({json:{success:true,entry:{kind:'file',id:body.id,trashedAt:1234}}});
+        });
+        await page.goto(origin+'/?view=files');
+        await page.locator('.nf-entry[data-ql-key=d]').waitFor();
+        if(mode==='low')await page.evaluate(()=>document.documentElement.dataset.perf='low');
+        await page.getByRole('button',{name:'选择',exact:true}).click();
+        for(const name of ['a','b','c'])await page.getByRole('checkbox',{name:'批量选择：'+name,exact:true}).check();
+        const trash=page.getByRole('button',{name:'批量移入回收站'});
+        await trash.click();
+        const dialog=page.getByRole('dialog',{name:'确认批量回收'});
+        const snapshot=await dialog.getByRole('button',{name:'确认回收 3 项'}).evaluate(async button=>{
+          const confirmation=button.closest('dialog');
+          const retained=document.querySelector('[data-ql-key=d]');
+          const before=new Map([...document.querySelectorAll('.nf-entry[data-ql-key]')].map(el=>[el,el.getBoundingClientRect()]));
+          button.click();button.click();await window.Vue.nextTick();
+          const rows=[...document.querySelectorAll('.nf-entry[data-ql-key]')];
+          const exits=rows.filter(el=>el.inert&&el.getAttribute('aria-hidden')==='true');
+          const effects=exits.map(el=>el.getAnimations().find(a=>a.id==='nf-remove'));
+          const anchored=exits.every(el=>{
+            const rect=el.getBoundingClientRect(),old=before.get(el);
+            return Math.abs(rect.x-old.x)<1&&Math.abs(rect.y-old.y)<1;
+          });
+          // Sample the same instant on each real animation, not a wall-clock timeout.
+          for(const a of effects)a.currentTime=a.effect.getTiming().duration*.4;
+          const together=effects.every(a=>a.effect.getTiming().delay===0&&a.currentTime===effects[0].currentTime);
+          const softened=exits.every(el=>{
+            const style=getComputedStyle(el);
+            const blur=parseFloat(style.filter.match(/^blur\(([\d.]+)px\)/)?.[1]);
+            return blur>0&&style.opacity>0&&style.opacity<1&&new DOMMatrix(style.transform).a<1;
+          });
+          return {kept:retained.isConnected,focus:document.activeElement.getAttribute('aria-label'),
+            live:rows.filter(el=>!el.inert).map(el=>el.dataset.qlKey),exits:exits.length,
+            dialogStable:!confirmation.getClientRects().length||getComputedStyle(confirmation).flexDirection==='column',
+            anchored,together,softened,clear:getComputedStyle(retained).filter==='none',
+            moving:retained.getAnimations().some(a=>a.id==='nf-move')};
+        });
+        await entered.promise;
+        assert.deepEqual(snapshot,{kept:true,focus:'退出选择',live:['d'],exits:mode==='normal'?3:0,
+          dialogStable:true,anchored:true,together:true,softened:true,clear:true,moving:mode==='normal'});
+        assert.equal(await page.getByText(/已确认将.*移入回收站/).count(),0);
+        assert.ok(await trash.isDisabled());
+        assert.equal(reads,1);assert.deepEqual(writes,['a']);
+        gate.resolve();
+        await page.locator('.nf-sheet[aria-busy=false] .nf-content:not([inert])').waitFor();
+        const visible=()=>page.locator('.nf-entry[data-ql-key]:not([inert])').evaluateAll(rows=>rows.map(el=>el.dataset.qlKey));
+        assert.equal(reads,2);
+        if(outcome==='partial'){
+          await page.getByText(/已确认 1 项/).waitFor();
+          assert.deepEqual(await visible(),['b','c','d']);
+          await page.getByRole('button',{name:'刷新文件列表核对'}).click();
+          await page.getByRole('button',{name:'我已核对，不自动继续'}).waitFor();
+          assert.deepEqual(await visible(),['a','b','c','d']);
+          assert.deepEqual(writes,['a','b']);
+        }else if(outcome==='denied'){
+          await page.getByText(/HTTP 409/).waitFor();
+          assert.deepEqual(await visible(),['a','b','c','d']);
+          assert.deepEqual(writes,['a']);
+        }else{
+          assert.deepEqual(await visible(),['a','d']);
+          assert.deepEqual(writes,['a','b','c']);
+        }
+        assert.deepEqual(errors,[]);
+      }finally{gate.resolve();await ctx.close();}
+    }
+  }finally{await browser.close();}
+});
+
+test('browser: batch exits survive concurrent pagination and fast receipts, not a stale head flashing back',
+  {skip:!enabled,timeout:20_000},async()=>{
+  const browser=await createBrowser(), hold=Promise.withResolvers();
+  try{
+    const {page,errors}=await pageFixture(browser,{width:390});
+    page.setDefaultTimeout(5000);
+    await page.emulateMedia({reducedMotion:'no-preference'});
+    await page.addInitScript(()=>localStorage.setItem('adminViewMode','list'));
+    const keys=Array.from({length:15},(_,i)=>({id:'row-'+i,name:'item-'+i,metadata:{folderPath:'',TimeStamp:100-i}}));
+    let pages=0,heads=0;
+    await page.route('**/api/manage/list?*',async r=>{
+      if(new URL(r.request().url()).searchParams.has('after')){
+        if(!pages++)await hold.promise;
+        return r.fulfill({json:{keys:[],after:null}});
+      }
+      heads++;
+      return r.fulfill({json:{keys,after:'d:more'}});
+    });
+    await page.route('**/api/manage/trash',r=>r.fulfill({json:{success:true,
+      entry:{kind:'file',id:r.request().postDataJSON().id,trashedAt:1234}}}));
+    await page.goto(origin+'/?view=files');
+    await page.locator('.nf-entry[data-ql-key=item-0]').waitFor();
+    await page.getByRole('button',{name:'选择',exact:true}).click();
+    for(const i of [0,1])await page.getByRole('checkbox',{name:'批量选择：item-'+i,exact:true}).check();
+    const more=page.getByRole('button',{name:'读取下一批'});
+    await more.evaluate(button=>button.click());
+    await page.getByText('正在加载更多…').waitFor();
+    await page.getByRole('button',{name:'批量移入回收站'}).click();
+    const settled=await page.getByRole('dialog',{name:'确认批量回收'}).getByRole('button',{name:'确认回收 2 项'}).evaluate(async button=>{
+      button.click();await window.Vue.nextTick();
+      const exits=document.getAnimations().filter(a=>a.id==='nf-remove');
+      return Promise.all(exits.map(a=>a.finished.then(()=>true,()=>false)));
+    });
+    assert.deepEqual(settled,[true,true]);
+    await page.locator('.nf-sheet[aria-busy=false] .nf-content:not([inert])').waitFor();
+    assert.equal(heads,2);
+    hold.resolve();
+    await more.evaluate(button=>button.click());
+    await more.waitFor({state:'detached'});
+    assert.equal(pages,2);
+    assert.equal(await page.locator('.nf-entry').count(),13);
+    // With no retained rows the same automatic read would normally enter
+    // the skeleton path and cancel both inert departures early.
+    await page.route('**/api/manage/list?*',r=>r.fulfill({json:{keys:keys.slice(0,2),after:null}}));
+    await page.reload();
+    await page.locator('.nf-entry[data-ql-key=item-0]').waitFor();
+    await page.getByRole('button',{name:'选择',exact:true}).click();
+    for(const i of [0,1])await page.getByRole('checkbox',{name:'批量选择：item-'+i,exact:true}).check();
+    await page.getByRole('button',{name:'批量移入回收站'}).click();
+    const completed=await page.getByRole('dialog',{name:'确认批量回收'}).getByRole('button',{name:'确认回收 2 项'}).evaluate(async button=>{
+      button.click();await window.Vue.nextTick();
+      return Promise.all(document.getAnimations().filter(a=>a.id==='nf-remove').map(a=>a.finished.then(()=>true,()=>false)));
+    });
+    assert.deepEqual(completed,[true,true]);
+    await page.getByText('目录为空',{exact:true}).waitFor();
+    assert.deepEqual(errors,[]);
+  }finally{hold.resolve();await browser.close();}
+});
+
+test('browser: a single recycle previews only the confirmed row, preserves undo and rolls back unverified receipts',
+  {skip:!enabled,timeout:40_000},async()=>{
+  const browser=await createBrowser();
+  try{
+    for(const [width,view,outcome] of [[390,'list','last'],[1440,'grid','denied'],[320,'list','unknown'],[1200,'list','newer']]){
+      const {page,ctx,errors}=await pageFixture(browser,{width,theme:width===390?'dark':'light',hasTouch:width<960});
+      const gate=Promise.withResolvers(),sent=Promise.withResolvers(),posts=[];
+      const keys=Array.from({length:outcome==='last'?1:7},(_,i)=>({name:'item-'+i,metadata:{
+        fileName:'文件 '+i,folderPath:'',TimeStamp:100-i,fileSize:120,storageType:'r2'}}));
+      const index=width===320?4:0,key=keys[index].name;
+      try{
+        page.setDefaultTimeout(4000);
+        await page.emulateMedia({reducedMotion:'no-preference'});
+        await page.addInitScript(mode=>localStorage.setItem('adminViewMode',mode),view);
+        await page.route('**/api/manage/list?*',r=>r.fulfill({json:{keys,after:null}}));
+        await page.route('**/api/manage/trash',async r=>{
+          const body=r.request().postDataJSON();posts.push(body);sent.resolve();await gate.promise;
+          if(body.action==='restore')return r.fulfill({json:{success:true}});
+          if(outcome==='denied')return r.fulfill({status:409,json:{success:false}});
+          return r.fulfill({json:{success:true,entry:{kind:'file',id:outcome==='unknown'?'other':key,trashedAt:123}}});
+        });
+        await page.goto(origin+'/?view=files');
+        const target=page.locator('[data-ql-key="'+key+'"]:not([inert])');
+        await target.locator('.nf-more').click();
+        await page.getByRole('button',{name:'移入回收站',exact:true}).click();
+        const dialog=page.locator('dialog.nf-folder-dialog[open]');
+        const confirm=dialog.getByRole('button',{name:'确认：移入回收站',exact:true});
+        await confirm.waitFor();
+        assert.ok(await target.isVisible());assert.equal(posts.length,0);
+        const snapshot=await confirm.evaluate(async(button,id)=>{
+          const node=document.querySelector('[data-ql-key="'+id+'"]'),box=node.getBoundingClientRect();
+          const dialog=button.closest('dialog');
+          button.click();button.click();await window.Vue.nextTick();
+          const receipt=dialog.getBoundingClientRect();
+          const anim=node.getAnimations().find(a=>a.id==='nf-remove');
+          return {inert:node.inert,hidden:node.getAttribute('aria-hidden'),exits:document.getAnimations().filter(a=>a.id==='nf-remove').length,
+            blur:anim?.effect.getKeyframes().some(k=>/blur\([1-9]/.test(k.filter)),
+            focused:dialog.contains(document.activeElement),clear:box.bottom<=receipt.top||box.top>=receipt.bottom,
+            live:[...document.querySelectorAll('.nf-entry:not([inert])')].map(e=>e.dataset.qlKey)};
+        },key);
+        assert.deepEqual(snapshot,{inert:true,hidden:'true',exits:1,blur:true,focused:true,clear:true,live:keys.map(r=>r.name).filter(id=>id!==key)});
+        await sent.promise;
+        assert.deepEqual(posts,[{action:'trash',kind:'file',id:key}]);
+        assert.equal(await page.getByText('目录为空',{exact:true}).count(),0);
+        assert.equal(await page.getByText('已移入回收站。',{exact:true}).count(),0);
+        if(outcome==='newer'){
+          await page.keyboard.press('Escape');
+          await dialog.waitFor({state:'detached'});
+          assert.ok(await page.locator('.nf-select-mode').evaluate(el=>document.activeElement===el));
+          const newer={name:key,metadata:{...keys[index].metadata,fileName:'新版本',TimeStamp:999}};
+          await page.route('**/api/manage/list?*',r=>r.fulfill({json:{keys:[newer],after:null}}));
+          await page.getByRole('button',{name:'刷新文件列表',exact:true}).click();
+          await target.getByText('新版本',{exact:true}).waitFor();
+        }
+        gate.resolve();
+        if(outcome==='newer'){
+          await page.locator('.nf-sheet[aria-busy=false]').waitFor();
+          assert.equal(await target.locator('strong').textContent(),'新版本');
+          assert.equal(posts.length,1);
+        }else if(outcome==='last'){
+          await page.getByText('目录为空',{exact:true}).waitFor();
+          await dialog.getByRole('button',{name:'撤销回收：文件 0'}).click();
+          const restore=dialog.getByRole('button',{name:'确认：恢复'});
+          await restore.waitFor();assert.equal(posts.length,1);
+          await restore.click();await target.waitFor();
+          assert.deepEqual(posts[1],{action:'restore',kind:'file',id:key,trashedAt:123});
+        }else{
+          await dialog.getByText(outcome==='denied'?/已冲突/:/未收到可信/).waitFor();
+          await target.waitFor();assert.equal(posts.length,1);
+        }
+        await page.keyboard.press('Escape');
+        await dialog.waitFor({state:'detached'});
+        assert.deepEqual(errors,[]);
+      }finally{gate.resolve();await ctx.close();}
+    }
+  }finally{await browser.close();}
 });

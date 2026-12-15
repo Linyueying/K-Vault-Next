@@ -115,6 +115,11 @@
         row.className = 'cfg-popover__opt kv-choice-row';
         const radio = document.createElement('input');
         radio.type = 'radio'; radio.name = id; radio.checked = option.selected; radio.disabled = option.disabled;
+        // Keep focus inside until label activation. Otherwise a click on the
+        // text can focus the surrounding page and dismiss before the radio click.
+        row.addEventListener('mousedown', event => {
+          if (event.button === 0 && event.target !== radio) event.preventDefault();
+        });
         // Selection is committed on activation; arrow/Home/End only preview focus.
         radio.addEventListener('click', () => commit(i));
         const text = document.createElement('span'); text.textContent = option.text;

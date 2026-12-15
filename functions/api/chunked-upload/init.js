@@ -6,7 +6,7 @@ import {
   abortNativeS3, createNativeS3Multipart, eligibleS3NativeTask, isS3NativeTask,
   isS3NativeId, listNativeS3ResumeParts, nativeS3SharePending, s3NativeTaskKey,
 } from '../../utils/s3-native-upload.js';
-import { createTelegramSession, listTelegramReceipts, pendingTelegramSendResponse } from '../../utils/telegram-permit.js';
+import { createTelegramSession, listTelegramReceipts, offerFirstTelegramPermit, pendingTelegramSendResponse } from '../../utils/telegram-permit.js';
 import { isChunkSha256, isSampledUpload } from '../../utils/upload-integrity.js';
 import { readR2Completion } from '../../utils/chunk-state.js';
 /**
@@ -693,13 +693,19 @@ async function handleUploadRequest(context) {
         })
       );
     }
-    await Promise.allSettled(sideEffects);
+    // A missed offer (including a lost D1 acknowledgement) falls back to prepare.
+    // Only opt in after the task and its cleanup journal are durable.
+    const firstPermitRequest = isTelegramChunked && !remoteSourceId && !normalizedResumeId && body.firstAttemptId && !request.signal?.aborted
+      ? offerFirstTelegramPermit(env.DB, uploadTask, body.firstAttemptId).catch(() => undefined)
+      : undefined;
+    const [offer] = await Promise.all([firstPermitRequest, Promise.allSettled(sideEffects)]);
     if (env.R2_BUCKET && typeof context.waitUntil === 'function') {
       context.waitUntil(cleanupStaleMultiparts(env, ownerId).catch((err) => {
         console.warn('Stale multipart cleanup failed:', err?.message || err);
       }));
     }
 
+    const validForMs = offer ? offer.expiresAt - Date.now() : 0;
     return jsonResponse({
       success: true,
       uploadId,
@@ -710,6 +716,7 @@ async function handleUploadRequest(context) {
       r2Multipart: !!r2Multipart,
       ...(r2Multipart && !remoteSourceId && r2AdaptiveUploadEnabled(env) ? { r2AdaptiveMultipart: true } : {}),
       telegramChunked: isTelegramChunked,
+      ...(validForMs > 0 ? { firstPermit: { chunkIndex: 0, ticket: offer.ticket, validForMs } } : {}),
       resumed: false,
       uploadedChunks: [],
       parts: [],

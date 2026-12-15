@@ -1,6 +1,6 @@
 // @ts-check
 import '../upload-engine.js';
-import { bindUrlTask } from './transfer-url.mjs';
+import { bindUrlTask, parseTransferUrls, urlProbeBody } from './transfer-url.mjs';
 import { transferObserver } from './transfer-observers.mjs';
 import { historyIdentity,historyLimit } from './transfer-history.mjs';
 import {transferFolder as validPath,transferEntry,originalRecord,sameOriginal,existingDestination} from './transfer-entry.mjs';
@@ -90,7 +90,7 @@ export function createWorkspaceTransfers(workspace, hooks = {}) {
   const win = hooks.win || window, reactive = hooks.reactive || win.Vue.reactive;
   const engine = hooks.engine || win.KVaultUploadEngine, origin = win.location.origin;
   // File, controller, checkpoints and URL credentials are keyed by private row ID.
-  const internals = new Map();
+  const internals = new Map(), accepted = new WeakMap();
   const state = reactive({open:false, tab:'queue', path:'', entry:null,records:[], historyDownloadBusy:false,nodes:[], selected:'', loading:false, message:'', tasks:[], history:[], observed:[],
     overflow:true, shareEnabled:false, slug:'', password:'', ttl:0, urlText:'', urlName:'', referer:'', probing:false, probeLabel:'', parallel:false});
   let probeJob=null, preview=null, entrySeq=0,sourceRecord=null,originalPick=null;
@@ -109,6 +109,7 @@ export function createWorkspaceTransfers(workspace, hooks = {}) {
     shareEnabled:false,slug:'',password:'',ttl:0,urlText:'',urlName:'',referer:'',probing:false,probeLabel:''});
   function reset() {
     ++entrySeq; sourceRecord=null;originalPick=null;guestIntent=null;cancelProbe(); const old = current; current = null; old?.observer?.close(); old?.abort.abort();
+    clearTimeout(old?.feedbackTimer);
     for(const job of old?.historyJobs||[]){try{job.cancel?.();}catch{}}old?.historyJobs?.clear();
     for (const d of internals.values()) { d.run?.abort(); d.url?.stop(); }
     internals.clear(); pickRequest = null; blank();
@@ -116,10 +117,15 @@ export function createWorkspaceTransfers(workspace, hooks = {}) {
   function syncSession() {
     const role = uploadRole(workspace.auth);
     const next = String(workspace.auth.epoch) + ':' + (role || 'none');
+    if(current && workspace.auth.covered) {
+      clearTimeout(current.feedbackTimer);
+      current.feedbackTimer=current.feedbackTotals=null;current.nextFeedback=0;
+    }
     if (next === marker || dead) return;
     marker = next; reset();
     if (!role) return;
-    const owner = {epoch:workspace.auth.epoch, role, abort:new AbortController(), keys:role === 'admin' ? 'uploadHistory' : guestHistory,
+    const owner = {epoch:workspace.auth.epoch, role, admittedAt:Date.now(), scope:++serial,
+      abort:new AbortController(), keys:role === 'admin' ? 'uploadHistory' : guestHistory,
       protocol:null, client:null, fetched:null, populated:false,observer:null,historyJobs:new Set()};
     current = owner;
     owner.protocol = engine.createFileUploader({env:win, fetch:(target, init) => request(owner,target,init)});
@@ -169,7 +175,8 @@ export function createWorkspaceTransfers(workspace, hooks = {}) {
       if(!storage || !Array.isArray(raw))throw Error();
       const kept=raw.filter(it=>!it||!removing.has(historyIdentity(it)));
       storage.setItem(current.keys,JSON.stringify(kept));restoreHistory();
-      state.message='已移除 '+(raw.length-kept.length)+' 条本机记录；没有改动云端文件。';return true;
+      const message='已移除 '+(raw.length-kept.length)+' 条本机记录；没有改动云端文件。';
+      state.message=workspace.feedback?.(message)??message;return true;
     }catch{state.message='浏览器未允许更新本机记录。';return false;}
   }
   /** Start explicitly selected ordinary receipt downloads. Re-read the current
@@ -194,12 +201,14 @@ export function createWorkspaceTransfers(workspace, hooks = {}) {
           allowStart,trackTransfer:admin,...(admin&&{observeNativeAdmin:observeDownload}),
           onJob:job=>{if(!allowStart()){job.cancel();return;}handle=job;owner.historyJobs.add(job);},
           onSettled:()=>{if(handle)owner.historyJobs.delete(handle);},
-          notify:(msg,type,opts)=>{if(allowStart())win.KVault.showToast?.(msg,type,opts?.action?{...opts,action:()=>{if(allowStart())opts.action();}}:opts);}};
+          notify:(msg,type,opts)=>{if(allowStart()&&(opts?.action||type==='warn'||type==='error'))win.KVault.showToast?.(msg,type,opts?.action?{...opts,action:()=>{if(allowStart())opts.action();}}:opts);}};
       }));
       if(!allowStart())return false;
       const items=outcome?.kind==='batch'?outcome.outcomes||[]:[outcome];
       const saved=items.filter(x=>x?.kind==='saved').length, handed=items.filter(x=>x?.kind==='handed-off').length;
-      state.message='已接收 '+saved+' 项，已交给浏览器 '+handed+' 项，其他未确认或未启动 '+(rows.length-saved-handed)+' 项。'+(skipped?'另有 '+skipped+' 条链接未直接下载。':'');
+      const remaining=rows.length-saved-handed, summary='已接收 '+saved+' 项，已交给浏览器 '+handed+' 项。';
+      state.message=remaining||skipped?summary+(remaining?'另有 '+remaining+' 项未确认或未启动。':'')+(skipped?'另有 '+skipped+' 条链接未直接下载。':''):
+        (workspace.feedback?.(summary,'info')??summary);
       return saved+handed>0;
     }catch{if(allowStart())state.message='本次下载未确认，请查看浏览器下载记录。';return false;}
     finally{if(owns(owner))state.historyDownloadBusy=false;}
@@ -207,7 +216,8 @@ export function createWorkspaceTransfers(workspace, hooks = {}) {
   function observeDownload() {
     const owner=current;if(!mayStart() || owner.role!=='admin')return false;
     if(!owner.observer && win.KVaultTransferCenter){
-      try{owner.observer=transferObserver(win.KVaultTransferCenter,{own:()=>owns(owner),watch:win.Vue?.watch,view:rows=>{state.observed=rows;}});}
+      try{owner.observer=transferObserver(win.KVaultTransferCenter,{own:()=>owns(owner),watch:win.Vue?.watch,
+        admittedAt:owner.admittedAt,scope:owner.scope,view:rows=>{state.observed=rows;}});}
       catch{return false;}
     }
     return !!owner.observer;
@@ -359,7 +369,7 @@ export function createWorkspaceTransfers(workspace, hooks = {}) {
       const row=newRow('file',file.name,file.size,r.folderPath,r.mode,r.id);
       row.shareRequested=!!share || !!r.uploadId&&r.shareRequested!==false;
       internals.set(row.id,{owner,file,share,original:r,queued:performance.now()});
-      clearEntry();state.path=r.folderPath;state.tab='queue';state.message='已按原记录加入队列。';void pump();return true;
+      clearEntry();state.path=r.folderPath;state.tab='queue';state.message=workspace.feedback?.('已按原记录加入队列。','info')??'已按原记录加入队列。';void pump();return true;
     }catch(error){if(seq===entrySeq&&owns(owner))e.text=error.message||'无法恢复这条传输。';return false;}
     finally{e.checking=false;}
   }
@@ -380,6 +390,22 @@ export function createWorkspaceTransfers(workspace, hooks = {}) {
     return true;
   }
   function expire(owner) { if (owns(owner) && owner.role === 'admin') void workspace.verify?.(null,false,true); }
+  // Summarize bursts without sending filenames, URLs or provider errors to the global stack.
+  // Keep the actionable receipt / retry details in the queue, even when the tab is covered.
+  function report(owner,status) {
+    if(!workspace.feedback||!owns(owner)||workspace.auth.checking||workspace.auth.covered)return;
+    const totals=owner.feedbackTotals??={done:0,failed:0,unknown:0};
+    totals[status]++;
+    if(owner.feedbackTimer)return;
+    owner.feedbackTimer=setTimeout(()=>{
+      owner.feedbackTimer=null;owner.feedbackTotals=null;
+      if(!owns(owner)||workspace.auth.checking||workspace.auth.covered)return;
+      owner.nextFeedback=Date.now()+2600;
+      const {done,failed,unknown}=totals;
+      const summary=[done&&(done===1?'上传成功':done+' 项上传成功'),failed&&failed+' 项上传失败',unknown&&unknown+' 项结果待核对'].filter(Boolean);
+      workspace.feedback(summary.join('，')+(failed||unknown?'，请查看传输队列。':''),unknown?'warn':failed?'error':'success');
+    },Math.max(240,(owner.nextFeedback||0)-Date.now()));
+  }
   function publish(owner,row,receipt,storage) {
     if (!owns(owner)) throw stale();
     const url = receiptURL(receipt?.src,origin);
@@ -396,6 +422,7 @@ export function createWorkspaceTransfers(workspace, hooks = {}) {
     const record = {id:row.id,name,fileName:name,url,size,storageMode:storage,folderPath:row.path,uploadTime:Date.now(),
       sharePath:links.sharePath,shareSlug:links.shareSlug,shareProtected:!!receipt.sharePasswordProtected,shareRequested:row.shareRequested,
       shareExpiresAt:Number(receipt.shareExpiresAt) || 0};
+    accepted.set(row,'receipt:'+ ++serial);
     row.storage=storage;row.status='done'; row.detail=links.link?'已收到存储回执':'文件已保存；分享链接未确认。'; row.bytes=row.total=size;
     row.url=url; row.link=links.link; row.name=name;
     try {
@@ -415,6 +442,7 @@ export function createWorkspaceTransfers(workspace, hooks = {}) {
       try { workspace.onUploadReceipt?.(detail); } catch {}
       try { win.dispatchEvent?.(new Event('kvault:upload-published')); } catch {}
     }
+    report(owner,'done');
     return record;
   }
   function newRow(kind, name, size, path, storage, id='') {
@@ -507,15 +535,22 @@ export function createWorkspaceTransfers(workspace, hooks = {}) {
       row.retryable=!unknown && ![401,403,413].includes(error.status) && error.retryable!==false;
     } finally {
       if (d.run===abort) d.run=null; settled(); owner.observer?.update(row);
+      if(row.status==='failed'||row.status==='unknown')report(owner,row.status);
       if (row.status==='done') {
         d.file=d.receipt=d.share=d.clear=d.url=null; row.driver=null;
       }
     }
   }
+  // File admission and URL preflight must agree on the largest eligible node.
+  function overflowNode(option) {
+    if (current.role !== 'admin' || !state.overflow) return;
+    return modes.map(id => state.nodes.find(n => n.id===id))
+      .filter(n => n && n.maxBytes>option.maxBytes).sort((a,b) => b.maxBytes-a.maxBytes)[0];
+  }
   function choice(option, size) {
-    if (current.role !== 'admin' || !state.overflow || size<=option.maxBytes) return option;
-    const candidates = modes.map(id => state.nodes.find(n => n.id===id)).filter(n => n && n.maxBytes>option.maxBytes);
-    return candidates.sort((a,b) => b.maxBytes-a.maxBytes).find(n => n.maxBytes >= size) || option;
+    if (size<=option.maxBytes) return option;
+    const fallback=overflowNode(option);
+    return fallback && fallback.maxBytes>=size ? fallback : option;
   }
   async function admit(path, make) {
     if (!validPath(path)) { workspace.notice='请打开并确认一个目标目录后再上传。'; return false; }
@@ -581,28 +616,8 @@ export function createWorkspaceTransfers(workspace, hooks = {}) {
     if (!owns(prev.owner) || workspace.auth.checking || workspace.auth.covered) return false;
     return drop(files,prev.path);
   }
-  /** User-entered source/referrer remain in this tab only (never copied into shared snapshots). */
-  function urlInputs(raw) {
-    const name=state.urlName.trim(), referer=state.referer.trim();
-    if (name && (name.length>255 || /[\\/:?#&=\u0000-\u001f\u007f]/.test(name))) throw Error('请输入不含路径或链接的文件名。');
-    if(referer){try{const u=new URL(referer);if(!['http:','https:'].includes(u.protocol)||u.username||u.password)throw Error();}
-      catch{throw Error('来源页必须是无用户名和密码的 HTTP/HTTPS 链接。');}}
-    const urls=[];
-    for (const token of raw.split(/\s+/).filter(Boolean)) {
-      try {
-        const u=new URL(token); if(!['http:','https:'].includes(u.protocol) || u.username || u.password)throw Error();
-        if(!urls.includes(u.href))urls.push(u.href);
-      } catch {throw Error('请输入有效的 HTTP/HTTPS 文件直链。');}
-    }
-    if (!urls.length || urls.length>20) throw Error('每批可加入 1 至 20 个链接。');
-    return {name,referer,urls};
-  }
-  function fallbackId(option) {
-    return current.role==='admin' && state.overflow ? modes.map(id=>state.nodes.find(n=>n.id===id))
-      .filter(n=>n && n.maxBytes>option.maxBytes).sort((a,b)=>b.maxBytes-a.maxBytes)[0]?.id || '' : '';
-  }
-  function probeKey(owner,option,url,name,referer) {
-    return JSON.stringify([owner.epoch,option.id,fallbackId(option),url,name,referer]);
+  function probeKey(owner,option,fallback,url,name,referer) {
+    return JSON.stringify([owner.epoch,option.id,fallback,url,name,referer]);
   }
   function cancelProbe() {
     probeJob?.abort();probeJob=null;preview=null;state.probing=false;state.probeLabel='';
@@ -613,18 +628,18 @@ export function createWorkspaceTransfers(workspace, hooks = {}) {
     if(!mayStart()||sectionHost&&owner.role!=='admin'&&(guestIntent!=='url'||state.tab!=='url'||!state.open))return false;
     let job;
     try {
-      const {urls,name,referer}=urlInputs(state.urlText);
+      const {urls,name,referer}=parseTransferUrls(state.urlText,state);
       if(urls.length!==1)throw Error('请每次预检一条链接。');
       job=probeJob=new AbortController();state.probing=true;state.message='';
       await prepare(owner); check(owner);
       const option=state.nodes.find(n=>n.id===state.selected);
       if(!option)throw Error('请先选择可用的存储节点。');
       if(job.signal.aborted)return false;
-      const url=urls[0], key=probeKey(owner,option,url,name,referer), fallback=fallbackId(option);
+      const url=urls[0], fallback=overflowNode(option)?.id || '';
+      const key=probeKey(owner,option,fallback,url,name,referer);
       const {response,data}=await engine.fetchJson(owner.role==='admin'?'/api/manage/upload/url':'/api/upload-from-url',{
         fetcher:(u,i)=>request(owner,u,i), timeoutMs:30000,request:{method:'POST',headers:{'Content-Type':'application/json'},
-          signal:job.signal,body:JSON.stringify({action:'probe',url,fileName:name || new URL(url).pathname.split('/').pop() || 'remote_file',
-            referer:referer || undefined,customFileName:name || undefined,storageMode:option.id,overflowFallback:!!fallback,overflowFallbackMode:fallback})}});
+          signal:job.signal,body:JSON.stringify(urlProbeBody(url,name,referer,option.id,fallback))}});
       if(!owns(owner) || job!==probeJob || job.signal.aborted)return false;
       if(!response.ok || data?.ok!==true)throw Error('无法预检这个链接，请检查地址或稍后再试。');
       preview={key,data};
@@ -640,12 +655,12 @@ export function createWorkspaceTransfers(workspace, hooks = {}) {
   }
   async function addLinks(raw,path=state.path) {
     if(sectionHost&&current?.role!=='admin'&&(guestIntent!=='url'||state.tab!=='url'||!state.open))return false;
-    let values;try{values=urlInputs(raw);}catch(e){note(e);return false;}
+    let values;try{values=parseTransferUrls(raw,state);}catch(e){note(e);return false;}
     const {name,referer,urls}=values;
     return admit(path,(owner,option,share) => {
+      const fallback=overflowNode(option)?.id || '';
       for(const url of urls) {
-        const fallback=fallbackId(option);
-        const probed=urls.length===1 && preview?.key===probeKey(owner,option,url,name,referer) ? preview.data : null;
+        const probed=urls.length===1 && preview?.key===probeKey(owner,option,fallback,url,name,referer) ? preview.data : null;
         if(probed?.exceedsLimit)throw Error('预检已确认源文件超限，请选择其他可用节点。');
         const display = name && urls.length===1 ? name : 'URL 转存';
         const row=newRow('url',display,null,path,option.id);
@@ -730,24 +745,56 @@ export function createWorkspaceTransfers(workspace, hooks = {}) {
       row.detail='还没有核实原任务的完成回执；未创建新任务，也没有重发文件或分片。';
     }return false;}finally{row.checking=false;}
   }
+  // Only publish() issues a key. In particular a cancelled native upload
+  // still offers retry, and a failed task can retain a live resume checkpoint.
+  function receiptKey(row) {
+    if(row.status!=='done'||row.checking||row.retryable||row.driver)return '';
+    const d=internals.get(row.id);
+    return d?.owner===current&&!d.run ? accepted.get(row)||'' : '';
+  }
+  const queueActive=()=>mayStart()&&state.open&&state.tab==='queue'&&!blocksEntry(state.path)&&
+    (!sectionHost||workspace.route.section==='transfers'&&(workspace.route.transferTab||'queue')==='queue');
+  /** Keep this exact snapshot during confirmation. No file IDs or URLs.
+   * @returns {string[]} */
+  function clearableIds() {
+    if(!queueActive())return [];
+    const ids=state.tasks.map(receiptKey).filter(Boolean);
+    if(current.role==='admin'&&current.observer)ids.push(...state.observed.map(current.observer.key).filter(Boolean));
+    return ids;
+  }
+  /** Remove only confirmed uploads from this queue; dismiss other settled
+   * summaries in this view only. No registry writes, deletes or transport calls.
+   * @param {string[]} ids @param {number} epoch @returns {number} */
+  function clearCompleted(ids,epoch) {
+    if(!Array.isArray(ids)||!queueActive()||current.epoch!==epoch)return 0;
+    const requested=new Set(ids), selected=new Set(clearableIds().filter(id=>requested.has(id)));
+    if(!selected.size)return 0;
+    const owner=current, keep=state.tasks.filter(row=>!selected.has(receiptKey(row)));
+    const removed=state.tasks.length-keep.length;
+    if(removed){
+      for(const row of state.tasks)if(selected.has(receiptKey(row)))internals.delete(row.id);
+      state.tasks=keep;
+    }
+    return removed+(owns(owner)&&owner.role==='admin'&&owner.observer ? owner.observer.dismiss(selected) : 0);
+  }
   function urlBatch(verb){
     if(!mayStart()||!['retry','cancel','clear'].includes(verb))return [];
     return state.tasks.filter(r=>r.kind==='url'&&!r.checking&&(verb==='retry'?r.status==='failed'&&r.retryable&&r.cooldownUntil<=Date.now():
       verb==='cancel'?['queued','running','paused'].includes(r.status):
-      (['done','cancelled','failed'].includes(r.status)&&!r.driver?.uploadId&&!r.driver?.cancelPending))).map(r=>r.id);
+      !!receiptKey(r))).map(r=>r.id);
   }
   async function applyUrlBatch(verb,ids,epoch){
     if(!mayStart()||current.epoch!==epoch||!['retry','cancel','clear'].includes(verb)||!Array.isArray(ids))return false;
     const owner=current,valid=new Set(urlBatch(verb)),selected=new Set(ids.filter(x=>valid.has(x)));
+    if(verb==='clear')return clearCompleted(state.tasks.filter(r=>selected.has(r.id)).map(receiptKey),epoch)>0;
     if(verb==='cancel')for(const row of state.tasks)if(selected.has(row.id)&&row.status==='queued')pause(row);
     for(const row of [...state.tasks]){
       if(!owns(owner))return false;if(!selected.has(row.id))continue;
-      if(verb==='cancel')await cancel(row);else if(verb==='retry')retry(row);
-      else{state.tasks=state.tasks.filter(r=>r.id!==row.id);internals.delete(row.id);}
+      if(verb==='cancel')await cancel(row);else retry(row);
     }
     return true;
   }
-  const stopWatching = win.Vue?.watch?.(()=>[workspace.auth.epoch,workspace.auth.status,workspace.auth.session],
+  const stopWatching = win.Vue?.watch?.(()=>[workspace.auth.epoch,workspace.auth.status,workspace.auth.session,workspace.auth.covered],
     syncSession,{flush:'sync'});
   function preference(e){
     if(!mayStart())return;
@@ -762,7 +809,7 @@ export function createWorkspaceTransfers(workspace, hooks = {}) {
   }
   win.addEventListener?.('storage',preference);win.addEventListener?.('kvault:device-preference',preference);
   function dispose() {stopWatching?.();win.removeEventListener?.('storage',preference);win.removeEventListener?.('kvault:device-preference',preference);dead=true;reset();pick=null;}
-  return {state,downloadHistory,observeDownload,bindSection,activateSection,ordinaryQueue,selectSurfaceTab,savePreference,canInspect,inspect,urlBatch,applyUrlBatch,open,openEntry,reviewRecord,beginOriginalPick,pickedOriginal,refreshRecords:()=>{if(mayStart())listRecords(current);},removeLocalHistory,historyActive,close,syncSession,dispose,choose,picked,drop,addLinks,probe,cancelProbe,pause,retry,cancel,
+  return {state,clearableIds,clearCompleted,downloadHistory,observeDownload,bindSection,activateSection,ordinaryQueue,selectSurfaceTab,savePreference,canInspect,inspect,urlBatch,applyUrlBatch,open,openEntry,reviewRecord,beginOriginalPick,pickedOriginal,refreshRecords:()=>{if(mayStart())listRecords(current);},removeLocalHistory,historyActive,close,syncSession,dispose,choose,picked,drop,addLinks,probe,cancelProbe,pause,retry,cancel,
     get count(){return state.tasks.filter(t=>!terminal.has(t.status)).length + state.observed.filter(t=>t.local && ['queued','running','paused'].includes(t.status)).length;},
     observedAction:(row,verb)=>current?.observer?.action(row,verb) || false,
     bindPicker:cb=>{pick=cb;}, idle:()=>pump(), destination,

@@ -341,6 +341,7 @@ for (const entry of ENTRIES) {
     await h.start();
     assert.equal(requests.filter(request => request.method === 'HEAD').length, 1);
     assert.equal(requests.filter(request => request.method !== 'HEAD').length, 3);
+    assert.deepEqual(requests.map(req => new Headers(req.headers).get('X-KVault-Download-Start')), ['1', null, null, null]);
     assert.deepEqual(h.native, []);
     h.assertIdle();
   });

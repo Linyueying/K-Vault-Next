@@ -20,6 +20,7 @@ import {
   onRequestDelete as deleteSettings,
 } from '../functions/api/manage/settings.js';
 import { invalidateRuntimeConfigCache } from '../functions/utils/runtime-config.js';
+import { ensureAuthSchema, ensureSchema } from '../functions/utils/schema.js';
 import { checkAuthentication, createSession } from '../functions/utils/auth.js';
 import '../assets/js/vault-sync.js';
 
@@ -521,4 +522,228 @@ test('Vault stops future requests and cancels ongoing sync when a protected requ
   assert.equal(revoked, 1);
   await assert.rejects(client.pull(), { name: 'AbortError' });
   assert.equal(calls, 2);
+});
+
+test('password login returns a retryable service error without replacing the session if issuance fails', async t => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => { invalidateRuntimeConfigCache(); db.close(); });
+  const env = { DB: wrapAsD1(db), BASIC_USER: username, BASIC_PASS: password, DISABLE_RATE_LIMIT: 'true' };
+  const existing = await signIn(env, 'Existing browser');
+  // An unsuccessful session insert must not send an invalid cookie to either browser.
+  const original = env.DB.batch;
+  const tryLogin = () => login(context(env, '/api/auth/login', existing, {
+    method: 'POST', body: JSON.stringify({ username, password }),
+  }));
+  for (const failure of [() => [{}, {}, { meta: { changes: 0 } }], () => { throw new Error('fixture unavailable'); }]) {
+    env.DB.batch = async () => failure();
+    const response = await tryLogin();
+    assert.equal(response.status, 503);
+    assert.equal(response.headers.get('Set-Cookie'), null);
+    assert.equal(response.headers.get('Retry-After'), '30');
+    assert.equal((await response.json()).code, 'SESSION_UNAVAILABLE');
+    const admitted = await check(context(env, '/api/auth/check', existing));
+    assert.equal((await admitted.json()).authenticated, true);
+  }
+  env.DB.batch = original;
+  assert.equal((await tryLogin()).status, 200);
+});
+
+test('a cold deployment reuses the complete auth schema even while unrelated migration writes are unavailable', async t => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => { invalidateRuntimeConfigCache(); db.close(); });
+  const env = { DB: wrapAsD1(db), BASIC_USER: username, BASIC_PASS: password, DISABLE_RATE_LIMIT: 'true' };
+  const existing = await signIn(env, 'Before a new deployment');
+  const binding = wrapAsD1(db);
+  let migrationWrites = 0;
+  env.DB = {
+    ...binding,
+    prepare(sql) {
+      if (/CREATE TABLE IF NOT EXISTS schema_migrations/i.test(sql)) {
+        migrationWrites++;
+        throw new Error('fixture: unrelated migration path is not accepting writes');
+      }
+      return binding.prepare(sql);
+    },
+  };
+  const result = await check(context(env, '/api/auth/check', existing));
+  assert.equal((await result.json()).authenticated, true);
+  const next = await signIn(env, 'After a new deployment');
+  assert.notEqual(next, existing);
+  const reopened = await check(context(env, '/api/auth/check', next));
+  assert.equal((await reopened.json()).authenticated, true);
+  assert.equal(migrationWrites, 0);
+  // Missing auth migration evidence must not be treated as an initialized auth schema.
+  db.prepare("DELETE FROM schema_migrations WHERE version = '0027_passkeys'").run();
+  const incomplete = { ...env, DB: { ...env.DB } };
+  const denied = await check(context(incomplete, '/api/auth/check', next));
+  assert.equal(denied.status, 503);
+  assert.equal((await denied.json()).authenticated, false);
+  assert.equal(migrationWrites, 1);
+});
+
+function holdGeneralMigration(binding, { holdProbe = false } = {}) {
+  let started, release, probeStarted, releaseProbe;
+  const gate = new Promise(resolve => { release = resolve; });
+  const startedWaiting = new Promise(resolve => { started = resolve; });
+  const probeGate = new Promise(resolve => { releaseProbe = resolve; });
+  const probeWaiting = new Promise(resolve => { probeStarted = resolve; });
+  let probes = 0;
+  const DB = { ...binding, prepare(sql) {
+    if (/CREATE TABLE IF NOT EXISTS schema_migrations/i.test(sql)) {
+      return { async run() {
+        started();
+        await gate;
+        throw new Error('fixture: general migration paused and did not finish');
+      } };
+    }
+    const stmt = binding.prepare(sql);
+    if (/SELECT COUNT\(\*\) AS present FROM schema_migrations/i.test(sql)) {
+      return { bind(...args) { return { async first() {
+        probes++;
+        const result = await stmt.bind(...args).first();
+        probeStarted();
+        if (holdProbe) await probeGate;
+        return result;
+      } }; } };
+    }
+    return stmt;
+  } };
+  return { DB, startedWaiting, release, probeWaiting, releaseProbe, get probes() { return probes; } };
+}
+
+test('existing cookies and fresh login work while an unrelated upgrade is still running', async t => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => { invalidateRuntimeConfigCache(); db.close(); });
+  const env = { DB: wrapAsD1(db), BASIC_USER: username, BASIC_PASS: password, DISABLE_RATE_LIMIT: 'true' };
+  const existing = await signIn(env, 'Existing same-origin browser');
+  const held = holdGeneralMigration(wrapAsD1(db));
+  const deployment = { ...env, DB: held.DB };
+  const migration = ensureSchema(deployment);
+  let timer;
+  await held.startedWaiting;
+  // A same-origin session from before deployment and a new sign-in should both
+  // complete while the unrelated write is still gated, not after it fails.
+  const auth = (async () => {
+    const response = await check(context(deployment, '/api/auth/check', existing));
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).authenticated, true);
+    const next = await signIn(deployment, 'New browser after deployment');
+    assert.notEqual(next, existing);
+    assert.equal((await (await check(context(deployment, '/api/auth/check', next))).json()).authenticated, true);
+    assert.equal(held.probes, 1);
+  })();
+  try {
+    await Promise.race([
+      auth,
+      new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('Authentication waited on the unrelated migration')), 2000); }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+    held.release();
+    await Promise.allSettled([migration, auth]);
+  }
+  assert.equal((await migration).ok, false);
+});
+
+test('incomplete auth waits for the in-flight upgrade and fails closed if it fails', async t => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => { invalidateRuntimeConfigCache(); db.close(); });
+  const env = { DB: wrapAsD1(db), BASIC_USER: username, BASIC_PASS: password, DISABLE_RATE_LIMIT: 'true' };
+  const cookie = await signIn(env, 'Browser before a migration');
+  db.prepare("DELETE FROM schema_migrations WHERE version = '0027_passkeys'").run();
+  const held = holdGeneralMigration(wrapAsD1(db));
+  const deployment = { ...env, DB: held.DB };
+  const migration = ensureSchema(deployment);
+  try {
+    await held.startedWaiting;
+    let finished = false;
+    const checkPending = check(context(deployment, '/api/auth/check', cookie)).then(value => { finished = true; return value; });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(finished, false);
+    held.release();
+    const result = await checkPending;
+    assert.equal(result.status, 503);
+    assert.equal((await result.json()).authenticated, false);
+  } finally { held.release(); await migration; }
+});
+
+test('explicit repair retains the barrier even when a complete marker read started first', async t => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  const initial = { DB: wrapAsD1(db) };
+  assert.equal((await ensureSchema(initial)).ok, true);
+  const held = holdGeneralMigration(wrapAsD1(db), { holdProbe: true });
+  const env = { DB: held.DB };
+  let earlySettled = false;
+  const early = ensureAuthSchema(env).then(value => { earlySettled = true; return value; });
+  await held.probeWaiting;
+  const repair = ensureSchema(env, { force: true });
+  try {
+    await held.startedWaiting;
+    let laterSettled = false;
+    const later = ensureAuthSchema(env).then(value => { laterSettled = true; return value; });
+    held.releaseProbe();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(earlySettled, false);
+    assert.equal(laterSettled, false);
+    assert.equal(held.probes, 1);
+    held.release();
+    assert.equal(await early, false);
+    assert.equal(await later, false);
+    assert.equal((await repair).ok, false);
+  } finally { held.releaseProbe(); held.release(); await repair; }
+});
+
+test('workspace continuity is opt-in, per verified cookie and never authenticates a request', async t => {
+  invalidateRuntimeConfigCache();
+  const db = new DatabaseSync(':memory:');
+  t.after(() => { invalidateRuntimeConfigCache(); db.close(); });
+  const records = new Map();
+  const local = {
+    BASIC_USER: username, BASIC_PASS: password,
+    img_url: {
+      get: async (key, opts) => opts?.type === 'json' ? JSON.parse(records.get(key) ?? 'null') : records.get(key) ?? null,
+      put: async (key, value) => { records.set(key, value); },
+      delete: async key => { records.delete(key); },
+    },
+  };
+  const opt = { 'X-KVault-Continuity':'1' };
+  const scoped = '/api/auth/check?upload=1';
+  const read = async (env,cookie,headers=opt,path=scoped) => {
+    const response = await check(context(env,path,cookie,{headers}));
+    assert.equal(response.status,200);
+    assert.equal(response.headers.get('Cache-Control'),'no-store');
+    return response.json();
+  };
+  assert.equal('viewerTag' in await read({},null),false);
+  for (const env of [local, {...local,DB:wrapAsD1(db)}]) {
+    const first = await signIn(env,'first');
+    const second = await signIn(env,'second');
+    const ordinary = await read(env,first,{});
+    const tagged = await read(env,first);
+    const {viewerTag,...unchanged} = tagged;
+    assert.equal(ordinary.authenticated,true);
+    assert.deepEqual(unchanged,ordinary);
+    assert.match(viewerTag,/^[a-f0-9]{64}$/);
+    assert.notEqual(viewerTag,first.split('=')[1]);
+    assert.equal((await read(env,first)).viewerTag,viewerTag);
+    assert.notEqual((await read(env,second)).viewerTag,viewerTag);
+    const legacy = second.replace('k_vault_session=','katelya_session=');
+    assert.equal((await read(env,legacy+'; '+first)).viewerTag,viewerTag);
+    assert.equal((await read(env,first+'; '+legacy)).viewerTag,viewerTag);
+    assert.equal('viewerTag' in await read(env,first,opt,'/api/auth/check'),false);
+    assert.equal('viewerTag' in await read(env,null),false);
+    const basic = await read(env,null,{...opt,Authorization:'Basic '+btoa(username+':'+password)});
+    assert.equal(basic.authenticated,true);
+    assert.equal('viewerTag' in basic,false);
+    const denied = await read(env,'k_vault_session='+viewerTag);
+    assert.equal(denied.authenticated,false);
+    assert.equal('viewerTag' in denied,false);
+    if (env.DB) {
+      const rows = db.prepare('SELECT id, token_digest, credential_tag FROM auth_sessions').all();
+      for (const row of rows) for (const value of Object.values(row)) assert.ok(!JSON.stringify(tagged).includes(value));
+    } else {
+      for(const key of records.keys())assert.ok(!key.includes(viewerTag));
+    }
+  }
 });

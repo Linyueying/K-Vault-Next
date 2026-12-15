@@ -261,7 +261,6 @@
     {"rule":"sensitive-log","path":"functions/utils/vault-store.js","key":"9cff6f4096f4ae3259638b04","count":2},
     {"rule":"sensitive-log","path":"functions/utils/webdav-server.js","key":"bb151c08986b2ca4fac87fac","count":1},
     {"rule":"sensitive-log","path":"login.html","key":"134ac213269d9d93e80c60a5","count":1},
-    {"rule":"sensitive-log","path":"login.html","key":"3b445a2f9239d4cd9f2acbbd","count":1},
     {"rule":"sensitive-log","path":"share.html","key":"c2c0114f6e70bccec9af2c02","count":1},
     {"rule":"sensitive-log","path":"share.html","key":"dfddbd0fcc5f03d180fbc325","count":1}
   ]

@@ -40,6 +40,37 @@ test('Deep links normalize file query/category and preserve explicit root, inval
   assert.equal(nativeHref(nativeRoute('settings',{group:'bogus'})),'/?view=settings');
   assert.equal(nativeHref(nativeRoute('home'),new URLSearchParams('redirect=https://evil.test/')),'/');
 });
+test('Shares picker targets survive href, reload and history without creating a Collect draft or falling back to root',async()=>{
+  const read=path=>fromAddress(readWorkspaceRoute(origin+path),'old-files-directory');
+  for(const shareTab of ['bundles','collect']){
+    const path='项目/图片 + A',base='/?view=shares&tab='+shareTab;
+    const target=base+'&'+new URLSearchParams({path});
+    const {ws,win,calls,pages}=fixture(base);
+    await ws.verify(admitted);
+    ws.navigate('shares',{shareTab,path,collectDraft:false});
+    assert.equal(ws.route.path,path);
+    assert.equal(win.location.search,target.slice(1));
+    assert.equal(ws.href('shares'),target);
+    assert.equal(read(target).path,path);
+    assert.equal(read(target).collectDraft,false);
+    ws.navigate('files');
+    win.history.pushState(null,'',target);win.dispatchEvent(new Event('popstate'));
+    assert.equal(ws.route.path,path);
+    assert.equal(ws.route.collectDraft,false);
+    assert.deepEqual(calls,[]);assert.deepEqual(pages,[]);
+    for(const suffix of ['&path=a&path=b','&folder=&path=other','&folder=a&folder=b','&path=a%2F..']){
+      const invalid=read(base+suffix);
+      assert.equal(invalid.path,'/',suffix);
+      assert.equal(invalid.collectDraft,false,suffix);
+      assert.equal(read(nativeHref(invalid)).path,'/',suffix);
+    }
+    assert.equal(read('/admin/shares?tab='+shareTab).path,'');
+  }
+  assert.equal(read('/?view=shares&path=ignore').path,'');
+  const legacy=read('/admin/shares?tab=collect&folder=Art%2FA');
+  assert.equal(legacy.collectDraft,true);
+  assert.equal(nativeHref(legacy),'/?view=shares&tab=collect&folder=Art%2FA');
+});
 test('Only explicit device bookmark gets a guest home capability check; no guest files or admin settings exception',() => {
   const mode = p => admissionRoute(readWorkspaceRoute(origin+p)).view;
   assert.equal(mode('/?view=settings&group=device&receive=1'),'home');
@@ -231,5 +262,156 @@ test('global counters survive pagehide, failed checks or a foreground cover but 
     if(action==='401'){respond.next=async()=>new Response('',{status:401});await assert.rejects(ws.verifiedFetch('/api/admin/db-status'));await tick();}
     if(action==='cross-tab'){const e=new Event('storage');Object.assign(e,{key:'kvault:native-session-closed'});win.dispatchEvent(e);await tick();}
     if(['pagehide','probe','unavailable'].includes(action))assert.equal(clears,0,action);else assert.ok(clears>=1,action);
+  }
+});
+
+test('capsules are cleared on cover and do not announce twice or outlive admission',async()=>{
+  const {ws,win}=fixture();
+  const messages=[];
+  assert.equal(ws.feedback('未获准'),'');
+  await ws.verify(admitted);
+  assert.equal(ws.feedback('保留页内反馈'),'保留页内反馈');
+  win.KVault={showToast:(...args)=>messages.push(args),clearToasts:()=>{messages.length=0;}};
+  assert.equal(ws.feedback('复制成功'),'');
+  assert.deepEqual(messages,[['复制成功','success']]);
+  win.document.visibilityState='hidden';
+  win.document.dispatchEvent(new Event('visibilitychange'));
+  assert.equal(ws.feedback('过期回执'),'');
+  assert.deepEqual(messages,[]);
+});
+
+test('only a real foreground transition starts a probe and duplicate notifications cannot restart it',async t=>{
+  const pending=Promise.withResolvers(),signals=[];
+  t.mock.method(globalThis,'fetch',async (_url,{signal})=>{signals.push(signal);await pending.promise;return Response.json(admin);});
+  const {win,ws}=fixture();
+  await ws.verify(admitted);
+  const visible=state=>{win.document.visibilityState=state;win.document.dispatchEvent(new Event('visibilitychange'));};
+  visible('visible');
+  visible('hidden');visible('visible');visible('visible');
+  const started=signals.length;
+  pending.resolve();await tick();
+  assert.equal(started,1);
+  assert.equal(signals[0].aborted,false);
+  assert.equal(ws.auth.covered,false);
+  visible('visible');await tick();
+  assert.equal(signals.length,1);
+});
+
+test('concurrent business refusals share one session check without triggering view reloads',async t=>{
+  const pending=Promise.withResolvers();
+  const check=t.mock.method(globalThis,'fetch',async()=>{await pending.promise;return Response.json(admin);});
+  const {ws,respond,calls}=fixture('/?view=shares');
+  await ws.verify(admitted);
+  respond.next=async()=>new Response('',{status:403});
+  const requests=Promise.all([ws.verifiedFetch('/api/manage/shares'),ws.verifiedFetch('/api/manage/folders')]);
+  await tick();
+  const during=[ws.auth.checking,ws.auth.covered];
+  pending.resolve();
+  assert.deepEqual((await requests).map(r=>r.status),[403,403]);
+  assert.equal(check.mock.callCount(),1);
+  assert.deepEqual(during,[false,false]);
+  assert.equal(calls.length,2);
+});
+
+test('a silent 403 check applies a downgrade to the current route and cannot override a logout or 401',async t=>{
+  const check=t.mock.method(globalThis,'fetch');
+  for(const action of ['navigate','logout','cross-tab','401']){
+    const pending=Promise.withResolvers(),signals=[];
+    check.mock.mockImplementation(async (_url,{signal})=>{
+      signals.push(signal);
+      return signals.length===1?pending.promise:Response.json({authenticated:false,authRequired:true});
+    });
+    const {ws,win,respond}=fixture('/?upload=1');
+    await ws.verify(admitted);
+    respond.next=async()=>new Response('',{status:403});
+    const refused=assert.rejects(ws.verifiedFetch('/api/manage/shares'),{name:'AbortError'});
+    await tick();
+    if(action==='navigate')ws.navigate('files');
+    if(action==='logout'){
+      respond.next=async()=>Response.json({ok:true});
+      await ws.logout();
+    }
+    if(action==='cross-tab')win.dispatchEvent(Object.assign(new Event('storage'),{key:'kvault:native-session-closed'}));
+    if(action==='401'){
+      respond.next=async()=>new Response('',{status:401});
+      await assert.rejects(ws.verifiedFetch('/api/manage/list'),{name:'AbortError'});
+    }
+    pending.resolve(Response.json(action==='navigate'?guest:admin));
+    await refused;await tick();
+    assert.equal(signals[0].aborted,action!=='navigate',action);
+    assert.equal(ws.auth.status,'anonymous',action);
+    assert.equal(ws.auth.session,null);
+  }
+});
+
+test('foreground verification expires even on a stuck body and never admits late or superseded responses',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const body=Promise.withResolvers(),latest=Promise.withResolvers();
+  const signals=[];
+  t.mock.method(globalThis,'fetch',async (_url,{signal})=>{
+    signals.push(signal);
+    return {ok:true,json:()=>signals.length===1?body.promise:latest.promise};
+  });
+  const {ws,win,covered,calls}=fixture('/?view=files');
+  await ws.verify(admitted);
+  const epoch=ws.auth.epoch;
+  const visible=state=>{win.document.visibilityState=state;win.document.dispatchEvent(new Event('visibilitychange'));};
+  visible('hidden');visible('visible');await tick();
+  assert.ok(covered.has('data-native-covered'));
+  assert.equal(ws.auth.checking,true);
+  await assert.rejects(ws.verifiedFetch('/api/manage/document',{method:'POST'}),{name:'AbortError'});
+  assert.deepEqual(calls,[]);
+  t.mock.timers.tick(12_000);await tick();
+  assert.equal(ws.auth.status,'error');
+  assert.equal(ws.auth.checking,false);
+  assert.equal(ws.auth.session,null);
+  assert.ok(ws.auth.epoch>epoch);
+  assert.ok(signals[0].aborted);
+  await assert.rejects(ws.verifiedFetch('/api/manage/list'),{name:'AbortError'});
+  const retry=ws.verify();
+  body.resolve(admin);await tick();
+  assert.equal(ws.auth.status,'pending');
+  latest.resolve(guest);await retry;
+  assert.equal(ws.auth.status,'anonymous');
+  assert.equal(ws.auth.session,null);
+  assert.deepEqual(calls,[]);
+});
+
+test('a manual foreground retry cancels the older probe, preserves a valid epoch and never replays writes',async t=>{
+  const blocked=Promise.withResolvers(),signals=[];
+  t.mock.method(globalThis,'fetch',async(_url,{signal})=>{
+    signals.push(signal);
+    return signals.length===1?blocked.promise:Response.json(admin);
+  });
+  const {ws,calls}=fixture('/?view=shares');
+  await ws.verify(admitted);
+  const epoch=ws.auth.epoch;
+  const prior=ws.verify(null,true);
+  await ws.verify(null,true);
+  assert.equal(signals[0].aborted,true);
+  blocked.resolve(new Response('',{status:401}));await prior;
+  assert.deepEqual([ws.auth.status,ws.auth.epoch,ws.auth.checking,ws.auth.covered],['admin',epoch,false,false]);
+  assert.deepEqual(calls,[]);
+});
+
+test('a changed or lost verified continuity tag retires old administrator state, not legacy untagged sessions',async t=>{
+  const tag='a'.repeat(64),changed='b'.repeat(64);
+  const auth=viewerTag=>({...admin,...viewerTag&&{viewerTag}});
+  let next;
+  t.mock.method(globalThis,'fetch',async (_url,{headers})=>{
+    assert.equal(new Headers(headers).get('X-KVault-Continuity'),'1');
+    return Response.json(auth(next));
+  });
+  for(const [from,to,shouldClear] of [[tag,tag,false],[tag,changed,true],[tag,null,true],[null,null,false]]){
+    const {ws}=fixture('/?view=shares');
+    await ws.verify(Promise.resolve(auth(from)));
+    const epoch=ws.auth.epoch;
+    ws.transfers.count=3;
+    next=to;
+    await ws.verify(null,true);
+    assert.equal(ws.auth.status,'admin');
+    assert.equal(ws.auth.epoch,epoch+Number(shouldClear));
+    assert.equal(ws.transfers.count,shouldClear?0:3);
+    assert.equal(ws.auth.session.auth.viewerTag,to||undefined);
   }
 });

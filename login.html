@@ -41,7 +41,6 @@
 
     .login-container {
       width: min(380px, 100%);
-      animation: riseInSm 0.4s var(--ease-fluid);
     }
 
     .login-card {
@@ -155,7 +154,6 @@
       background: transparent;
       color: var(--text-muted);
       cursor: pointer;
-      transition: background-color 0.15s ease, color 0.15s ease;
     }
 
     .password-toggle:hover {
@@ -209,7 +207,6 @@
       cursor: pointer;
       display: grid;
       place-items: center;
-      transition: background-color 0.15s ease, border-color 0.15s ease;
     }
 
     .remember-check:hover {
@@ -285,7 +282,7 @@
       </div>
       <h1 class="login-title" data-brand-name>K-Vault-NEXT</h1>
 
-      <div class="error-message" id="errorMessage" role="alert">
+      <div class="error-message kv-feedback" id="errorMessage" role="alert">
         <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true">
           <circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="8" y2="12"/><line x1="12" x2="12.01" y1="16" y2="16"/>
         </svg>
@@ -310,7 +307,7 @@
               <rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>
             </svg>
             <input type="password" id="password" class="input has-toggle" autocomplete="current-password" placeholder="请输入密码" required>
-            <button type="button" class="password-toggle" id="passwordToggleBtn" onclick="togglePassword()" aria-label="显示密码">
+            <button type="button" class="password-toggle kv-press" id="passwordToggleBtn" onclick="togglePassword()" aria-label="显示密码">
               <svg class="lucide-ico lucide-ico--sm ico-show" viewBox="0 0 24 24" aria-hidden="true">
                 <path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/><circle cx="12" cy="12" r="3"/>
               </svg>
@@ -323,7 +320,7 @@
 
         <div class="remember-row">
           <label class="remember-label">
-            <input type="checkbox" id="remember" class="remember-check" checked>
+            <input type="checkbox" id="remember" class="remember-check kv-state" checked>
             <span>保持登录状态</span>
           </label>
         </div>
@@ -341,27 +338,50 @@
   </main>
 
   <script>
-    // 页面加载时检查认证状态
-    (async function() {
-      try {
-        const response = await fetch('/api/auth/check');
-        const data = await response.json();
-
-        if (!data.authRequired) {
-          redirectToTarget();
-          return;
-        }
-
-        if (data.passkeyAvailable && KVaultPasskey.supported()) {
-          document.getElementById('passkeyLoginBtn').hidden = false;
-        }
-        if (data.authenticated) {
-          redirectToTarget();
-        }
-      } catch (e) {
-        console.error('Auth check failed:', e);
+    const initialSessionCheck = new AbortController();
+    void verifyBrowserSession({ signal: initialSessionCheck.signal }).then(state => {
+      if (initialSessionCheck.signal.aborted) return;
+      if (state.accepted) {
+        redirectToTarget();
+      } else if (state.error) {
+        showError(state.error);
+      } else if (state.passkeyAvailable && KVaultPasskey.supported()) {
+        document.getElementById('passkeyLoginBtn').hidden = false;
       }
-    })();
+    });
+
+    function responseError(response, body) {
+      if (body?.code === 'PREVIEW_AUTH_NOT_CONFIGURED') {
+        return '这个预览站点没有配置登录。请打开原来登录的站点，或让管理员检查预览环境配置。';
+      }
+      if (response.status === 503 || body?.code === 'SESSION_UNAVAILABLE') {
+        return '登录会话服务暂不可用。请稍后重试，不需要修改密码。';
+      }
+      return '';
+    }
+
+    async function verifyBrowserSession({ signal } = {}) {
+      try {
+        const response = await fetch('/api/auth/check', { cache: 'no-store', credentials: 'same-origin', signal });
+        const data = await response.json().catch(() => null);
+        if (!response.ok || typeof data?.authenticated !== 'boolean' || typeof data?.authRequired !== 'boolean') {
+          return { error: responseError(response, data) || '无法确认登录状态，请稍后重试。' };
+        }
+        return { accepted: data.authenticated === true, passkeyAvailable: data.passkeyAvailable === true };
+      } catch {
+        return { error: '无法确认登录状态，请检查网络后重试。' };
+      }
+    }
+
+    async function finishLogin() {
+      const state = await verifyBrowserSession();
+      if (state.accepted) {
+        redirectToTarget();
+        return;
+      }
+      showError(state.error || '登录后此浏览器未建立会话。请确认使用原来的站点域名，并允许此站点保存 Cookie 后重试。');
+      setLoading(false);
+    }
 
     /**
      * 把 `?redirect=` 收敛成一个同源相对路径，阻断开放重定向与 XSS。
@@ -442,21 +462,24 @@
         return;
       }
 
+      initialSessionCheck.abort();
       setLoading(true);
 
       try {
         const response = await fetch('/api/auth/login', {
           method: 'POST',
+          credentials: 'same-origin',
+          cache: 'no-store',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ username, password, remember })
         });
 
-        const data = await response.json();
+        const data = await response.json().catch(() => null);
 
-        if (data.success) {
-          redirectToTarget();
+        if (response.ok && data?.success === true) {
+          await finishLogin();
         } else {
-          showError(data.message || '登录失败');
+          showError(responseError(response, data) || data?.message || '登录服务返回异常，请稍后重试。');
           setLoading(false);
         }
       } catch (error) {
@@ -468,11 +491,12 @@
 
     document.getElementById('passkeyLoginBtn').addEventListener('click', async function () {
       hideError();
+      initialSessionCheck.abort();
       setLoading(true);
       try {
         const remember = Boolean(document.getElementById('remember')?.checked);
         await KVaultPasskey.login({ remember });
-        redirectToTarget();
+        await finishLogin();
       } catch (error) {
         showError(error.name === 'NotAllowedError' ? 'Passkey 登录已取消或此设备没有可用凭据。' : error.message);
         setLoading(false);

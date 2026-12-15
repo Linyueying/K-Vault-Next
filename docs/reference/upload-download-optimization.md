@@ -70,7 +70,7 @@ uploading → object_ready → （写元数据）→ done
 
 `POST /api/chunked-upload/init` 接收 JSON（`uploadProtocol: 2`）；客户端以响应中的 `uploadId`、`chunkSize`、`totalChunks` 为准。网页分片需要可识别的站点用户（会话 Cookie 或站点 Basic），不是 REST v1 的 Bearer Token。管理端走 `/api/manage/upload/{operation}`，写请求还检查同源 `Origin`。
 
-- **本地片**：`POST /api/chunked-upload/chunk?uploadId=<id>&chunkIndex=<n>`。索引从 0 开始，正文是该片本身，通常为 `application/octet-stream`；浏览器发送定长 Blob，由运行时生成准确的 `Content-Length`。每个非末片等于计划片宽，末片等于剩余字节数。携带采样指纹的本地任务还要传 `X-Chunk-SHA256`；Telegram 按 `prepare` 返回的许可发送。
+- **本地片**：`POST /api/chunked-upload/chunk?uploadId=<id>&chunkIndex=<n>`。索引从 0 开始，正文是该片本身，通常为 `application/octet-stream`；浏览器发送定长 Blob，由运行时生成准确的 `Content-Length`。每个非末片等于计划片宽，末片等于剩余字节数。携带采样指纹的本地任务还要传 `X-Chunk-SHA256`。Telegram 需要 `init`、`prepare` 或上一片回执返回的有效许可。
 - **不接受 FormData 分片**：坐标只放在表单里会返回 400；坐标、任务、归属校验通过后，若正文是 multipart 则返回 415。缺失/非法长度为 400 `CHUNK_LENGTH_MISSING`，与任务不符为 400 `CHUNK_SIZE_MISMATCH`。不猜测旧任务片宽。兼容既有存储记录不等于兼容旧请求格式。
 - **URL Range 片**：`POST /api/chunked-upload/url-chunk` 接收 JSON；由服务端按绑定的 URL、版本和范围取片。不能用本地正文填入该会话（409 `URL_CHUNK_REQUIRED`）。恢复 R2 时，只有有效片号、ETag 和适用的长度/校验记录才可跳过。
 - **完成**：`POST /api/chunked-upload/complete` 接收 JSON；完整的有序 `partChecksums` 与采样任务对应，R2 还使用有序 `{partNumber, etag}` 回执（片号从 1 开始）。网络进度 100% 不等于文件已发布，以完成响应里的 `src` 为准。遇到带有 `missingChunks` 的 `CHUNKS_INCOMPLETE` 只修复所列缺片，不重建整项。
@@ -104,13 +104,15 @@ uploading → object_ready → （写元数据）→ done
 已确认回执重放从 2 次降到 1 次。如果上一片已携带下一片许可，本来就不需发
 `prepare`，不从这一改动获益。无效参数、无权和顺序错误不会写许可。
 
-浏览器与服务端之间的请求次数不变；仍遵守每频道单路发送、3.2 秒间隔、
-Telegram 冷却，以及消费许可时的实时校验。此改动不改变分片传输速度，
-收益上限是省下的 D1 往返，不能用本地 SQLite 模拟外推线上收益。
+前台新建本地 Telegram 分片任务时，浏览器在 `init` 中带上 `firstAttemptId`（UUID），同时预读首片摘要。
+任务与清理记录写入后，服务端在写入断点映射和计数的同时，尝试用一次 D1 条件写预留频道。
+频道空闲且没有其他未完成的分片任务时，`init` 可返回 `firstPermit`（`chunkIndex: 0`、`ticket`、`validForMs`），省去首片的 `prepare` 往返。
+首片请求把许可放在 `X-Upload-Permit`，把同一尝试 ID 放在 `X-Telegram-Upload-Attempt`。
+服务端在消费首片许可的同一次条件写中绑定 `X-Chunk-SHA256`。频道仍按单路发送、3.2 秒间隔及实时冷却校验。
 
-新建 Telegram 分片任务时，首片摘要可以在 `init` 等待期间预读。只在服务端
-确认了相同分片大小后复用；预读失败时按正常必读路径重算。恢复上传仍先核验旧回执，
-R2 不走这个预读分支。未拿到服务端许可仍不能发送文件字节，首片之后沿用原来的两片前瞻。
+浏览器仅在服务端确认相同片宽后复用摘要，预读失败时重算。许可最长有效 15 秒，浏览器从发起 `init` 开始保守计时并预留 1 秒。
+许可缺失或临近过期时走 `prepare`，页面在后台时等到回到前台再申请。同一任务可立即替换尚未消费的首片预留。
+旧客户端、断点恢复和 URL 转存沿用原流程。未拿到许可不能发送文件字节。首片之后沿用两片前瞻。
 
 #### Telegram 分片结果待核对
 

@@ -95,12 +95,18 @@ body:has(.ql-dialog[open]) { overflow: hidden; }
   touch-action: manipulation;
 }
 .ql-button:hover:not(:disabled) { background: var(--ql-hover); }
+.ql-button:active:not(:disabled) { color:var(--ql-accent); background-color:var(--ql-hover); box-shadow:inset 0 0 0 1px var(--ql-line); }
 .ql-button:focus-visible { outline: 2px solid var(--ql-accent); outline-offset: 1px; }
 .ql-button:disabled { opacity: .35; cursor: default; }
 .ql-button[hidden], .ql-footer[hidden], .ql-loading[hidden] { display: none; }
 .ql-glyph { font-size: 18px; }
 .ql-button__label { white-space: nowrap; }
 .ql-button--primary { color: var(--ql-accent); background: var(--ql-hover); font-weight: 650; }
+.ql-reader #copyBtn .ql-button__label { min-inline-size:4em; }
+.ql-reader #copyBtn .ql-check { opacity:0; stroke-dasharray:1; stroke-dashoffset:1; }
+.ql-reader #copyBtn[data-copied] { color:var(--ql-accent); }
+.ql-reader #copyBtn[data-copied] .ql-link { opacity:0; }
+.ql-reader #copyBtn[data-copied] .ql-check { opacity:1; stroke-dashoffset:0; }
 .ql-stage { position: relative; min-height: 0; overflow: hidden; background: var(--ql-stage); isolation: isolate; }
 .ql-content, .ql-image-surface, .ql-frame, .ql-loading { position: absolute; inset: 0; width: 100%; height: 100%; }
 html[data-theme="dark"] .ql-panel { border-color: var(--ql-line); }
@@ -287,4 +293,20 @@ html[data-perf="low"] .ql-reader-bar { backdrop-filter: none; }
   box-shadow: 0 5px 20px rgba(18, 47, 82, .15);
   white-space: nowrap;
   pointer-events: none;
+}
+
+/* Keep motion on the controls. The gesture engine exclusively owns the media,
+   its pan/zoom surface, the dialog flight and the drag-to-dismiss transform. */
+@media (prefers-reduced-motion:no-preference) {
+  html:not([data-perf=low]):not([data-native-covered]) {
+    & .ql-button { transition:var(--transition-press); }
+    & .ql-button:active:not(:disabled) { scale:var(--press-scale); transition-duration:var(--dur-press); }
+    & .ql-reader #copyBtn .ql-link { transition:opacity var(--dur-fast) var(--ease-fluid); }
+    & .ql-reader #copyBtn[data-copied] .ql-check { transition:stroke-dashoffset var(--dur-base) var(--ease-fluid); }
+    & .ql-reader .deferred-gate .gate-icon { transition:scale var(--dur-fast) var(--ease-press); }
+    & .ql-reader .deferred-gate:active .gate-icon { scale:.92; }
+    & .ql-reader .archive-entry-preview > header { animation:kv-content-in var(--dur-fast) var(--ease-fluid) backwards; }
+    /* Preserve the feedback capsule's translateX centering. */
+    & .ql-feedback:not([hidden]) { animation:fadeIn var(--dur-fast) var(--ease-fluid) backwards; }
+  }
 }

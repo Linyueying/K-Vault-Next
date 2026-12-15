@@ -79,6 +79,7 @@ const checks=await withNavigationFixture(repo,f=>f.withPages(async({origin,admin
       try{const res=await route.fetch();held.resolve(res.status());await release.promise;await route.fulfill({response:res});}
       catch(e){held.reject(e);await route.abort().catch(()=>{});}
     },{times:1});
+    await button(shareRow,'更多操作').click();
     await button(shareRow,'撤销分享').click();await confirmShare('撤销分享').waitFor();
     assert.equal(calls.length,1);await confirmShare('撤销分享').click();
     const timeout=AbortSignal.timeout(30000);

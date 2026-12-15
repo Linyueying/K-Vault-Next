@@ -230,9 +230,9 @@
     function fly(reverse) {
       if (!gestures.supportsMotion() || !dialog.animate) return null;
       const thumbnail = thumbnailFor(index);
-      if (!thumbnail) return null;
+      if (!thumbnail || thumbnail.hidden || thumbnail.closest("[inert]")) return null;
       const start = thumbnail.getBoundingClientRect();
-      if (start.width < 8 || start.height < 8 || start.bottom < 0 || start.top > innerHeight) return null;
+      if (start.width < 8 || start.height < 8 || start.bottom <= 0 || start.top >= innerHeight || start.right <= 0 || start.left >= innerWidth) return null;
       const target = gestures.fitRect(stage.getBoundingClientRect(), image?.naturalWidth || thumbnail.naturalWidth,
         image?.naturalHeight || thumbnail.naturalHeight);
       if (target.width < 8 || target.height < 8) return null;

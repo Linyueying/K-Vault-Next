@@ -2,6 +2,7 @@
 import { createWorkspace } from './state.mjs';
 import { HomeView } from './home.mjs';
 import { FilesView } from './files.mjs';
+import { clearedSearch, filesQuery } from './files2-controller.mjs';
 import { SharesView } from './shares.mjs';
 import { createWorkspaceAirdrop, WorkspaceAirdropPanel } from './airdrop.mjs';
 import { uploadRole, publicUploadNodes } from './transfer-state.mjs';
@@ -21,17 +22,36 @@ const app = createApp({
   components:{HomeView,FilesView,SharesView,TransferView,SettingsView,WorkspaceAirdropPanel},
   setup() {
     const w = workspace, query = ref(''), account = ref(/** @type {HTMLDetailsElement|null} */ (null));
+    // Match the breakpoint where the single navigation strip becomes a bottom dock.
+    const narrow = win.matchMedia('(max-width:959px)');
+    const compact = ref(narrow.matches);
+    const syncWidth = () => { compact.value = narrow.matches; account.value?.removeAttribute('open'); };
+    narrow.addEventListener('change',syncWidth);
+    onBeforeUnmount(()=>narrow.removeEventListener('change',syncWidth));
     const admin = computed(() => w.auth.status === 'admin');
     const admitted = computed(() => ['admin','guest','open'].includes(w.auth.status));
-    const airdrop=createWorkspaceAirdrop(w,win);
+    const airdrop=createWorkspaceAirdrop(w,win,()=>{
+      if (win.AirdropPanel) app.component('airdrop-panel',win.AirdropPanel);
+    });
     const transferMember=computed(()=>admin.value||['guest-upload','open'].includes(w.auth.session?.mode));
     const mayUpload=computed(()=>{
       const role=uploadRole(w.auth);
       return !w.auth.checking&&!w.auth.covered&&(role==='admin'||!!role&&publicUploadNodes(w.auth.session,role).length>0);
     });
+    // Cross-folder results and Trash have no implicit upload destination, even
+    // when their URL remembers a folder. Offer an explicitly labelled root action.
+    const rootUpload = computed(() => {
+      if (!admin.value || w.route.section!=='files' || w.route.locate) return false;
+      const target = filesQuery(w.route);
+      return !!target && (target.cross || w.route.tool==='trash');
+    });
+    const activeSearch = computed(() => admin.value && w.route.section==='files' && !w.route.tool && w.route.scope==='all' ? w.route.q : '');
     function searchFiles() {
+      if (!admin.value || w.auth.checking || w.auth.covered) return;
       const q = query.value.trim();
-      if (admin.value && q) w.navigate('files',{q,scope:'all',path:'',category:'',storage:'',favorite:false});
+      query.value = q;
+      if (q) w.navigate('files',{q,scope:'all',path:'',category:'',storage:'',favorite:false});
+      else if (activeSearch.value) w.navigate('files',clearedSearch(w.route));
     }
     // Leave native modified clicks/new tabs alone. All ordinary section changes
     // update history + the shared route without fetching markup or scripts.
@@ -44,8 +64,8 @@ const app = createApp({
     }
     const current = section => w.route.section === section ? 'page' : undefined;
     watch(() => w.auth.epoch,() => { query.value = ''; account.value?.removeAttribute('open'); },{flush:'sync'});
-    watch(() => [w.route.section,w.route.q,w.route.scope],() => {
-      if (w.route.section === 'files') query.value = w.route.scope === 'all' ? w.route.q : '';
+    watch(() => [w.auth.status,w.route.section,w.route.q,w.route.scope,w.route.tool],() => {
+      query.value = activeSearch.value;
     },{immediate:true});
     // Animate only the incoming, already admitted section. Never hold an outgoing
     // view open, clone its contents, delay navigation, or touch the transfer owner.
@@ -118,6 +138,7 @@ const app = createApp({
       void nextTick().then(() => root.removeAttribute('data-nv-swapping-files'));
     });
     watch(() => w.route.section, section => {
+      account.value?.removeAttribute('open');
       const from = previous;
       previous = section;
       settle();
@@ -140,10 +161,9 @@ const app = createApp({
       }
     });
     watchSyncEffect(() => { root.dataset.authState = w.auth.status; root.dataset.section = w.route.section; });
-    return {w,admin,admitted,transferMember,mayUpload,airdrop,query,account,searchFiles,go,current};
+    return {w,compact,admin,admitted,transferMember,mayUpload,rootUpload,airdrop,query,activeSearch,account,searchFiles,go,current};
   },
 });
-if (win.AirdropPanel) app.component('airdrop-panel',win.AirdropPanel);
 /** @type {Window & {KVaultControls?:{installVue:(app:any)=>void}}} */ (window).KVaultControls?.installVue(app);
 app.mount(root);
 root.setAttribute('data-workspace-ready','');

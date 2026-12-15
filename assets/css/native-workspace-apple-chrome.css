@@ -1,4 +1,4 @@
-/* One physical nav: a desktop tab rail and a safe-area-aware floating touch dock.
+/* One physical nav: a desktop tab rail and a safe-area-aware bottom touch bar.
    Keep the header itself free of filters/transforms: it contains a fixed child. */
 .nv-body {
   --nv-line: color-mix(in srgb,var(--text-main) 9%,transparent);
@@ -13,7 +13,7 @@ html[data-theme=dark] .nv-body {
   --nv-glass: color-mix(in srgb,var(--glass-elevated) 62%,var(--bg-body));
 }
 .nv-bar { background:var(--nv-glass); border-color:var(--nv-line) }
-.nv-bar-inner { max-width:76rem; gap:var(--sp-3); padding-block:var(--sp-3) }
+.nv-bar-inner { max-width:71rem; gap:var(--sp-3) }
 .nv-brand { min-width:0; letter-spacing:-.025em; gap:var(--sp-2) }
 .nv-brand span { max-width:12ch }
 .nv-top-action,.nv-account summary,.nv-search {
@@ -42,30 +42,69 @@ html[data-theme=dark] .nv-body {
 .nv-account-menu .nv-extensions {gap:var(--sp-1);padding:var(--sp-1) 0}
 .nv-account-menu a span { font-size:var(--fs-sm); color:var(--text-muted) }
 
+/* A full-width bar with one compact mark, shared by both layouts. */
 .nv-dock {
-  position:relative; gap:2px; margin-inline-start:var(--sp-1); padding:var(--sp-1);
-  border-radius:var(--r-pill); background:var(--nv-wash)
+  --nv-rail-mark:2.25rem;
+  --nv-rail-corner:var(--r-xs) var(--r-xs) 0 0;
+  position:relative;gap:0;margin:0;
 }
-.nv-dock a { min-width:0; gap:var(--sp-1); color:var(--text-sub); border-radius:var(--r-pill); padding-inline:var(--sp-3); font-size:var(--fs-md); font-weight:550 }
-.nv-dock a[aria-current="page"] { font-weight:700 }
-.nv-dock a[aria-current="page"] svg { stroke-width:2.1 }
-.nv-dock .nv-count { background:var(--action-bg); color:var(--action-text); top:0; right:0; font-weight:680; text-align:center; font-variant-numeric:tabular-nums }
-.nv-dock a:focus-visible,.nv-account-menu :is(a,button):focus-visible {outline-offset:-2px}
-@media(min-width:960px) and (max-width:1150px) {
-  .nv-bar-inner { padding-inline:var(--sp-4);gap:var(--sp-2) }
-  .nv-dock a { padding-inline:var(--sp-2) }
-  .nv-global-actions .nv-top-action { padding-inline:var(--sp-3) }
+.nv-dock a {
+  gap:.35rem;padding:0;color:var(--text-sub);font-size:.94rem;
+  font-weight:510;line-height:1.2;letter-spacing:.01em;outline-offset:-4px;
+}
+.nv-dock a[aria-current="page"] {color:var(--nv-accent);font-weight:690}
+.nv-dock a[aria-current="page"] svg {stroke-width:2.05}
+.nv-dock .nv-count {
+  background:var(--nv-accent);color:var(--bg-body);top:5px;right:0;
+  padding:0 .25rem;line-height:1rem;font-weight:680;text-align:center;font-variant-numeric:tabular-nums;
+}
+.nv-account-menu :is(a,button):focus-visible {outline-offset:-2px}
+@media (hover:hover) {
+  .nv-dock a:not([aria-disabled="true"]):hover {color:var(--nv-accent)}
+}
+/* The legacy toast keeps round capsule ends, not the product card curve.
+   Leave the navigation clickable under passive notices, but never disable undo. */
+.nv-body .toast { corner-shape:round; pointer-events:none }
+.nv-body .toast__action { pointer-events:auto }
+@media(min-width:960px) {
+  .nv-body { --nv-rail-height:4.25rem }
+  .nv-body .toast-stack { top:calc(var(--nv-rail-height) + env(safe-area-inset-top,0px)) }
+  .nv-bar-inner {padding-block:0;gap:clamp(.5rem,1vw,1rem)}
+  .nv-bar .nv-brand {gap:.5rem;font-size:1.02rem;font-weight:710}
+  .nv-bar .nv-brand span {max-width:15ch}
+  .nv-bar .nv-brand img {width:30px;height:30px}
+  .nv-dock {--nv-rail-mark:3.4rem;margin-inline-start:clamp(.25rem,1.35vw,1.55rem)}
+  .nv-dock a {width:clamp(4.3rem,6vw,5.3rem);height:var(--nv-rail-height);white-space:nowrap}
+  .nv-dock a svg {width:1.15rem;height:1.15rem}
+  .nv-bar .nv-search {border-radius:var(--r-sm);width:min(100%,16rem);gap:.45rem;padding-inline:.75rem}
+  .nv-bar .nv-global-actions {gap:.25rem}
+  .nv-bar .nv-global-actions .nv-top-action {
+    background:transparent;color:var(--text-sub);border:0;
+    font-size:.875rem;font-weight:560;padding-inline:.55rem;border-radius:var(--r-sm);
+  }
+  .nv-bar .nv-global-actions [data-global-upload] {color:var(--nv-accent);font-weight:650}
+  .nv-bar .nv-account summary {border:0;background:transparent;color:var(--text-sub)}
+  .nv-bar .nv-account[open] summary {background:var(--nv-soft);color:var(--nv-accent)}
+}
+@media(min-width:960px) and (max-width:1100px) {
+  .nv-bar-inner {padding-inline:var(--sp-4);gap:var(--sp-2)}
+  .nv-dock {margin-inline-start:0}
+  .nv-bar .nv-global-actions .nv-top-action {padding-inline:.35rem}
+  .nv-bar .nv-brand span {max-width:12ch}
 }
 @media(max-width:959px){
-  .nv-bar-inner { gap:var(--sp-2); padding-block:var(--sp-2) }
-  .nv-search { width:100%; padding-inline:var(--sp-3) }
+  .nv-bar-inner {gap:var(--sp-2);padding-block:var(--sp-2)}
+  .nv-search {width:100%;padding-inline:var(--sp-3)}
   .nv-dock {
-    position:fixed; left:max(var(--sp-3),env(safe-area-inset-left));right:max(var(--sp-3),env(safe-area-inset-right));
-    bottom:max(var(--sp-3),env(safe-area-inset-bottom)); margin-inline:auto; max-width:30rem;
-    padding:5px; border:1px solid var(--nv-line); background:var(--nv-glass); box-shadow:var(--shadow-elevated)
+    --nv-rail-corner:0 0 var(--r-xs) var(--r-xs);
+    position:fixed;justify-content:center;border-top:1px solid var(--nv-line);
+    background:linear-gradient(var(--nv-glass),var(--nv-glass)) var(--bg-body);
+    padding:0 max(.4rem,env(safe-area-inset-right)) env(safe-area-inset-bottom) max(.4rem,env(safe-area-inset-left));
   }
-  .nv-dock a { flex:1 1 0; gap:2px; min-height:52px; padding:var(--sp-1) 0; font-size:var(--fs-xs) }
-  .nv-dock a svg { width:1.3rem; height:1.3rem }
+  .nv-dock a {height:4.15rem;max-width:8.25rem;padding:.375rem .125rem .25rem;gap:.25rem;font-size:.75rem}
+  .nv-dock a svg {width:1.375rem;height:1.375rem;stroke-width:1.7}
+  .nv-dock a[aria-current="page"] svg {stroke-width:2.15}
+  .nv-dock .nv-count {right:max(0px,calc(50% - 1.6rem))}
   .nv-main {padding-bottom:calc(6.25rem + env(safe-area-inset-bottom))}
   html:has(.nv-dock) {scroll-padding-block-end:calc(6.25rem + env(safe-area-inset-bottom))}
 }
@@ -84,17 +123,9 @@ html[data-theme=dark] .nv-body {
   .nv-search:has(button) svg {display:none}
   .nv-search button {min-width:var(--h-ctrl-lg); margin-inline-end:calc(0px - var(--sp-2))}
 }
-@media(max-width:359px){
-  .nv-dock {left:max(var(--sp-2),env(safe-area-inset-left));right:max(var(--sp-2),env(safe-area-inset-right))}
-}
 @media(min-height:440px) and (prefers-reduced-transparency:no-preference){
   @supports (backdrop-filter:blur(1px)){
-    html:not([data-perf=low]) :is(.nv-account-menu,.nv-dock) {
-      backdrop-filter:saturate(var(--glass-saturate)) blur(14px)
-    }
-    @media(max-width:959px){
-      html:not([data-perf=low]) .nv-dock { background:var(--glass-surface) }
-    }
+    html:not([data-perf=low]) .nv-account-menu {backdrop-filter:saturate(var(--glass-saturate)) blur(14px)}
   }
 }
 @media(max-height:440px) {
@@ -123,12 +154,12 @@ html[data-theme=dark] .nv-body {
 .nv-home .nv-home-section-title a span {font-size:var(--fs-xl);line-height:1}
 .nv-home .nv-home-upload {gap:var(--sp-2)}
 .nv-home .nv-home-drop {
-  padding:var(--sp-4) var(--sp-2) var(--sp-5); min-height:0;
+  padding:var(--sp-3) var(--sp-2) var(--sp-4); min-height:0;
   border:1px dashed color-mix(in srgb,var(--nv-accent) 33%,transparent);border-radius:var(--r-lg);
   background:linear-gradient(160deg,var(--nv-soft),var(--ui-fill) 62%,var(--nv-wash));gap:var(--sp-2);
 }
 .nv-home-drop>* {pointer-events:none}
-.nv-home .nv-home-drop .kv-transfer-drop__icon {width:clamp(9rem,15vw,12rem);height:auto;margin:0 0 var(--sp-2);background:none;border:0}
+.nv-home .nv-home-drop .kv-transfer-drop__icon {width:clamp(7rem,12vw,9rem);height:auto;margin:0 0 var(--sp-1);background:none;border:0}
 .nv-home .nv-home-drop svg.nv-folder-art {width:100%;height:auto;stroke:none;overflow:visible}
 .nh-paper,.nh-flap {transform-origin:center bottom;transform-box:fill-box}
 .nh-paper--photo {transform:rotate(-9deg)}
@@ -145,14 +176,24 @@ html[data-theme=dark] .nv-body {
 .nv-home .nv-tools .ui-row {gap:var(--sp-3); min-height:3.65rem; padding-inline:var(--sp-2); border-radius:var(--r-sm)}
 .nv-home .nv-tools .ui-row+.ui-row {border:0}
 .nv-home .nv-tools .ui-row+.ui-row:before {content:'';position:absolute;left:3.5rem;right:var(--sp-2);top:0;height:1px;background:var(--nv-line)}
-.nv-home .nv-tools .ui-row__icon {width:2.25rem;height:2.25rem;border-radius:var(--r-sm)}
+/* Reserve color coding for file types. Utilities retain their labels and descriptions. */
+.nv-home .nv-home-tools {box-shadow:none}
+.nv-home .nv-home-tools h2 {font-size:var(--fs-lg);color:var(--text-sub)}
+.nv-home .nv-tools .ui-row__icon {
+  width:var(--h-ctrl);height:var(--h-ctrl);border-radius:var(--r-sm);color:var(--text-sub);background:var(--nv-wash)
+}
+.nv-home .nv-home-activity {
+  margin-top:var(--nh-gap);min-height:var(--h-ctrl-lg);padding:var(--sp-2) var(--sp-4);gap:var(--sp-2);
+  font-size:var(--fs-md);color:var(--text-sub);border-radius:var(--r-md)
+}
+.nv-home .nv-home-activity > span {margin-inline-start:auto;color:var(--nv-accent);white-space:nowrap;font-weight:550}
 .nv-home .nv-tools .ui-row__sub {font-size:var(--fs-sm)}
 .nv-home .nv-tools .ui-row__title {font-size:var(--fs-md);font-weight:590}
 .nv-home .nv-tools .ui-row>span:last-child {flex:none;font-size:var(--fs-lg)}
 @media(max-width:799px){
   .nv-home .nv-home-card {padding:var(--sp-3) var(--sp-4) var(--sp-4);border-radius:var(--r-lg)}
   .nv-home .nv-home-section-title a {font-size:var(--fs-sm)}
-  .nv-home .nv-home-drop .kv-transfer-drop__icon {width:7rem;margin:0}
+  .nv-home .nv-home-drop .kv-transfer-drop__icon {width:5.5rem;margin:0}
   .nv-home .nv-home-drop {padding-block:var(--sp-3) var(--sp-4);border-radius:var(--r-md)}
   .nv-home .nv-home-upload {gap:var(--sp-1)}
   .nv-home .nv-categories {margin:0}
@@ -165,25 +206,124 @@ html[data-theme=dark] .nv-body {
   .nv-library-pins a {padding-inline:var(--sp-2)}
   .nv-library-pins {gap:var(--sp-1)}
 }
+/* A single picker spans the member banner. The URL action stays a separate
+   sibling above its hit area; guests keep the original standalone drop zone.
+   The member banner uses responsive native radii (round profile): a pixel
+   border-shape would briefly clip its hit area after a viewport resize. */
+.nv-home-grid--member .nv-home-upload {
+  display:grid;position:relative;isolation:isolate;
+  grid-template-columns:auto auto minmax(0,1fr);align-content:center;justify-items:start;
+  gap:var(--sp-1) var(--sp-5);min-height:10.5rem;padding:var(--sp-5) clamp(var(--sp-6),4vw,3rem);
+  background:linear-gradient(110deg,var(--nv-panel),color-mix(in srgb,var(--primary) 12%,var(--nv-panel)))
+}
+.nv-home-grid--member .nv-home-upload > .nv-home-section-title:not(.nv-home-url),
+.nv-home-grid--member .kv-transfer-drop__hint {grid-column:1/-1;min-height:0;margin:0}
+.nv-home-grid--member .nv-home-upload h2 {font-size:clamp(1.25rem,2.2vw,1.5rem)}
+.nv-home-grid--member .kv-transfer-drop__hint {font-size:var(--fs-md);margin-bottom:var(--sp-3)}
+.nv-home-grid--member .nv-home-drop {
+  padding:0;border:0;background:none;width:auto;outline-offset:2px;border-radius:var(--r-pill)
+}
+.nv-home-grid--member .nv-home-drop::after {
+  content:'';position:absolute;inset:0;border-radius:var(--r-xl)
+}
+.nv-home-grid--member .nv-home-drop.dragover::after {
+  border:2px dashed var(--nv-accent);background:var(--nv-soft)
+}
+.nv-home-grid--member .nv-home-drop .kv-transfer-drop__icon {
+  position:absolute;top:50%;right:21%;transform:translate(50%,-50%);margin:0;width:clamp(9rem,17vw,12rem)
+}
+.nv-home-grid--member .kv-transfer-drop__icon::before {
+  content:'';position:absolute;z-index:-1;width:110%;aspect-ratio:1;border-radius:50%;corner-shape:round;
+  background:color-mix(in srgb,var(--primary) 7%,transparent);
+  box-shadow:0 0 0 2rem color-mix(in srgb,var(--primary) 4%,transparent),0 0 0 4rem color-mix(in srgb,var(--primary) 3%,transparent)
+}
+.nv-home .nv-home-url {position:relative;pointer-events:none}
+.nv-home .nv-home-url a {pointer-events:auto}
+.nv-home-grid--member .nv-tools {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--sp-1) var(--sp-3)}
+.nv-home-grid--member .nv-top-action {padding:0;border:0;background:none;font-size:var(--fs-sm);font-weight:550}
+.nv-home-grid--member .nv-top-action svg {width:1.05rem;height:1.05rem}
+.nv-home-grid--member .nv-tools .ui-row+.ui-row:before {content:none}
+.nv-home-grid--member .nv-tools .ui-row {min-width:0;gap:var(--sp-2);padding-inline:var(--sp-1)}
+.nv-home-grid--member .nv-home-types {display:flex;flex-direction:column}
+.nv-home-grid--member .nv-categories {flex:1}
+@media(min-width:960px){
+  /* Wide screens pair the drop target with shortcuts and give tools a full row. */
+  .nv-home-grid--member {
+    grid-template-areas:'upload types' 'tools tools';
+    grid-template-columns:minmax(0,1.15fr) minmax(0,1fr)
+  }
+  .nv-home-grid--member .nv-home-upload {min-height:12rem;padding-inline:var(--sp-6)}
+  .nv-home-grid--member :is(.nv-home-types,.nv-home-tools) {padding-block:var(--sp-3)}
+  .nv-home-grid--member .nv-home-drop .kv-transfer-drop__icon {right:20%;width:clamp(8rem,14vw,11rem)}
+  .nv-home-grid--member .nv-categories {grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--sp-1);margin-top:var(--sp-1)}
+  .nv-home-grid--member .nv-categories .ui-row {
+    flex-direction:row;justify-content:start;gap:var(--sp-3);min-height:3.5rem;padding:var(--sp-1) var(--sp-2);font-size:var(--fs-lg)
+  }
+  .nv-home-grid--member .nv-tools {grid-template-columns:repeat(4,minmax(0,1fr));gap:var(--sp-5)}
+  .nv-home-grid--member .nv-tools .ui-row {gap:var(--sp-3);min-height:4rem;padding-inline:var(--sp-2)}
+}
+@media(max-width:959px){
+  /* Reuse the existing search and query, not a second header or search model. */
+  .nv-bar--library {position:relative;padding:calc(var(--sp-3) + env(safe-area-inset-top)) var(--nv-edge) 0}
+  .nv-bar--library .nv-bar-inner {display:flex;padding:0;gap:var(--sp-2)}
+  .nv-bar--library .nv-bar-inner > :is(.nv-brand,.nv-search) {display:flex}
+  .nv-bar--library .nv-brand {flex:none}
+  .nv-bar--library .nv-search {background:var(--nv-panel);border:1px solid var(--nv-line);padding-inline:var(--sp-3);gap:var(--sp-2)}
+  .nv-bar--library .nv-search input {font-size:var(--fs-lg)}
+  .nv-body .nv-bar--library + .nv-main {padding-top:var(--sp-3)}
+  [data-native-covered] .nv-bar--library .nv-search {visibility:hidden}
+}
+@media(max-width:799px){
+  .nv-home-grid--member .nv-home-upload {min-height:9rem;padding:var(--sp-4);column-gap:var(--sp-4)}
+  .nv-home-grid--member .kv-transfer-drop__hint {margin-bottom:var(--sp-2);font-size:var(--fs-sm)}
+  .nv-home-grid--member .nv-home-drop .kv-transfer-drop__icon {width:clamp(7rem,28vw,10rem);right:19%}
+  .nv-home-grid--member .nv-home-drop .kv-transfer-drop__title {padding-inline:var(--sp-4);font-size:var(--fs-md)}
+  .nv-home-grid--member .nv-home-url a {font-size:var(--fs-md)}
+}
+@media(max-width:479px){
+  .nv-home-grid--member .nv-home-upload {padding-block:var(--sp-3);min-height:8rem}
+  .nv-home-grid--member .nv-home-drop .kv-transfer-drop__icon {width:26vw;top:42%;right:17%}
+  .nv-home-grid--member .kv-transfer-drop__hint {margin-bottom:var(--sp-1)}
+  .nv-home-grid--member .nv-tools {column-gap:var(--sp-4)}
+  .nv-home-grid--member .nv-tools .ui-row {padding-inline:0}
+  .nv-home-grid--member .nv-tools .ui-row>span:last-child {display:none}
+  .nv-home-grid--member .nv-tools .ui-row__icon {width:2rem;height:2rem}
+}
+@media(max-width:359px),(min-width:800px) and (max-width:869px){
+  .nv-home-grid--member .nv-tools .ui-row__sub {font-size:var(--fs-xs)}
+  .nv-home-grid--member .nv-tools .ui-row {gap:var(--sp-1)}
+}
+@media(max-width:359px){
+  .nv-home-grid--member .nv-home-drop .kv-transfer-drop__icon {top:28%;right:18%}
+}
 @media(hover:hover){
   .nv-top-action:not(:disabled):hover,.nv-library-pins a:hover,.nv-account summary:hover {box-shadow:inset 0 0 0 1px var(--nv-line)}
   .nv-home .nv-home-drop:not(:disabled):hover {border-color:var(--nv-accent)}
 }
+.nv-account-menu :is(a,button):not(:disabled):active { background:var(--nv-soft); color:var(--nv-accent) }
 @media(prefers-reduced-motion:no-preference){
-  html:not([data-perf=low]) :is(.nv-library-pins a,.nv-home .ui-row,.nv-home .ui-row__icon,.nv-home .kv-transfer-drop__title,.nv-top-action,.nv-account summary) {
-    transition:var(--transition)
+  html:not([data-perf=low]):not([data-native-covered]) {
+    & :is(.nv-search,.nv-account-menu a,.nv-account-menu button) { transition:var(--transition-state) }
+    & :is(.nv-brand img,.nv-search button) { transition:opacity var(--dur-fast) var(--ease-press) }
+    & .nv-brand:active img,& .nv-search button:active:not(:disabled) { opacity:.68 }
+    & :is(.nv-library-pins a,.nv-home .ui-row,.nv-top-action,.nv-account summary,.nv-home-drop .kv-transfer-drop__title) {
+      transition:var(--transition-press)
+    }
+    & :is(.nv-library-pins a,.nv-home .ui-row,.nv-top-action,.nv-account summary):not(:disabled,[aria-disabled=true]):active,
+    & .nv-home-drop:not(:disabled):active .kv-transfer-drop__title {
+      scale:var(--press-scale); transition-duration:var(--dur-press)
+    }
+    & .nv-home .ui-row__icon { transition:transform var(--dur-fast) var(--ease-fluid) }
   }
   html:not([data-perf=low]) .nv-home :is(.nh-paper,.nh-flap) {transition:transform var(--dur-slow) var(--ease-fluid)}
   html:not([data-perf=low]) .nv-home-drop:is(.dragover,:focus-visible) .nh-paper--photo {transform:translateY(-10px) rotate(-14deg)}
   html:not([data-perf=low]) .nv-home-drop:is(.dragover,:focus-visible) .nh-paper--note {transform:translateY(-7px) rotate(13deg)}
   html:not([data-perf=low]) .nv-home-drop:is(.dragover,:focus-visible) .nh-flap {transform:scaleY(.89)}
-  html:not([data-perf=low]) :is(.nv-library-pins a,.nv-home .ui-row,.nv-home-drop .kv-transfer-drop__title,.nv-top-action,.nv-account summary):active {transform:scale(.97)}
-  html:not([data-perf=low]) .nv-home-drop:active .kv-transfer-drop__title {transform:scale(.96)}
   @media(hover:hover){
-    html:not([data-perf=low]) .nv-home .ui-row:hover .ui-row__icon {transform:translateY(-2px)}
-    html:not([data-perf=low]) .nv-home-drop:hover .nh-paper--photo {transform:translateY(-8px) rotate(-13deg)}
-    html:not([data-perf=low]) .nv-home-drop:hover .nh-paper--note {transform:translateY(-5px) rotate(11deg)}
-    html:not([data-perf=low]) .nv-home-drop:hover .nh-flap {transform:scaleY(.94)}
+    html:not([data-perf=low]) .nv-home .ui-row:hover:not(:disabled) .ui-row__icon {transform:translateY(-2px)}
+    html:not([data-perf=low]) .nv-home-drop:hover:not(:disabled) .nh-paper--photo {transform:translateY(-8px) rotate(-13deg)}
+    html:not([data-perf=low]) .nv-home-drop:hover:not(:disabled) .nh-paper--note {transform:translateY(-5px) rotate(11deg)}
+    html:not([data-perf=low]) .nv-home-drop:hover:not(:disabled) .nh-flap {transform:scaleY(.94)}
   }
 }
 @media(prefers-reduced-motion:reduce){
@@ -193,4 +333,21 @@ html[data-perf=low] .nv-body :is(.nv-home .ui-row,.nv-home-drop,.nv-dock a) {tra
 @media(forced-colors:active){
   .nv-home :is(.nv-library-pins a,.kv-transfer-drop__title,.nv-home-card,.nv-home-drop),.nv-body :is(.nv-search,.nv-account-menu,.nv-dock) {border:1px solid CanvasText}
   .nv-home .nv-home-drop .kv-transfer-drop__title {color:ButtonText;background:ButtonFace}
+}
+
+/* The fixed dock is a child of the desktop header. Leave that one nav mounted. */
+@media(max-width:959px) {
+  .nv-bar { border:0; background:none }
+  .nv-bar-inner { display:contents }
+  .nv-bar-inner > :not(.nv-dock) { display:none }
+  .nv-body .nv-main { padding-top:calc(var(--sp-4) + env(safe-area-inset-top)) }
+  .nv-home .nv-kicker { display:flex; align-items:center; gap:var(--sp-1) }
+  .nv-home .nv-tools button.ui-row { width:100%; background:none; border:0; text-align:start; color:inherit }
+  .ns-head .nv-account summary svg { width:1.3rem; height:1.3rem; fill:none; stroke:currentColor; stroke-width:1.65; stroke-linecap:round }
+}
+
+/* A capsule over a native dialog still uses the shared stack and motion. */
+.nv-body .toast-stack[data-dialog-toast] {
+  inset:auto; top:env(safe-area-inset-top,0px); left:50%; margin:0;
+  border:0; background:transparent; color:inherit;
 }

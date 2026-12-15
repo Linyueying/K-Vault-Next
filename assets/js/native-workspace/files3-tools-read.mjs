@@ -2,7 +2,7 @@
 /** The native file tools do not copy a legacy Vue app. Each local panel explicitly opens
  * just its own protected read, reusing the Pages route + workspace session boundary. */
 /** @typedef {'shares'|'bundles'|'links'|'inbox'|'trash'} Kind */
-/** @typedef {{auth:{status:string,epoch:number},route:{section:string},verifiedFetch:(url:string,init:RequestInit)=>Promise<Response>}} Admin */
+/** @typedef {{auth:{status:string,epoch:number},route:{section:string,path?:string},feedback?:(text:string,tone?:'success'|'info'|'warn'|'error')=>string,verifiedFetch:(url:string,init:RequestInit)=>Promise<Response>}} Admin */
 const fields={
   shares:['kvKey','fileName','fileSize','fileType','storageType','shareSlug','shareExpiresAt','passwordProtected','shareTitle','shareDescription','active','expired'],
   bundles:['slug','title','description','type','folderShare','folderPath','includeSubfolders','fileCount','missingCount','expiresAt','passwordProtected','active','expired'],
@@ -91,6 +91,12 @@ export function createFileToolsReader(ws,state,owner='files') {
   }
   /** @param {Kind} kind @param {string} [link] */
   function open(kind,link='') {
+    // Retain an inert bin until the replacement list arrives, so confirmed
+    // restores and permanent deletions can leave their original positions.
+    if(kind==='trash'&&state.kind==='trash'&&state.ready&&admitted()){
+      job?.abort();job=null;state.next=null;
+      return read(0);
+    }
     close();
     if (!admitted() || (owner==='shares'&&kind==='trash') || !Object.hasOwn(fields,kind) || (kind==='inbox' && !collectId(link))) return;
     state.kind=kind;state.link=kind==='inbox' ? link : '';return read(0);

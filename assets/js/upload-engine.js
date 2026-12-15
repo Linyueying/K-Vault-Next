@@ -928,10 +928,13 @@
   function noteTelegramReceipt(pacing, receipt, perfNow = () => scope.performance.now()) {
     if (!pacing) return;
     pacing.confirmedAt = perfNow();
-    const next = receipt?.nextPermit;
-    if (next?.ticket && Number.isInteger(next.chunkIndex) && Number.isFinite(next.validForMs) &&
+    rememberTelegramPermit(pacing, receipt?.nextPermit, pacing.confirmedAt);
+  }
+
+  function rememberTelegramPermit(pacing, next, issuedAt) {
+    if (typeof next?.ticket === "string" && next.ticket && Number.isInteger(next.chunkIndex) && Number.isFinite(next.validForMs) &&
         next.validForMs > 1000 && next.validForMs <= 15000) {
-      pacing.permit = { ...next, expiresAt: perfNow() + next.validForMs - 1000 };
+      pacing.permit = { ...next, expiresAt: issuedAt + next.validForMs - 1000 };
     }
   }
 
@@ -1297,12 +1300,16 @@
           : isResume ? "恢复上传..." : "初始化任务...";
         ctx.onStatus?.(initStatusText, "info", "");
 
+        const freshTelegram = mode === "telegram" && integrity && !isResume && !repairMissingChunks && !protectOriginal();
+        const firstAttemptId = freshTelegram && !getDoc()?.hidden ? getCrypto().randomUUID() : undefined;
+        const initStarted = firstAttemptId ? perfNow() : 0;
         const initRequest = requestChunkSession(ctx, initStatusText, () => ({
           uploadProtocol: 2, fileName: file.name, fileSize: file.size, fileType: file.type,
           totalChunks: plannedTotalChunks, chunkSize: plannedChunkSize, storageMode: mode,
           folderPath: folderPath ?? "",
           shareOptions: shareOptions ?? null,
           fileId: item.fileId,
+          ...(firstAttemptId ? { firstAttemptId } : {}),
           resume: !forceFreshSession,
           ...(protectOriginal() ? { resumeOnly: true } : {}),
           uploadId: forceFreshSession ? undefined : (item.uploadId || undefined),
@@ -1311,7 +1318,7 @@
 
         // Only a fresh Telegram upload can pre-read part zero before init.
         // The existing digest queue bounds reads; init still owns the contract.
-        const earlyDigest = mode === "telegram" && integrity && !isResume && !repairMissingChunks &&
+        const earlyDigest = freshTelegram &&
           !checksumsBySize.get(plannedChunkSize)?.has(0)
           ? hashPart(file.slice(0, plannedChunkSize), ctx.assertActive, hashBlob, item).catch(() => null)
           : null;
@@ -1442,7 +1449,13 @@
         const doneSet = plan.done;
         const adaptiveR2 = Boolean(r2UploadWindow) && isR2Streaming && initData.r2Multipart === true &&
           initData.r2AdaptiveMultipart === true && totalChunks - doneSet.size >= 8;
-        const telegramPacing = { attemptId: getCrypto().randomUUID() };
+        const telegramPacing = { attemptId: firstAttemptId || getCrypto().randomUUID() };
+        // Budget the whole init round trip against the offer. Digest work and
+        // waiting for the shared channel slot also age it before first use.
+        if (firstAttemptId && isTelegramChunked && initData.resumed === false && initData.firstPermit?.chunkIndex === 0 &&
+            chunkSize === plannedChunkSize && !doneSet.size) {
+          rememberTelegramPermit(telegramPacing, initData.firstPermit, initStarted);
+        }
         const prehashNext = index => {
           if (!isTelegramChunked || !integrity || index >= totalChunks || doneSet.has(index) ||
               lookahead.has(index)) return;

@@ -107,7 +107,12 @@ progress.kv-transfer-progress::-moz-progress-bar {
   border-radius: var(--r-md);
   background: var(--glass-subtle);
   color: var(--text-main);
-  transition: border-color var(--dur-base) var(--ease-apple), background var(--dur-base) var(--ease-apple);
+  transition: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+  :where(html:not([data-perf="low"]):not([data-native-covered])) .kv-transfer-drop {
+    transition: var(--transition-control);
+  }
 }
 .kv-transfer-drop:hover, .kv-transfer-drop:focus-within, .kv-transfer-drop.dragover {
   border-color: var(--primary);

@@ -96,7 +96,21 @@ html[data-theme="dark"] [data-native-airdrop] .ad-mask { background:rgba(0,4,12,
   [data-native-airdrop] .ad-role:hover:not(:disabled) { border-color:var(--ad-blue) }
   [data-native-airdrop] .ad-icon-btn:hover { background:var(--ad-soft); color:var(--ad-blue) }
 }
-[data-native-airdrop] .ad-role:active:not(:disabled) { transform:scale(.985); background:var(--nv-soft) }
+[data-native-airdrop] .ad-role:active:not(:disabled) { background:var(--nv-soft) }
+/* Replace the legacy row + nested glyph transforms with one press. At low
+   performance or reduced motion the state is still visible, with no jump. */
+[data-native-airdrop] .ad-mask :is(.ad-btn,.ad-role,.ad-node-pick,.ad-icon-btn):active:not(:disabled),
+[data-native-airdrop] .ad-role:active:not(:disabled) .ad-role__icon { transform:none }
+[data-native-airdrop] .ad-cloudwin__row:active:not(:disabled) { background:var(--ad-soft) }
+@media(prefers-reduced-motion:no-preference) {
+  html:not([data-perf=low]):not([data-native-covered]) [data-native-airdrop] {
+    & :is(.ad-cloudwin__row,.ad-file,.ad-file__icon) { transition:var(--transition-state) }
+    & :is(.ad-back,.ad-role,.ad-btn,.ad-icon-btn,.ad-node-pick) {
+      transition:var(--transition-press);
+      &:active:not(:disabled,[aria-disabled=true]) { scale:var(--press-scale); transition-duration:var(--dur-press) }
+    }
+  }
+}
 
 /* Pairing, file lists and confirmation stay on the same surface. */
 [data-native-airdrop] :is(.ad-flow,.ad-code,.ad-file,.ad-progress,.ad-note,.ad-node-pick) {
@@ -137,8 +151,12 @@ html[data-theme="dark"] [data-native-airdrop] .ad-mask { background:rgba(0,4,12,
 }
 [data-native-airdrop] .ad-mask.dialog-leave-active .ad-modal { transition-duration:var(--overlay-leave) }
 [data-native-airdrop] .ad-mask:is(.dialog-enter-from,.dialog-leave-to) .ad-modal { transform:scale(.975) }
+[data-native-airdrop] :is(.ad-mask.dialog-leave-active,.ad-cloudwin-mask.veil-leave-active) {
+  interactivity:inert; pointer-events:none
+}
 [data-native-airdrop] .ad-cloudwin-mask:is(.veil-enter-from,.veil-leave-to) .ad-cloudwin { transform:none }
-[data-native-airdrop] :is(.ad-flow,.ad-join,.ad-code,.ad-code__details,.ad-nodes,.ad-note,.ad-status__message,
+[data-native-airdrop] .ad-code__details { animation:none }
+[data-native-airdrop] :is(.ad-flow,.ad-join,.ad-code,.ad-nodes,.ad-note,.ad-status__message,
     .ad-progress,.ad-file:nth-child(-n+6),.ad-btn--send) { animation:ad-fade var(--dur-base) var(--ease-fluid) backwards }
 @media (max-width:540px) {
   [data-native-airdrop] .ad-mask { backdrop-filter:none; -webkit-backdrop-filter:none }

@@ -1042,21 +1042,67 @@ export const MIGRATIONS = [
 // probe does not poison the next request or another database in this isolate.
 let schemaCache = new WeakMap();
 
+/** @param {object} db */
+function migrationState(db) {
+  let cached = schemaCache.get(db);
+  if (!cached) schemaCache.set(db, cached = {
+    ready: false, authReady: false, inFlight: null, repairing: false, authEpoch: 0,
+  });
+  return cached;
+}
+
+/**
+ * Auth has its own complete migration chain. On an already initialized
+ * site, a cold deployment need not run unrelated schema writes just to
+ * validate or issue a session. Fresh/incomplete databases still use the
+ * normal migration runner; this does not relax file authority checks.
+ * @param {import('./auth-sessions.js').AuthEnv} env
+ * @returns {Promise<boolean>}
+ */
+export async function ensureAuthSchema(env) {
+  const db = env.DB;
+  if (!db?.prepare) return false;
+  const cached = migrationState(db);
+  // Explicit repair keeps its barrier. An ordinary migration must not delay a
+  // complete auth schema, even if a file or settings request started it first.
+  if (cached.repairing && cached.inFlight) return (await cached.inFlight).ok;
+  if (cached.ready || cached.authReady) return true;
+  // A repair or a failed health check invalidates any older in-flight read.
+  const authEpoch = cached.authEpoch;
+  try {
+    const row = /** @type {{present?: number}|null} */ (await db.prepare(
+      `SELECT COUNT(*) AS present FROM ${META_TABLE} WHERE version IN (?, ?, ?)`
+    ).bind('0025_auth_sessions', '0026_session_passkey', '0027_passkeys').first());
+    if (row?.present === 3 && authEpoch === cached.authEpoch) {
+      cached.authReady = true;
+      return true;
+    }
+  } catch {
+    // An older or unavailable database is handled by the existing runner.
+  }
+  return (await ensureSchema(env)).ok;
+}
+
+
 export async function ensureSchema(env, { force = false } = {}) {
   if (!isD1Enabled(env)) return { ok: false, disabled: true };
   const db = env.DB;
-  let cache = schemaCache.get(db);
-  if (!cache) schemaCache.set(db, cache = { ready: false, inFlight: null });
+  const cache = migrationState(db);
   if (cache.inFlight) return cache.inFlight;
   if (cache.ready && !force) return { ok: true, skipped: true };
 
   cache.ready = false;
+  if (force) {
+    cache.repairing = true;
+    cache.authReady = false;
+    cache.authEpoch++;
+  }
   cache.inFlight = runMigrations(env)
     .then((result) => {
       cache.ready = result.ok;
       return result;
     })
-    .finally(() => { cache.inFlight = null; });
+    .finally(() => { cache.inFlight = null; cache.repairing = false; });
   return cache.inFlight;
 }
 
@@ -1468,7 +1514,11 @@ export async function schemaStatus(env, options = {}) {
 
   result.healthy = !result.error && result.missing.length === 0 && allTablesExist && shapeOk;
   const cached = schemaCache.get(env.DB);
-  if (!result.healthy && cached) cached.ready = false;
+  if (!result.healthy && cached) {
+    cached.ready = false;
+    cached.authReady = false;
+    cached.authEpoch++;
+  }
 
   return result;
 }

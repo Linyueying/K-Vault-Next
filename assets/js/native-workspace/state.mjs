@@ -45,12 +45,14 @@ export function nativeRoute(section, value = {}) {
     return nativeRoute('shares',{shareTab:value.tool==='links'?'collect':value.tool==='bundles'?'bundles':'files',path:value.path,collectDraft:value.collectDraft});
   }
   const files = section === 'files', shares=section==='shares', tab=shares?shareTab(value.shareTab):'files';
-  const draft=shares&&tab==='collect'&&value.collectDraft===true;
   const category = files && fileTypes.has(value.category || '') ? value.category : '';
-  const rawPath = value.path ?? '';
+  const rawPath = value.path === undefined ? '' : value.path;
+  // Selecting a destination does not imply opening the legacy Collect draft.
+  const shareTarget=shares&&(tab==='bundles'||tab==='collect');
+  const path=(files||shareTarget)&&rawPath!==''?folder(rawPath)||'/':'';
+  const draft=shares&&tab==='collect'&&value.collectDraft===true&&path!=='/';
   const tool=files && value.tool==='trash'?'trash':'';
-  // Invalid explicit folders must never become a successful root list/upload.
-  return { section, path: (files||draft) && rawPath !== '' ? folder(rawPath) || '/' : '', category: category || '',
+  return { section, path, category: category || '',
     q: files ? clean(value.q, 480) : '', scope: files && (category || value.scope === 'all') ? 'all' : 'folder',
     storage:files?readStorage(value.storage):'',sort:files&&Object.hasOwn(fileSorts,value.sort||'')?value.sort||'':'',
     favorite:files && value.favorite===true,tool,shareTab:tab,transferTab:section==='transfers'?transferTab(value.transferTab):'queue',collectDraft:draft,
@@ -68,8 +70,13 @@ export function fromAddress(source,oldFolder){
   const airEntry=b?.transferEntry==='upload'&&!p.has('retry')&&(code.length===6||receive);
   const section=airEntry?'home':b?.section||v||(source.view==='uploads'?'transfers':source.view);
   const loc=once(p,'locate'),badLocate=p.has('locate')&&(!clean(loc,2048)||['.','..'].includes(loc));
-  const path=b?.path??(badLocate||p.getAll('folder').length>1||(!p.has('folder')&&p.getAll('path').length>1)?'/':
+  let path=b?.path??(badLocate||p.getAll('folder').length>1||(!p.has('folder')&&p.getAll('path').length>1)?'/':
     p.has('folder')?p.get('folder')||'':p.has('path')?p.get('path')||'':section==='files'&&!p.has('locate')&&!p.has('scope')&&typeof oldFolder==='string'?oldFolder:'');
+  if(section==='shares'){
+    // Never inherit an old Files history folder or guess between conflicting targets.
+    const dirs=[...p.getAll('folder'),...p.getAll('path')];
+    path=badLocate||dirs.length>1?'/':dirs[0]??'';
+  }
   return nativeRoute(section,{path,category:p.get('type')||p.get('category')||'',scope:p.get('scope')==='all'?'all':'folder',
     storage:p.getAll('storage').length>1?'!':p.get('storage')||'',sort:once(p,'sort'),
     favorite:once(p,'favorite')==='1',tool:b?.fileTool||'',shareTab:b?.shareTab||shareTab(tab),transferTab:b?.transferTab||transferTab(tab),
@@ -96,6 +103,7 @@ export function nativeHref(route, home = new URLSearchParams()) {
   } else if(route.section==='shares'){
     if(route.shareTab!=='files')q.set('tab',route.shareTab);
     if(route.collectDraft)q.set('folder',route.path);
+    else if(route.shareTab!=='files'&&route.path)q.set('path',route.path);
   } else if(route.section==='transfers'){
     if(route.transferTab!=='queue')q.set('tab',route.transferTab);
     if(home.get('upload')==='1')q.set('upload','1');
@@ -136,32 +144,54 @@ export function promoAddress(session, here, origin) {
 
 /** One store for all views. Admission is from the scoped server response only. A fresh
  * epoch aborts pending private reads and drops every previously mounted private view.
- * @param {{reactive: Function}} vue @param {Window & {KVaultTransferCenter?:any,KVaultConsistency?:{forgetGlobalCheckpoint?:()=>void}}} win */
+ * @param {{reactive: Function}} vue @param {Window & {KVault?:{showToast?:(text:string,tone:string,opts?:{dialog:Element})=>boolean|void,clearToasts?:()=>void},KVaultTransferCenter?:any,KVaultConsistency?:{forgetGlobalCheckpoint?:()=>void}}} win */
 export function createWorkspace(vue, win) {
   const initial = readWorkspaceRoute(win.location.href);
   const remembered = {home:nativeRoute('home'),files:nativeRoute('files'),shares:nativeRoute('shares'),transfers:nativeRoute('transfers'),settings:nativeRoute('settings')};
   let entry = initial;
   let presented='',lastReplay='',aliasPanel=false;
-  let ticket = 0;
+  /** @type {{controller:AbortController, done?:Promise<void>}|null} */
+  let checkJob = null;
   let epochSignal = new AbortController();
-  let inactive = false;
+  let inactive = win.document.visibilityState === 'hidden';
   let toolSession=''; // Same-document history marker only; never store a folder, query, capability or return URL.
   /** @type {Session|null} */
   let admission = null;
   const scrollAt = {home:0,files:0,shares:0,transfers:0,settings:0};
   const current = () => win.location.pathname + win.location.search + win.location.hash;
-  const auth = vue.reactive({status:'pending', epoch:0, session:null, checking:false, covered:false});
+  const auth = vue.reactive({status:'pending', epoch:0, session:null, checking:false, covered:false, showRetry:false});
   const setCovered = (/** @type {boolean} */ on) => {
+    auth.showRetry = false;
     // CSS covers body-level top-layer UI immediately; its owner also destroys
     // private dialogs synchronously so a still-valid recheck cannot reopen them.
     win.document.documentElement.toggleAttribute('data-native-covered', on);
+    // Do not wait for Vue's next patch: a queued focus/activation must not
+    // enter the old view. Initial skeleton and failure actions stay usable.
+    for (const surface of win.document.querySelectorAll?.('#workspace-entry > :is(.nv-main,.nv-bar)') || []) {
+      surface.toggleAttribute('inert', on && !!admission);
+    }
     auth.covered = on;
+    if (on) win.KVault?.clearToasts?.();
   };
   const route = vue.reactive(fromAddress(initial,win.history.state?.kvaultFileFolder));
   const transfers = vue.reactive({count:0});
   const ws = vue.reactive({auth, route, transfers, notice:'', loginHref:workspaceLogin(win.location.origin,current()),
-    navigate, closeFileTool, applyLocatedFolder, uploadTo, openTransfers, verifiedFetch, verify, logout, href, onUploadReceipt:null});
+    feedback, navigate, closeFileTool, applyLocatedFolder, uploadTo, openTransfers, verifiedFetch, verify, logout, href, onUploadReceipt:null});
   let offTransfers = () => {};
+
+  /** Short, non-sensitive feedback uses the existing polite capsule stack.
+   * Return text only for an inline fallback, never announce a result twice.
+   * @param {string} text @param {'success'|'info'|'warn'|'error'} [tone] @returns {string} */
+  function feedback(text,tone='success') {
+    if (!admission || inactive || auth.checking || auth.covered) return '';
+    try {
+      if (!win.KVault?.showToast) return text;
+      const dialogs=Array.from(win.document.querySelectorAll?.('dialog[open]')||[]).filter(el=>el.matches(':modal'));
+      const dialog=dialogs.at(-1);
+      const shown=dialog?win.KVault.showToast(text,tone,{dialog}):win.KVault.showToast(text,tone);
+      return shown===false?text:'';
+    } catch { return text; }
+  }
 
   function invalidate() {
     toolSession='';presented='';aliasPanel=false;
@@ -219,29 +249,76 @@ export function createWorkspace(vue, win) {
   /** Initial head-start value or a fresh check; a slower prior response cannot reopen a lost session.
    * A foreground probe covers private DOM but preserves an uninterrupted, still-valid desktop session.
    * @param {Promise<unknown>|null} [first] @param {boolean} [probe] @param {boolean} [denied] */
-  async function verify(first = null, probe = false, denied = false) {
-    const request = ++ticket;
+  function verify(first = null, probe = false, denied = false) {
+    return startCheck(first, denied ? 'denied' : probe ? 'foreground' : 'initial');
+  }
+
+  function cancelCheck() {
+    checkJob?.controller.abort();
+    checkJob = null;
+  }
+
+  /** @typedef {'initial'|'foreground'|'denied'|'policy'} CheckMode */
+  /** @param {Promise<unknown>|null} first @param {CheckMode} mode */
+  function startCheck(first, mode) {
+    if (mode === 'policy' && checkJob?.done) return checkJob.done;
+    cancelCheck();
+    checkJob = {controller:new AbortController()};
+    checkJob.done = runCheck(checkJob.controller,first,mode);
+    return checkJob.done;
+  }
+
+  /** @param {AbortController} job @param {Promise<unknown>|null} first @param {CheckMode} mode */
+  async function runCheck(job, first, mode) {
+    const probe = mode === 'foreground' || mode === 'policy';
     entry = readWorkspaceRoute(win.location.href);
     if (!probe) invalidate();
-    auth.checking = true;
-    setCovered(true);
+    if (mode !== 'policy') {
+      auth.checking = true;
+      setCovered(true);
+    }
+    // Mask private surfaces immediately. Only a slow foreground check needs a retry UI.
+    const hint = mode === 'foreground' ? setTimeout(() => {
+      if (checkJob?.controller === job && !inactive) auth.showRetry = true;
+    }, 1000) : undefined;
+    // Bound both response headers and JSON consumption. The initial head-start
+    // promise and older fetch implementations may ignore an abort signal.
+    const deadline = setTimeout(() => job.abort(), 12_000);
+    /** @type {Promise<never>} */
+    const cancelled = new Promise((_,reject) => {
+      job.signal.addEventListener('abort', () => reject(new DOMException('Session check cancelled','AbortError')), {once:true});
+    });
     try {
       const source = admissionRoute(entry);
-      const session = first ? deriveWorkspaceSession(await first,source) : await loadWorkspaceSession(source);
-      if (request !== ticket) return;
-      if (denied && session.role === 'admin') throw new Error('SESSION_REJECTED');
-      if (probe && admission && session.role === admission.role && session.mode === admission.mode) {
+      let session = await Promise.race([
+        first ? first.then(value => deriveWorkspaceSession(value,source)) : loadWorkspaceSession(source,{signal:job.signal,continuity:true}),
+        cancelled,
+      ]);
+      if (checkJob?.controller !== job) return;
+      if (mode === 'denied' && session.role === 'admin') throw new Error('SESSION_REJECTED');
+      // Navigation may continue during a business refusal. Scope any downgrade to the current URL.
+      if (mode === 'policy' && session.role !== 'admin') session = deriveWorkspaceSession(session.auth,admissionRoute(entry));
+      // Tags never grant admission. Losing or changing an established tag
+      // invalidates private state even for another login with the same role.
+      const previousTag = admission?.auth.viewerTag;
+      const changed = previousTag !== undefined && previousTag !== session.auth.viewerTag;
+      if (probe && admission && !changed && session.role === admission.role && session.mode === admission.mode) {
         auth.session = admission = session;
       } else {
         if (probe) invalidate();
         accept(session);
       }
     } catch {
-      if (request !== ticket) return;
+      if (checkJob?.controller !== job) return;
       if (probe) invalidate();
       auth.status = 'error';
     } finally {
-      if (request === ticket) { auth.checking = false; setCovered(inactive); presentBookmark(); }
+      clearTimeout(deadline);
+      clearTimeout(hint);
+      if (checkJob?.controller === job) {
+        checkJob = null;
+        if (mode !== 'policy') { auth.checking = false; setCovered(inactive); presentBookmark(); }
+      }
     }
   }
 
@@ -250,7 +327,7 @@ export function createWorkspace(vue, win) {
   async function verifiedFetch(target, init = {}) {
     const url = new URL(target,win.location.origin);
     if (url.origin !== win.location.origin || !url.pathname.startsWith('/api/') ||
-        auth.status !== 'admin' || auth.checking || inactive) throw new DOMException('Not admitted', 'AbortError');
+        auth.status !== 'admin' || auth.checking || auth.covered || inactive) throw new DOMException('Not admitted', 'AbortError');
     const epoch = auth.epoch;
     const local = new AbortController();
     const owner = epochSignal.signal;
@@ -283,9 +360,9 @@ export function createWorkspace(vue, win) {
       throw new DOMException('Session expired','AbortError');
     }
     if (r.status === 403) {
-      // A provider or business policy can also say forbidden. Recheck admission,
-      // but do not discard the original rejection or replay its operation.
-      await verify(null,true);
+      // A provider refusal is not a logout. Toggling the foreground guard here
+      // would reopen the rejected list and trigger another 403 indefinitely.
+      await startCheck(null,'policy');
       if (epoch !== auth.epoch || auth.status !== 'admin') throw new DOMException('Session changed','AbortError');
     }
     return r;
@@ -297,7 +374,10 @@ export function createWorkspace(vue, win) {
     const next = {...from,...patch};
     if (section === 'home') { next.airdrop = ''; next.receive = false; }
     if (section === 'settings' && admission && auth.status !== 'admin') next.group = 'device';
-    if(section==='shares'&&!('collectDraft' in patch)){next.collectDraft=false;next.path='';}
+    if(section==='shares'&&!('collectDraft' in patch)){
+      next.collectDraft=false;
+      if(!('path' in patch)&&(from.collectDraft||next.shareTab!==from.shareTab))next.path='';
+    }
     if(section==='transfers'&&auth.status!=='admin')next.transferTab='queue';
     if (section==='files' && !('tool' in patch)) next.tool=''; // Opening a sheet never becomes the tab's default.
     if ('tool' in patch && !('collectDraft' in patch)) next.collectDraft=false;
@@ -380,7 +460,7 @@ export function createWorkspace(vue, win) {
   function openTransfers(tab='queue',path){if(admission&&!inactive&&!auth.checking)navigate('transfers',{transferTab:tab});}
   async function logout() {
     if (auth.status !== 'admin' || inactive || auth.checking) return;
-    ++ticket;
+    cancelCheck();
     win.KVaultConsistency?.forgetGlobalCheckpoint?.();
     invalidate(); setCovered(true);
     try {
@@ -391,15 +471,18 @@ export function createWorkspace(vue, win) {
     } catch { auth.status = 'error'; setCovered(false); }
   }
   const visibility = () => {
-    inactive = win.document.visibilityState === 'hidden';
+    const hidden = win.document.visibilityState === 'hidden';
+    if (inactive === hidden) return;
+    inactive = hidden;
     if (inactive) { if (admission) setCovered(true); }
     else if (admission) void verify(null,true);
+    else if (!auth.checking && auth.status==='error') setCovered(false);
   };
   win.addEventListener('popstate',replay);
   win.addEventListener('hashchange',replay);
   win.addEventListener('kvault:session-lost',() => { void verify(null,false,true); });
   win.addEventListener('storage',e => { if (e.key === 'kvault:native-session-closed') { win.KVaultConsistency?.forgetGlobalCheckpoint?.();void verify(); } });
-  win.addEventListener('pagehide',() => { ++ticket; inactive = true; invalidate(); setCovered(true); });
+  win.addEventListener('pagehide',() => { cancelCheck(); inactive = true; invalidate(); setCovered(true); });
   win.addEventListener('pageshow',e => { if (e.persisted) { inactive = false; void verify(); } });
   win.document.addEventListener('visibilitychange',visibility);
   return ws;

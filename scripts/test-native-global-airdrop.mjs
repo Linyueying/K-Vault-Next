@@ -87,6 +87,21 @@ test('transient verification covers the existing room; epoch loss revokes local 
   assert.equal(f.counts.reset,1);assert.deepEqual(f.reads,[]);
   f.dispose[0]();assert.equal(f.listen.size,0);
 });
+test('a pending open cannot claim a room after revocation or join a superseded deep link',async()=>{
+  const f=fixture(auth('guest',guestSession),'?airdrop=111111');
+  f.w.auth.status='pending';f.w.auth.epoch++;f.changed();
+  await f.flush();
+  assert.equal(f.bridge.mounted.value,false);
+  assert.equal(f.bridge.opened.value,false);
+  assert.equal(f.panel.pendingCode,'');
+  assert.deepEqual(f.reads,[]);
+
+  const next=fixture(auth('guest',guestSession),'?airdrop=222222');
+  next.win.location.search='?airdrop=333333';next.listen.get('popstate')();
+  await next.flush();
+  assert.equal(next.bridge.opened.value,true);
+  assert.equal(next.panel.pendingCode,'333333');
+});
 test('legacy component retains address ownership by default; native flags disable it and canonicalize room URL',()=>{
   const code='789012';
   const window={location:{href:'https://fixture.test/admin/settings?view=settings#opaque',origin:'https://fixture.test',search:'?airdrop='+code}};

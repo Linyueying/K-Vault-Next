@@ -15,8 +15,8 @@ const groupMarks = {
   maintenance:'M2 12h5l3-8 4 16 3-8h5',
 };
 const LOCAL = [
-  ['parallelUpload','并行上传','同时传输多个本地文件。'],
-  ['overflowFallback','超限时使用备用节点','仅在已有权限且有可用备用节点时生效。'],
+  ['parallelUpload','并行传输','仅对管理员生效。开启后，当前浏览器标签页最多同时处理 2 项任务（本地文件上传和 URL 转存合计）。关闭时逐项传输。不改变单个文件的分片方式。'],
+  ['overflowFallback','文件过大时改用备用节点','仅管理员可用。文件超过所选节点的单文件大小上限时，尝试改用能容纳该文件的备用节点。不会因空间不足或网络故障切换。'],
   ['liveEngine','界面动效','关闭可减少界面动效；同时尊重系统的减少动态效果设置。'],
 ];
 function enabledNodes(ws) {
@@ -33,17 +33,18 @@ function valueText(f,x,meta) {
 }
 export const SettingsView={
   name:'SettingsView',props:{workspace:{type:Object,required:true}},
-  setup(props) {
+  setup(props,{slots}) {
     const {h,reactive,ref,watch,nextTick,onMounted,onBeforeUnmount,resolveDirective,withDirectives}=globalThis.Vue;
     const choice=globalThis.KVaultControls && resolveDirective('product-choice'),area=ref(null);
     const ws=props.workspace;
     watchPanel(watch,()=>ws.route.section==='settings'&&!ws.auth.covered?ws.route.group||'overview':null,'.native-settings .ns-pane');
     const store=createSettingsStore(ws,reactive), local=reactive({}), note=ref(''),copied=ref(''), heading=ref(null),inspection=ref(null),publication=ref(null);
     const prefs=()=>globalThis.KVaultDevicePrefs, theme=()=>globalThis.ThemeManager;
+    const canEditLocal=key=>ws.auth.status==='admin'||['theme','liveEngine','storageMode'].includes(key);
     const refreshLocal=()=>{
       local.theme=theme()?.getTheme?.() || 'light';
       local.storageMode=prefs()?.get('storageMode') || '';
-      for(const [k] of LOCAL) local[k]=k==='parallelUpload' ? prefs()?.get(k)==='1' : prefs()?.get(k)!=='0';
+      for(const [k] of LOCAL) if(canEditLocal(k)) local[k]=k==='parallelUpload' ? prefs()?.get(k)==='1' : prefs()?.get(k)!=='0';
     };
     // A top-layer choice must not survive navigation or the foreground admission cover.
     const closeChoices=()=>{for(const el of area.value?.querySelectorAll?.('.kv-choice-panel')||[])if(el.matches(':popover-open'))el.hidePopover();};
@@ -77,7 +78,7 @@ export const SettingsView={
         e.preventDefault();ws.navigate('settings',{group:id}); },
     },children);
     const head=(label,back=false)=>h('header',{class:'ns-head'},[title(label),
-      back?link('','‹ 全部设置',{class:'ns-back',title:'返回全部设置'}):null]);
+      back?link('','‹ 全部设置',{class:'ns-back',title:'返回全部设置'}):null,slots.default?.()]);
     const chevron=()=>h('svg',{class:'ns-chevron',viewBox:'0 0 24 24','aria-hidden':'true',focusable:'false'},
       [h('path',{d:'m9 18 6-6-6-6'})]);
     const hint=(s)=>h('p',{class:'ns-hint'},s);
@@ -91,31 +92,32 @@ export const SettingsView={
           !isAdmin?h('span',{class:'ns-scope'},g.id==='device'?'本机':'管理员'):null,chevron()],
           {class:'ns-group','data-settings-group':g.id})])))];
     }
+    const saved=message=>ws.feedback?.(message)??message;
     function setLocal(key,value) {
-      if(ws.route.section!=='settings' || ws.route.group!=='device') return;
+      if(ws.route.section!=='settings' || ws.route.group!=='device' || ws.auth.checking || ws.auth.covered || !canEditLocal(key)) return;
       try {
         if(key==='theme') {
           if(!['light','dark'].includes(value) || !theme()) throw Error();
           theme().setTheme(value);
           // The shared theme engine can still apply a temporary theme when storage is denied.
           let persistent=false;try{persistent=window.localStorage.getItem('theme')===value;}catch{}
-          note.value=persistent?'外观偏好已保存到本机。':'外观已切换，但此浏览器未能保存。';
+          note.value=persistent?saved('外观偏好已保存到本机。'):'外观已切换，但此浏览器未能保存。';
         } else {
           if(key==='storageMode' && value!=='' && !enabledNodes(ws).includes(value)) return;
           const encoded=key==='storageMode' ? value || null : value?'1':'0';
           if(!prefs()?.set(key,encoded)) throw Error();
           if(key==='liveEngine') prefs().applyMotion(value);
-          note.value='已保存到本机。';
+          note.value=saved('已保存到本机。');
         }
       } catch {note.value='本机未能保存此偏好。';}
       refreshLocal();
     }
-    const labels=(label,desc)=>[h('span',label),desc?h('small',desc):null];
+    const labels=(label,desc,helpId)=>[h('span',label),desc?h('small',{id:helpId},desc):null];
     const row=(id,label,desc,control)=>h('div',{class:'ns-row'},[
       h('label',{for:id,class:'ns-row-title'},labels(label,desc)),control]);
     const toggleRow=(id,label,desc,checked,fn,disabled=false)=>h('label',{class:'ns-row ns-toggle-row',for:id},[
-      h('span',{class:'ns-row-title'},labels(label,desc)),h('span',{class:'switch'},[
-        h('input',{id,type:'checkbox',role:'switch','aria-label':label,checked,disabled,onChange:e=>fn(e.target.checked)}),
+      h('span',{class:'ns-row-title'},labels(label,desc,id+'-help')),h('span',{class:'switch'},[
+        h('input',{id,type:'checkbox',role:'switch','aria-label':label,'aria-describedby':desc?id+'-help':undefined,checked,disabled,onChange:e=>fn(e.target.checked)}),
         h('span',{class:'switch__track','aria-hidden':'true'}),h('span',{class:'switch__thumb','aria-hidden':'true'})])]);
     const opt=(value,label,disabled=false)=>h('option',{key:value,value,disabled},label);
     // The product picker only decorates the same select; the regular control still works without popovers.
@@ -132,8 +134,10 @@ export const SettingsView={
           picker({id:'ns-default-node','aria-label':'首选上传节点',value:local.storageMode,onChange:e=>setLocal('storageMode',e.target.value)},[
             opt('','使用可用节点'),...(local.storageMode&&!nodes.includes(local.storageMode)?[opt(local.storageMode,'已保存的节点（当前不可选）',true)]:[]),
             ...nodes.map(k=>opt(k,NODE_LABELS[k]))])),
-        ...LOCAL.map(([k,label,desc])=>toggleRow(k==='liveEngine'?'ns-live':'ns-'+k,label,desc,local[k],v=>setLocal(k,v))),
-      ]),hint('只影响当前浏览器，不会修改站点设置。'),h('p',{role:'status',class:'ns-note'},note.value)];
+        ...LOCAL.filter(([k])=>canEditLocal(k)).map(([k,label,desc])=>toggleRow(k==='liveEngine'?'ns-live':'ns-'+k,label,desc,local[k],v=>setLocal(k,v))),
+      ]),hint('只影响当前浏览器，不会修改站点设置。'),
+      ws.auth.status==='guest'&&h('div',{class:'ns-actions'},[h('a',{class:'ns-btn',href:ws.loginHref},'登录以管理文件和分享')]),
+      note.value&&h('p',{role:'status',class:'ns-note kv-feedback'},note.value)];
     }
     function editor(g,key,c,f,meta,busy){
       const id='ns-'+key+'-'+f.key, v=c.draft[f.key], set=x=>store.edit(g.id,key,f.key,x);
@@ -157,11 +161,13 @@ export const SettingsView={
       const url=globalThis.location.origin+(k==='mcp'?'/mcp':'/dav/'),go=k==='mcp'?'/webdav.html?tab=mcp':'/webdav.html';
       return h('div',[hint((k==='mcp'?'Streamable HTTP：':'挂载地址：')+url),
         h('div',{class:'ns-actions'},[action('复制地址',async()=>{
-          const epoch=ws.auth.epoch;let message='未能复制，可手动选取上方地址。';
-          try{await navigator.clipboard.writeText(url);message='地址已复制。';}catch{}
-          if(ws.auth.status==='admin'&&ws.auth.epoch===epoch&&ws.route.section==='settings'&&ws.route.group==='services')copied.value={key:k,message};
+          const epoch=ws.auth.epoch;let ok=false;
+          try{await navigator.clipboard.writeText(url);ok=true;}catch{}
+          if(ws.auth.status!=='admin'||ws.auth.epoch!==epoch||ws.auth.covered||ws.route.section!=='settings'||ws.route.group!=='services')return;
+          const message=ok?saved('地址已复制。'):'未能复制，可手动选取上方地址。';
+          copied.value=message?{key:k,message}:null;
         }),h('a',{class:'ns-btn',href:go,target:'_blank',rel:'noopener noreferrer'},'打开接入说明')]),
-        copied.value?.key===k?h('p',{role:'status'},copied.value.message):null]);
+        copied.value?.key===k?h('p',{role:'status',class:'kv-feedback'},copied.value.message):null]);
     }
     function card(g,key,rec) {
       const [label,desc,fields]=cardOf(key),c=rec.cards[key];

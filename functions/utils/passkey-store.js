@@ -1,4 +1,4 @@
-import { ensureSchema } from './schema.js';
+import { ensureAuthSchema } from './schema.js';
 import { generateSessionToken, hasSessionDatabase } from './auth-sessions.js';
 
 /** @typedef {import('./auth-sessions.js').AuthDatabase} AuthDatabase */
@@ -48,7 +48,7 @@ export function requirePasskeyOrigin(request, origin) {
 
 /** @param {AuthEnv} env @returns {Promise<AuthDatabase>} */
 export async function passkeyDb(env) {
-  if (!(await ensureSchema(env)).ok) throw passkeyError(503, 'PASSKEY_UNAVAILABLE', 'Passkey 服务暂不可用。');
+  if (!await ensureAuthSchema(env)) throw passkeyError(503, 'PASSKEY_UNAVAILABLE', 'Passkey 服务暂不可用。');
   return /** @type {AuthDatabase} */ (env.DB);
 }
 

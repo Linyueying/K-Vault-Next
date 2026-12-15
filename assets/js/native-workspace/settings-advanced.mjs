@@ -195,7 +195,11 @@ export const AdvancedSettings={
       return h('div',{class:'ns-review'},[h('strong','一次性密钥'),hint('请立即保存。离开本页或将浏览器切到后台后不会再显示。'),
         field('新密钥',h('input',{readonly:true,type:show.value?'text':'password',value:s.issued,autocomplete:'off',spellcheck:false})),
         h('div',{class:'ns-actions'},[btn(show.value?'隐藏明文':'显示明文',()=>{show.value=!show.value;}),
-          btn('复制密钥',async()=>{try{await navigator.clipboard.writeText(s.issued);if(s.issued)s.message='已复制。';}catch{if(s.issued)s.message='未复制。可显示密钥并手动复制。';}}),
+          btn('复制密钥',async()=>{
+            const key=s.issued,epoch=ws.auth.epoch;let ok=false;
+            try{await navigator.clipboard.writeText(key);ok=true;}catch{}
+            if(key&&s.issued===key&&ws.auth.epoch===epoch&&!ws.auth.covered&&ws.route.section==='settings'&&ws.route.group===props.group)
+              s.message=ok?(ws.feedback?.('已复制。')??'已复制。'):'未复制。可显示密钥并手动复制。';}),
           btn('已保存，清除显示',clearSensitive)])]);
     }
     return ()=>{

@@ -192,6 +192,15 @@ test('real Vue render + shared device preference engine allow guest local edits 
     live.attrs.onChange({target:{checked:false}});await Vue.nextTick();
     assert.equal(values.get('liveEngine'),'0');assert.ok(rootAttrs.has('data-perf'));
     assert.ok(flatten(root).some(n=>n.value==='已保存到本机。'));
+    assert.equal(local.some(n=>n.attrs.id==='ns-parallelUpload'||n.attrs.id==='ns-overflowFallback'),false);
+    ws.auth.status='admin';await Vue.nextTick();
+    const switches=flatten(root).filter(n=>['ns-parallelUpload','ns-overflowFallback'].includes(n.attrs.id));
+    assert.equal(switches.length,2);
+    ws.auth.status='guest';
+    for(const toggle of switches)toggle.attrs.onChange({target:{checked:true}});
+    await Vue.nextTick();
+    assert.deepEqual([...values.keys()],['liveEngine']);
+    assert.equal(flatten(root).some(n=>n.value==='已保存到本机。'),false);
     ws.route.group='site';await Vue.nextTick();
     assert.ok(flatten(root).some(n=>n.value==='此分组需要管理员登录'));
     assert.deepEqual(calls,[]);

@@ -7,9 +7,9 @@
   display: inline-flex; align-items: center; justify-content: center; gap: 5px;
   flex: none; min-height: 30px; padding: 0 11px; border: 0; border-radius: 7px;
   background: transparent; color: var(--text-muted); font: 560 .8rem/1.25 var(--font-sans, sans-serif);
-  cursor: pointer; white-space: nowrap; transition: var(--transition);
+  cursor: pointer; white-space: nowrap;
 }
-.kv-segment__item:hover { color: var(--text-main); }
+.kv-segment__item:hover:not(:disabled,[aria-disabled="true"]) { color: var(--text-main); }
 .kv-segment__item:is([aria-selected="true"], [aria-pressed="true"]) {
   background: white; color: var(--text-main); font-weight: 620;
   box-shadow: 0 1px 2px rgba(15,23,42,.10), 0 0 0 .5px rgba(15,23,42,.04);
@@ -29,8 +29,13 @@ html[data-show-style="gallery"] .kv-segment { --text-main: #f1f5f9; --text-muted
 @media (pointer: coarse) {
   .kv-segment__item { min-height: 44px; }
 }
-@media (prefers-reduced-motion: reduce) {
-  .kv-segment__item { transition: none; }
+@media (prefers-reduced-motion: no-preference) {
+  /* Segments use design-system's press. The picker is a position anchor:
+     never shrink the box that position() measures after a tap. */
+  :where(html:not([data-perf="low"]):not([data-native-covered]))
+    :is(.kv-command-item, .cfg-picker-val, .cfg-popover__opt) {
+    transition: var(--transition-control);
+  }
 }
 
 /* Only the surface + command row are common: a modal and an anchored menu keep their own geometry, focus and permissions. */
@@ -52,7 +57,7 @@ html[data-theme="dark"] :is(.kv-command-surface, .cfg-popover) {
 .kv-command-item > svg { flex: none; width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; color: var(--text-muted); opacity: .72; }
 .kv-command-surface .kv-command-item:hover, .kv-command-surface .kv-command-item:focus-visible { background: var(--command-hover); }
 .kv-command-surface .kv-command-item:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
-.kv-command-surface .kv-command-item:active { background: var(--command-active); }
+.kv-command-surface .kv-command-item:active:not(:disabled,[aria-disabled="true"]) { background: var(--command-active); }
 .kv-command-surface .result-menu-share, .file-action-group + .file-action-group { border-top: 1px solid var(--command-line); margin-top: 4px; }
 .file-action-group + .file-action-group { padding-top: 4px; }
 
@@ -75,7 +80,7 @@ html[data-theme="dark"] :is(.kv-command-surface, .cfg-popover) {
   width:100%;min-height:48px;padding:12px 20px;border:0;background:transparent;
   display:flex;align-items:center;justify-content:space-between;gap:16px;
   font-family:inherit;font-size:.96rem;font-weight:480;color:var(--text-main);
-  text-align:left;cursor:pointer;transition:background-color .14s ease,color .14s ease;
+  text-align:left;cursor:pointer;
 }
 .cfg-popover__opt:hover{background:rgba(15,23,42,.04)}
 .cfg-popover__opt:active{background:rgba(15,23,42,.07)}
@@ -84,12 +89,8 @@ html[data-theme="dark"] .cfg-popover__opt:active{background:rgba(255,255,255,.1)
 .cfg-popover__opt.is-selected{color:var(--primary);font-weight:560}
 .cfg-popover__check{width:18px;height:18px;fill:none;stroke:var(--primary);stroke-width:2.1;stroke-linecap:round;stroke-linejoin:round;flex:none}
 .cfg-popover{
-  --cfg-pop-in-ms:280ms;
-  --cfg-pop-out-ms:160ms;
-  --cfg-pop-in-curve:cubic-bezier(.22,1,.36,1);
-  --cfg-pop-out-curve:cubic-bezier(.4,0,1,1);
-  --cfg-pop-enter:opacity 160ms var(--cfg-pop-in-curve),transform var(--cfg-pop-in-ms) var(--cfg-pop-in-curve),clip-path var(--cfg-pop-in-ms) var(--cfg-pop-in-curve);
-  --cfg-pop-leave:opacity 140ms var(--cfg-pop-out-curve),transform var(--cfg-pop-out-ms) var(--cfg-pop-out-curve),clip-path var(--cfg-pop-out-ms) var(--cfg-pop-out-curve),filter 120ms var(--cfg-pop-out-curve);
+  --cfg-pop-enter:opacity var(--dur-fast) var(--ease-fluid),transform var(--dur-base) var(--ease-fluid),clip-path var(--dur-base) var(--ease-fluid);
+  --cfg-pop-leave:opacity var(--dur-fast) var(--ease-press),transform var(--dur-fast) var(--ease-press),clip-path var(--dur-fast) var(--ease-press);
   --cfg-pop-enter-from:translate3d(6px,5px,0);
   --cfg-pop-leave-to:translate3d(6px,-4px,0);
   --cfg-pop-full:inset(-36px round 0px);
@@ -100,18 +101,22 @@ html[data-theme="dark"] .cfg-popover__opt:active{background:rgba(255,255,255,.1)
   --cfg-pop-leave-to:translate3d(6px,4px,0);
   --cfg-pop-folded:inset(77% 0 0 13% round 10px);
 }
-.cfg-pop-enter-active{transition:var(--cfg-pop-enter);clip-path:var(--cfg-pop-full)}
-.cfg-pop-leave-active{transition:var(--cfg-pop-leave);clip-path:var(--cfg-pop-full);pointer-events:none}
-.cfg-pop-enter-from{opacity:0;transform:var(--cfg-pop-enter-from);clip-path:var(--cfg-pop-folded)}
-.cfg-pop-leave-to{opacity:0;transform:var(--cfg-pop-leave-to);clip-path:var(--cfg-pop-folded)}
-html:not([data-perf="low"]) .cfg-pop-leave-to{filter:blur(1.5px)}
+.cfg-pop-leave-active { pointer-events:none; interactivity:inert }
+@media (prefers-reduced-motion: no-preference) {
+  :where(html:not([data-perf="low"]):not([data-native-covered])) {
+    & .cfg-pop-enter-active { transition:var(--cfg-pop-enter);clip-path:var(--cfg-pop-full) }
+    & .cfg-pop-leave-active { transition:var(--cfg-pop-leave);clip-path:var(--cfg-pop-full) }
+    & .cfg-pop-enter-from { opacity:0;transform:var(--cfg-pop-enter-from);clip-path:var(--cfg-pop-folded) }
+    & .cfg-pop-leave-to { opacity:0;transform:var(--cfg-pop-leave-to);clip-path:var(--cfg-pop-folded) }
+  }
+}
 
 /* Setting adapters: on a supporting browser a native popover lives in the dialog's top layer.
    The original select remains the form value; keyboard focus and a real radio expose each option. */
 .kv-choice { display: inline-flex; align-items: center; justify-content: flex-end; min-width: 0; }
 .kv-choice > select[hidden] { display: none; }
 .kv-choice-trigger { max-width: 100%; min-height: 44px; }
-.kv-choice-trigger[aria-expanded="true"] { background:rgba(var(--primary-rgb),.08);border-radius:var(--r-xs) }
+.kv-choice-trigger:is([aria-expanded="true"],:enabled:active) { background:rgba(var(--primary-rgb),.08);border-radius:var(--r-xs) }
 .kv-choice-trigger span { overflow: hidden; text-overflow: ellipsis; }
 .kv-choice-trigger:disabled, .kv-choice-row:has(input:disabled) { opacity: .5; cursor: not-allowed; }
 .cfg-popover.kv-choice-panel {
@@ -120,20 +125,20 @@ html:not([data-perf="low"]) .cfg-pop-leave-to{filter:blur(1.5px)}
 }
 /* Top-layer retention lets the same settings motion finish on native light-dismiss. */
 @supports (transition-behavior: allow-discrete) and (overlay: auto) {
-  .kv-choice-panel {
-    opacity:0;transform:var(--cfg-pop-leave-to);clip-path:var(--cfg-pop-folded);pointer-events:none;
-    transition:var(--cfg-pop-leave),display var(--cfg-pop-out-ms) allow-discrete,overlay var(--cfg-pop-out-ms) allow-discrete;
-  }
-  .kv-choice-panel:popover-open {
-    opacity:1;transform:none;clip-path:var(--cfg-pop-full);pointer-events:auto;
-    transition:var(--cfg-pop-enter),display var(--cfg-pop-in-ms) allow-discrete,overlay var(--cfg-pop-in-ms) allow-discrete;
-  }
-  html:not([data-perf="low"]) .kv-choice-panel:not(:popover-open) { filter:blur(1.5px) }
-  @starting-style {
-    .kv-choice-panel:popover-open { opacity:0;transform:var(--cfg-pop-enter-from);clip-path:var(--cfg-pop-folded) }
-  }
-  @media (prefers-reduced-motion: reduce) {
-    .kv-choice-panel,.kv-choice-panel:popover-open { transition:none !important;clip-path:none }
+  @media (prefers-reduced-motion: no-preference) {
+    :where(html:not([data-perf="low"]):not([data-native-covered])) .kv-choice-panel {
+      opacity:0;transform:var(--cfg-pop-leave-to);clip-path:var(--cfg-pop-folded);pointer-events:none;
+      transition:var(--cfg-pop-leave),display var(--dur-fast) allow-discrete,overlay var(--dur-fast) allow-discrete;
+    }
+    :where(html:not([data-perf="low"]):not([data-native-covered])) .kv-choice-panel:popover-open {
+      opacity:1;transform:none;clip-path:var(--cfg-pop-full);pointer-events:auto;
+      transition:var(--cfg-pop-enter),display var(--dur-base) allow-discrete,overlay var(--dur-base) allow-discrete;
+    }
+    @starting-style {
+      :where(html:not([data-perf="low"]):not([data-native-covered])) .kv-choice-panel:popover-open {
+        opacity:0;transform:var(--cfg-pop-enter-from);clip-path:var(--cfg-pop-folded)
+      }
+    }
   }
 }
 .kv-choice-row { position: relative; box-sizing: border-box; overflow-wrap: anywhere; }

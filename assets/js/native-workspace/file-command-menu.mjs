@@ -1,6 +1,8 @@
 // @ts-check
 // Keep the retired file-action dialog's glyphs, not its page, permission model or command handlers.
 const icons = {
+  refresh:'M21 4v6h-6M3 20v-6h6M3.5 9A9 9 0 0 1 19 6l2 4M3 14l2 4a9 9 0 0 0 15.5-3',
+  create:'M3 5h7l2 3h9v12H3z M9 14h6m-3-3v6',
   download:'M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4 M7 10l5 5 5-5 M12 15V3',
   check:'M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0Z M9 12l2 2 4-4',
   link:'M9 17H7A5 5 0 0 1 7 7h2 M15 7h2a5 5 0 1 1 0 10h-2 M8 12h8',
@@ -10,7 +12,7 @@ const icons = {
   move:'M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-8l-2-3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z M12 10v6 M15 13l-3-3-3 3',
   cloud:'M12 13v8 M4 14.899A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 2.5 8.242 M8 17l4-4 4 4',
   trash:'M3 6h18 M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6 M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2',
-  select:'M3 3h18v18H3z M8 12l3 3 5-6', hide:'M6 6l12 12 M18 6 6 18'
+  hide:'M6 6l12 12 M18 6 6 18'
 };
 
 /** @param {HTMLDialogElement} dialog @param {HTMLElement} trigger */
@@ -20,14 +22,19 @@ function place(dialog,trigger) {
   const width=view?.width||document.documentElement.clientWidth, height=view?.height||document.documentElement.clientHeight;
   const dock=document.querySelector('.nv-dock'), bar=document.querySelector('.nv-bar')?.getBoundingClientRect();
   const top=Math.max(y+12,(bar?.bottom||0)+8);
-  const bottom=Math.min(y+height-12,dock&&getComputedStyle(dock).position==='fixed'?dock.getBoundingClientRect().top-10:Infinity);
+  const batch=trigger.closest('.nf-selection-bar');
+  const bottom=Math.min(y+height-12,
+    dock?.getClientRects().length&&getComputedStyle(dock).position==='fixed'?dock.getBoundingClientRect().top-10:Infinity,
+    batch?batch.getBoundingClientRect().top-8:Infinity);
   dialog.style.setProperty('--actions-width',Math.max(1,width-24)+'px');
   dialog.style.maxHeight=Math.max(1,Math.min(520,bottom-top))+'px';
   const w=dialog.offsetWidth, h=dialog.offsetHeight;
   const left=Math.max(x+12,Math.min(rect.right-w,x+width-w-12));
   const up=h>bottom-rect.top&&rect.bottom-top>bottom-rect.top;
+  // Directory commands open below the title so the user retains the folder context.
+  const anchor=trigger.closest('.nf-pathline')?rect.bottom+4:rect.top;
   dialog.style.left=Math.round(left)+'px';
-  dialog.style.top=Math.round(Math.max(top,Math.min(up?rect.bottom-h:rect.top,bottom-h)))+'px';
+  dialog.style.top=Math.round(Math.max(top,Math.min(up?rect.bottom-h:anchor,bottom-h)))+'px';
   dialog.style.transformOrigin=Math.round(Math.max(0,Math.min(w,rect.left+rect.width/2-left)))+'px '+(up?'bottom':'top');
 }
 
@@ -53,15 +60,19 @@ export function useFileCommandMenu({h,shallowRef,onBeforeUnmount},admitted) {
     if(restore&&admitted())owner.trigger?.focus({preventScroll:true});
   }
   onBeforeUnmount(()=>close());
-  function render(key,label,allowed,commands) {
+  /** @param {string} key @param {string} label @param {()=>boolean} allowed
+   * @param {()=>object[]} commands @param {any} [content] Optional trigger glyph.
+   * @param {boolean} [disabled] Whether the trigger can open.
+   * @returns {any[]} Trigger followed by its open dialog, if any. */
+  function render(key,label,allowed,commands,content='···',disabled=false) {
     const owner=active.value, expanded=owner?.key===key;
-    const trigger=h('button',{type:'button',class:'nf-more','aria-label':label,'aria-haspopup':'dialog',
-      'aria-expanded':String(expanded),'aria-controls':expanded?'nf-file-commands':undefined,
+    const trigger=h('button',{key,type:'button',class:'nf-more','aria-label':label,'aria-haspopup':'dialog',
+      disabled,'aria-expanded':String(expanded),'aria-controls':expanded?'nf-file-commands':undefined,
       onClick:event=>{
         if(!admitted()||!allowed())return;
         close();
-        if(!expanded)active.value={key,trigger:event?.currentTarget};
-      }},'···');
+        if(!expanded||owner.closing)active.value={key,trigger:event?.currentTarget,instance:Symbol(key)};
+      }},content);
     if(!expanded)return [trigger];
     const current=()=>active.value===owner;
     function open({el}) {
@@ -90,9 +101,15 @@ export function useFileCommandMenu({h,shallowRef,onBeforeUnmount},admitted) {
       if(!current()||owner.closing)return;
       owner.closing=true;
       const el=event.currentTarget;
+      // Release native modality now. The top-layer exit is purely visual,
+      // and a second tap may already belong to another menu or dialog.
+      owner.stop?.();
+      el.inert=true;
       el.classList.add('is-closing');
+      el.close();
+      if(admitted())owner.trigger?.focus({preventScroll:true});
       const exit=el.getAnimations?.().find(a=>a.animationName==='menuOut');
-      const done=()=>{if(current())close(true);};
+      const done=()=>{if(current())close();};
       if(exit)exit.finished.then(done,done);else done();
     }
     const groups=commands().map(group=>{
@@ -109,8 +126,8 @@ export function useFileCommandMenu({h,shallowRef,onBeforeUnmount},admitted) {
       });
       return rows.length?h('div',{class:'file-action-group',role:'group'},rows):null;
     });
-    return [trigger,h('dialog',{class:'file-action-dialog kv-command-surface',id:'nf-file-commands','aria-label':label,
-      onVnodeMounted:open,onVnodeBeforeUnmount:()=>{if(current())close();},onClose:()=>{if(current())close(true);},
+    return [trigger,h('dialog',{key:owner.instance,class:'file-action-dialog kv-command-surface',id:'nf-file-commands','aria-label':label,
+      onVnodeMounted:open,onVnodeBeforeUnmount:()=>{if(current())close();},onClose:()=>{if(current()&&!owner.closing)close(true);},
       onKeydown:navigate,onCancel:dismiss,onClick:e=>{if(e.target===e.currentTarget)dismiss(e);}},
       [h('div',{class:'file-action-body'},groups)])];
   }

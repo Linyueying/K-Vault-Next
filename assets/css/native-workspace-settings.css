@@ -110,7 +110,16 @@ html[data-theme=dark] .native-settings :is(.ns-groups,.ns-card,.ns-bindings){box
   .native-settings :where(.ns-row,.ns-control) :is(input:not([type=checkbox],[type=radio]),textarea,select:not([hidden])) {font-size:1rem}
 }
 @media (prefers-reduced-motion:no-preference) {
-  html:not([data-perf=low]) .native-settings :is(.ns-group,.ns-operation,.ns-toggle-row,.ns-btn,.ns-back) {transition:background-color .16s ease,color .15s ease}
+  html:not([data-perf=low]):not([data-native-covered]) .native-settings {
+    & :is(.ns-group,.ns-operation,.ns-toggle-row),
+    & :where(.ns-row,.ns-control) :is(input:not([type=checkbox],[type=radio]),textarea,select:not([hidden])) {
+      transition:var(--transition-state)
+    }
+    & :is(.ns-btn,.ns-back) {
+      transition:var(--transition-press);
+      &:active:not(:disabled,[aria-disabled=true]) { scale:var(--press-scale); transition-duration:var(--dur-press) }
+    }
+  }
 }
 @media (forced-colors:active) {
   .native-settings .switch__track {border:1px solid ButtonText}

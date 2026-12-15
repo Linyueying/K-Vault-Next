@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
-import { createFilesBrowser, fileHref, filesQuery, filesState, isFolderPath } from '../assets/js/native-workspace/files2-controller.mjs';
+import { createFilesBrowser, fileHref, filesQuery, clearedSearch, filesState, isFolderPath } from '../assets/js/native-workspace/files2-controller.mjs';
 import { FilesView } from '../assets/js/native-workspace/files.mjs';
 import { onRequest as manage } from '../functions/api/manage/_middleware.js';
 import { onRequest as listHandler } from '../functions/api/manage/list.js';
@@ -36,6 +36,19 @@ test('explicit folder root, cross-category and scoped Unicode queries share only
   for (const path of [null,undefined,'.','a/..','x\\y',' /a','a//b','a/']) assert.equal(isFolderPath(path),false);
   for (const patch of [{q:'🟠'.repeat(241)},{q:'bad\x00key'},{category:'constructor'},{path:'..'}]) assert.equal(filesQuery({...home(),...patch}),null);
   assert.equal(fileHref(item('r2:a/b?# 空')), '/file/r2%3Aa%2Fb%3F%23%20%E7%A9%BA');
+});
+
+test('clearing the keyword restores the directory unless another filter spans the whole library',()=>{
+  for(const [filter,scope] of [[{},'folder'],[{favorite:true},'all'],[{category:'image'},'all'],
+    [{storage:'r2'},'all'],[{scope:'folder',storage:'r2',favorite:true},'folder']]){
+    const route={...home(),path:'文稿',q:'草稿',scope:'all',...filter};
+    const reset=clearedSearch(route);
+    assert.deepEqual(reset,{q:'',scope});
+    const p=new URLSearchParams(filesQuery({...route,...reset}).query);
+    assert.equal(p.has('q'),false);
+    assert.equal(p.get('folder'),scope==='folder'?'文稿':null);
+    assert.equal(p.get('storage'),filter.storage??null);
+  }
 });
 
 test('pending, guest, anonymous, open, error and inactive sections do not start private requests', async () => {
@@ -222,4 +235,115 @@ test('vendored Vue render: native component routes, private actions, preview reu
   assert.equal(button('平铺视图').props['aria-pressed'],'true'); button('列表视图').props.onClick(); assert.equal(button('列表视图').props['aria-pressed'],'true');
   registry.download=null; ws.auth={status:'guest',epoch:2}; download.props.onClick(); upload.props.onClick(); await Vue.nextTick();
   assert.equal(registry.download,null); assert.equal(button('下载'),undefined); assert.equal(registry.closed,true);
+});
+
+async function waitForRead(requests,n) {
+  for(let i=0;requests.length<n&&i<200;i++)await new Promise(resolve=>setTimeout(resolve,10));
+  assert.equal(requests.length,n);
+}
+
+test('a committed transfer revalidates only its cached scope, defers while hidden and coalesces during a read', async t => {
+  const {io,ws,requests,state}=harness({...home(),path:'家/相册',storage:'r2',q:'照片'});
+  t.after(io.dispose);
+  const first=io.sync();requests[0].reply(tree);requests[1].reply(page([row]));await first;
+  const prior=state.rows[0];
+  ws.route={...home(),section:'transfers'};await io.sync();
+  io.uploaded('家/相册'); io.uploaded('家/相册');
+  await new Promise(resolve=>setTimeout(resolve,300));
+  assert.equal(requests.length,2,'no hidden management read');
+  ws.route={...home(),path:'家/相册',storage:'r2',q:'照片'};await io.sync();
+  await waitForRead(requests,3);
+  assert.equal(requests[2].url,requests[1].url,'same folder, query and storage filter');
+  assert.ok(io.mayOpen(prior),'keep verified rows through reconciliation');
+  io.uploaded('家/相册');io.uploaded('家/相册');
+  requests[2].reply(page([row,item('照片1.jpg')],'d:200'));await tick();
+  assert.equal(requests.length,4);assert.deepEqual(state.rows,[row],'a sparse partial page must not replace the visible list');
+  requests[3].reply(page([item('照片2.jpg')]));await tick();
+  assert.equal(state.rows.length,3);assert.ok(io.mayOpen(prior),'unchanged selected row retains identity');
+  await waitForRead(requests,5);
+  requests[4].reply(page([row,item('照片3.jpg')]));await tick();
+  assert.deepEqual(state.rows.map(r=>r.name),[row.name,'照片3.jpg']);
+  io.uploaded('另一个目录');await new Promise(resolve=>setTimeout(resolve,300));
+  assert.equal(requests.length,5,'no unrelated folder or extra tree reads');
+});
+
+test('receipt refresh respects authorization, preserves the paging tail and ignores late results', async t => {
+  const {io,ws,requests,state}=harness({...home(),category:'image'});
+  t.after(io.dispose);
+  const old=Array.from({length:15},(_,i)=>item('图'+i+'.png'));
+  const first=io.sync();requests[0].reply(page(old,'d:200'));await first;
+  const second=io.next();requests[1].reply(page([row]));await second;
+  ws.auth.covered=true;io.uploaded('家/相册');
+  await new Promise(resolve=>setTimeout(resolve,300));assert.equal(requests.length,2);
+  ws.auth.covered=false;await io.sync();
+  await waitForRead(requests,3);
+  assert.equal(requests[2].url,requests[0].url);
+  requests[2].reply(page([item('新增.png'),...old.slice(1)],'d:200'));await tick();
+  assert.equal(state.rows.length,16);assert.equal(state.after,null);assert.equal(state.rows.at(-1).name,row.name);
+  assert.equal(state.rows[0].name,'新增.png');assert.ok(!state.rows.some(r=>r.name===old[0].name));
+  io.uploaded('家/相册');await waitForRead(requests,4);
+  ws.route=home();const next=io.sync();assert.ok(requests[3].init.signal.aborted);
+  requests[3].reply(page([item('过期.png')]));requests[4].reply(tree);requests[5].reply(page([item('根目录.txt')]));await next;
+  assert.deepEqual(state.rows.map(r=>r.name),['根目录.txt']);
+  io.uploaded('');ws.auth={status:'guest',epoch:2};io.resetAuth();
+  await new Promise(resolve=>setTimeout(resolve,300));assert.equal(requests.length,6);assert.deepEqual(state,filesState());
+});
+
+
+test('failed automatic revalidation retains loaded results and retries only the read from the head', async t => {
+  const {io,requests,state}=harness({...home(),category:'image'});
+  t.after(io.dispose);
+  const old=Array.from({length:15},(_,i)=>item('图'+i+'.png'));
+  const first=io.sync();requests[0].reply(page(old,'d:200'));await first;
+  io.uploaded('');
+  await waitForRead(requests,2);
+  requests[1].reply(page([item('new.png')],'d:180'));await tick();
+  requests[2].reply({},503);await tick();
+  assert.deepEqual(state.rows,old);assert.equal(state.after,'d:200');assert.match(state.listError,/未能更新/);
+  await new Promise(resolve=>setTimeout(resolve,300));assert.equal(requests.length,3,'no background retry loop');
+  const manual=io.retryList();assert.equal(requests[3].url,requests[0].url);
+  requests[3].reply(page([item('new.png'),...old]));await manual;
+  assert.equal(state.listError,'');assert.equal(state.rows.length,16);assert.equal(state.after,null);
+});
+
+test('collapsed gaps consume the existing three-page budget and protect continuation state',async()=>{
+  const {io,requests,state}=harness({...home(),category:'image'});
+  const read=io.sync();
+  assert.equal(requests[0].init.headers['X-KVault-Skip-Empty'],'1');
+  requests[0].reply({...page([item('one.jpg')],'d:400'),skipped:['d:200']});
+  await tick();
+  assert.equal(requests[1].init.headers['X-KVault-Skip-Empty'],undefined);
+  requests[1].reply(page([item('two.jpg')],'d:600'));
+  await read;
+  assert.equal(requests.length,2);
+  assert.deepEqual(state.rows.map(r=>r.name),['one.jpg','two.jpg']);
+  assert.equal(state.after,'d:600');
+  const more=io.next();
+  requests[2].reply({...page([],'d:1200'),skipped:['d:800','d:1000']});
+  await more;assert.equal(requests.length,3);
+  assert.equal(state.after,'d:1200');
+  for(const skipped of [['d:200'],['d:1400','d:1400'],['d:1200'],['d:1600'],['k:1400'],['d:a','d:b','d:c'],null]){
+    const invalid=io.next();
+    requests.at(-1).reply({...page([item('invalid.jpg')],'d:1600'),skipped});
+    await invalid;
+    assert.match(state.listError,/下一批/);assert.equal(state.after,'d:1200');assert.equal(state.rows.length,2);
+  }
+  const retry=io.retryList();
+  requests.at(-1).reply({...page([item('three.jpg')]),skipped:['d:1400']});
+  await retry;assert.equal(state.listError,'');assert.equal(state.rows.length,3);
+});
+
+test('a revalidated upload landing on a formerly empty page preserves the loaded tail',async t=>{
+  const {io,requests,state}=harness({...home(),category:'image'});
+  t.after(io.dispose);
+  const old=Array.from({length:15},(_,i)=>item('old'+i+'.jpg'));
+  const first=io.sync();
+  requests[0].reply({...page(old,'d:600'),skipped:['d:200','d:400']});await first;
+  const more=io.next();requests[1].reply(page([item('tail.jpg')]));await more;
+  io.uploaded('');
+  await waitForRead(requests,3);
+  const fresh=Array.from({length:15},(_,i)=>item('new'+i+'.jpg'));
+  requests[2].reply(page(fresh,'d:200'));await tick();
+  assert.deepEqual(state.rows.map(r=>r.name),[...fresh,...old,item('tail.jpg')].map(r=>r.name));
+  assert.equal(state.after,null);
 });

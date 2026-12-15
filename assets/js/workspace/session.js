@@ -1,7 +1,7 @@
 // @ts-check
 /** @typedef {import('./routes.js').WorkspaceRoute} WorkspaceRoute */
 /** @typedef {{enabled?:boolean, guestAllowed?:boolean, guestReceiveAllowed?:boolean, nodes?:object[]}} AirdropCapability */
-/** @typedef {{authenticated:boolean, authRequired:boolean, guestUpload?:{enabled?:boolean}, airdrop?:AirdropCapability, uploadBootstrap?:{version?:number,status?:number,storage?:{guestUpload?:{enabled?:boolean}}}}} Auth */
+/** @typedef {{authenticated:boolean, authRequired:boolean, viewerTag?:string, guestUpload?:{enabled?:boolean}, airdrop?:AirdropCapability, uploadBootstrap?:{version?:number,status?:number,storage?:{guestUpload?:{enabled?:boolean}}}}} Auth */
 /** @typedef {'workspace'|'open'|'guest-upload'|'guest-airdrop'|'promo'} Mode */
 /** @typedef {{mode:Mode,role:'admin'|'public'|'guest',auth:Auth, canPublicUpload:boolean, canPublicReceive:boolean}} Session */
 
@@ -40,10 +40,10 @@ export function deriveWorkspaceSession(value, route) {
   return { mode: 'promo', role: 'public', ...caps };
 }
 
-/** @param {WorkspaceRoute} route @returns {Promise<Session>} */
-export async function loadWorkspaceSession(route) {
-  const response = await fetch('/api/auth/check?upload=1', { credentials: 'same-origin', cache: 'no-store',
-    headers: { Accept: 'application/json' } });
+/** @param {WorkspaceRoute} route @param {{signal?:AbortSignal,continuity?:boolean}} [options] @returns {Promise<Session>} */
+export async function loadWorkspaceSession(route, {signal,continuity=false} = {}) {
+  const response = await fetch('/api/auth/check?upload=1', { signal, credentials: 'same-origin', redirect: 'error', cache: 'no-store',
+    headers: { Accept: 'application/json', ...(continuity ? {'X-KVault-Continuity':'1'} : {}) } });
   if (!response.ok) throw new Error('SESSION_UNAVAILABLE');
   return deriveWorkspaceSession(await response.json(), route);
 }

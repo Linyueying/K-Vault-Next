@@ -26,16 +26,16 @@
 
 /** @typedef {TransferPatch & {kind: TransferKind, id?: string, isFolder?: boolean, status?: ActiveTransferStatus}} TransferStart */
 /** @typedef {TransferPatch & {status?: TerminalTransferStatus}} TransferFinish */
-/** @typedef {{id: string, update: (patch?: TransferPatch) => void, finish: (patch?: TransferFinish) => void}} TransferOwner */
+/** @typedef {{id: string, attempt: string, update: (patch?: TransferPatch) => void, finish: (patch?: TransferFinish) => void}} TransferOwner */
 
 /**
  * Detached read-only presentation snapshot. Only the originating document may
  * offer action flags or receive the producer's detail. No transport handles.
  * @typedef {Readonly<{
- *   id: string, kind: TransferKind, name: string, status: TransferStatus,
+ *   id: string, attempt: string, kind: TransferKind, name: string, status: TransferStatus,
  *   createdAt: number, updatedAt: number, bytes: number|null,
  *   total: number|null, progress: number|null, local: boolean, stale: boolean,
- *   detail: string, isFolder?: true, canCancel?: boolean, canPause?: boolean,
+ *   detail: string, isFolder?: true, busy?: true, canCancel?: boolean, canPause?: boolean,
  *   canResume?: boolean, canRetry?: boolean
  * }>} TransferView
  */
@@ -112,10 +112,11 @@
   function view(row, own, now = Date.now()) {
     const stale = !own && active.has(row.status) && (row.stale === true || now - row.seenAt >= staleAfter);
     /** @type {{-readonly [K in keyof TransferView]: TransferView[K]}} */
-    const value = { id: row.id, kind: row.kind, name: row.name, status: stale ? 'unknown' : row.status,
+    const value = { id: row.id, attempt: row.attempt, kind: row.kind, name: row.name, status: stale ? 'unknown' : row.status,
       createdAt: row.createdAt, updatedAt: row.updatedAt, bytes: row.bytes, total: row.total, progress: row.progress,
       detail: own ? row.detail : '', local: own, stale };
     if (row.isFolder === true) value.isFolder = true;
+    if (own && row.busy) value.busy = true;
     for (const action of /** @type {TransferAction[]} */ (Object.keys(actionStates))) value['can' + action] = own && can(row, action);
     return value;
   }
@@ -355,7 +356,7 @@
       if (active.has(patch.status)) row.status = patch.status;
       fields(row, patch); row.updatedAt = Date.now(); queueSave(row); notifyUpdate();
     }
-    return { id, update, finish };
+    return { id, attempt: row.attempt, update, finish };
   }
   /** @param {string} id @param {TransferAction} action @returns {Promise<boolean>} */
   async function invoke(id, action) {

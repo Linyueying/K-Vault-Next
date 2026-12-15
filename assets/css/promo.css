@@ -2115,5 +2115,22 @@
         .final-cta__actions .button-secondary { width: 100%; justify-content: center; padding-inline: 12px; }
       }
       @media (prefers-reduced-motion: no-preference) {
-        .promo-card.is-awaiting { opacity: 0; }
+        html:not([data-perf=low]) .promo-card.is-awaiting { opacity: 0; }
       }
+
+      /* Keep the authored composition and manual slot selection when ambient
+         playback is off. Never leave a below-fold or focused card invisible. */
+      html:is([data-perf=low],[data-promo-static]) :is(.home-header,.home-background__glow--a,.home-background__glow--b,
+        .hero-network,.hero-network__signals,.hero-photo__float,.hero__copy,.hub-canvas__dot,.hub-wire__signal,
+        .hub-core__ring,.hub-route__packet,.promo-card.is-entering),
+      html:is([data-perf=low],[data-promo-static]) .hub-route__pill::after { animation:none; }
+      html[data-promo-static] .promo-card.is-awaiting { opacity:1; }
+      html[data-promo-static] :is(.hero-photo,.hero-photo__frame img,.hero-photo__frame video,.hero-photo__hint,.hero-photo__caption,
+        .hero-stage-dot,.hero-word-pill,.hero-word-pill__item,.storage-chip,.storage-dock__detail,.hub-node,.hub-wire__signal,
+        .hub-wire__base,.hub-node__led,.button-primary,.button-primary i,.button-secondary,.promo-card,.promo-card__photo,.promo-card__link i) { transition:none; }
+      html[data-promo-static] .hero-photo:not([data-slot="center"]):hover { transform:rotate(var(--slot-tilt)); }
+      html[data-promo-static] .hero-photo:hover .hero-photo__frame :is(img,video),
+      html[data-promo-static] .hero-photo[data-slot="center"]:hover .hero-photo__caption,
+      html[data-promo-static] :is(.hero-word-pill,.button-primary,.button-secondary,.hub-node,.promo-card):is(:hover,:active),
+      html[data-promo-static] :is(.button-primary,.promo-card__link):hover i,
+      html[data-promo-static] .promo-card--photo:hover .promo-card__photo { transform:none; }
