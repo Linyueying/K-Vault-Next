@@ -2222,6 +2222,110 @@ function localPermitFixture(t, transferMs = 3500) {
   return { env, telegram, begin, prepare, send };
 }
 
+function initWithFirstPermit(env, firstAttemptId, extra = {}) {
+  return lifecycleRequest(env, 'init', initPost, {
+    fileName: 'first.bin', fileSize: 2 * MB, chunkSize: MB, totalChunks: 2,
+    storageMode: 'telegram', firstAttemptId, ...extra,
+  });
+}
+
+test('Telegram init first permit binds one local attempt, checks live cooldown and sends once', async t => {
+  const { env, telegram, send, prepare } = localPermitFixture(t, 1000);
+  const attempt = crypto.randomUUID();
+  const { body: { uploadId, firstPermit } } = await initWithFirstPermit(env, attempt);
+  assert.equal(firstPermit?.chunkIndex, 0);
+  assert.ok(firstPermit.validForMs > 1000 && firstPermit.validForMs <= 15000);
+  const { ticket } = firstPermit;
+  assert.equal((await send(uploadId, 0, ticket)).status, 409);
+  assert.equal((await send(uploadId, 0, ticket, crypto.randomUUID())).status, 409);
+  await env.DB.prepare('INSERT INTO telegram_upload_cooldowns VALUES (?,?)').bind(env.TG_CHAT_ID, Date.now() + 500).run();
+  assert.equal((await send(uploadId, 0, ticket, attempt)).status, 409);
+  assert.equal(telegram.stats.sendDocumentCalls, 0);
+  t.mock.timers.tick(501);
+  const replies = await Promise.all([send(uploadId, 0, ticket, attempt), send(uploadId, 0, ticket, attempt)]);
+  assert.deepEqual(replies.map(r => r.status).sort(), [200, 409]);
+  assert.ok(replies.find(r => r.status === 200).body.nextPrepareWaitMs > 0);
+  assert.equal((await prepare(uploadId, 0, attempt)).body.reused, true);
+  assert.equal(telegram.stats.sendDocumentCalls, 1);
+});
+
+test('Telegram init first permit is optional and can be replaced immediately by prepare', async t => {
+  const { env, send, prepare } = localPermitFixture(t);
+  const attempt = crypto.randomUUID();
+  const { body: { uploadId, firstPermit } } = await initWithFirstPermit(env, attempt);
+  assert.ok(firstPermit?.ticket);
+  const resumed = await initWithFirstPermit(env, crypto.randomUUID(), { uploadId });
+  assert.equal(resumed.body.resumed, true);
+  assert.equal(resumed.body.firstPermit, undefined);
+  const other = await initWithFirstPermit(env, crypto.randomUUID(), { fileName: 'other.bin' });
+  assert.equal(other.status, 200);
+  assert.equal(other.body.firstPermit, undefined);
+  const normal = await prepare(uploadId, 0, attempt);
+  assert.equal(normal.body.state, 'send');
+  assert.notEqual(normal.body.ticket, firstPermit.ticket);
+  assert.equal((await send(uploadId, 0, firstPermit.ticket, attempt)).status, 409);
+  assert.equal((await send(uploadId, 0, normal.body.ticket, attempt)).status, 200);
+});
+
+test('Telegram init first permit lost acknowledgement falls back without blocking the upload', async t => {
+  const { env, prepare } = localPermitFixture(t);
+  const statement = env.DB.prepare.bind(env.DB);
+  let lost = false;
+  t.mock.method(env.DB, 'prepare', sql => {
+    const stmt = statement(sql);
+    if (sql.startsWith('INSERT INTO telegram_channel_permits')) {
+      const run = stmt.run.bind(stmt);
+      stmt.run = async () => {
+        await run();
+        lost = true;
+        throw new Error('lost offer acknowledgement');
+      };
+    }
+    return stmt;
+  });
+  const attempt = crypto.randomUUID();
+  const { status, body } = await initWithFirstPermit(env, attempt);
+  assert.ok(lost);
+  assert.equal(status, 200);
+  assert.equal(body.firstPermit, undefined);
+  assert.equal((await prepare(body.uploadId, 0, attempt)).body.state, 'send');
+});
+
+test('Telegram init first permit requires opt-in and leaves competing tasks on prepare', async t => {
+  const { env, prepare } = localPermitFixture(t);
+  const legacy = await initWithFirstPermit(env, undefined);
+  assert.equal(legacy.status, 200);
+  assert.equal(legacy.body.firstPermit, undefined);
+  const other = await initWithFirstPermit(env, crypto.randomUUID(), { fileName: 'other.bin' });
+  assert.equal(other.status, 200);
+  assert.equal(other.body.firstPermit, undefined);
+  assert.equal(await env.DB.prepare('SELECT COUNT(*) AS n FROM telegram_channel_permits').first('n'), 0);
+  assert.equal((await prepare(legacy.body.uploadId, 0, crypto.randomUUID())).body.state, 'send');
+});
+
+test('Telegram init first permit cancellation releases the slot and prevents late dispatch', async t => {
+  const { env, telegram, send } = localPermitFixture(t);
+  const attempt = crypto.randomUUID();
+  const { body: { uploadId, firstPermit } } = await initWithFirstPermit(env, attempt);
+  assert.equal((await lifecycleRequest(env, 'abort', abortPost, { uploadId })).status, 200);
+  assert.notEqual((await send(uploadId, 0, firstPermit.ticket, attempt)).status, 200);
+  assert.equal(telegram.stats.sendDocumentCalls, 0);
+  const next = await initWithFirstPermit(env, crypto.randomUUID(), { fileName: 'next.bin' });
+  assert.ok(next.body.firstPermit?.ticket);
+});
+
+test('Telegram init first permit cannot reserve a cooling channel', async t => {
+  const { env, prepare } = localPermitFixture(t);
+  await ensureSchema(env);
+  await env.DB.prepare('INSERT INTO telegram_upload_cooldowns VALUES (?,?)').bind(env.TG_CHAT_ID, Date.now() + 5000).run();
+  const attempt = crypto.randomUUID();
+  const { status, body } = await initWithFirstPermit(env, attempt);
+  assert.equal(status, 200);
+  assert.equal(body.firstPermit, undefined);
+  assert.equal((await prepare(body.uploadId, 0, attempt)).body.reason, 'cooldown');
+  assert.equal(await env.DB.prepare('SELECT COUNT(*) AS n FROM telegram_channel_permits').first('n'), 0);
+});
+
 // Use one server clock for the reservation, buffered browser ingress and Telegram transfer.
 for (const [ingressMs, remainingMs] of [[1000, 1200], [2100, 100], [2200, 0], [20000, 0]]) {
   test(`local Telegram pacing counts ${ingressMs}ms of ingress and 1000ms of forwarding`, async t => {

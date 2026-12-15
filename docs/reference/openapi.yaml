@@ -240,6 +240,7 @@ paths:
                 storageMode: {$ref: '#/components/schemas/UploadStorage'}
                 folderPath: {type: string}
                 fileId: {type: string, description: 'Client file fingerprint; required in sampled form for local Telegram chunks.'}
+                firstAttemptId: {type: string, format: uuid, description: 'Opt in to a first-part permit for a new local Telegram upload. Reuse this value in X-Telegram-Upload-Attempt.'}
                 uploadId: {$ref: '#/components/schemas/UploadId'}
                 rangeSource:
                   type: object
@@ -248,7 +249,21 @@ paths:
                     url: {type: string, format: uri}
                     validator: {type: string, description: 'Strong ETag obtained for the final source URL.'}
       responses:
-        '200': {description: 'New/resumed plan or a previously verified completion. Follow the server''s plan.'}
+        '200':
+          description: 'New/resumed plan or a previously verified completion. Follow the server''s plan.'
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  firstPermit:
+                    type: object
+                    description: 'Optional for fresh local Telegram plans. Use prepare if missing or stale. Count validity from the start of init.'
+                    required: [chunkIndex, ticket, validForMs]
+                    properties:
+                      chunkIndex: {type: integer, enum: [0]}
+                      ticket: {type: string, description: 'Send in X-Upload-Permit. Never log this value.'}
+                      validForMs: {type: integer, minimum: 1, maximum: 15000}
         '400': {description: 'Invalid size, number of chunks or fingerprint contract.'}
         '401': {description: 'A site identity is required.'}
         '409': {description: 'Outdated protocol, share conflict, incompatible selection, or TG_RESULT_UNKNOWN on a Telegram resume. Do not create a replacement upload for an unknown send.'}
@@ -264,7 +279,7 @@ paths:
         - {name: Content-Length, in: header, required: true, schema: {type: integer, minimum: 1}, description: 'Exact planned bytes for this part; send a known-size body.'}
         - {name: X-Chunk-SHA256, in: header, schema: {$ref: '#/components/schemas/ChunkSha256'}, description: 'Required for a local sampled-file task.'}
         - {name: X-Upload-Permit, in: header, schema: {type: string}, description: 'Telegram only; never log a permit.'}
-        - {name: X-Telegram-Upload-Attempt, in: header, schema: {type: string}, description: 'Telegram attempt identifier matching prepare.'}
+        - {name: X-Telegram-Upload-Attempt, in: header, schema: {type: string}, description: 'Telegram attempt identifier matching prepare or, for firstPermit, the required firstAttemptId from init.'}
       requestBody:
         required: true
         content:

@@ -11,7 +11,8 @@ const MiB = 1024 ** 2;
 const planned = 8 * MiB;
 const sha = ({ start, end }) => createHash('sha256').update(`${start}:${end}`).digest('hex');
 
-function setup({ read, chunkSize = planned, mode = 'telegram', resume = false } = {}) {
+function setup({ read, chunkSize = planned, mode = 'telegram', resume = false, plan = {},
+  expectedFirstTicket = 'fixture-ticket', clock = performance } = {}) {
   const init = Promise.withResolvers();
   const events = [];
   const file = {
@@ -22,7 +23,7 @@ function setup({ read, chunkSize = planned, mode = 'telegram', resume = false } 
   const window = Object.assign(new EventTarget(), { KVaultUploadEngine: uploadEngine, location: { search: '' } });
   runInNewContext(source, {
     window, navigator: { onLine: true }, document: { hidden: false }, Date, URLSearchParams,
-    performance, crypto, AbortController, DOMException, FormData, TypeError, Error,
+    performance: clock, crypto, AbortController, DOMException, FormData, TypeError, Error,
     setInterval, clearInterval, setTimeout, clearTimeout, requestAnimationFrame: callback => callback(),
     KVault: { errorMessage: (_, text) => text },
     Vue: { reactive: value => value, markRaw: value => value,
@@ -33,7 +34,7 @@ function setup({ read, chunkSize = planned, mode = 'telegram', resume = false } 
       events.push({ phase, payload });
       if (phase === 'init') {
         await init.promise;
-        return Response.json({ uploadId: 'fixture-upload', storageMode: mode, chunkSize, totalChunks: 2, uploadedChunks: [] });
+        return Response.json({ uploadId: 'fixture-upload', storageMode: mode, chunkSize, totalChunks: 2, uploadedChunks: [], ...plan });
       }
       if (phase === 'prepare') return Response.json({ state: 'send', ticket: 'fixture-ticket', validForMs: 15000 });
       assert.equal(phase, 'complete');
@@ -49,11 +50,11 @@ function setup({ read, chunkSize = planned, mode = 'telegram', resume = false } 
       events.push({ phase: 'hash', blob });
       return read?.(blob) ?? sha(blob);
     },
-    async xhrUpload(url, blob, _progress, _timeout, _item, _type, digest, ticket) {
+    async xhrUpload(url, blob, _progress, _timeout, _item, _type, digest, ticket, headers) {
       const index = Number(new URL(url).searchParams.get('chunkIndex'));
-      events.push({ phase: 'send', index });
+      events.push({ phase: 'send', index, ticket, attemptId: headers?.['X-Telegram-Upload-Attempt'] });
       assert.equal(digest, sha(blob));
-      if (mode === 'telegram') assert.equal(ticket, 'fixture-ticket');
+      if (mode === 'telegram') assert.equal(ticket, index === 0 ? expectedFirstTicket : 'fixture-ticket');
       return { success: true, partNumber: index + 1, etag: 'fixture-' + index, sha256: digest };
     },
   });
@@ -67,6 +68,53 @@ function setup({ read, chunkSize = planned, mode = 'telegram', resume = false } 
     firstPermit: () => events.find(e => e.phase === 'prepare')?.payload,
   };
 }
+
+const firstPermit = { chunkIndex: 0, ticket: 'init-ticket', validForMs: 15000 };
+
+test('fresh Telegram first permit saves one control request and still waits for the digest', async () => {
+  const gate = Promise.withResolvers();
+  const r = setup({ read: blob => blob.start === 0 ? gate.promise : undefined,
+    plan: { resumed: false, firstPermit }, expectedFirstTicket: firstPermit.ticket });
+  const work = r.start();
+  r.init.resolve();
+  await flush();
+  assert.deepEqual(r.events.map(e => e.phase), ['init', 'hash']);
+  gate.resolve(sha({ start: 0, end: planned }));
+  await work;
+  const send = r.events.find(e => e.phase === 'send');
+  assert.equal(send.ticket, firstPermit.ticket);
+  assert.match(r.events[0].payload.firstAttemptId, /^[a-f0-9-]{36}$/i);
+  assert.equal(send.attemptId, r.events[0].payload.firstAttemptId);
+  assert.deepEqual(r.events.filter(e => e.phase === 'prepare').map(e => e.payload.chunkIndex), [1]);
+  assert.deepEqual(r.firstReads(), [planned]);
+});
+
+for (const [reason, plan] of Object.entries({
+  resume: { resumed: true, firstPermit },
+  expiry: { resumed: false, firstPermit: { ...firstPermit, validForMs: 900 } },
+  mismatch: { resumed: false, firstPermit: { ...firstPermit, chunkIndex: 1 } },
+})) {
+  test(`Telegram falls back to prepare on first permit ${reason}`, async () => {
+    const r = setup({ plan });
+    r.init.resolve();
+    await r.start();
+    assert.equal(r.firstPermit().chunkIndex, 0);
+  });
+}
+
+test('Telegram first permit ages while the initial digest is pending', async () => {
+  let now = 0;
+  const gate = Promise.withResolvers();
+  const r = setup({ read: blob => blob.start === 0 ? gate.promise : undefined,
+    plan: { resumed: false, firstPermit }, clock: { now: () => now } });
+  r.init.resolve();
+  const work = r.start();
+  await flush();
+  now += 15000;
+  gate.resolve(sha({ start: 0, end: planned }));
+  await work;
+  assert.equal(r.firstPermit().chunkIndex, 0);
+});
 
 test('fresh Telegram first digest overlaps init without opening a permit or upload early', async () => {
   const gate = Promise.withResolvers();
@@ -85,7 +133,7 @@ test('fresh Telegram first digest overlaps init without opening a permit or uplo
 });
 
 test('Telegram discards the speculative digest if init changes the accepted size', async () => {
-  const r = setup({ chunkSize: 6 * MiB });
+  const r = setup({ chunkSize: 6 * MiB, plan: { resumed: false, firstPermit } });
   const work = r.start();
   await flush();
   assert.deepEqual(r.firstReads(), [planned]);
@@ -118,6 +166,7 @@ for (const options of [{ resume: true }, { mode: 'r2' }]) {
     const work = r.start();
     await flush();
     assert.deepEqual(r.events.map(e => e.phase), ['init']);
+    assert.equal(r.events[0].payload.firstAttemptId, undefined);
     r.init.resolve();
     await work;
     assert.deepEqual(r.firstReads(), [planned]);
@@ -126,7 +175,7 @@ for (const options of [{ resume: true }, { mode: 'r2' }]) {
 
 test('cancelling a fresh Telegram upload during init never spends a permit', async () => {
   const gate = Promise.withResolvers();
-  const r = setup({ read: blob => blob.start === 0 ? gate.promise : undefined });
+  const r = setup({ read: blob => blob.start === 0 ? gate.promise : undefined, plan: { resumed: false, firstPermit } });
   const finished = assert.rejects(r.start(), /__ABORTED__/);
   await flush();
   assert.deepEqual(r.firstReads(), [planned]);
