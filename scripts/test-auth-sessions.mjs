@@ -14,6 +14,7 @@ import { onRequest as admin } from '../functions/api/admin/_middleware.js';
 import { onRequest as thumb } from '../functions/api/thumb/_middleware.js';
 import { onRequest as dav } from '../functions/dav/[[path]].js';
 import { authClientIp, authFailureGuard, manageAnonymousRetryAfter } from '../functions/utils/auth-failure-guard.js';
+import { verifySitePassword } from '../functions/utils/auth-password.js';
 import { onRequestPost as uploadChunk } from '../functions/api/chunked-upload/chunk.js';
 import {
   onRequestGet as getSettings,
@@ -812,6 +813,77 @@ test('concurrent password failures lock login and password step-up without KV an
   assert.ok((await checkAuthentication(context(env, '/', cookie))).authenticated);
   now += 900_000;
   assert.equal((await post(password)).status, 200);
+});
+
+test('account lock state is indistinguishable to unauthenticated callers and polling costs IP budget', async t => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => { invalidateRuntimeConfigCache(); db.close(); });
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const user = 'lock-leak-fixture';
+  const env = { DB: wrapAsD1(db), BASIC_USER: user, BASIC_PASS: password };
+  const attempt = (ip, body) => login(context(env, '/api/auth/login', null, {
+    method: 'POST',
+    headers: { Origin: origin, 'Content-Type': 'application/json', 'CF-Connecting-IP': ip },
+    body: JSON.stringify(body),
+  }));
+
+  // A missing username is a plain 400 before any lock exists...
+  const missingBefore = await attempt('192.0.2.201', { password: 'invalid-fixture' });
+  assert.equal(missingBefore.status, 400);
+
+  // Five failures on the configured account trigger the lock. The triggering
+  // attempt already answers with the generic rate-limit shape.
+  for (let i = 0; i < 4; i++) {
+    assert.equal((await attempt('192.0.2.202', { username: user, password: 'invalid-fixture' })).status, 401);
+  }
+  const triggering = await attempt('192.0.2.202', { username: user, password: 'invalid-fixture' });
+  assert.equal(triggering.status, 429);
+  const triggeringBody = await triggering.json();
+  assert.equal(triggeringBody.code, 'RATE_LIMITED');
+  assert.equal(triggeringBody.retryAfterMs % 60_000, 0);
+
+  // Part-way through the lock the remaining time must only be visible in
+  // whole minutes, and wrong username / wrong password / correct password
+  // must all receive the identical response.
+  now += 61_234;
+  const duringLock = [];
+  for (const [ip, body] of [
+    ['192.0.2.203', { username: 'no-such-user', password: 'invalid-fixture' }],
+    ['192.0.2.204', { username: user, password: 'invalid-fixture' }],
+    ['192.0.2.205', { username: user, password }],
+  ]) {
+    const response = await attempt(ip, body);
+    duringLock.push({
+      status: response.status,
+      retryAfter: response.headers.get('retry-after'),
+      body: await response.json(),
+    });
+  }
+  assert.deepEqual(duringLock[1], duringLock[0]);
+  assert.deepEqual(duringLock[2], duringLock[0]);
+  assert.equal(duringLock[0].status, 429);
+  assert.equal(duringLock[0].body.code, 'RATE_LIMITED');
+  assert.equal(duringLock[0].body.retryAfterMs, 840_000);
+  assert.equal(duringLock[0].retryAfter, '840');
+
+  // ...and a missing username stays the same 400 while locked, revealing nothing.
+  const missingDuring = await attempt('192.0.2.206', { password: 'invalid-fixture' });
+  assert.equal(missingDuring.status, 400);
+  assert.deepEqual(await missingDuring.json(), await missingBefore.json());
+
+  // Polling during the lock consumes the shared IP failure budget: after 30
+  // locked attempts from one address the guard itself starts throttling it.
+  const pollIp = '192.0.2.207';
+  const pollContext = () => context(env, '/api/auth/login', null, {
+    method: 'POST', headers: { 'CF-Connecting-IP': pollIp },
+  });
+  for (let i = 0; i < 30; i++) {
+    const result = await verifySitePassword(pollContext(), 'no-such-user', 'invalid-fixture');
+    assert.equal(result.accepted, false);
+    assert.ok(result.retryAfterMs > 0);
+  }
+  assert.ok(authFailureGuard(pollContext().request, env).retryAfterMs() > 0);
 });
 
 test('browser session confirmation ignores Basic credentials and malformed Basic is rejected', async () => {

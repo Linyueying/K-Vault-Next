@@ -62,11 +62,13 @@ export async function onRequestPost(context) {
     }
 
     const username = name.trim();
-    const { accepted, retryAfterMs, locked } = await verifySitePassword(context, username, password);
+    const { accepted, retryAfterMs } = await verifySitePassword(context, username, password);
     if (retryAfterMs) {
-      emitOperationalEvent('auth_throttled', locked ? 'login_account' : 'login_password');
+      // Account lock and IP rate limiting intentionally share one response:
+      // unauthenticated callers must not learn whether the account is locked.
+      emitOperationalEvent('auth_throttled', 'login_password');
       return json(429, {
-        code: locked ? 'ACCOUNT_LOCKED' : 'RATE_LIMITED', retryAfterMs,
+        code: 'RATE_LIMITED', retryAfterMs,
         message: '密码登录尝试过于频繁，请稍后再试。',
       }, authFailureHeaders(retryAfterMs));
     }
