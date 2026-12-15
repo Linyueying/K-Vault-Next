@@ -13,6 +13,18 @@ import { envValue } from './env-config.js';
 const TRANSFER_TIMEOUT_MS = 240_000;
 const REPLY_TIMEOUT_MS = 45_000;
 
+// Both cleanup writes match the original ticket. Repeating one after a lost
+// D1 acknowledgement cannot release a newer sender or dispatch another POST.
+async function releaseWithRetry(statement, warning) {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const result = await statement().run();
+      if (result.success !== false) return;
+    } catch { /* retry once, including failures while preparing the statement */ }
+  }
+  console.warn(warning);
+}
+
 export async function transferTelegramPart(context, task, index, size, sha256, getSource, timing) {
   const { request, env } = context;
   const offered = request.headers.get('X-Upload-Permit');
@@ -41,6 +53,10 @@ export async function transferTelegramPart(context, task, index, size, sha256, g
   const startReplyTimeout = () => {
     if (awaitingReply || ctrl.signal.aborted) return;
     awaitingReply = true;
+    // The multipart writer has closed or Telegram has already returned an
+    // error status. Keep reading the receipt / FloodWait under waitUntil even
+    // if the browser disconnects. The reply and transfer deadlines still apply.
+    request.signal.removeEventListener('abort', abort);
     timing?.phase('telegramReply');
     clearTimeout(timer);
     timer = setTimeout(timeout, Math.min(REPLY_TIMEOUT_MS, Math.max(0, endsAt - Date.now())));
@@ -99,7 +115,7 @@ export async function transferTelegramPart(context, task, index, size, sha256, g
     }
     const receipt = { etag: encodeTelegramPartRef(fileId, messageId), size, sha256: sha256 || null };
     timing?.phase('receipt');
-    const nextHeader = request.headers.get('X-Telegram-Next-Part');
+    const nextHeader = request.signal.aborted ? null : request.headers.get('X-Telegram-Next-Part');
     const nextSha = task.remoteSourceId && nextHeader === 'range' ? '' : nextHeader;
     const committed = await commitReceipt(env.DB, task, index, ticket, receipt, nextSha);
     saved = committed.saved;
@@ -140,14 +156,12 @@ export async function transferTelegramPart(context, task, index, size, sha256, g
       // Releasing the channel is independent: other uploads must still run.
       if (!dispatched && source) void source.cancel().catch(() => {});
       if (arming && (!dispatched || rejected)) {
-        await clearTelegramSend(env.DB, task.uploadId, ticket).run().catch(() => {
-          console.warn('Telegram part send fence release unconfirmed');
-        });
+        await releaseWithRetry(() => clearTelegramSend(env.DB, task.uploadId, ticket),
+          'Telegram part send fence release unconfirmed');
       }
       if (!saved) {
-        const cleanup = Promise.resolve().then(() => releasePermit(env.DB, chat, ticket).run()).catch(() => {
-          console.warn('Telegram send permit release failed');
-        });
+        const cleanup = releaseWithRetry(() => releasePermit(env.DB, chat, ticket),
+          'Telegram send permit release failed');
         context.waitUntil?.(cleanup);
         await cleanup;
         if (messageId) {

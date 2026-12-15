@@ -2206,14 +2206,14 @@ function localPermitFixture(t, transferMs = 3500) {
   const begin = () => startLifecycleUpload(env);
   const prepare = (uploadId, chunkIndex, attemptId) => lifecycleRequest(env, 'prepare', preparePost,
     { uploadId, chunkIndex, attemptId, size: MB, sha256: hash });
-  async function send(uploadId, index, ticket, attemptId) {
+  async function send(uploadId, index, ticket, attemptId, signal) {
     const ctx = makeContext(authedRequest(
       `https://vault.test/api/chunked-upload/chunk?uploadId=${uploadId}&chunkIndex=${index}`, {
         method: 'POST', headers: {
           'Content-Type': 'application/octet-stream', 'Content-Length': String(MB),
           'X-Chunk-SHA256': hash, 'X-Upload-Permit': ticket, 'X-Telegram-Next-Part': hash,
           ...(attemptId ? { 'X-Telegram-Upload-Attempt': attemptId } : {}),
-        }, body: payload,
+        }, body: payload, signal,
       }), env);
     const response = await chunkPostRaw(ctx);
     await ctx.flush();
@@ -2389,6 +2389,60 @@ test('delayed Telegram ingress cannot take a superseded reservation or renew aft
   t.mock.timers.tick(305_000);
   assert.equal((await send(id, 0, fresh.body.ticket, two)).body.code, 'PREPARE_REQUIRED');
   assert.equal(telegram.stats.sendDocumentCalls, 0);
+});
+
+test('Telegram saves the pending reply after a client disconnects with the multipart body fully sent', async t => {
+  const { env, telegram, begin, prepare, send } = localPermitFixture(t);
+  const id = await begin(), attempt = crypto.randomUUID();
+  const first = await prepare(id, 0, attempt);
+  const client = new AbortController();
+  const upstream = globalThis.fetch;
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    const reply = await upstream(url, init);
+    await new Promise(setImmediate); // let the multipart writer finish close()
+    client.abort();
+    init.signal.throwIfAborted();
+    return reply;
+  }, { times: 1 });
+
+  const result = await send(id, 0, first.body.ticket, attempt, client.signal);
+  assert.equal(result.status, 200);
+  assert.equal(result.body.nextPermit, undefined, 'do not reserve the channel for a disconnected client');
+  const replay = await prepare(id, 0, crypto.randomUUID());
+  assert.equal(replay.body.state, 'confirmed');
+  assert.equal(replay.body.etag, result.body.etag);
+  assert.equal(telegram.stats.sendDocumentCalls, 1);
+  assert.equal(telegram.files.size, 1);
+  assert.equal(await env.DB.prepare('SELECT until_ms FROM telegram_channel_permits').first('until_ms'), 0);
+});
+
+test('Telegram recovers from a transient D1 fence release failure after FloodWait', async t => {
+  const { env, telegram, begin, prepare, send } = localPermitFixture(t);
+  const id = await begin(), attempt = crypto.randomUUID();
+  const first = await prepare(id, 0, attempt);
+  const dbPrepare = env.DB.prepare.bind(env.DB);
+  let failed = false;
+  t.mock.method(env.DB, 'prepare', sql => {
+    const statement = dbPrepare(sql);
+    if (sql.startsWith('DELETE FROM telegram_upload_guards WHERE guard_key=? AND lease_token=?') && !failed) {
+      statement.execute = () => {
+        failed = true;
+        throw new Error('temporary D1 outage');
+      };
+    }
+    return statement;
+  });
+  telegram.setInject429Once(15);
+  const limited = await send(id, 0, first.body.ticket, attempt);
+  assert.equal(limited.status, 429);
+  assert.ok(failed);
+  assert.equal((await prepare(id, 0, attempt)).body.reason, 'cooldown');
+  t.mock.timers.tick(15_001);
+  const next = await prepare(id, 0, attempt);
+  assert.equal(next.body.state, 'send');
+  assert.equal((await send(id, 0, next.body.ticket, attempt)).status, 200);
+  assert.equal(telegram.stats.sendDocumentCalls, 2);
+  assert.equal(telegram.files.size, 1);
 });
 
 test('a lost D1 batch acknowledgement reuses the exact committed Telegram receipt without resending', async t => {
