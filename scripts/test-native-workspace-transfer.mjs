@@ -4,7 +4,7 @@ import vm from 'node:vm';
 import fs from 'node:fs';
 import {setTimeout as delay} from 'node:timers/promises';
 globalThis.window=globalThis;
-const {installWorkspaceTransfers,droppedFiles,TransferPanel,TransferView}=await import('../assets/js/native-workspace/transfer.mjs');
+const {installWorkspaceTransfers,droppedFiles,TransferPanel,TransferView,taskCard}=await import('../assets/js/native-workspace/transfer.mjs');
 const {uploadRole,publicUploadNodes,receiptURL}=await import('../assets/js/native-workspace/transfer-state.mjs');
 const origin='https://workspace.test',nodes=[{id:'r2',label:'R2',maxBytes:64*1024**2,directThreshold:1024**2,supportsChunkUpload:true}];
 const auth=(role='admin',epoch=1)=>({epoch,status:role,session:role==='admin'?{
@@ -214,6 +214,49 @@ test('URL private probes and data stay with authenticated endpoint; only NDJSON 
     assert.equal(f.tx.retry(row),false);
     assert.ok([...f.prefs.values()].every(v=>!v.includes('bearer')&&!v.includes('cdn.test')));
   }
+});
+
+test('URL cards follow streamed names, read/write progress and the final receipt',async()=>{
+  let send;
+  const f=rig({handle(path,b){
+    if(b.action==='probe')return Response.json({ok:true,fileName:'预检.mp4',size:4096});
+    return new Response(new ReadableStream({start(controller){
+      send=event=>event?controller.enqueue(new TextEncoder().encode(JSON.stringify(event)+'\n')):controller.close();
+    }}),{headers:{'Content-Type':'application/x-ndjson'}});
+  }});
+  await f.tx.addLinks('https://cdn.test/%E5%8E%9F.mp4?token=private','');
+  await wait(()=>!!send);
+  const row=f.tx.state.tasks[0],card=()=>taskCard(row);
+  assert.equal(card().name,'预检.mp4');
+  assert.equal(card().status,'连接中');
+  send({type:'phase',phase:'transferring',fileName:'实际.mp4',totalBytes:null,receivedBytes:1024});
+  await wait(()=>row.driver.receivedBytes===1024);
+  assert.equal(card().name,'实际.mp4');assert.equal(card().percent,null);
+  assert.match(card().amount,/已读取 1.0 KiB/);
+  send({type:'progress',phase:'transferring',storage:'telegram',chunkIndex:1,totalChunks:4,
+    receivedBytes:2048,uploadedBytes:1024,totalBytes:4096});
+  await wait(()=>row.driver.uploadedBytes===1024);
+  assert.equal(card().status,'上传中');assert.equal(card().percent,50);
+  assert.match(card().detail,/已上传 1.0 KiB.*1\/4/);
+  send({type:'phase',phase:'saving',receivedBytes:4096});
+  await wait(()=>row.driver.phase==='saving');
+  assert.equal(card().status,'写入中');assert.equal(card().percent,99);
+  send({type:'phase',phase:'finalizing'});
+  await wait(()=>row.driver.phase==='finalizing');
+  assert.equal(card().status,'确认中');assert.equal(card().percent,99);
+  send({type:'result',status:200,data:[{src:'/file/ok',fileName:'回执.mp4',size:4096}]});send();
+  await f.tx.idle();
+  assert.equal(card().name,'回执.mp4');assert.equal(card().percent,100);
+});
+
+test('URL card names keep signed sources out of labels and prefer a custom name',()=>{
+  const driver={fileName:'https://cdn.test/secret?key=private',fallbackName:'原文件.mp4'};
+  const row={kind:'url',name:'URL 转存',status:'queued',driver};
+  assert.equal(taskCard(row).name,'原文件.mp4');
+  driver.fallbackName='remote_file';
+  assert.equal(taskCard(row).name,'URL 转存');
+  driver.customFileName='指定.mp4';
+  assert.equal(taskCard(row).name,'指定.mp4');
 });
 
 test('URL range transfer reuses old probe/init/chunk/complete method; no new API',async()=>{

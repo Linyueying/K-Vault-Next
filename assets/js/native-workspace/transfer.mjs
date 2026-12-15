@@ -54,6 +54,77 @@ function bytes(size) {
   return (size/unit).toFixed(1)+' '+({1024:'KiB',1048576:'MiB',1073741824:'GiB'}[unit]);
 }
 
+// A URL task can initially contain a decoded path segment or a reflected signed
+// URL. Keep inferred names in this view, out of both history and the registry.
+function urlName(task) {
+  const probe=task.probeMeta?.fileName;
+  const names=task.fileName===task.fallbackName ? [probe,task.fallbackName] : [task.fileName,probe,task.fallbackName];
+  return [task.customFileName,...names]
+    .find(name=>typeof name==='string' && name.trim() && name!=='remote_file' && name.length<=1024 &&
+      !/[\\/:?#&=\u0000-\u001f\u007f]/.test(name));
+}
+
+/** Present one live queue row without changing the task used by its controls.
+ * @param {any} row
+ * @returns {{name:string,storage:string,status:string,percent:number|null,amount:string,detail:string,rate:string,eta:string}}
+ */
+export function taskCard(row) {
+  const task=row.driver, running=row.status==='running', done=row.status==='done';
+  const connecting=task?.phase==='connecting';
+  const total=task && !done ? task.totalBytes ?? (connecting ? task.probeMeta?.size : null) : row.total;
+  const received=task?.receivedBytes ?? row.bytes;
+  const percent=done ? 100 : total>0 && Number.isFinite(received)
+    ? Math.min(99,Math.max(0,Math.floor(100*received/total))) : null;
+  const card={name:row.name,storage:row.storage,status:done?'已收到回执':phases[row.status],percent,
+    amount:bytes(total),detail:row.detail,rate:'',eta:''};
+  if(!task || done)return card;
+  card.name=urlName(task) || row.name;
+  card.storage=(connecting && task.probeMeta?.storage) || task.storage || row.storage;
+  if(!running && row.status!=='paused')return card;
+
+  // Range progress counts confirmed parts. A streamed transfer can read ahead
+  // of the storage provider, so label its two counters separately.
+  const range=task.rangeChunked, uploaded=task.uploadedBytes;
+  if(received>0 || total>0 && !connecting) {
+    card.amount=(range?'已上传 ':'已读取 ')+bytes(received)+(total>0?' / '+bytes(total):'');
+  }
+  if(!running){card.detail=task.message || row.detail;return card;}
+  const parts=task.chunkIndex>0 || range && task.totalChunks>0
+    ? '分片 '+task.chunkIndex+(task.totalChunks>0?'/'+task.totalChunks:'') : '';
+  const progress=[!range && uploaded>0 && '已上传 '+bytes(uploaded),parts].filter(Boolean).join(' · ');
+  const phase=connecting && received>0 && !range ? 'transferring' : task.phase;
+  switch(phase) {
+    case 'connecting':
+      card.status=range?'准备上传':'连接中';
+      card.detail=range?'正在核对分片进度':'正在连接源站';
+      break;
+    case 'transferring':
+      card.status=range || task.telegramChunked || uploaded>0?'上传中':'读取中';
+      card.detail=progress || (task.telegramChunked?'边读取边上传':'正在读取源文件');
+      if(task.speedBps>0 && !task.message && (!total || received<total)) {
+        card.rate=(range?'':'读取 ')+bytes(Math.round(task.speedBps))+'/s';
+        const seconds=task.etaSeconds;
+        if(total>0 && seconds>0)card.eta='剩余约 '+(seconds<60?seconds+' 秒':Math.round(seconds/60)+' 分钟');
+      }
+      break;
+    case 'resuming':
+      card.status=task.cooldownSeconds>0?'等待重试':'续传中';
+      card.detail=task.cooldownSeconds>0?task.cooldownSeconds+' 秒后重试':
+        '正在断点续传'+(task.resumeMax>0?'（'+task.resumeAttempt+'/'+task.resumeMax+'）':'');
+      break;
+    case 'saving':
+      card.status='写入中';
+      card.detail=progress || '正在写入存储节点';
+      break;
+    case 'finalizing':
+      card.status='确认中';
+      card.detail=range?'正在合并分片并确认回执':'正在确认存储回执';
+      break;
+  }
+  if(task.message)card.detail=task.message;
+  return card;
+}
+
 /** One native view definition. The five-section host only instantiates its inline
  * version; older staged shells can retain the dialog while migrating. No nested
  * Vue app, duplicated picker, second queue or template fetch.
@@ -93,6 +164,12 @@ function transferSurface(inline){return {
           next.length===previous.length&&next.every((r,i)=>r.id===previous[i].id))return;
       /** @type {any} */(window).KVault?.animateListUpdate?.(taskList.value,nextTick,true);
     });
+    const cards=computed(()=>items.value.map(r=>{
+      const card=taskCard(r);
+      if(r.kind==='url')card.storage=s.nodes.find(n=>n.id===card.storage)?.label || r.storage;
+      const urlProgress=r.kind==='url' && ['running','paused'].includes(r.status) && !!card.amount;
+      return {r,card,urlProgress};
+    }));
     const observed=computed(()=>pageRows(s.observed));
     const urlActions=computed(()=>s.tasks.some(r=>r.kind==='url'&&
       (['queued','running','paused'].includes(r.status)||r.status==='failed'&&r.retryable)));
@@ -191,11 +268,6 @@ function transferSurface(inline){return {
       input.value='';pickMode='file';
       if(mode==='retry')void tx.pickedOriginal(files[0]||null);else void tx.picked(files);
     }
-    function pct(r) {
-      if(r.status==='done')return 100;
-      const total=r.driver?.totalBytes ?? r.total, done=r.driver?.receivedBytes ?? r.bytes;
-      return total>0 && Number.isFinite(done) ? Math.min(99,Math.max(0,Math.floor(100*done/total))) : null;
-    }
     const mayPause=r=>r.status==='queued' || (r.status==='running' && r.pauseable && (r.kind!=='url' || r.driver?.rangeChunked && !r.driver.pendingUrlComplete));
     const mayRetry=r=>r.status!=='unknown' && (r.status==='paused' || r.retryable) && r.cooldownUntil <= cooldownNow.value;
     async function copy(url){
@@ -243,7 +315,7 @@ function transferSurface(inline){return {
       batch.value=null;dragging.value=false;clearNotice.value='';
     },{flush:'sync'});
     watch(urlActions,available=>{if(!available&&batch.value?.verb==='cancel')batch.value=null;});
-    return {tx,s,ws,inline,tabTrack,isAdmin,node,items,taskList,observed,urlActions,dragging,drag,leave,dropClick,invalid,icon,family,tone,batch,bulk,doBatch,pasteUrls,exclusive,chooseOriginal,dialog,picker,chooseFolder,tabFirst,picked,phases,bytes,pct,mayPause,mayRetry,copy,limit,pageSize,
+    return {tx,s,ws,inline,tabTrack,isAdmin,node,cards,taskList,observed,urlActions,dragging,drag,leave,dropClick,invalid,icon,family,tone,batch,bulk,doBatch,pasteUrls,exclusive,chooseOriginal,dialog,picker,chooseFolder,tabFirst,picked,phases,bytes,mayPause,mayRetry,copy,limit,pageSize,
       queueTitle,clearButton,keepButton,clearable,clearing,clearNotice,reviewClear,closeClear,tab:name=>tx.selectSurfaceTab(name)};
   },
   template:`
@@ -351,12 +423,22 @@ function transferSurface(inline){return {
               </transition>
             </details>
             <p v-if="!s.tasks.length && !s.observed.length" class="ntx-empty nv-empty"><svg class="nv-empty-mark" aria-hidden="true"><use href="#nv-transfer"/></svg>队列为空。开始传输后，进度会显示在这里。</p>
-            <ol ref="taskList" v-show="s.tasks.length" class="ntx-list kv-reorder" aria-label="本次传输"><li v-for="r in items" :key="r.id" class="kv-transfer-card">
-              <span class="kv-transfer-card__icon" aria-hidden="true"><i :class="icon(r)"></i></span>
-              <div class="kv-transfer-card__body"><div class="ntx-line"><strong class="kv-transfer-card__name">{{r.name}}</strong><span class="kv-transfer-card__status" :class="'kv-transfer-card__status--'+tone(r.status)">{{r.status==='done'?'已收到回执':phases[r.status]}}</span></div>
-              <p class="kv-transfer-card__meta"><span>{{r.storage}} · {{r.path || '根目录'}}</span><span v-if="r.total!=null">{{bytes(r.total)}}</span><span v-if="r.status==='running' && pct(r)!==null">{{pct(r)}}%</span></p>
-              <progress v-if="['running','done'].includes(r.status) || r.status==='paused' && pct(r)!==null" class="kv-transfer-progress" :class="{'is-done':r.status==='done'}" max="100" :value="pct(r) ?? undefined" :aria-label="r.name+'传输进度'"></progress>
-              <p class="kv-transfer-card__detail">{{r.status==='unknown'?r.detail:r.driver?.message || r.detail}}</p>
+            <ol ref="taskList" v-show="s.tasks.length" class="ntx-list kv-reorder" aria-label="本次传输"><li v-for="{r,card,urlProgress} in cards" :key="r.id" class="kv-transfer-card">
+              <span class="kv-transfer-card__icon" aria-hidden="true"><i :class="icon(card)"></i></span>
+              <div class="kv-transfer-card__body" :class="{'ntx-url-task':r.kind==='url'}">
+              <div class="ntx-line"><strong class="kv-transfer-card__name">{{card.name}}</strong><span class="kv-transfer-card__status" :class="'kv-transfer-card__status--'+tone(r.status)">{{card.status}}</span></div>
+              <p class="kv-transfer-card__meta">
+                <span>{{card.storage}} · {{r.path || '根目录'}}</span>
+                <span v-if="card.amount && !urlProgress">{{card.amount}}</span>
+                <span v-if="!urlProgress && r.status==='running' && card.percent!==null">{{card.percent}}%</span>
+              </p>
+              <p v-if="urlProgress" class="kv-transfer-card__meta ntx-url-progress">
+                <span>{{card.amount}}</span><strong v-if="card.percent!==null">{{card.percent}}%</strong>
+              </p>
+              <progress v-if="['running','done'].includes(r.status) || r.status==='paused' && card.percent!==null" class="kv-transfer-progress" :class="{'is-done':r.status==='done'}" max="100" :value="card.percent ?? undefined" :aria-label="card.name+'传输进度'"></progress>
+              <p class="kv-transfer-card__detail" :class="{'kv-transfer-card__meta':card.rate}">
+                <span>{{card.detail}}</span><span v-if="card.rate" class="kv-transfer-card__detail--speed">{{card.rate}}</span><span v-if="card.eta">{{card.eta}}</span>
+              </p>
               <div v-if="r.status==='done' && r.link" class="ntx-receipt-actions" role="group" aria-label="回执操作">
                 <a class="ntx-receipt-action kv-press" :href="r.link" target="_blank" rel="noopener noreferrer"><svg class="ntx-glyph" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M13.5 3.5h7v7M20 4 10 14M9 5H6a3 3 0 0 0-3 3v10a3 3 0 0 0 3 3h10a3 3 0 0 0 3-3v-3"/></svg><span>打开文件</span></a>
                 <button class="ntx-receipt-action kv-press" type="button" @click="copy(r.link)"><svg class="ntx-glyph" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="8.25" y="8.25" width="12.75" height="13.25" rx="2.75"/><path d="M15.75 5.25a2.75 2.75 0 0 0-2.75-2.75H5.75A2.75 2.75 0 0 0 3 5.25V13a2.75 2.75 0 0 0 2.75 2.75"/></svg><span>复制链接</span></button>
