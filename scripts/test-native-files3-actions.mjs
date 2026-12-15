@@ -64,6 +64,38 @@ test('real Collect handler: link appears once, two synthetic private R2 submissi
   await act('collect-revoke',link);await reader.open('links');assert.equal(r.rows[0].revoked,1);assert.equal((await upload(token,'不可再收.txt')).status,404);
 });
 
+test('Collect history: only a confirmed, revoked, settled link can be cleared, exactly once and without deleting files',async t=>{
+  const {act,a,r,reader,upload,env,ws,objects}=live(t);
+  const create=title=>act('collect-create',{path:'',label:'根目录'},{title,storage:'r2',days:2,maxFiles:4,fileMiB:1,totalMiB:3});
+  await create('另一条');await create('待归档');
+  const token=new URL(a.secret).hash.slice(1);
+  await reader.open('links');const link=r.rows.find(row=>row.title==='待归档');
+  const clear=(confirmed=true)=>ws.verifiedFetch('/api/manage/collect',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({action:'clear-record',id:link.id,confirmed})});
+  assert.throws(()=>fileAction('collect-clear-record',link));
+  assert.equal((await clear()).status,409,'active link');
+  assert.equal((await upload(token,'保存.txt')).status,201);
+  await act('collect-revoke',link);await reader.open('links');
+  const revoked=r.rows.find(row=>row.id===link.id);
+  assert.match(await act('collect-clear-record',revoked),/查看投递/);
+  await reader.open('inbox',link.id);assert.equal(r.rows[0].state,'received');
+  await act('collect-accept',r.rows[0]);
+  const key=env._db.prepare('SELECT storage_key FROM files WHERE file_name=?').get('保存.txt').storage_key;
+  const before=objects.get(key);assert.ok(before);
+  assert.equal((await clear(false)).status,400);
+  const result=await Promise.all([clear(),clear()]);
+  assert.deepEqual(result.map(x=>x.status).sort(),[200,409]);
+  const receipt=await result.find(x=>x.ok).json();
+  const command=fileAction('collect-clear-record',revoked);
+  assert.match(command.success(receipt,origin).toast,/已清除/);
+  assert.throws(()=>command.success({...receipt,id:'0'.repeat(32)},origin));
+  await reader.open('links');assert.deepEqual(r.rows.map(row=>row.title),['另一条']);
+  await reader.open('inbox',link.id);assert.deepEqual(r.rows,[]);
+  assert.equal((await upload(token,'不可再收.txt')).status,404);
+  assert.equal(env._db.prepare('SELECT COUNT(*) AS n FROM files WHERE storage_key=? AND trashed_at IS NULL').get(key).n,1);
+  assert.equal(objects.get(key),before);
+});
+
 test('real Pages trash: versioned restore/undo, stale purge rejected, permanent remove only after current-version confirmation',async t=>{
   const {seed,act,a,r,reader,env,objects}=live(t);const target={id:'r2:sample.bin',kind:'file',label:'样本.bin',storage:'r2'};await seed(target.id,target.label);
   await act('trash-file',target);assert.equal(a.undo.id,target.id,a.feedback);assert.ok(objects.has('sample.bin'));

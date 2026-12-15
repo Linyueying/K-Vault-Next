@@ -58,10 +58,16 @@ export function fileAction(kind,target,form={}) {
       warning='新链接只在本次确认后显示一次。不要在收到并保存链接前关闭。';lock='collect:create';
     } else if(action==='set-default-storage') {
       insist(['telegram','r2'].includes(form.storage));body.storage=form.storage;lock='collect:default';message='已更新默认收件存储，已有链接不变。';
-    } else if(action==='cleanup') {lock='collect:cleanup';warning='仅执行现有受限批次清理。不会把未确认的 Telegram 消息标成已删除。';}
+    } else if(action==='cleanup') {lock='collect:cleanup';warning='分批清理所有收件链接中已失效的上传和拒收残留。不会清除收件记录，也不会把未确认的 Telegram 消息标成已删除。';}
     else {
       insist(collectId(target?.id));body.id=target.id;
       if(action==='revoke'){insist(!target.revoked);warning='停止接收新文件，已经投递的文件仍保留。';message='收件链接已撤销。';}
+      else if(action==='clear-record'){
+        insist(target.revoked===1||target.revoked===true,'只能清除已撤销的收件记录。');
+        body.confirmed=true;
+        warning='目标目录：'+(target.folder_path||'根目录')+'。此链接及其投递历史将从列表中移除，无法在此恢复。不会删除已接收的文件。';
+        message='收件记录已清除。';
+      }
       else {insist(Object.hasOwn(statuses,action)&&statuses[action].includes(target.state));
         if(action.includes('telegram'))insist(target.storage==='telegram');
         if(action==='accept'){warning='接收到链接指定的目录。若目录已经分享，其他人也可能看见此文件。';message='服务器已确认接收。';}
@@ -73,6 +79,7 @@ export function fileAction(kind,target,form={}) {
     return {kind,subject:name,target:target?.id||'',warning,lock,url:'/api/manage/collect',body,success(b,origin){
       if(action==='create'){insist(collectId(b.id));const url=new URL(b.url);insist(url.origin===origin && url.pathname==='/collect.html' && !url.search && !url.username && !url.password && /^#[a-f0-9]{64}$/u.test(url.hash));return {toast:'收件链接已创建。',secret:url.href};}
       if(action==='cleanup'){insist(finite(b.examined,0,100000)&&finite(b.cleaned,0,100000));return {toast:`本次检查 ${b.examined} 项，清理 ${b.cleaned} 项。`};}
+      if(action==='clear-record')insist(b.cleared===true&&b.id===body.id);
       insist(b.ok===true);if(action==='set-default-storage')insist(b.defaultStorage===body.storage);if(action==='stop-telegram')insist(b.pendingCleanup===true);if(action==='confirm-telegram-cleanup')insist(b.manual===true);
       return b.pendingCleanup?{message:'操作已确认，清理仍待核对。'}:{toast:message};}};
   }
@@ -137,6 +144,8 @@ export function createFileActions(ws,state,origin,applied,owner='files',fence=nu
         if(!same())continue;
         if(!res.ok){if(res.status===422&&command.kind==='move-file'){
           const failure=await res.json().catch(()=>null);if(failure?.code==='FOLDER_TARGET_UNVERIFIED'&&failure.success===false&&failure.submitted===false){receipt=true;throw Error('未能确认目标目录，本次没有移动。请重新读取目录并核对。');}
+        }if(res.status===409&&command.kind==='collect-clear-record'){
+          receipt=true;throw Error('未清除。请刷新列表，在「查看投递」中处理待收文件。若仍有未完成的上传，请稍后再清理残留。');
         }if([400,401,403,404,409,415,429].includes(res.status)){receipt=true;throw Error(res.status===409?'状态或短链已冲突，请核对后重试。':`服务器拒绝了这次操作（HTTP ${res.status}）。`);}throw Error();}
         const data=await res.json();if(!same())continue;const result=command.success(data,origin);receipt=true;
         if(fence&&(shareGroup(command)||command.kind==='collect-accept'))fence.version++;
