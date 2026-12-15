@@ -1741,6 +1741,57 @@ test('browser: device theme switches immediately and survives reload',
   } finally {await browser.close();}
 });
 
+test('browser: URL queue shows the live filename and confirmed parts before completion',
+  {skip:!enabled,timeout:30_000},async()=>{
+  const browser=await createBrowser();
+  const release=Promise.withResolvers();
+  try {
+    const {page,errors}=await pageFixture(browser,{width:360,theme:'light'});
+    page.setDefaultTimeout(5000);
+    const fileName='旅行记录-2026-夏季-'+'long-name-'.repeat(4)+'01.mp4';
+    const chunkSize=8*1024**2,size=2*chunkSize;
+    await page.route('**/api/manage/upload/options',r=>r.fulfill({json:{options:[{
+      id:'r2',label:'R2',maxBytes:size,directThreshold:65536,supportsChunkUpload:true}]}}));
+    await page.route('**/api/manage/upload/url',r=>r.fulfill({json:{ok:true,rangeChunked:true,
+      storage:'r2',fileName,size,chunkSize,totalChunks:2,validator:'etag',acceptRanges:true}}));
+    await page.route('**/api/manage/upload/init',r=>r.fulfill({json:{uploadId:'7'.repeat(32),parts:[]}}));
+    await page.route('**/api/chunked-upload/url-chunk',async r=>{
+      const {chunkIndex}=r.request().postDataJSON();
+      if(chunkIndex)await release.promise;
+      else await new Promise(resolve=>setTimeout(resolve,150)); // Allow one real speed sample.
+      await r.fulfill({json:{success:true,partNumber:chunkIndex+1,etag:'e'+chunkIndex,size:chunkSize}});
+    });
+    await page.route('**/api/manage/upload/complete',r=>r.fulfill({json:{src:'/file/result',fileName,size}}));
+    await page.goto(origin+'/?view=transfers');
+    const view=page.locator('[data-native-transfer-view]');
+    await view.getByRole('tab',{name:'URL 转存',exact:true}).click();
+    await view.getByLabel('文件直链').fill('https://cdn.test/download?token=private');
+    await view.getByRole('button',{name:'加入转存队列'}).click();
+    const card=view.locator('.kv-transfer-card');
+    const bar=card.getByRole('progressbar',{name:fileName+'传输进度'});
+    await card.getByText('分片 1/2',{exact:true}).waitFor();
+    assert.equal(await bar.getAttribute('value'),'50');
+    assert.equal(await card.locator('.kv-transfer-card__name').innerText(),fileName);
+    assert.equal(await card.locator('.kv-transfer-card__status').innerText(),'上传中');
+    assert.match(await card.innerText(),/已上传 8.0 MiB \/ 16.0 MiB/);
+    assert.match(await card.innerText(),/iB\/s.*剩余约/s);
+    assert.ok(await card.getByRole('button',{name:'暂停'}).isEnabled());
+    assert.doesNotMatch(await card.innerText(),/连接中|private|cdn\.test/);
+    for(const width of [320,390,1280]){
+      await page.setViewportSize({width,height:800});
+      assert.ok(await card.evaluate(el=>el.scrollWidth<=el.clientWidth && document.documentElement.scrollWidth<=innerWidth));
+      const name=await card.locator('.kv-transfer-card__name').boundingBox();
+      const badge=await card.locator('.kv-transfer-card__status').boundingBox();
+      assert.ok(name.x+name.width<=badge.x && Math.abs(name.y-badge.y)<2);
+    }
+    release.resolve();
+    await card.getByText('已收到回执',{exact:true}).waitFor();
+    assert.equal(await bar.getAttribute('value'),'100');
+    assert.doesNotMatch(await card.innerText(),/MiB\/s|剩余约/);
+    assert.deepEqual(errors,[]);
+  } finally {release.resolve();await browser.close();}
+});
+
 test('browser: desktop transfer surfaces align with the workspace without stretching URL fields',
   {skip:!enabled,timeout:35_000},async()=>{
   const browser=await createBrowser();
