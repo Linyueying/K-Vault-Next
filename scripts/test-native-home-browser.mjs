@@ -55,6 +55,78 @@ async function pageFixture(browser,{width=360,theme='dark',auth=role.admin,seedT
   return {ctx,page,requests,errors};
 }
 
+test('browser: collect groups destination and creation, clears only the selected revoked record after confirmation',
+  {skip:!enabled,timeout:30_000},async()=>{
+  const browser=await createBrowser();
+  try {
+    const {page,errors}=await pageFixture(browser,{width:390,theme:'light',hasTouch:true});
+    const active={id:'a'.repeat(32),title:'活动照片',folder_path:'',expires_at:Date.now()+86400000,backend:'telegram',revoked:0};
+    const past={...active,id:'b'.repeat(32),title:'期末作业',revoked:1,backend:'r2'};
+    const writes=[];
+    await page.route('**/api/manage/collect*',route=>{
+      if(route.request().method()==='GET')return route.fulfill({json:{links:writes.length?[active]:[active,past],
+        hasMore:false,defaultStorage:'telegram',storages:{r2:true,telegram:true}}});
+      writes.push(route.request().postDataJSON());
+      return route.fulfill({json:{ok:true,id:past.id,cleared:true}});
+    });
+    await page.goto(origin+'/?view=shares&tab=collect');
+    const main=page.locator('#nshare-page-collect');
+    const btn=name=>main.getByRole('button',{name,exact:true});
+    await btn('清除记录').waitFor();
+    assert.equal(await main.getByRole('button',{name:/默认使用|私有 R2/}).count(),0);
+    assert.equal(await main.getByRole('region',{name:'收件目标目录'}).getByRole('button',{name:'新建收件链接'}).isEnabled(),true);
+    assert.equal(await btn('撤销收件链接').count(),1);
+    assert.equal(await btn('查看投递').count(),2);
+    await page.setViewportSize({width:320,height:720});
+    assert.equal(await main.evaluate(el=>el.scrollWidth<=el.clientWidth+1),true);
+    await btn('清除记录').click();
+    await main.getByText('期末作业',{exact:true}).waitFor();
+    await main.getByText(/不会删除已接收的文件/).waitFor();
+    await btn('取消').click();assert.deepEqual(writes,[]);
+    await btn('清除记录').click();await btn('确认：清除记录').click();
+    await btn('撤销收件链接').waitFor();
+    await main.getByText('期末作业',{exact:true}).waitFor({state:'detached'});
+    assert.deepEqual(writes,[{action:'clear-record',id:past.id,confirmed:true}]);
+    assert.equal(await btn('清除记录').count(),0);
+    assert.deepEqual(errors,[]);
+  }finally{await browser.close();}
+});
+
+test('browser: creating a collection uses only the verified folder and current storage, including legacy drafts',
+  {skip:!enabled,timeout:30_000},async()=>{
+  const browser=await createBrowser();
+  try {
+    const {page,errors}=await pageFixture(browser,{width:1440,theme:'dark'});
+    const writes=[];
+    await page.route('**/api/manage/folders',route=>route.fulfill({json:{success:true,folders:[{path:'Art'}]}}));
+    await page.route('**/api/manage/collect*',route=>{
+      if(route.request().method()==='GET')return route.fulfill({json:{links:[],hasMore:false,defaultStorage:'telegram',storages:{r2:true,telegram:true}}});
+      writes.push(route.request().postDataJSON());
+      return route.fulfill({status:201,json:{id:'a'.repeat(32),url:origin+'/collect.html#'+'b'.repeat(64)}});
+    });
+    const body=await readFile(path.join(ROOT,'index.html'));
+    await page.route('**/admin/shares?*',route=>route.fulfill({body,contentType:'text/html'}));
+    const main=page.locator('#nshare-page-collect');
+    const btn=name=>main.getByRole('button',{name,exact:true});
+    await page.goto(origin+'/?view=shares&tab=collect');
+    await btn('选择目录').click();await btn('Art').click();
+    await btn('新建收件链接').click();
+    await main.getByText('目标目录：Art',{exact:true}).waitFor();
+    assert.equal(await btn('Telegram').getAttribute('aria-pressed'),'true');
+    await btn('私有 R2').click();
+    await main.getByLabel('收件标题',{exact:true}).fill('作业');
+    await btn('核对并继续').click();assert.deepEqual(writes,[]);
+    await btn('确认：创建收件链接').click();
+    await main.getByLabel('一次性收件链接').waitFor();
+    assert.deepEqual(writes.map(b=>[b.action,b.folderPath,b.storage]),[['create','Art','r2']]);
+    await page.goto(origin+'/admin/shares?tab=collect&folder=Art');
+    await main.getByText('目标目录：Art',{exact:true}).waitFor();
+    assert.equal(await btn('Telegram').getAttribute('aria-pressed'),'true');
+    assert.equal(writes.length,1);
+    assert.deepEqual(errors,[]);
+  }finally{await browser.close();}
+});
+
 test('browser: native entry paints before auth and never requests code on section switches',
   {skip:!enabled,timeout:60_000},async()=>{
   const browser=await createBrowser();

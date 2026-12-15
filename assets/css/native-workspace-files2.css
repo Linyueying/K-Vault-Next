@@ -668,6 +668,21 @@ html[data-perf="low"] .nf-view .collapse-enter-active,html[data-perf="low"] .nf-
 .nshare .ns-destination-label { font-size:var(--fs-sm); font-weight:500; color:var(--text-muted) }
 .nshare .ns-destination-path { font-weight:600 }
 .nshare .ns-folder-toggle { grid-area:1/2/3/3 }
+/* Only new links use the selected folder. Keep its action together, apart
+   from history and the cross-link cleanup command. */
+.nshare .ns-collect-create {
+  display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; column-gap:var(--sp-4);
+  padding-block:var(--sp-3)
+}
+.nshare .ns-collect-create>.nf3-actions { grid-template-columns:auto minmax(0,1fr) auto; column-gap:var(--sp-3) }
+.nshare .ns-collect-create .ns-file-icon { grid-area:1/1/3/2 }
+.nshare .ns-collect-create .ns-folder-toggle { grid-column:3; background:var(--ns-muted-fill); color:var(--text-sub) }
+.nshare .ns-collect-create .ns-create { grid-area:1/2 }
+.nshare .ns-collect-create>:is(.ns-picker-fold,p) { grid-column:1/-1 }
+.nshare .ns-collect-create p { margin-top:var(--sp-2); color:var(--text-sub) }
+.nshare .nf3-head .ns-cleanup { color:var(--text-sub); font-size:var(--fs-sm) }
+.nshare .ns-collect-row.is-muted :is(.ns-file-icon,.ns-badge) { color:var(--text-sub); background:var(--ns-muted-fill) }
+.nshare .ns-collect-row .ns-row-actions button:first-child { background:var(--nv-soft) }
 .nshare .nshare-picker { margin-block:var(--sp-3) var(--sp-2); border-top:1px solid var(--ns-line); padding-top:var(--sp-3) }
 .nshare .nshare-picker input {
   min-height:var(--h-ctrl-lg); min-width:0; font-size:var(--fs-lg); padding-inline:var(--sp-3);
@@ -697,6 +712,7 @@ html[data-perf="low"] .nf-view .collapse-enter-active,html[data-perf="low"] .nf-
   .nshare .ns-tools { gap:var(--sp-4) }
 }
 @media(min-width:681px) {
+  .nshare .ns-collect-row .ns-danger-text { min-inline-size:calc(6em + 2 * var(--sp-2)) }
   .nshare .nf3-field { grid-template-columns:minmax(12rem,32%) minmax(0,1fr); gap:var(--sp-4); align-items:center }
   .nshare .ns-filters { flex:none }
 }
@@ -706,6 +722,10 @@ html[data-perf="low"] .nf-view .collapse-enter-active,html[data-perf="low"] .nf-
 }
 @media(max-width:680px) {
   .nshare { --ns-gutter:var(--sp-3) }
+  .nshare .ns-collect-create { grid-template-columns:minmax(0,1fr) }
+  .nshare .ns-collect-create .ns-create { grid-area:auto; margin-top:var(--sp-3) }
+  .nshare .ns-collect-row .ns-row-actions { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:var(--sp-2) }
+  .nshare .ns-collect-row .ns-row-actions .ns-danger-text { background:var(--ns-muted-fill) }
   .nshare .ns-tools { display:grid; grid-template-columns:minmax(0,1fr); gap:var(--sp-1) }
   .nshare .ns-filters .kv-segment__item { flex:1 0 auto }
   .nshare .nf3-rows>.ns-row { flex-direction:column; align-items:stretch; gap:var(--sp-2); padding-bottom:var(--sp-2) }
