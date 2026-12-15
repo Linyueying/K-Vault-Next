@@ -93,6 +93,31 @@ async function protectedDownload(t, kind) {
 }
 
 for (const kind of ['single', 'bundle']) {
+  test(`protected ${kind} Telegram startup only warms the authorized first path`, async t => {
+    const { request, origin, originBodies } = await protectedDownload(t, kind);
+    const headers = { 'X-KVault-Download-Start': '1' };
+    const probe = extra => request({ method: 'HEAD', headers, ...extra });
+    assert.equal((await probe({ credential: null })).status, 401);
+    const plain = await request({ method: 'HEAD' });
+    const etag = plain.headers.get('ETag');
+    assert.equal((await probe({ headers: { ...headers, 'If-None-Match': etag } })).status, 304);
+    assert.equal((await probe({ headers: { ...headers, 'Sec-Fetch-Site': 'cross-site' } })).status, 200);
+    assert.equal(origin.mock.callCount(), 0);
+    const start = await probe();
+    assert.equal(start.status, 200);
+    assert.equal(start.body, null);
+    assert.equal(start.headers.get('ETag'), etag);
+    assert.equal(origin.mock.callCount(), 1);
+    assert.deepEqual(originBodies, []);
+    const range = { Range: 'bytes=0-3', 'If-Range': etag };
+    assert.equal((await request({ credential: null, headers: range })).status, 401);
+    assert.equal(origin.mock.callCount(), 1);
+    const part = await request({ headers: range });
+    assert.equal(part.status, 206);
+    assert.deepEqual(new Uint8Array(await part.arrayBuffer()), bytes.slice(0, 4));
+    assert.equal(origin.mock.callCount(), 2);
+  });
+
   test(`protected ${kind} Telegram download authenticates HEAD and every bounded GET`, async t => {
     const fixture = await protectedDownload(t, kind);
     const { request, origin, originBodies, chunks } = fixture;

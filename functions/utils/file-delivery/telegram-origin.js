@@ -129,6 +129,21 @@ export async function invalidateTelegramFilePath(env, fileId, context = null, op
   }
 }
 
+function readMemoryPath(cacheId, context) {
+  const cached = tgFilePathCache.get(cacheId);
+  if (cached) {
+    if (cached.expiresAt > Date.now()) {
+      // A speculative getFile can receive a rate limit before the foreground asks for that part.
+      if (!cached.path) return { ok: false, status: 429, upstreamStatus: 429,
+        retryAfter: Math.max(1, Math.ceil((cached.expiresAt - Date.now()) / 1000)), error: 'Telegram getFile rate limited' };
+      if (context) context.__kvTgPathSource = 'memory';
+      return { ok: true, path: cached.path };
+    }
+    tgFilePathCache.delete(cacheId);
+  }
+  return null;
+}
+
 /**
  * 带结构化错误诊断的三级 file_path 解析：
  *   - 正常命中返回 `{ ok: true, path }`
@@ -141,23 +156,14 @@ export async function resolveTelegramFilePathDetailed(env, fileId, context = nul
   }
 
   // ---- L1：isolate 内存（零往返） ----
-  const cacheId=scopedTelegramId(env,fileId);
-  const cached = tgFilePathCache.get(cacheId);
-  if (cached) {
-    if (cached.expiresAt > Date.now()) {
-      // A speculative getFile can receive a rate limit before the foreground asks for that part.
-      if (!cached.path) return { ok: false, status: 429, upstreamStatus: 429,
-        retryAfter: Math.max(1, Math.ceil((cached.expiresAt - Date.now()) / 1000)), error: 'Telegram getFile rate limited' };
-      if (context) context.__kvTgPathSource = 'memory';
-      return { ok: true, path: cached.path };
-    }
-    tgFilePathCache.delete(cacheId);
-  }
+  const cacheId = scopedTelegramId(env, fileId);
+  const cached = readMemoryPath(cacheId, context);
+  if (cached) return cached;
 
   const useKv = options?.useKv !== false;
   const useEdgeCache = !useKv && options?.useEdgeCache !== false;
   const edgeCache = useEdgeCache && typeof caches !== 'undefined' && caches?.default ? caches.default : null;
-  const edgeKey = edgeCache ? buildTgPathEdgeCacheKey(context?.request?.url, scopedTelegramId(env,fileId)) : null;
+  const edgeKey = edgeCache ? buildTgPathEdgeCacheKey(context?.request?.url, cacheId) : null;
 
   // ---- L2a：Cloudflare Edge Cache API（单片虚拟分片专用：免费、不占 KV 额度、同 PoP 跨 isolate 共享） ----
   if (edgeCache && edgeKey) {
@@ -185,11 +191,15 @@ export async function resolveTelegramFilePathDetailed(env, fileId, context = nul
       }
       console.warn('Failed to read Telegram path cache');
     }
+    // The HEAD lookup may have finished during this Range's edge miss.
+    // Reuse its path or cooldown before starting another getFile.
+    const warmed = readMemoryPath(cacheId, context);
+    if (warmed) return warmed;
   }
 
   // ---- L2b：KV（普通单文件：跨 isolate / 跨 PoP 共享，边缘读 ~5-20ms） ----
   const persistKv = useKv && Boolean(env?.img_url);
-  const kvCacheKey = `${TG_PATH_KV_PREFIX}${scopedTelegramId(env,fileId)}`;
+  const kvCacheKey = `${TG_PATH_KV_PREFIX}${cacheId}`;
   if (persistKv) {
     try {
       const stored = await env.img_url.get(kvCacheKey);
@@ -204,21 +214,34 @@ export async function resolveTelegramFilePathDetailed(env, fileId, context = nul
   }
 
   // ---- L3：Bot API（唯一可能跨洋的一跳） ----
-  let flight = tgFilePathInFlight.get(cacheId);
-  if (!flight) {
-    const lookup = getTelegramFilePathDetailed(env, fileId, options?.budget, options?.prefetch ? 1 : 3)
-      .finally(() => tgFilePathInFlight.delete(cacheId));
-    flight = { lookup };
+  function startLookup(firstAttempt) {
+    const prefetch = Boolean(options?.prefetch);
+    const flight = { prefetch, cacheRateLimit: prefetch };
+    flight.lookup = getTelegramFilePathDetailed(env, fileId, options?.budget, prefetch ? 1 : 3, firstAttempt)
+      .then(result => {
+        // Publish before removing the flight so a late Range sees the result.
+        if (result.ok) rememberTgFilePath(cacheId, result.path);
+        else if (flight.cacheRateLimit && result.status === 429) rememberTgFilePath(cacheId, null, result.retryAfter);
+        return result;
+      }).finally(() => tgFilePathInFlight.delete(cacheId));
     tgFilePathInFlight.set(cacheId, flight);
+    return flight;
   }
 
-  const res = await flight.lookup;
+  let flight = tgFilePathInFlight.get(cacheId) || startLookup(1);
+  if (options?.prefetch) flight.cacheRateLimit = true;
+  let res = await flight.lookup;
+  // A speculative flight gets one attempt. A Range that joined it still has
+  // two retries on transient errors, shared with other foreground waiters.
+  if (flight.prefetch && !options?.prefetch && !res.ok && res.phase !== 'budget' && !res.subrequestLimit &&
+      (res.status === 408 || res.status >= 500)) {
+    flight = tgFilePathInFlight.get(cacheId) || startLookup(2);
+    res = await flight.lookup;
+  }
   if (!res?.ok || !res.path) {
-    if (options?.prefetch && res?.status === 429) rememberTgFilePath(cacheId, null, res.retryAfter);
     return res || { ok: false, path: null, status: 503, retryAfter: 2, error: 'Telegram getFile failed' };
   }
 
-  rememberTgFilePath(cacheId, res.path);
   if (context) context.__kvTgPathSource = 'api';
 
   // 回填 L2：单片虚拟分片写免费 Edge Cache（45min，0 KV 写）；普通单文件回填 KV
@@ -277,14 +300,15 @@ export async function getTelegramFilePathCached(env, fileId, context = null, opt
   return res?.ok ? res.path : null;
 }
 
-async function getTelegramFilePathDetailed(env, fileId, budget, maxAttempts) {
+async function getTelegramFilePathDetailed(env, fileId, budget, maxAttempts, firstAttempt) {
   const url = `${buildTelegramBotApiUrl(env, 'getFile')}?file_id=${encodeURIComponent(fileId)}`;
   const GET_FILE_TIMEOUT_MS = 15 * 1000;
   let lastStatus = 503;
   let lastRetryAfter = 0;
   let lastError = 'Telegram getFile failed';
 
-  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+  for (let attempt = firstAttempt; attempt <= maxAttempts; attempt += 1) {
+    if (attempt > 1) await new Promise((r) => setTimeout(r, Math.min(800, 150 * (attempt - 1))));
     if (budget && !budget.take()) return telegramDownloadBudgetError();
     const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
     let timer = null;
@@ -324,10 +348,7 @@ async function getTelegramFilePathDetailed(env, fileId, budget, maxAttempts) {
       }
 
       const isTransient = status === 408 || status >= 500;
-      if (isTransient && attempt < maxAttempts) {
-        await new Promise((r) => setTimeout(r, Math.min(800, 150 * attempt)));
-        continue;
-      }
+      if (isTransient && attempt < maxAttempts) continue;
 
       return {
         ok: false,
@@ -353,10 +374,7 @@ async function getTelegramFilePathDetailed(env, fileId, budget, maxAttempts) {
       lastError = error?.name === 'AbortError'
         ? 'Telegram getFile timed out'
         : 'Telegram getFile network error';
-      if (attempt < maxAttempts) {
-        await new Promise((r) => setTimeout(r, Math.min(800, 150 * attempt)));
-        continue;
-      }
+      if (attempt < maxAttempts) continue;
       return { ok: false, path: null, status: 503, retryAfter: 2, error: lastError };
     } finally {
       if (timer !== null) clearTimeout(timer);

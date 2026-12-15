@@ -204,6 +204,29 @@ function testSpool(size = 24) {
   return { files, removed, writes, globals, getSaved: () => saved };
 }
 
+test('Telegram startup opens the OPFS directory during worker activation without creating a file early', async () => {
+  const spool = testSpool();
+  const { storage, serviceWorker } = spool.globals.navigator;
+  const ready = Promise.withResolvers();
+  const register = serviceWorker.register;
+  const getDirectory = storage.getDirectory;
+  let opened = false;
+  serviceWorker.register = async () => { await ready.promise; return register(); };
+  storage.getDirectory = () => { opened = true; return getDirectory(); };
+  const calls = [];
+  const download = loadDownloader(async (_url, init) => {
+    calls.push(init.method);
+    return init.method === 'HEAD' ? telegramHead(24) : segmentResponse(init.headers.Range, 24);
+  }, spool.globals);
+  const job = download('https://vault.test/file/sample', { maxBlobBytes: 4, requireTelegramChunks: true });
+  await new Promise(setImmediate);
+  const before = { opened, files: spool.files.size, calls: calls.slice() };
+  ready.resolve();
+  await job.promise;
+  assert.deepEqual(before, { opened: true, files: 0, calls: ['HEAD'] });
+  assert.equal((await spool.getSaved()).byteLength, 24);
+});
+
 test('OPFS stages bounded ranges, streams the attachment, and removes the spool on completion', async () => {
   const spool = testSpool();
   const download = loadDownloader(async (_url, options) => {
@@ -336,6 +359,133 @@ function fileRequest(headers = {}, count = 5) {
     telegramChunks: Array.from({ length: count }, (_, i) => ({ i, fileId: `sample-${i}`, size: 4 })),
   } });
 }
+
+test('Telegram startup overlaps first getFile with HEAD delivery and shares it with the first Range', async t => {
+  clearTgFilePathMemoryCache();
+  t.after(clearTgFilePathMemoryCache);
+  const paths = [], bodies = [], jobs = [], hints = [];
+  const releaseHead = Promise.withResolvers(), releasePath = Promise.withResolvers();
+  const record = { metadata: { telegramChunked: true, fileSize: 8,
+    telegramChunks: [0, 1].map(i => ({ i, size: 4, fileId: 'start-' + i })),
+  } };
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    const address = new URL(url);
+    assert.equal(options.redirect, 'manual');
+    if (address.pathname.endsWith('/getFile')) {
+      const id = address.searchParams.get('file_id');
+      paths.push(id);
+      await releasePath.promise;
+      return Response.json({ ok: true, result: { file_path: id } });
+    }
+    bodies.push(address.pathname.split('/').at(-1));
+    return new Response(Uint8Array.of(1, 2, 3, 4));
+  });
+  const download = loadDownloader(async (url, init) => {
+    const request = new Request(url, init);
+    hints.push([request.method, request.headers.get('X-KVault-Download-Start')]);
+    const response = await handleTelegramFile({
+      env: { TG_BOT_TOKEN: '12345:TEST' }, request, waitUntil(task) { jobs.push(task); },
+    }, 'start', record);
+    if (init.method === 'HEAD') await releaseHead.promise;
+    return response;
+  });
+  const job = download('https://vault.test/file/start', { autoSave: false, maxConcurrency: 1, requireTelegramChunks: true });
+  await new Promise(setImmediate);
+  const beforeHead = paths.slice();
+  releaseHead.resolve();
+  await new Promise(setImmediate);
+  const beforePath = { calls: hints.length, paths: paths.slice(), bodies: bodies.slice() };
+  releasePath.resolve();
+  const result = await job.promise;
+  await Promise.all(jobs);
+  assert.deepEqual(beforeHead, ['start-0']);
+  assert.deepEqual(beforePath, { calls: 2, paths: ['start-0'], bodies: [] });
+  assert.deepEqual(hints, [['HEAD', '1'], ['GET', null], ['GET', null]]);
+  assert.deepEqual(paths, ['start-0', 'start-1']);
+  assert.deepEqual(bodies, paths);
+  assert.equal(result.blob.size, 8);
+});
+
+for (const status of [200, 429]) {
+  test(`Telegram startup reuses a ${status} path lookup completed during the Range cache read`, async t => {
+    clearTgFilePathMemoryCache();
+    const original = Object.getOwnPropertyDescriptor(globalThis, 'caches');
+    t.after(() => {
+      clearTgFilePathMemoryCache();
+      if (original) Object.defineProperty(globalThis, 'caches', original);
+      else delete globalThis.caches;
+    });
+    const path = Promise.withResolvers(), edge = Promise.withResolvers();
+    let matches = 0;
+    Object.defineProperty(globalThis, 'caches', { configurable: true, value: { default: {
+      async match() { return ++matches === 1 ? null : edge.promise; },
+      async put() {},
+    } } });
+    const jobs = [];
+    const lookups = [];
+    t.mock.method(console, 'warn', () => {});
+    t.mock.method(globalThis, 'fetch', async url => {
+      if (!new URL(url).pathname.endsWith('/getFile')) return new Response(Uint8Array.of(1, 2, 3, 4));
+      lookups.push(new URL(url).searchParams.get('file_id'));
+      await path.promise;
+      return status === 429 ? Response.json({ parameters: { retry_after: 30 } }, { status })
+        : Response.json({ ok: true, result: { file_path: 'test.bin' } });
+    });
+    const request = (method, headers) => handleTelegramFile({
+      env: { TG_BOT_TOKEN: '12345:TEST' }, request: new Request('https://vault.test/file/start', { method, headers }),
+      waitUntil(p) { jobs.push(p); },
+    }, 'start', { metadata: { telegramChunked: true, fileSize: 4, telegramChunks: [{ i: 0, size: 4, fileId: 'cold' }] } });
+    const head = await request('HEAD', { 'X-KVault-Download-Start': '1' });
+    assert.equal(head.status, 200);
+    const first = request('GET', { Range: 'bytes=0-3' });
+    await new Promise(setImmediate);
+    path.resolve();
+    await Promise.all(jobs);
+    edge.resolve(null);
+    const response = await first;
+    assert.equal(response.status, status === 429 ? 429 : 206);
+    if (status === 429) assert.ok(Number(response.headers.get('Retry-After')) > 0);
+    await response.arrayBuffer();
+    assert.deepEqual(lookups, ['cold']);
+  });
+}
+
+test('Telegram startup retains foreground retries when a shared speculative lookup fails', async t => {
+  clearTgFilePathMemoryCache();
+  t.after(clearTgFilePathMemoryCache);
+  const gate = Promise.withResolvers();
+  let attempts = 0;
+  t.mock.method(globalThis, 'fetch', async url => {
+    if (!new URL(url).pathname.endsWith('/getFile')) return new Response(Uint8Array.of(1, 2, 3, 4));
+    if (++attempts === 1) return gate.promise;
+    return Response.json({ ok: true, result: { file_path: 'test.bin' } });
+  });
+  const jobs = [];
+  const request = (method, headers) => handleTelegramFile({
+    env: { TG_BOT_TOKEN: '12345:TEST' }, request: new Request('https://vault.test/file/start', { method, headers }),
+    waitUntil(p) { jobs.push(p); },
+  }, 'start', { metadata: { telegramChunked: true, fileSize: 4, telegramChunks: [{ i: 0, size: 4, fileId: 'retry' }] } });
+  await request('HEAD', { 'X-KVault-Download-Start': '1' });
+  const first = request('GET', { Range: 'bytes=0-3' });
+  gate.resolve(Response.json({}, { status: 503 }));
+  const response = await first;
+  await Promise.all(jobs);
+  assert.equal(response.status, 206);
+  assert.equal((await response.arrayBuffer()).byteLength, 4);
+  assert.equal(attempts, 2);
+});
+
+test('Telegram startup omits the hint for cross-origin, unknown and non-file probes', async () => {
+  const hints = [];
+  const download = loadDownloader(async (_url, init) => {
+    hints.push(new Headers(init.headers).get('X-KVault-Download-Start'));
+    return init.method === 'HEAD' ? telegramHead(4) : segmentResponse(init.headers.Range, 4);
+  });
+  for (const [url, requireTelegramChunks] of [['https://other.test/file/x', true], ['/file/x', false], ['/api/manage/collect?download=x', true]]) {
+    await download(url, { autoSave: false, requireTelegramChunks }).promise;
+  }
+  assert.deepEqual(hints, Array(6).fill(null));
+});
 
 for (const prefetch of [false, true]) {
   test('sequential download resolves at most the next path while the first body is open, opt-in=' + prefetch, async t => {

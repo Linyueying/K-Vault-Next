@@ -261,13 +261,24 @@ export async function handleChunkedTelegramFile(context, fileId, record, env) {
     if (uniformChunks) targetHeaders.set('X-KVault-Chunk-Size', String(nominalChunkSize));
   };
 
-  // HEAD：零 Telegram API 往返，直接返回虚拟对象完整元信息与分片对齐提示
+  // A normal HEAD is metadata-only. An explicit download can overlap one
+  // manifest-owned getFile with the HEAD response and the first Range request.
   if (isHeadRequest(request)) {
     const headResp = headOnlyResponse(fileName, mimeType, totalSize);
     attachChunkedHeaders(headResp.headers);
     if (env.TG_DOWNLOAD_PATH_PREFETCH === '1') headResp.headers.set('X-KVault-Path-Prefetch', '1');
     if (!uniformChunks) {
       headResp.headers.set('X-KVault-Chunk-Lengths', chunks.map((chunk) => chunk.size).join(','));
+    }
+    if (request.headers.get('X-KVault-Download-Start') === '1' && !request.headers.has('Range') &&
+        !request.signal?.aborted && typeof context.waitUntil === 'function' &&
+        (!request.headers.has('Sec-Fetch-Site') || request.headers.get('Sec-Fetch-Site') === 'same-origin') &&
+        new URL(request.url).pathname.startsWith('/file/')) {
+      const warmContext = { request, waitUntil: task => context.waitUntil(task) };
+      background(context, resolveTelegramFilePathDetailed(env, chunks[0].fileId, warmContext, {
+        ...TG_CHUNK_PATH_CACHE_OPTS, prefetch: true,
+        budget: { take: () => !request.signal?.aborted },
+      }));
     }
     return headResp;
   }
