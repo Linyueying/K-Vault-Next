@@ -3,7 +3,7 @@
 
       const IMAGE_EXTS = new Set(["jpg", "jpeg", "jfif", "pjpeg", "pjp", "png", "apng", "gif", "webp", "bmp", "tif", "tiff", "svg", "ico", "avif", "heic", "heif", "jxl"]);
       const VIDEO_EXTS = new Set(["mp4", "webm", "ogg", "ogv", "mov", "m4v", "m3u8", "avi", "mkv", "wmv", "flv", "3gp", "ts", "mts", "m2ts"]);
-      const AUDIO_EXTS = new Set(["mp3", "mpeg", "wav", "ogg", "oga", "flac", "aac", "m4a", "opus", "weba", "midi", "mid", "wma", "ape", "aif", "aiff"]);
+      const AUDIO_EXTS = new Set(["mp3", "mpeg", "wav", "ogg", "oga", "flac", "aac", "m4a", "m4b", "opus", "weba", "midi", "mid", "wma", "ape", "aif", "aiff"]);
       const MARKDOWN_EXTS = new Set(["md", "markdown", "mdown"]);
       const JSON_EXTS = new Set(["json", "jsonc", "json5", "ipynb"]);
       const TABLE_EXTS = new Set(["csv", "tsv"]);
@@ -29,7 +29,9 @@
         "py", "java", "c", "cpp", "h", "hpp", "go", "rs", "sh", "bat", "ps1", "sql",
         "yaml", "yml", "toml", "ini", "conf", "cfg", "log", "patch", "diff", "bundle", "bdl",
         "proto", "hcl", "tex", "gv", "graphql", "http", "rb", "swift", "kt", "kts", "php", "cs",
-        "cjs", "bash", "cc"
+        "cjs", "bash", "cc", "srt", "vtt", "lrc", "ass", "ssa", "ics", "vcf", "rst", "xhtml",
+        "jsonl", "ndjson", "properties", "env", "dart", "lua", "zsh", "fish", "less", "scss", "sass",
+        "svelte", "astro", "cts", "rss", "atom", "xsd", "xsl", "plist", "gradle", "r", "clj"
       ]);
       const OFFICE_KIND_BY_EXT = {
         docx: "docx", docm: "docx", dotx: "docx", dotm: "docx",
@@ -114,6 +116,7 @@
 
       let previewRequests = new AbortController();
       let imageGestures = null;
+      let disposeTracks = null;
       let copyTimer = 0;
       window.addEventListener("pagehide", () => {
         previewRequests.abort();
@@ -393,6 +396,8 @@
 
       function getPreviewKind(ext, contentType) {
         const type = String(contentType || "").split(";")[0].trim().toLowerCase();
+        if (ext === "m4s") return "video";
+        if (/^x?html?$/.test(ext) || (ext === "ts" && /^(text\/|application\/typescript)/.test(type))) return "text";
         if (type.startsWith("image/") || IMAGE_EXTS.has(ext)) return "image";
         if (type.startsWith("video/") || VIDEO_EXTS.has(ext)) return "video";
         if (type.startsWith("audio/") || AUDIO_EXTS.has(ext)) return "audio";
@@ -431,6 +436,7 @@
       }
 
       function displayTypeName(kind, ext) {
+        if (ext === "m4s") return "分段媒体 · M4S";
         const suffix = ext ? ext.toUpperCase() : "文件";
         const names = {
           image: "图片",
@@ -515,7 +521,7 @@
         if (state.kind === "image") {
           renderImage();
         } else if (state.kind === "video") {
-          renderVideo();
+          await renderVideo();
         } else if (state.kind === "audio") {
           renderAudio();
         } else if (state.kind === "pdf") {
@@ -541,7 +547,7 @@
         } else if (["docx", "xlsx", "pptx"].includes(state.kind)) {
           await renderOpenXml(state.kind);
         } else {
-          showStatus("此格式暂不支持在线预览", "可以直接下载后用本地应用打开。");
+          showStatus("此格式暂不支持在线预览", "可以直接下载后用本地应用打开。", "info");
         }
       }
 
@@ -691,6 +697,8 @@
       }
 
       function clearViewer() {
+        disposeTracks?.();
+        disposeTracks = null;
         imageGestures?.dispose();
         imageGestures = null;
         for (const media of els.viewer.querySelectorAll("video, audio")) {
@@ -763,7 +771,18 @@
         image.src = state.authUrl || state.fileUrl;
       }
 
-      function renderVideo() {
+      /** Read a single, explicitly requested init-less fragment, never an unbounded remote track. */
+      async function readTrackFragment(source, signal) {
+        const max = 32 * 1024 * 1024;
+        if (!getLocalFileId(source)) throw new Error("仅支持本站分片");
+        const options = { signal, headers: { Range: 'bytes=0-' + max }, redirect: "error", credentials: "same-origin" };
+        // The primary uses its existing password gate. A companion must use its
+        // own address and never change the primary's credentials or gate.
+        const response = source === state.authUrl ? await fetchFileContent("分片", options) : await fetch(source, options);
+        return KVaultPreviewRead.readFragment(response, max);
+      }
+
+      async function renderVideo() {
         clearViewer();
         const frame = document.createElement("div");
         frame.className = "media-frame";
@@ -773,10 +792,24 @@
         video.playsInline = true;
         video.preload = "metadata";
         video.autoplay = state.autoplay;
-        video.src = state.authUrl || state.fileUrl;
-        video.onerror = () => showNativeFailure(video, "视频加载失败", "请确认浏览器支持该视频编码，或下载后播放。");
         frame.appendChild(video);
         els.viewer.appendChild(frame);
+        if (state.extension === "m4s") {
+          const { mountTracks } = await import("./preview-tracks.js");
+          if (!frame.isConnected || previewRequests.signal.aborted) return;
+          const choices = inQuickLook && getLocalFileId(state.fileUrl)
+            ? window.parent.KVaultQuickLook?.tracksFor?.(document) || [] : [];
+          disposeTracks = mountTracks({
+            frame, video, primary: state.authUrl, choices,
+            checkAccess: async () => {
+              if (getLocalFileId(state.fileUrl)) await hydrateFileInfo();
+            },
+            readFragment: readTrackFragment,
+          });
+          return;
+        }
+        video.src = state.authUrl || state.fileUrl;
+        video.onerror = () => showNativeFailure(video, "视频加载失败", "请确认浏览器支持该视频编码，或下载后播放。");
       }
 
       function renderAudio() {
@@ -841,10 +874,48 @@
       }
 
       async function renderText() {
-        showStatus("正在读取文本", "请稍候");
+        showStatus("正在读取文本", "只读预览，先载入文件开头。");
         const text = await fetchText("文本");
         clearViewer();
-        els.viewer.appendChild(KVaultPreviewText.createPlainView(text));
+        const view = KVaultPreviewText.createPlainView(text);
+        view.tabIndex = 0;
+        const toolbar = document.createElement("div");
+        toolbar.className = "ql-text-bar";
+        const label = document.createElement("span");
+        const type = state.extension.toUpperCase();
+        label.textContent = (type ? type + " · " : "") +
+          (/^x?html?$/.test(state.extension) ? "只读源码" : "只读文本");
+        const wrap = document.createElement("button");
+        wrap.type = "button";
+        wrap.className = "ql-button";
+        wrap.setAttribute("aria-pressed", "true");
+        wrap.textContent = "自动换行";
+        wrap.onclick = () => {
+          const off = view.classList.toggle("ql-no-wrap");
+          wrap.setAttribute("aria-pressed", String(!off));
+        };
+        const cues = KVaultPreviewText.createCueView(text, state.extension);
+        toolbar.append(label, wrap);
+        if (cues) {
+          const mode = document.createElement("button");
+          mode.type = "button";
+          mode.className = "ql-button";
+          let timeline = true;
+          const update = () => {
+            label.textContent = type + (timeline ? " · 时间轴" : " · 只读源码");
+            wrap.hidden = timeline;
+            mode.textContent = timeline ? "查看源码" : "查看时间轴";
+          };
+          mode.onclick = () => {
+            timeline = !timeline;
+            if (timeline) view.replaceWith(cues);
+            else cues.replaceWith(view);
+            update();
+          };
+          update();
+          toolbar.appendChild(mode);
+        }
+        els.viewer.append(toolbar, cues || view);
         appendTextBudgetNotice();
       }
 
@@ -1924,6 +1995,17 @@
           const span = document.createElement("span");
           span.textContent = detail;
           status.appendChild(span);
+        }
+        if (variant === "error" && title !== "链接已失效") {
+          const retry = document.createElement("button");
+          retry.type = "button";
+          retry.className = "ql-button";
+          retry.textContent = "重新加载";
+          retry.onclick = () => {
+            retry.disabled = true;
+            init();
+          };
+          status.appendChild(retry);
         }
         els.viewer.appendChild(status);
       }

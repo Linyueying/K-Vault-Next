@@ -38,14 +38,14 @@
     pdf: "pdf",
     apk: "apk",
     archive: "zip rar 7z tar gz gzip tgz bz2 tbz tbz2 xz txz zst lz lzma",
-    image: "png jpg jpeg jfif gif webp avif svg bmp ico tif tiff heic heif",
-    video: "mp4 webm mov mkv avi m4v mpeg mpg m2ts",
-    audio: "mp3 wav flac aac ogg opus m4a oga aiff wma",
+    image: "png jpg jpeg jfif pjpeg pjp apng gif webp avif svg bmp ico tif tiff heic heif",
+    video: "mp4 webm mov mkv avi m4v mpeg mpg m2ts m4s",
+    audio: "mp3 wav flac aac ogg opus m4a m4b weba oga aiff wma",
     document: "doc docx odt rtf pages",
     spreadsheet: "xls xlsx ods csv tsv numbers",
     presentation: "ppt pptx odp key",
-    text: "txt md markdown log",
-    code: "js mjs cjs jsx tsx ts css scss html htm json xml yml yaml py sh bash zsh sql go rs java c cpp h cs rb php swift toml ini vue svelte"
+    text: "txt md markdown log srt vtt lrc ass ssa ics vcf rst",
+    code: "js mjs cjs jsx tsx ts css scss html htm json xml yml yaml py sh bash zsh sql go rs java c cpp h cs rb php swift toml ini vue svelte jsonl ndjson json5 jsonc properties env dart lua less sass astro cts xhtml rss atom xsd xsl plist gradle fish clj"
   };
   var FILE_ICON_FAMILY_BY_EXT = Object.create(null);
   Object.keys(FILE_ICON_EXTENSIONS).forEach(function (family) {
@@ -59,6 +59,7 @@
     var t = String(mime || "").split(";")[0].trim().toLowerCase();
     // .ts can mean TypeScript or MPEG transport stream.
     if (ext === "ts" && t.startsWith("video/")) return "video";
+    if (ext === "m4s" && t.startsWith("audio/")) return "audio";
     var known = FILE_ICON_FAMILY_BY_EXT[ext];
     if (known) return known;
     if (t === "application/pdf") return "pdf";

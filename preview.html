@@ -66,7 +66,6 @@
 
     .viewer {
       flex: 1;
-      min-height: calc(100vh - 210px);
       background: var(--panel);
       border: 1px solid var(--line);
       border-radius: 8px;
@@ -82,30 +81,16 @@
       background: #070b12;
     }
 
-    .preview-image,
     .preview-video {
       width: 100%;
       height: 100%;
-      max-height: calc(100vh - 230px);
       object-fit: contain;
       display: block;
       background: #070b12;
     }
 
-    .preview-video {
-      min-height: 360px;
-    }
-
     .preview-audio {
       width: min(720px, calc(100% - 40px));
-    }
-
-    .preview-image-placeholder {
-      position: absolute;
-      width: 100%;
-      height: 100%;
-      object-fit: contain;
-      pointer-events: none;
     }
 
     .preview-pdf-open,
@@ -152,8 +137,6 @@
 
     .preview-pdf {
       width: 100%;
-      height: calc(100vh - 220px);
-      min-height: 520px;
       border: 0;
       background: #fff;
     }
@@ -161,8 +144,6 @@
     .doc-view,
     .text-view {
       width: 100%;
-      height: calc(100vh - 220px);
-      min-height: 520px;
       overflow: auto;
       align-self: stretch;
     }
@@ -312,35 +293,6 @@
     }
 
 
-    body.embed {
-      background: #070b12;
-    }
-
-    body.embed .viewer-wrap {
-      width: 100%;
-      margin: 0;
-      min-height: 100vh;
-    }
-
-    body.embed .viewer {
-      border: 0;
-      border-radius: 0;
-      min-height: 100vh;
-      box-shadow: none;
-    }
-
-    body.embed .preview-image,
-    body.embed .preview-video {
-      max-height: 100vh;
-    }
-
-    body.embed .preview-pdf,
-    body.embed .doc-view,
-    body.embed .text-view {
-      height: 100vh;
-      min-height: 100vh;
-    }
-
     :root {
       --bg: #f5f7fb;
       --panel: #fbfcff;
@@ -391,18 +343,6 @@
       opacity: 0.42;
     }
 
-    .preview-image {
-      position: relative;
-      z-index: 1;
-      padding: 18px;
-      background:
-        linear-gradient(45deg, rgba(255, 255, 255, 0.04) 25%, transparent 25%),
-        linear-gradient(-45deg, rgba(255, 255, 255, 0.04) 25%, transparent 25%),
-        #070b12;
-      background-size: 20px 20px;
-      background-position: 0 0, 0 10px;
-    }
-
     .media-frame,
     .audio-console,
     .summary-view,
@@ -417,7 +357,6 @@
     .media-frame {
       width: 100%;
       height: 100%;
-      min-height: calc(100vh - 230px);
       display: flex;
       align-items: center;
       justify-content: center;
@@ -517,8 +456,6 @@
     .font-view,
     .summary-view {
       width: 100%;
-      height: calc(100vh - 220px);
-      min-height: 520px;
       overflow: auto;
       align-self: stretch;
       background: #eef2f6;
@@ -771,30 +708,6 @@
       z-index: 1;
     }
 
-    body.embed {
-      background: #070b12;
-    }
-
-    body.embed .viewer {
-      background:
-        linear-gradient(180deg, rgba(8, 13, 22, 0.94), rgba(11, 18, 32, 0.98));
-    }
-
-    body.embed .media-frame {
-      min-height: 100vh;
-    }
-
-    body.embed .doc-view,
-    body.embed .markdown-view,
-    body.embed .data-view,
-    body.embed .archive-view,
-    body.embed .font-view,
-    body.embed .summary-view {
-      height: 100vh;
-      min-height: 100vh;
-    }
-
-    /* 清爽版预览工作台：少装饰、浅色底、低饱和青绿强调。 */
     :root {
       --bg: #f3faf9;
       --panel: #ffffff;
@@ -840,15 +753,6 @@
       opacity: 0.42;
     }
 
-    .preview-image {
-      background:
-        linear-gradient(45deg, rgba(15, 143, 138, 0.04) 25%, transparent 25%),
-        linear-gradient(-45deg, rgba(15, 143, 138, 0.04) 25%, transparent 25%),
-        #f7fbfa;
-      background-size: 22px 22px;
-      background-position: 0 0, 0 11px;
-    }
-
     .media-frame .preview-video {
       background: #071111;
       box-shadow: 0 18px 46px rgba(15, 74, 78, 0.16);
@@ -892,8 +796,6 @@
     .email-view,
     .enhanced-view {
       width: 100%;
-      height: calc(100vh - 220px);
-      min-height: 520px;
       overflow: auto;
       align-self: stretch;
       background: #edf7f5;
@@ -997,33 +899,10 @@
       color: var(--brand-dark);
     }
 
-    body.embed .enhanced-view,
-    body.embed .email-view {
-      height: 100vh;
-      min-height: 100vh;
-    }
-
     @media (max-width: 720px) {
       .btn {
         flex: 1;
         min-width: 0;
-      }
-
-      .viewer-wrap {
-        width: calc(100% - 20px);
-        margin: 10px auto;
-      }
-
-      .viewer,
-      .preview-pdf,
-      .doc-view,
-      .text-view {
-        min-height: calc(100vh - 230px);
-        height: calc(100vh - 230px);
-      }
-
-      .preview-video {
-        min-height: 240px;
       }
 
       .doc-view {

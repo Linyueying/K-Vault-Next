@@ -8,6 +8,7 @@
 declare const KVault: {
   /** Number() conversion in app-core.js also accepts persisted numeric strings. */
   formatBytes(bytes: string | number, options?: { zero?: string }): string;
+  fileIconClass(name: string): string;
   thumbUrl(source: string): string;
   /** The core resolves false for empty text or a failed clipboard write. */
   copy(text?: string | null): Promise<boolean>;
