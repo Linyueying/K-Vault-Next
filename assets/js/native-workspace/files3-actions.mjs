@@ -124,9 +124,11 @@ export function createFileActions(ws,state,origin,applied,owner='files',fence=nu
   const discard=()=>{pending=null;state.confirmation=null;};
   const hide=()=>{revision++;discard();state.secret=state.link='';state.feedback='';};
   const invalidate=()=>{hide();epoch=ws.auth.epoch;for(const entry of queue.splice(0)){if(fence?.epoch===entry.epoch&&shareGroup(entry.command))fence.busy=false;entry.resolve();}keys.clear();waiting.clear();Object.assign(state,actionsState());};
-  /** @param {Command} command @param {()=>boolean} valid */
-  function stage(command,valid){if(!admitted()||!valid()||state.needsReview||shareBlocked(command)||(owner==='shares'&&!shareGroup(command)&&!command.kind.startsWith('collect-'))||held(command)||keys.has(command.lock)||pending)return false;
-    state.feedback=state.secret=state.link='';pending={command,valid,epoch,revision};state.confirmation={subject:command.subject,kind:command.kind,warning:command.warning};return true;}
+  /** @param {Command} command @param {()=>boolean} valid
+   * @param {(result:any)=>string|void} [present] Show success for the current dialog only, returning any inline fallback text.
+   * @returns {boolean} Whether the command was staged for confirmation. */
+  function stage(command,valid,present){if(!admitted()||!valid()||state.needsReview||shareBlocked(command)||(owner==='shares'&&!shareGroup(command)&&!command.kind.startsWith('collect-'))||held(command)||keys.has(command.lock)||pending)return false;
+    state.feedback=state.secret=state.link='';pending={command,valid,present,epoch,revision};state.confirmation={subject:command.subject,kind:command.kind,warning:command.warning};return true;}
   async function pump(){if(worker)return;worker=true;
     try {while(queue.length){const item=queue.shift(),{command,valid}=item;const same=()=>item.epoch===ws.auth.epoch&&ws.auth.status==='admin'&&epoch===item.epoch;
       const show=()=>same()&&item.revision===revision&&ws.route.section===owner;let sent=false,receipt=false;
@@ -144,7 +146,7 @@ export function createFileActions(ws,state,origin,applied,owner='files',fence=nu
         if(command.kind==='resume'&&!result.pending)for(const [key,job] of waiting)if(job?.id===command.target)waiting.delete(key);
         if(show()){state.feedback=result.message||'';state.secret=result.secret||'';state.link=result.link||'';if(result.undo)state.undo=result.undo;else if(command.kind==='restore'||command.kind==='purge')state.undo=null;}
         if(result.toast&&show()&&!(result.source&&typeof ws.route.path==='string'&&(ws.route.path===result.source||ws.route.path.startsWith(result.source+'/')))){
-          const fallback=ws.feedback?.(result.toast)??result.toast;
+          const fallback=item.present?item.present(result):ws.feedback?.(result.toast)??result.toast;
           if(fallback&&show())state.feedback=[fallback,state.feedback].filter(Boolean).join(' ');
         }
         try {await applied(command,result);} catch {if(show())state.feedback=[state.feedback,'列表未能同步，请手动核对。'].filter(Boolean).join(' ');}

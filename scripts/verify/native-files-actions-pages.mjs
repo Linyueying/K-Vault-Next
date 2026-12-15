@@ -35,6 +35,10 @@ const checks=await withNavigationFixture(repo,f=>f.withPages(async({origin,admin
   const shares=page.locator('[data-native-view="shares"]'), primary=shares.locator('.nshare-panel');
   const section=key=>page.locator('a[data-section="'+key+'"]');
   const fileTab=label=>hrefLink(files.getByRole('group',{name:'文件区域'}),label);
+  const openBin=async()=>{
+    await button(files,'更多操作').click();
+    await button(dialog,'回收站').click();
+  };
   const binPanel=files.locator('.nf-bin-panel'), confirmBin=label=>button(binPanel,'确认：'+label);
   const binBusy=binPanel.getByText(/^正在确认 \d+ 项操作/);
   const shareTab=label=>shares.getByRole('tablist',{name:'分享类型'}).getByRole('tab',{name:label,exact:true});
@@ -85,23 +89,24 @@ const checks=await withNavigationFixture(repo,f=>f.withPages(async({origin,admin
     const timeout=AbortSignal.timeout(30000);
     assert.equal(await Promise.race([held.promise,new Promise((_,reject)=>timeout.addEventListener('abort',()=>reject(Error('No real revoke acknowledgement')),{once:true}))]),200);
     assert.equal((await guest.get(info)).status(),404);await shareBusy.waitFor();
-    assert.equal(await confirmShare('撤销分享').count(),0);await section('files').click();await fileTab('回收站').click();
+    assert.equal(await confirmShare('撤销分享').count(),0);await section('files').click();await openBin();
     await binPanel.getByRole('heading',{name:'回收站',exact:true}).waitFor();assert.equal(await binBusy.count(),0);assert.equal(await dialog.count(),0);
     const settled=waitWrite(writeShare);release.resolve();await settled;await binBusy.waitFor({state:'hidden'});
     assert.equal(await binPanel.getByText('分享已撤销。',{exact:true}).count(),0);assert.equal(await receipt.count(),0);
     await section('shares').click();await primary.getByText('暂无文件分享',{exact:true}).waitFor();
-    assert.equal(await shareRow.count(),0);await section('files').click();await fileTab('全部文件').click();
+    assert.equal(await shareRow.count(),0);await section('files').click();await row.waitFor();
     checks.push('confirmed revoke really disables the public alias; its delayed real reply does not appear in a different panel');
 
     await rowAction('移入回收站');await confirm('移入回收站').waitFor();assert.equal(await dialog.getByText(name,{exact:true}).count(),1);
     // A staged destructive action is not a write. Leaving via the native Escape path must forget it.
-    await page.keyboard.press('Escape');await dialog.waitFor({state:'detached'});await fileTab('回收站').click();
+    await page.keyboard.press('Escape');await dialog.waitFor({state:'detached'});await openBin();
     await binPanel.getByText('没有可显示的记录。',{exact:true}).waitFor();assert.equal(await confirmBin('移入回收站').count(),0);
     assert.equal(calls.some(([path])=>path===trash),false);await fileTab('全部文件').click();
     await rowAction('移入回收站');const moved=await wrote(trash,()=>confirm('移入回收站').click());
     assert.deepEqual(moved.request().postDataJSON(),{action:'trash',kind:'file',id:key});
     const entry=(await moved.json()).entry;assert.equal(entry.id,key);assert.ok(Number.isSafeInteger(entry.trashedAt)&&entry.trashedAt>0);
-    await button(dialog,'前往回收站').click();const trashRow=binPanel.getByRole('listitem').filter({hasText:name});await trashRow.waitFor();await binBusy.waitFor({state:'hidden'});
+    await dialog.waitFor({state:'detached'});await openBin();
+    const trashRow=binPanel.getByRole('listitem').filter({hasText:name});await trashRow.waitFor();await binBusy.waitFor({state:'hidden'});
     assert.deepEqual(await sameNameRows(api,folder),[]);assert.equal((await sameNameRows(api,''))[0].name,neighbor);
     const bin=await api.get(trash);assert.ok(bin.ok());assert.ok((await bin.json()).entries.some(r=>r.id===key&&r.trashedAt===entry.trashedAt));
     await button(trashRow,'恢复').click();await confirmBin('恢复').waitFor();assert.equal(await binPanel.getByText(name,{exact:true}).count(),1);

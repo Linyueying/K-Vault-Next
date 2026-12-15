@@ -125,7 +125,8 @@ export function useNativeFileTools(ws,files,owner='files'){
     if(ok){compose.value=false;startCollect();} // An explicit legacy collect+folder may open a draft. No POST until manual confirmation.
   },{flush:'post'});
   function stage(kind,target,valid,data={}){qr.value=null;error.value='';if(!active()||!valid())return;try{const command=fileAction(kind,target,data);
-    if(!writes.stage(command,valid)){error.value=as.needsReview?'请先核对上一次操作。':'相同操作仍在进行，或当前目标已变化。';return;}
+    const present=panel.value==='trash'&&!bin()?trashSuccess:undefined;
+    if(!writes.stage(command,valid,present)){error.value=as.needsReview?'请先核对上一次操作。':'相同操作仍在进行，或当前目标已变化。';return;}
     editor.value=null;form.value={};checked.value=false;return command;
   }catch(e){error.value=e.message||'请核对输入。';}}
   function edit(kind,target,valid,defaults={}){if(!active()||!valid()||as.needsReview||fence.review||fence.busy)return;writes.discard();wipe();as.feedback=as.secret=as.link='';
@@ -139,13 +140,25 @@ export function useNativeFileTools(ws,files,owner='files'){
     const command=stage('trash-file',{kind:'file',id:row.name,label:row.metadata.fileName||row.name,storage:row.metadata.storageType},valid);
     if(command)stagedFile={command,row,intent:as.confirmation};
   }
+  function trashSuccess({toast,undo,message}){
+    // Keep restore details or the inline undo control if a toast cannot carry it.
+    if(message||!kv?.showToast)return ws.feedback?.(toast)??toast;
+    close();
+    if(!undo)return ws.feedback?.(toast);
+    kv.showToast(toast,'success',{duration:6000,actionLabel:'撤销',action:()=>{
+      const valid=()=>active()&&as.undo===undo;
+      if(!active()||panel.value)return;
+      if(!valid()){ws.feedback?.('请在回收站核对并恢复该项目。','info');return;}
+      if(show('trash'))stage('restore',undo,valid);
+    }});
+  }
   function confirmTrash(intent){
     if(!intent||as.confirmation!==intent)return;
     const source=stagedFile;stagedFile=null;
     const done=writes.confirm();
     if(source?.intent!==intent||!writes.pending(source.command.lock))return done;
     const release=files.previewRecycle?.(source.command,source.row);
-    // The modal still owns focus, errors and undo. Keep its compact receipt
+    // The modal still owns focus and errors while waiting. Keep its compact receipt
     // opposite the disappearing row, including when the list becomes empty.
     const box=focusBack?.getBoundingClientRect(),view=browser.visualViewport;
     receiptEdge.value=box&&box.top+box.height/2>(view?.offsetTop||0)+(view?.height||browser.innerHeight)/2?'top':'bottom';
@@ -161,7 +174,15 @@ export function useNativeFileTools(ws,files,owner='files'){
   const field=(label,key,type='text',attrs={})=>h('label',{class:'nf3-field'},[h('span',label),h('input',{type,value:form.value[key],onInput:e=>{form.value[key]=e.target.value;form.value.dirty[key]=true;},...attrs})]);
   const listedTarget=(r,kind)=>kind==='shares'?{key:r.kvKey,label:r.fileName||r.kvKey}:kind==='bundles'?{slug:r.slug,label:r.title||r.slug}:{...r,label:r.name||r.title||r.folderPath||r.id};
   const message=(msg)=>h('p',{class:'nf-note',role:'status'},msg);
-  async function copy(value){if(!active()||!value)return;const epoch=ws.auth.epoch,rev=ticket;let ok=false;try{ok=await kv.copyText(value);}catch{}if(epoch===ws.auth.epoch&&rev===ticket&&active())error.value=ok?(ws.feedback?.('已复制。')??'已复制。'):'无法复制，请选中后手动复制。';}
+  async function copy(value){
+    if(!active()||!value)return;
+    const epoch=ws.auth.epoch,rev=ticket;
+    let ok=false;try{ok=await kv.copyText(value);}catch{}
+    if(epoch!==ws.auth.epoch||rev!==ticket||!active())return;
+    if(!ok){error.value='无法复制，请选中后手动复制。';return;}
+    if(!inline&&value===as.link)close();
+    error.value=ws.feedback?.('已复制。')??'已复制。';
+  }
   function qrButton(kind,read,valid,label){return btn(label,()=>{
     qr.value=null;if(!active()||as.needsReview||fence.review||fence.busy||as.busy||!valid())return;
     const raw=read();if(kind==='collect'&&(!as.secret||raw!==as.secret))return; // Never regenerate a previous capability from an inbox row.
@@ -254,7 +275,7 @@ export function useNativeFileTools(ws,files,owner='files'){
       as.needsReview&&message('未知结果不会重放。请先核对回收站和文件列表。'),
       pending?[
         message(restore?pending.warning:pending.kind==='trash-folder'?'文件夹及其全部内容将一起移入回收站。':'移入后，可在回收站中恢复此文件。'),
-        dialogActions(restore?writes.discard:dismiss,btn('确认：'+labels[pending.kind],()=>confirmTrash(pending),
+        dialogActions(dismiss,btn('确认：'+labels[pending.kind],()=>confirmTrash(pending),
           {class:danger?'btn btn--danger-solid':'btn btn--primary'}))
       ]:!as.busy&&h('div',{class:'nf-trash-result'},[
         !as.needsReview&&undoButton(),

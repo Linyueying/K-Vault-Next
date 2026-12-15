@@ -1993,6 +1993,60 @@ test('browser: share edits resume only after a fresh matching list, without repl
   }finally{await browser.close();}
 });
 
+test('browser: Files closes move dialogs only on verified success and releases the menu after copying',
+  {skip:!enabled,timeout:45_000},async()=>{
+  const browser=await createBrowser();
+  try {
+    for(const width of [390,1440]){
+      const {page,ctx,errors}=await pageFixture(browser,{width,theme:width===390?'light':'dark',hasTouch:width===390});
+      try {
+        page.setDefaultTimeout(4000);
+        await page.addInitScript(()=>Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>{window.__copied=text;}}}));
+        const row={name:'note.txt',metadata:{fileName:'笔记.txt',TimeStamp:1234,fileSize:42,folderPath:'',storageType:'telegram'}};
+        const folders=[{path:'资料',fileCount:0},{path:'目标',fileCount:0}];
+        await page.route('**/api/manage/list?*',r=>r.fulfill({json:{keys:[row],after:null}}));
+        await page.route('**/api/manage/folders',r=>{
+          if(r.request().method()==='PUT')return r.fulfill({json:{success:true,sourcePath:'资料',targetPath:'目标/资料',updatedFiles:0,updatedMarkers:1}});
+          return r.fulfill({json:{folders}});
+        });
+        let reject=false;
+        await page.route('**/api/manage/files/move-folder',r=>r.fulfill(reject?{status:409,json:{success:false}}:
+          {json:{success:true,key:row.name,targetFolderPath:'目标',requested:1,moved:1,notFound:[]}}));
+        await page.goto(origin+'/?view=files');
+        const more=page.locator('[data-ql-key="note.txt"] .nf-more');
+        const button=name=>page.getByRole('button',{name,exact:true});
+        const panel=page.locator('dialog.nf-folder-dialog[open]');
+        const choose=async confirm=>{
+          await panel.getByRole('button',{name:'目标',exact:true}).click();
+          await button('移动到此处').click();
+          await button(confirm).click();
+        };
+        const completed=async label=>{
+          await page.locator('body > .toast-stack').getByText(label,{exact:true}).waitFor();
+          assert.equal(await page.locator('dialog:modal').count(),0);
+        };
+        await more.click();await button('复制链接').click();
+        await page.waitForFunction(()=>window.__copied?.endsWith('/file/note.txt'));
+        assert.equal(await page.locator('dialog:modal').count(),0);
+        await more.click();await button('移动到…').click();await choose('确认移动');
+        await completed('文件已移动。');
+        await page.locator('.nf-dir').filter({hasText:'资料'}).locator('.nf-more').click();
+        await button('移动文件夹').click();await choose('确认移动');
+        await completed('文件夹已移动。');
+        await button('选择').click();await page.getByRole('checkbox',{name:'批量选择：笔记.txt'}).check();
+        await button('批量移动').click();await choose('确认：批量移动');
+        await completed('已移动 1 项。');
+        await button('退出选择').click();
+        reject=true;
+        await more.click();await button('移动到…').click();await choose('确认移动');
+        await panel.getByText(/已冲突/).waitFor();
+        await page.keyboard.press('Escape');
+        assert.deepEqual(errors,[]);
+      }finally{await ctx.close();}
+    }
+  }finally{await browser.close();}
+});
+
 test('browser: native file dialogs, sharing and site settings use one capsule per confirmed action',
   {skip:!enabled,timeout:45_000},async()=>{
   const browser=await createBrowser();
@@ -2003,6 +2057,9 @@ test('browser: native file dialogs, sharing and site settings use one capsule pe
         page.setDefaultTimeout(5000);
         const writes=[];
         const share={kvKey:'capsule.txt',fileName:'capsule.txt',sharePath:'/s/capsule',shareSlug:'capsule',active:true,expired:false};
+        await page.addInitScript(()=>Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>{window.__link=text;}}}));
+        await page.route('**/api/manage/list?*',r=>r.fulfill({json:{keys:[{name:share.kvKey,metadata:{
+          fileName:share.fileName,folderPath:'',TimeStamp:1234,fileSize:42,storageType:'r2'}}],after:null}}));
         let shared=true,brand='Before';
         await page.route('**/api/manage/folders*',async r=>{
           if(r.request().method()==='POST'){
@@ -2013,6 +2070,9 @@ test('browser: native file dialogs, sharing and site settings use one capsule pe
         });
         await page.route('**/api/manage/shares*',r=>r.fulfill({json:{success:true,shares:shared?[share]:[]}}));
         await page.route('**/api/manage/share/capsule.txt',r=>{
+          if(r.request().postDataJSON().action==='create'){
+            writes.push('share');return r.fulfill({json:{success:true,action:'create',...share}});
+          }
           writes.push('revoke');shared=false;
           return r.fulfill({json:{success:true,action:'revoke',kvKey:'capsule.txt',revoked:true,active:false}});
         });
@@ -2037,9 +2097,19 @@ test('browser: native file dialogs, sharing and site settings use one capsule pe
         const submit=folder.getByRole('button',{name:'确认新建',exact:true});
         await submit.click();
         await onlyCapsule('文件夹已创建。');
-        const stack=folder.locator('.toast-stack[data-dialog-toast]');
+        await folder.waitFor({state:'detached'});
+        await files.locator('[data-ql-key="capsule.txt"] .nf-more').click();
+        await page.getByRole('button',{name:'分享文件',exact:true}).click();
+        const dialog=files.getByRole('dialog',{name:'单文件分享'});
+        await dialog.getByRole('button',{name:'核对并继续'}).click();
+        await dialog.getByRole('button',{name:'确认：创建分享'}).click();
+        await onlyCapsule('分享已保存。');
+        const stack=dialog.locator('.toast-stack[data-dialog-toast]');
         assert.ok(await stack.evaluate(el=>el.matches(':popover-open')&&getComputedStyle(el).pointerEvents==='none'));
-        await folder.getByRole('button',{name:'关闭',exact:true}).click();
+        await dialog.getByRole('button',{name:'复制已确认分享'}).click();
+        await onlyCapsule('已复制。');
+        assert.equal(await page.evaluate(()=>window.__link),origin+share.sharePath);
+        await dialog.waitFor({state:'detached'});
         await stack.waitFor({state:'detached'});
 
         await page.locator(layout+' a[data-section=shares]').click();
@@ -2055,7 +2125,7 @@ test('browser: native file dialogs, sharing and site settings use one capsule pe
         await page.getByRole('button',{name:'检查更改',exact:true}).click();
         await page.getByRole('button',{name:'确认保存',exact:true}).click();
         await onlyCapsule('站点设置已保存。');
-        assert.deepEqual(writes,['folder','revoke','settings']);
+        assert.deepEqual(writes,['folder','share','revoke','settings']);
         assert.deepEqual(errors,[]);
       }finally{await ctx.close();}
     }
@@ -2208,6 +2278,7 @@ test('browser: lightweight batch bar replaces only the mobile dock and preserves
         assert.ok(rect.y+rect.height<=dockRect.y&&rect.x>=0&&rect.width>100,{rect,dockRect});
         await commands.getByRole('button',{name:'复制链接',exact:true}).click();
         await page.waitForFunction(()=>window.__copiedBatch?.endsWith('/file/sample.pdf'));
+        assert.equal(await commands.count(),0);
         assert.ok(await folder.isChecked()&&await ctrl.isChecked());
 
         await move.click();
@@ -2394,6 +2465,39 @@ test('browser: batch exits survive concurrent pagination and fast receipts, not 
   }finally{hold.resolve();await browser.close();}
 });
 
+test('browser: recycling the current folder closes on completion and keeps pending tasks visible',
+  {skip:!enabled,timeout:25_000},async()=>{
+  const browser=await createBrowser();
+  try {
+    for(const pending of [false,true]){
+      const {page,ctx,errors}=await pageFixture(browser,{width:320,theme:'light',hasTouch:true});
+      try{
+        page.setDefaultTimeout(4000);
+        const path='资料';
+        await page.route('**/api/manage/folders',r=>r.fulfill({json:{folders:[{path}]}}));
+        await page.route('**/api/manage/trash',r=>{
+          const {operation}=r.request().postDataJSON();
+          return r.fulfill({json:{success:true,pending,entry:{kind:'folder',id:operation,folderPath:path,trashedAt:123,processing:pending}}});
+        });
+        await page.goto(origin+'/?view=files&folder='+encodeURIComponent(path));
+        await page.locator('.nf-tree button:enabled').first().waitFor();
+        await page.locator('.nf-sync').waitFor({state:'detached'});
+        const button=name=>page.getByRole('button',{name,exact:true});
+        await button('更多操作').click();await button('回收当前目录').click();
+        await button('确认：回收整个目录').click();
+        if(pending){
+          await page.getByRole('dialog').getByText(/目录操作尚未完成/).waitFor();
+          assert.equal(await button('撤销').count(),0);
+        }else{
+          await button('撤销').waitFor();
+          assert.equal(await page.locator('dialog:modal').count(),0);
+        }
+        assert.deepEqual(errors,[]);
+      }finally{await ctx.close();}
+    }
+  }finally{await browser.close();}
+});
+
 test('browser: a single recycle previews only the confirmed row, preserves undo and rolls back unverified receipts',
   {skip:!enabled,timeout:40_000},async()=>{
   const browser=await createBrowser();
@@ -2455,10 +2559,14 @@ test('browser: a single recycle previews only the confirmed row, preserves undo 
           assert.equal(posts.length,1);
         }else if(outcome==='last'){
           await page.getByText('目录为空',{exact:true}).waitFor();
-          await dialog.getByRole('button',{name:'撤销回收：文件 0'}).click();
+          await dialog.waitFor({state:'detached'});
+          const receipt=page.locator('body > .toast-stack .toast').filter({hasText:'已移入回收站。'});
+          await receipt.getByRole('button',{name:'撤销'}).click();
+          await dialog.getByText('文件 0',{exact:true}).waitFor();
           const restore=dialog.getByRole('button',{name:'确认：恢复'});
           await restore.waitFor();assert.equal(posts.length,1);
           await restore.click();await target.waitFor();
+          await dialog.waitFor({state:'detached'});
           assert.deepEqual(posts[1],{action:'restore',kind:'file',id:key,trashedAt:123});
         }else{
           await dialog.getByText(outcome==='denied'?/已冲突/:/未收到可信/).waitFor();

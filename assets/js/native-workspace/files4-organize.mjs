@@ -69,7 +69,6 @@ export function useFileOrganizer(ws,ctx){
   const a=shallowReactive(actionsState()),op=shallowRef(null),panel=ref(false),field=ref(''),dest=ref(null),filter=ref(''),limit=ref(40);
   const error=ref(''),reviewed=ref(false),dialog=ref(null),input=ref(null),head=ref(null);
   const draftSet=shallowRef(null),report=shallowRef(null),setBusy=ref(false),setNeedsReview=ref(false);
-  const finished=ref(false);
   let opener=null,stamp=0,dirty=false,setJob=null,owner=0;
   const admitted=()=>ws.route.section==='files'&&ws.route.tool!=='trash'&&ws.auth.status==='admin'&&!ws.auth.covered&&!ws.auth.checking;
   const validSelection=i=>i?.kind==='file'?ctx.mayFile(i.row):i?.kind==='folder'&&Boolean(i.path)&&ctx.ready()&&ctx.has(i.path);
@@ -77,7 +76,6 @@ export function useFileOrganizer(ws,ctx){
   const setOps={valid:validSelection,has:ctx.has,command:(i,d)=>organizerCommand(i.kind==='file'?{kind:'move-file',row:i.row}:{kind:'move-folder',path:i.path},d,ctx.has)};
   const writes=createFileActions(ws,a,location.origin,async(cmd,res)=>{
     dirty=true;if(!admitted())return;
-    if(panel.value)finished.value=true;
     if(res.source&&under(ws.route.path,res.source)){
       const p=res.target+ws.route.path.slice(res.source.length);
       ws.navigate('files',{path:p,category:'',q:'',scope:'folder'},{replace:true});
@@ -86,7 +84,7 @@ export function useFileOrganizer(ws,ctx){
     if(admitted()){dirty=false;await ctx.refresh();}
   });
   function close(focus=true){
-    stamp++;finished.value=false;if(setJob)setJob.stop=true;draftSet.value=null;panel.value=false;op.value=null;field.value=filter.value=error.value='';dest.value=null;reviewed.value=false;writes.hide();
+    stamp++;if(setJob)setJob.stop=true;draftSet.value=null;panel.value=false;op.value=null;field.value=filter.value=error.value='';dest.value=null;reviewed.value=false;writes.hide();
     const el=dialog.value;if(el?.open)el.close();const back=opener;opener=null;
     if(focus)nextTick(()=>{if(admitted()&&back?.isConnected)back.focus({preventScroll:true});});
   }
@@ -99,7 +97,8 @@ export function useFileOrganizer(ws,ctx){
   const btn=(s,fn,extra={})=>h('button',{type:'button',onClick:fn,...extra},s),msg=s=>h('p',{class:'nf-note',role:'status'},s);
   function open(cfg,e){
     if(!admitted()||(cfg&&!writable(cfg)))return false;
-    if(cfg&&(setBusy.value||setNeedsReview.value||a.needsReview||a.busy))cfg=null;
+    if(cfg&&(a.busy||setBusy.value)){ws.feedback?.('正在处理上次操作，请稍候。','info');return false;}
+    if(cfg&&(setNeedsReview.value||a.needsReview))cfg=null;
     if(cfg)report.value=null;
     if(panel.value)return false;
     opener=e?.currentTarget;panel.value=true;op.value=cfg;filter.value=error.value='';dest.value=null;limit.value=40;reviewed.value=false;
@@ -131,7 +130,7 @@ export function useFileOrganizer(ws,ctx){
       if(!current())return;
       if(admitted()&&!job.stop&&states.every(x=>x==='已确认'||x==='已在目标，不移动')){
         const moved=states.filter(x=>x==='已确认').length;
-        if(moved)ws.feedback?.('已移动 '+moved+' 项。');
+        if(moved){close();ws.feedback?.('已移动 '+moved+' 项。');}
       }
       setNeedsReview.value=states.some(x=>x==='回执不明'||x.startsWith('服务器拒绝')||x.startsWith('未能确认目标'));
       // Only refresh once the run has stopped, never between accepted members. This avoids invalidating the user's source row pointers mid-batch.
@@ -161,7 +160,8 @@ export function useFileOrganizer(ws,ctx){
           return fresh.url===command.url&&JSON.stringify(fresh.body)===JSON.stringify(command.body);
         }catch{return false;}
       };
-      if(!writes.stage(command,valid))error.value='无法提交，请先核对上次操作。';
+      // Release native modality before showing the toast so it survives dialog teardown.
+      if(!writes.stage(command,valid,result=>{close();ws.feedback?.(result.toast);}))error.value='无法提交，请先核对上次操作。';
     }catch(e){error.value=e.message||'请核对输入。';}
   }
   const file=(row,e,kind)=>open({kind,row},e);
@@ -240,7 +240,7 @@ export function useFileOrganizer(ws,ctx){
   function render(){
     if(!panel.value||!admitted())return null;
     const cfg=op.value,k=cfg?.kind,move=k?.startsWith('move-'),confirm=a.confirmation;
-    const editing=cfg&&!finished.value&&!confirm&&!draftSet.value&&!report.value&&!a.busy&&!a.feedback&&!a.needsReview&&!setNeedsReview.value;
+    const editing=cfg&&!confirm&&!draftSet.value&&!report.value&&!a.busy&&!a.feedback&&!a.needsReview&&!setNeedsReview.value;
     const meta=cfg?.row?.metadata;
     const source=meta?join(meta.folderPath,meta.fileName):k==='move-set'?'已选择 '+cfg.items.length+' 项':
       k==='create'?'父目录：'+label(cfg.path):cfg?.path;
