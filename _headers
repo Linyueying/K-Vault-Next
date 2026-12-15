@@ -107,3 +107,24 @@
   Cache-Control: no-store
   X-Frame-Options: DENY
   Referrer-Policy: no-referrer
+
+# Local Office worker: pinned scripts only. It receives bytes, not a fetchable document URL.
+/assets/js/preview-office-worker.js
+  ! Content-Security-Policy
+  Content-Security-Policy: default-src 'none'; script-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; worker-src 'none'; frame-ancestors 'none'
+
+# Opaque media sandbox can read only these two public engine artifacts.
+/assets/vendor/movi-0.4.0/element.slim.js
+  Access-Control-Allow-Origin: *
+
+/assets/vendor/movi-0.4.0/movi.wasm
+  Access-Control-Allow-Origin: *
+
+# Isolate byte-only preview workers from network requests and nested workers.
+/assets/js/preview-photo-worker.js
+  ! Content-Security-Policy
+  Content-Security-Policy: default-src 'none'; script-src 'self'; connect-src 'none'; object-src 'none'; worker-src 'none'
+
+/assets/js/preview-directory-worker.js
+  ! Content-Security-Policy
+  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'none'; object-src 'none'; worker-src 'none'

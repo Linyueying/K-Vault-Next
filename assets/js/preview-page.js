@@ -1,14 +1,26 @@
     (() => {
       "use strict";
 
-      const IMAGE_EXTS = new Set(["jpg", "jpeg", "jfif", "pjpeg", "pjp", "png", "apng", "gif", "webp", "bmp", "tif", "tiff", "svg", "ico", "avif", "heic", "heif", "jxl"]);
-      const VIDEO_EXTS = new Set(["mp4", "webm", "ogg", "ogv", "mov", "m4v", "m3u8", "avi", "mkv", "wmv", "flv", "3gp", "ts", "mts", "m2ts"]);
-      const AUDIO_EXTS = new Set(["mp3", "mpeg", "wav", "ogg", "oga", "flac", "aac", "m4a", "m4b", "opus", "weba", "midi", "mid", "wma", "ape", "aif", "aiff"]);
-      const MARKDOWN_EXTS = new Set(["md", "markdown", "mdown"]);
-      const JSON_EXTS = new Set(["json", "jsonc", "json5", "ipynb"]);
+      const IMAGE_EXTS = new Set(["jpg", "jpeg", "jfif", "pjpeg", "pjp", "png", "apng", "gif", "webp", "bmp", "tif", "tiff", "svg", "ico", "avif", "heic", "heif", "hif", "jxl"]);
+      const VIDEO_EXTS = new Set(["mp4", "webm", "ogg", "ogv", "mov", "m4v", "m3u8", "avi", "mkv", "wmv", "flv", "3gp", "3g2", "ts", "mts", "m2ts", "m2t", "mpeg", "mpg", "mpe", "m2v", "vob", "divx", "ivf", "dv", "h264", "h265", "hevc", "av1", "mjpeg", "mjpg"]);
+      const AUDIO_EXTS = new Set(["mp3", "mpeg", "wav", "ogg", "oga", "flac", "aac", "m4a", "m4b", "opus", "weba", "midi", "mid", "wma", "ape", "aif", "aiff", "mka", "mp2", "ac3", "eac3", "dts"]);
+      // Only skip a native probe when this browser explicitly declines the container.
+      const COMPAT_MIME = new Map([
+        ["avi", "video/x-msvideo"], ["divx", "video/x-msvideo"], ["mkv", "video/x-matroska"],
+        ["flv", "video/x-flv"], ["ts", "video/mp2t"], ["mts", "video/mp2t"], ["m2ts", "video/mp2t"],
+        ["m2t", "video/mp2t"], ["mpg", "video/mpeg"], ["mpeg", "video/mpeg"], ["mpe", "video/mpeg"],
+        ["vob", "video/mpeg"], ["m2v", "video/mpeg"], ["mka", "audio/x-matroska"],
+        ["ac3", "audio/ac3"], ["eac3", "audio/eac3"], ["dts", "audio/vnd.dts"], ["mp2", "audio/mp2"]
+      ]);
+      const MARKDOWN_EXTS = new Set(["md", "markdown", "mdown", "mkd", "mkdn"]);
+      const JSON_EXTS = new Set(["json", "jsonc", "json5", "ipynb", "geojson", "webmanifest", "excalidraw"]);
       const TABLE_EXTS = new Set(["csv", "tsv"]);
       const ARCHIVE_EXTS = new Set(["zip", "zipx", "jar", "war", "ear", "apk", "cbz", "cbr", "rar", "7z", "tar", "tgz", "gz", "gzip", "bz2", "bzip2", "tbz", "tbz2", "xz", "txz", "lzma", "zst", "tzst", "cab", "ar", "cpio", "iso", "xar", "lha", "lzh"]);
-      const LOCAL_ARCHIVE_EXTS = new Set(["zip", "jar", "tar", "tgz", "gz", "gzip"]);
+      const ZIP_EXTS = new Set(["zip", "zipx", "jar", "war", "ear", "apk", "cbz"]);
+      const DIRECTORY_EXTS = new Set(["rar", "cbr", "7z", "bz2", "bzip2", "tbz", "tbz2", "cab", "ar", "cpio", "iso", "xar", "lha", "lzh"]);
+      const LOCAL_ARCHIVE_EXTS = new Set([...ZIP_EXTS, "tar", "tgz", "gz", "gzip"]);
+      const PACKAGE_BYTES = 32 * 1024 * 1024;
+      const MAX_ENTRIES = 8192;
       const FONT_EXTS = new Set(["ttf", "otf", "woff", "woff2"]);
       const EMAIL_EXTS = new Set(["eml", "msg", "mbox"]);
       const DRAWING_EXTS = new Set(["drawio", "dio", "excalidraw", "mermaid", "mmd", "plantuml", "puml"]);
@@ -31,23 +43,21 @@
         "proto", "hcl", "tex", "gv", "graphql", "http", "rb", "swift", "kt", "kts", "php", "cs",
         "cjs", "bash", "cc", "srt", "vtt", "lrc", "ass", "ssa", "ics", "vcf", "rst", "xhtml",
         "jsonl", "ndjson", "properties", "env", "dart", "lua", "zsh", "fish", "less", "scss", "sass",
-        "svelte", "astro", "cts", "rss", "atom", "xsd", "xsl", "plist", "gradle", "r", "clj"
+        "svelte", "astro", "cts", "rss", "atom", "xsd", "xsl", "plist", "gradle", "r", "clj",
+        "markdownlint", "dockerfile", "gitignore", "gitattributes", "editorconfig", "npmrc", "lock",
+        "cmake", "csproj", "fs", "vb", "scala", "groovy", "pl", "pm", "erl", "ex", "exs", "jl",
+        "rbw", "rmd", "adoc", "asciidoc", "mdx", "texi", "dtd", "xaml",
+        "gql", "reg", "cmd", "psm1", "vbs", "asm", "s", "m", "mm", "hxx", "cxx",
+        "gpx", "kml", "drawio", "dio", "mermaid", "mmd", "plantuml", "puml", "typ", "typst"
       ]);
+      const TEXT_NAMES = /^(?:readme|license|licence|authors|changelog|makefile|cmakelists|dockerfile|gemfile|rakefile|procfile|jenkinsfile|vagrantfile|copying|notice|hosts)$/i;
       const OFFICE_KIND_BY_EXT = {
         docx: "docx", docm: "docx", dotx: "docx", dotm: "docx",
         xlsx: "xlsx", xlsm: "xlsx", xltx: "xlsx", xltm: "xlsx",
         pptx: "pptx", pptm: "pptx", ppsx: "pptx", ppsm: "pptx", potx: "pptx", potm: "pptx"
       };
-      const OFFICE_COMPAT_EXTS = new Set(["doc", "dot", "rtf", "odt", "xls", "xlsb", "xlt", "xltm", "ods", "fods", "numbers", "ppt", "odp"]);
+      const OFFICE_COMPAT_EXTS = new Set(["doc", "dot", "rtf", "odt", "fodt", "xls", "xlsb", "xlt", "ods", "fods", "numbers", "ppt", "pps", "pot", "odp", "fodp"]);
       const OPEN_XML_EXTS = new Set(Object.keys(OFFICE_KIND_BY_EXT));
-      const ENHANCED_VIEWER_EXTS = new Set([
-        ...OPEN_XML_EXTS, ...OFFICE_COMPAT_EXTS, "pdf", ...TYPESET_EXTS, ...ARCHIVE_EXTS, ...EMAIL_EXTS,
-        ...CAD_EXTS, ...MODEL_EXTS, ...GEO_EXTS, ...MINDMAP_EXTS, ...DRAWING_EXTS, ...EBOOK_EXTS,
-        ...DATA_ASSET_EXTS, ...EDA_EXTS, "m3u8", "midi", "mid", "heic", "heif", "jxl"
-      ]);
-      const FILE_VIEWER_CDN = "https://cdn.jsdelivr.net/npm/@file-viewer/web-full@latest/dist/flyfish-file-viewer-web-full.iife.js";
-      let enhancedViewerPromise = null;
-
       const params = new URLSearchParams(window.location.search);
       const state = {
         fileUrl: "",
@@ -116,7 +126,7 @@
 
       let previewRequests = new AbortController();
       let imageGestures = null;
-      let disposeTracks = null;
+      let disposePreview = null;
       let copyTimer = 0;
       window.addEventListener("pagehide", () => {
         previewRequests.abort();
@@ -152,7 +162,7 @@
           const title = params.get("title") || params.get("name");
           state.fileName = title || fileNameFromUrl(state.fileUrl) || "download";
           updatePreviewKind();
-          state.requiresDescription = (Boolean(getLocalFileId(state.fileUrl)) && !title) || state.kind === "unsupported";
+          state.requiresDescription = (Boolean(getLocalFileId(state.fileUrl)) && (!title || state.extension === "ts")) || state.kind === "unsupported";
           if (state.requiresDescription && !state.defer) {
             await hydrateFileInfo();
             updatePreviewKind();
@@ -399,6 +409,7 @@
         if (ext === "m4s") return "video";
         if (/^x?html?$/.test(ext) || (ext === "ts" && /^(text\/|application\/typescript)/.test(type))) return "text";
         if (type.startsWith("image/") || IMAGE_EXTS.has(ext)) return "image";
+        if ((ext === "ogg" || ext === "mpeg") && type.startsWith("audio/")) return "audio";
         if (type.startsWith("video/") || VIDEO_EXTS.has(ext)) return "video";
         if (type.startsWith("audio/") || AUDIO_EXTS.has(ext)) return "audio";
         if (type === "application/pdf" || ext === "pdf") return "pdf";
@@ -410,8 +421,10 @@
         if (TABLE_EXTS.has(ext)) return "table";
         if (ARCHIVE_EXTS.has(ext)) return "archive";
         if (FONT_EXTS.has(ext)) return "font";
+        if (ext === "epub") return "ebook";
+        if (TEXT_EXTS.has(ext) || (!ext && TEXT_NAMES.test(state.fileName))) return "text";
         if (SUMMARY_EXTS.has(ext)) return "summary";
-        if (type.startsWith("text/") || TEXT_EXTS.has(ext)) return "text";
+        if (type.startsWith("text/") || /^application\/(?:x-)?(?:javascript|typescript|xml|yaml|json|[a-z0-9.-]+\+(?:json|xml))$/.test(type)) return "text";
         return "unsupported";
       }
 
@@ -452,6 +465,7 @@
           json: "JSON 数据",
           table: "表格数据",
           archive: "压缩包",
+          ebook: "电子书",
           font: "字体",
           summary: "安全摘要",
           text: "文本"
@@ -507,45 +521,36 @@
           return;
         }
         if (previewRequests.signal.aborted) return;
-
-        if (shouldUseEnhancedViewer()) {
-          try {
-            await renderEnhancedFileViewer();
-            return;
-          } catch (error) {
-            console.warn("Enhanced viewer fallback:", error);
-            setViewerClass();
-          }
-        }
+        if (state.kind === "office" || OPEN_XML_EXTS.has(state.extension)) return renderLocalOffice();
 
         if (state.kind === "image") {
-          renderImage();
+          const special = ["tif", "tiff", "heic", "heif", "hif"].includes(state.extension);
+          if (special && state.fileSize <= 16 * 1024 * 1024) await renderPortableImage();
+          else renderImage();
         } else if (state.kind === "video") {
           await renderVideo();
         } else if (state.kind === "audio") {
           renderAudio();
         } else if (state.kind === "pdf") {
-          renderPdf();
+          await renderPdf();
         } else if (state.kind === "markdown") {
           await renderMarkdown();
         } else if (state.kind === "json") {
           await renderJson();
         } else if (state.kind === "table") {
           await renderTableData();
+        } else if (state.kind === "ebook") {
+          await renderEbook();
         } else if (state.kind === "archive") {
           await renderArchive();
         } else if (state.kind === "font") {
           await renderFont();
         } else if (state.kind === "email") {
           await renderEmail();
-        } else if (state.kind === "office") {
-          renderCapabilitySummary();
         } else if (state.kind === "summary") {
           renderCapabilitySummary();
         } else if (state.kind === "text") {
           await renderText();
-        } else if (["docx", "xlsx", "pptx"].includes(state.kind)) {
-          await renderOpenXml(state.kind);
         } else {
           showStatus("此格式暂不支持在线预览", "可以直接下载后用本地应用打开。", "info");
         }
@@ -603,7 +608,7 @@
           if (available) renderOfficeOnlineFrame(source);
           else await useExistingOfficePreview();
         }, true);
-        actions.append(online, officePreviewButton("使用原有预览", useExistingOfficePreview));
+        actions.append(online, officePreviewButton("在本机预览", useExistingOfficePreview));
         els.viewer.querySelector(".status").appendChild(actions);
       }
 
@@ -623,69 +628,10 @@
         const actions = document.createElement("div");
         actions.className = "office-online-actions";
         actions.append(
-          officePreviewButton("使用原有预览", useExistingOfficePreview),
+          officePreviewButton("在本机预览", useExistingOfficePreview),
           officePreviewButton("下载文件", downloadFile)
         );
         els.viewer.append(frame, actions);
-      }
-
-      function shouldUseEnhancedViewer() {
-        if (state.kind === "pdf" || !ENHANCED_VIEWER_EXTS.has(state.extension)) return false;
-        if (params.get("engine") === "local") return false;
-        if (/^data:/i.test(state.fileUrl)) return false;
-        return true;
-      }
-
-      async function renderEnhancedFileViewer() {
-        showStatus("正在启动增强预览", "命中重型业务附件，将按需加载专用浏览器端渲染器。");
-        await loadEnhancedViewerEngine();
-
-        clearViewer();
-        els.viewer.className = "viewer enhanced";
-        els.viewer.dataset.kind = state.kind;
-
-        const wrapper = document.createElement("div");
-        wrapper.className = "enhanced-view";
-        const shell = document.createElement("div");
-        shell.className = "enhanced-shell";
-        const viewer = document.createElement("flyfish-file-viewer");
-        viewer.setAttribute("src", state.authUrl || state.fileUrl);
-        viewer.setAttribute("theme", "light");
-        viewer.setAttribute("toolbar-position", "bottom-right");
-        viewer.setAttribute("filename", state.fileName);
-        viewer.style.display = "block";
-        viewer.style.width = "100%";
-        viewer.style.height = "100%";
-        viewer.style.minHeight = "inherit";
-        shell.appendChild(viewer);
-        wrapper.appendChild(shell);
-        els.viewer.appendChild(wrapper);
-      }
-
-      async function loadEnhancedViewerEngine() {
-        if (customElements.get("flyfish-file-viewer")) return;
-        if (!enhancedViewerPromise) {
-          enhancedViewerPromise = new Promise((resolve, reject) => {
-            const existing = document.querySelector("script[data-file-viewer-engine]");
-            if (existing) {
-              existing.addEventListener("load", resolve, { once: true });
-              existing.addEventListener("error", () => reject(new Error("增强预览脚本加载失败。")), { once: true });
-              return;
-            }
-
-            const script = document.createElement("script");
-            script.src = params.get("engineCdn") || FILE_VIEWER_CDN;
-            script.async = true;
-            script.dataset.fileViewerEngine = "1";
-            script.onload = resolve;
-            script.onerror = () => reject(new Error("增强预览脚本加载失败。"));
-            document.head.appendChild(script);
-          }).then(() => customElements.whenDefined("flyfish-file-viewer"));
-        }
-        await Promise.race([
-          enhancedViewerPromise,
-          new Promise((_, reject) => window.setTimeout(() => reject(new Error("增强预览启动超时。")), 12000))
-        ]);
       }
 
       function setViewerClass() {
@@ -697,8 +643,8 @@
       }
 
       function clearViewer() {
-        disposeTracks?.();
-        disposeTracks = null;
+        disposePreview?.();
+        disposePreview = null;
         imageGestures?.dispose();
         imageGestures = null;
         for (const media of els.viewer.querySelectorAll("video, audio")) {
@@ -721,7 +667,32 @@
         if (element.isConnected) showStatus(title, detail, "error");
       }
 
-      function renderImage() {
+      async function renderPortableImage() {
+        const signal = previewRequests.signal;
+        const tiff = /^tiff?$/.test(state.extension);
+        showStatus("正在载入图片", tiff ? "预览 TIFF 第一页" : "正在本地解码照片");
+        const buffer = await readPreviewPackage("图片", 16 * 1024 * 1024);
+        signal.throwIfAborted();
+        const blob = new Blob([buffer], { type: tiff ? "image/tiff" : "image/heic" });
+        // Let Safari and other capable browsers decode native photos without downloading codecs.
+        try {
+          const bitmap = await createImageBitmap(blob);
+          bitmap.close();
+        } catch {
+          signal.throwIfAborted();
+          const { decodePhoto } = await import("./preview-photo.js");
+          const decoded = await decodePhoto(buffer, tiff, signal);
+          signal.throwIfAborted();
+          setViewerClass();
+          renderImage(decoded);
+          return;
+        }
+        signal.throwIfAborted();
+        setViewerClass();
+        renderImage(blob);
+      }
+
+      function renderImage(blob) {
         clearViewer();
         const surface = document.createElement("div");
         surface.className = "ql-image-surface";
@@ -768,7 +739,16 @@
         };
         surface.appendChild(image);
         els.viewer.append(surface, controls);
-        image.src = state.authUrl || state.fileUrl;
+        if (blob) {
+          const url = URL.createObjectURL(blob);
+          const release = () => URL.revokeObjectURL(url);
+          image.addEventListener("load", release, { once: true });
+          image.addEventListener("error", release, { once: true });
+          previewRequests.signal.addEventListener("abort", release, { once: true });
+          image.src = url;
+        } else {
+          image.src = state.authUrl || state.fileUrl;
+        }
       }
 
       /** Read a single, explicitly requested init-less fragment, never an unbounded remote track. */
@@ -780,6 +760,50 @@
         // own address and never change the primary's credentials or gate.
         const response = source === state.authUrl ? await fetchFileContent("分片", options) : await fetch(source, options);
         return KVaultPreviewRead.readFragment(response, max);
+      }
+
+      /** Keep the ordinary browser player and the separate M4S flow independent of the decoder. */
+      function playMedia(media, container) {
+        const audio = media instanceof HTMLAudioElement;
+        const local = getLocalFileId(state.fileUrl);
+        const canFallback = local && !["wmv", "wma", "m3u8", "mid", "midi", "aiff", "aif", "ape"].includes(state.extension);
+        const fallback = async () => {
+          if (!media.isConnected || previewRequests.signal.aborted) return;
+          media.onerror = media.onloadedmetadata = null;
+          const title = audio ? "音频加载失败" : "视频加载失败";
+          const detail = "此编码或存储端不支持在线播放，请下载后播放。";
+          if (!canFallback) return showNativeFailure(media, title, detail);
+          media.removeAttribute("src");
+          media.load();
+          const frame = document.createElement("div");
+          frame.className = "media-frame";
+          frame.textContent = "正在准备兼容播放…";
+          container.replaceWith(frame);
+          const fail = () => {
+            if (frame.isConnected && !previewRequests.signal.aborted) showStatus(title, detail, "error");
+          };
+          try {
+            if (!state.contentType) await hydrateFileInfo();
+            if (!frame.isConnected || previewRequests.signal.aborted) return;
+            const { mountMedia } = await import("./preview-media.js");
+            if (!frame.isConnected || previewRequests.signal.aborted) return;
+            disposePreview = mountMedia({
+              frame, audio, autoplay: state.autoplay, fail,
+              close: () => requestQuickLookAction("close"),
+              fetchRange: (start, end, signal) => fetchFileContent("媒体", {
+                signal, headers: { Range: "bytes=" + start + "-" + end },
+                cache: "no-store", credentials: "same-origin", redirect: "error", referrerPolicy: "no-referrer",
+              }),
+            });
+          } catch { fail(); }
+        };
+        const mime = COMPAT_MIME.get(state.extension);
+        if (canFallback && mime && !media.canPlayType(mime)) return void fallback();
+        media.onerror = fallback;
+        if (!audio && canFallback && state.extension === "mkv") {
+          media.onloadedmetadata = () => { if (!media.videoWidth) fallback(); };
+        }
+        media.src = state.authUrl || state.fileUrl;
       }
 
       async function renderVideo() {
@@ -799,7 +823,7 @@
           if (!frame.isConnected || previewRequests.signal.aborted) return;
           const choices = inQuickLook && getLocalFileId(state.fileUrl)
             ? window.parent.KVaultQuickLook?.tracksFor?.(document) || [] : [];
-          disposeTracks = mountTracks({
+          disposePreview = mountTracks({
             frame, video, primary: state.authUrl, choices,
             checkAccess: async () => {
               if (getLocalFileId(state.fileUrl)) await hydrateFileInfo();
@@ -808,8 +832,7 @@
           });
           return;
         }
-        video.src = state.authUrl || state.fileUrl;
-        video.onerror = () => showNativeFailure(video, "视频加载失败", "请确认浏览器支持该视频编码，或下载后播放。");
+        playMedia(video, frame);
       }
 
       function renderAudio() {
@@ -846,31 +869,47 @@
         audio.controls = true;
         audio.preload = "metadata";
         audio.autoplay = state.autoplay;
-        audio.src = state.authUrl || state.fileUrl;
-        audio.onerror = () => showNativeFailure(audio, "音频加载失败", "请确认浏览器支持该音频编码，或下载后播放。");
         panel.append(head, wave, audio);
         els.viewer.appendChild(panel);
+        playMedia(audio, panel);
       }
 
-      function renderPdf() {
-        clearViewer();
-        const iframe = document.createElement("iframe");
-        iframe.className = "preview-pdf";
-        iframe.title = state.fileName;
+      async function renderPdf() {
         const source = new URL(state.authUrl || state.fileUrl);
-        if (!/^https?:$/.test(source.protocol) && !/^data:application\/pdf[;,]/i.test(source.href)) {
+        if (!getLocalFileId(source.href) || source.username || source.password) {
           showStatus("此 PDF 来源无法内嵌", "可以下载后使用本地阅读器打开。", "info");
           return;
         }
-        source.hash = "toolbar=1&navpanes=0&view=FitH";
-        iframe.src = source.href;
-        const open = document.createElement("a");
-        open.className = "preview-pdf-open";
-        open.href = state.authUrl || state.fileUrl;
-        open.target = "_blank";
-        open.rel = "noopener noreferrer";
-        open.textContent = "在新标签页打开 PDF";
-        els.viewer.append(iframe, open);
+        showStatus("正在读取 PDF", "在此设备上按页预览。");
+        const controller = new AbortController();
+        const { signal } = controller;
+        const timeout = setTimeout(() => onFailure(new Error("PDF load timeout")), 30000);
+        disposePreview = () => { clearTimeout(timeout); controller.abort(); };
+        function onFailure(error) {
+          if (signal.aborted || error?.name === "PreviewAccessError") return;
+          showStatus(error?.name === "PasswordException" ? "PDF 文档已加密" : "无法在此预览 PDF",
+            "可以用浏览器打开原文件，或下载后使用本地阅读器。", "error");
+          const open = document.createElement("button");
+          open.type = "button";
+          open.className = "ql-button";
+          open.textContent = "打开原文件";
+          open.onclick = () => els.openBtn.click();
+          els.viewer.querySelector(".status").append(open);
+        }
+        try {
+          const { mountPdf } = await import("./preview-pdf.mjs");
+          if (signal.aborted) return;
+          await mountPdf({
+            viewer: els.viewer, signal, onFailure,
+            fetchWindow: headers => fetchFileContent("PDF", {
+              headers, signal, credentials: "same-origin", redirect: "error", referrerPolicy: "no-referrer"
+            })
+          });
+        } catch (error) {
+          onFailure(error);
+        } finally {
+          clearTimeout(timeout);
+        }
       }
 
       async function renderText() {
@@ -1007,60 +1046,86 @@
         };
       }
 
+      /** Read only complete packages; the server may ignore Range or omit Content-Length. */
+      async function readPreviewPackage(label, max = PACKAGE_BYTES) {
+        const error = new Error(`${label}不完整或超过 ${formatSize(max)} 的在线预览上限，请下载后打开。`);
+        if (state.fileSize > max) throw error;
+        const response = await fetchFileContent(label);
+        try {
+          const blob = await KVaultPreviewRead.readFragment(response, max);
+          return await blob.arrayBuffer();
+        } catch (cause) {
+          if (cause.name === "AbortError") throw cause;
+          throw error;
+        }
+      }
+
+      async function renderEbook() {
+        showStatus("正在打开电子书", "仅读取正文，不加载外部资源。");
+        const { createBook } = await import("./preview-epub.js");
+        const zip = await loadZip(await readPreviewPackage("电子书"));
+        const wrapper = createPagedView("doc-view", "doc-page");
+        await createBook(zip, wrapper.firstElementChild, previewRequests.signal);
+        if (previewRequests.signal.aborted) return;
+        clearViewer();
+        els.viewer.appendChild(wrapper);
+      }
+
       async function renderArchive() {
         const ext = state.extension;
+        if (DIRECTORY_EXTS.has(ext)) {
+          showStatus("正在读取压缩包目录", "只列出条目，不提取文件。");
+          const signal = previewRequests.signal;
+          const buffer = await readPreviewPackage("压缩包");
+          try {
+            const { listDirectory } = await import("./preview-directory.js");
+            const names = await listDirectory(buffer, signal);
+            signal.throwIfAborted();
+            renderArchivePage(`${ext.toUpperCase()} 目录`, names.map(name => ({ name, listOnly: true })), null);
+          } catch (error) {
+            if (signal.aborted) throw error;
+            showStatus("无法显示此压缩包的目录",
+              "仅支持部分未加密的单卷归档。含 LZMA 压缩目录的 7Z、加密目录或超出读取上限的文件，请下载后用本地工具打开。", "info");
+          }
+          return;
+        }
         if (!LOCAL_ARCHIVE_EXTS.has(ext)) {
           renderCapabilitySummary({
             title: "压缩包已识别",
-            detail: "此压缩格式已进入增强预览候选。增强引擎不可用时，K-Vault 不会在本地回退模式整包下载解析，避免大文件阻塞浏览器。",
+            detail: "当前格式暂不能直接列出目录，请下载后用本地解压工具打开。",
             category: "归档容器",
-            notes: [["策略", "ZIP/JAR/TAR/TAR.GZ 可本地读取目录。"], ["建议", "RAR、7Z、XZ、ZST 等格式使用增强预览或下载到本地工具打开。"]]
+            notes: [["支持", "ZIP、JAR、CBZ、TAR、TAR.GZ 等可在浏览器中查看。"]]
           });
           return;
         }
-        showStatus("正在读取压缩包目录", "仅在需要时解析目录，避免一次性展开大文件。");
-        const response = await fetchFileContent("压缩包");
-        const buffer = await response.arrayBuffer();
-
-        if (ext === "zip" || ext === "jar") {
+        showStatus("正在读取压缩包目录", "在浏览器中查看目录，不写入磁盘。");
+        const buffer = await readPreviewPackage("压缩包");
+        if (ZIP_EXTS.has(ext)) {
           const zip = await loadZip(buffer);
           renderArchivePage("ZIP 压缩包目录", zip.entries(), zip);
-          return;
-        }
-
-        if (ext === "tar") {
+        } else if (ext === "tar") {
           const tar = createTarSource(buffer);
           renderArchivePage("TAR 归档目录", tar.entries(), tar);
-          return;
-        }
-
-        if ((ext === "tgz" || ext === "gz" || ext === "gzip") && "DecompressionStream" in window) {
-          try {
-            const stream = new Blob([buffer]).stream().pipeThrough(new DecompressionStream("gzip"));
-            const inflated = await new Response(stream).arrayBuffer();
-            if (ext === "tgz" || /\.tar\.gz$/i.test(state.fileName)) {
-              const tar = createTarSource(inflated);
-              renderArchivePage("TAR.GZ 归档目录", tar.entries(), tar);
-              return;
-            }
-          } catch (error) {
-            console.warn("gzip preview skipped:", error);
+        } else {
+          const inflated = await inflatePackage(buffer, "gzip", PACKAGE_BYTES);
+          if (ext === "tgz" || /\.tar\.g(?:zip|z)$/i.test(state.fileName)) {
+            const tar = createTarSource(inflated.buffer);
+            renderArchivePage("TAR.GZ 归档目录", tar.entries(), tar);
+          } else {
+            const name = state.fileName.replace(/\.g(?:zip|z)$/i, "") || "data";
+            renderArchivePage("GZIP 归档", [{ name, uncompressedSize: inflated.length }], { bytes: async () => inflated });
           }
         }
-
-        renderCapabilitySummary({
-          title: "压缩包已识别",
-          detail: "当前轻量预览已支持 ZIP/JAR 目录读取和 TAR/TAR.GZ 目录读取。RAR、7Z、BZ2、XZ 需要更重的 WASM 解压器，建议下载或后续接入专用渲染器。",
-          category: "归档容器"
-        });
       }
 
       function renderArchivePage(title, entries, source) {
-        const visibleEntries = entries.filter((entry) => !entry.name.endsWith("/")).slice(0, 500);
+        const visibleEntries = (source ? entries.filter((entry) => !entry.name.endsWith("/")) : entries).slice(0, 500);
         const wrapper = createPagedView("archive-view", "archive-page");
         const page = wrapper.firstElementChild;
-        appendPageHeading(page, title, `共识别 ${entries.length} 个条目，当前展示前 ${visibleEntries.length} 个文件。`);
-        page.appendChild(createDataSummary([
+        const detail = source ? `共识别 ${entries.length} 个条目，当前展示前 ${visibleEntries.length} 个文件。`
+          : `仅列出名称，不提取文件或打开链接。显示 ${visibleEntries.length} / ${entries.length} 项。`;
+        appendPageHeading(page, title, detail);
+        if (source) page.appendChild(createDataSummary([
           ["格式", state.extension.toUpperCase()],
           ["文件数", String(entries.filter((entry) => !entry.isDirectory).length)],
           ["目录数", String(entries.filter((entry) => entry.isDirectory).length)],
@@ -1077,7 +1142,7 @@
           const row = document.createElement("div");
           row.className = "archive-row";
           const badge = document.createElement("strong");
-          badge.textContent = entry.isDirectory ? "目录" : (getExtension(entry.name) || "文件").slice(0, 4).toUpperCase();
+          badge.textContent = !source ? "条目" : entry.isDirectory ? "目录" : (getExtension(entry.name) || "文件").slice(0, 4).toUpperCase();
 
           const name = document.createElement("div");
           name.className = "archive-name";
@@ -1101,11 +1166,11 @@
       }
 
       function canPreviewArchiveEntry(entry) {
-        if (entry.isDirectory) return false;
+        if (entry.isDirectory || entry.encrypted || entry.listOnly || (typeof entry.method === "number" && ![0, 8].includes(entry.method))) return false;
         const ext = getExtension(entry.name);
         const size = Number(entry.uncompressedSize || 0);
         if (size > 2 * 1024 * 1024) return false;
-        return IMAGE_EXTS.has(ext) || TEXT_EXTS.has(ext) || MARKDOWN_EXTS.has(ext) || JSON_EXTS.has(ext) || TABLE_EXTS.has(ext);
+        return (IMAGE_EXTS.has(ext) && !["svg", "tif", "tiff", "heif", "heic", "jxl"].includes(ext)) || TEXT_EXTS.has(ext) || MARKDOWN_EXTS.has(ext) || JSON_EXTS.has(ext) || TABLE_EXTS.has(ext);
       }
 
       async function previewArchiveEntry(source, entry, previewBox) {
@@ -1117,12 +1182,15 @@
 
         try {
           const data = await source.bytes(entry.name);
+          if (!header.isConnected) return;
           if (!data) throw new Error("没有读取到内部文件内容。");
           const ext = getExtension(entry.name);
           if (IMAGE_EXTS.has(ext)) {
             const image = document.createElement("img");
             image.alt = entry.name;
-            image.src = URL.createObjectURL(new Blob([data], { type: mimeForExtension(ext) }));
+            const url = URL.createObjectURL(new Blob([data], { type: mimeForExtension(ext) }));
+            image.onload = image.onerror = () => URL.revokeObjectURL(url);
+            image.src = url;
             image.style.maxWidth = "100%";
             image.style.display = "block";
             image.style.background = "#111827";
@@ -1135,6 +1203,7 @@
           pre.textContent = JSON_EXTS.has(ext) ? KVaultPreviewText.tryFormatJson(text) : text;
           previewBox.appendChild(pre);
         } catch (error) {
+          if (!header.isConnected) return;
           const pre = document.createElement("pre");
           pre.textContent = error.message || "内部文件预览失败。";
           previewBox.appendChild(pre);
@@ -1162,7 +1231,12 @@
           const name = readTarString(header, 0, 100);
           const prefix = readTarString(header, 345, 155);
           const fullName = [prefix, name].filter(Boolean).join("/");
-          const size = parseInt(readTarString(header, 124, 12).trim() || "0", 8) || 0;
+          const rawSize = readTarString(header, 124, 12).trim() || "0";
+          if (!/^[0-7]+$/.test(rawSize)) throw new Error("TAR 条目长度无效。");
+          const size = parseInt(rawSize, 8);
+          if (offset + 512 + size > bytes.length || entries.length >= MAX_ENTRIES) {
+            throw new Error("TAR 条目不完整或数量超过上限。");
+          }
           const typeFlag = String.fromCharCode(header[156] || 0);
           const dataStart = offset + 512;
           const isDirectory = typeFlag === "5" || fullName.endsWith("/");
@@ -1173,6 +1247,7 @@
               uncompressedSize: size,
               compressedSize: size,
               method: "tar",
+              listOnly: typeFlag !== "0" && typeFlag !== "\0",
               dataStart,
               isDirectory
             });
@@ -1249,14 +1324,14 @@
         if (state.extension === "msg") {
           renderCapabilitySummary({
             title: "Outlook 邮件已识别",
-            detail: "MSG 属于复合二进制邮件容器。增强预览可用时会交给 File Viewer 邮件渲染器；本地回退模式提供安全摘要，避免误读私有二进制内容。",
+            detail: "MSG 属于复合二进制邮件容器。请下载后用邮件客户端打开。",
             category: "邮件归档"
           });
           return;
         }
 
         showStatus("正在解析邮件", "会在浏览器本地提取头信息、正文和附件清单。");
-        const text = await (await fetchFileContent("邮件")).text();
+        const text = new TextDecoder().decode(await readPreviewPackage("邮件", 8 * 1024 * 1024));
         const mailText = state.extension === "mbox" ? firstMboxMessage(text) : text;
         const parsed = parseEmailMessage(mailText);
         clearViewer();
@@ -1481,22 +1556,22 @@
             match: ["doc", "dot", "rtf", "odt", "xls", "xlsb", "xlt", "xltm", "ods", "fods", "numbers", "ppt", "odp"],
             title: "Office 兼容文档已识别",
             category: "办公文档",
-            detail: "增强预览可用时会交给 File Viewer 的 Office 链路处理；本地回退模式会保留文件信息和下载入口。",
-            notes: [["覆盖", "包含旧版 Word、Excel、PPT、RTF、OpenDocument 等业务文档。"], ["建议", "若需要完全还原版式，可保持增强预览资产可访问。"]]
+            detail: "当前文件无法在浏览器中完整显示，已保留文件信息和下载入口。",
+            notes: [["覆盖", "包含旧版 Word、Excel、PPT、RTF、OpenDocument 等业务文档。"], ["建议", "如需完整还原版式，请用本地办公软件打开。"]]
           },
           {
             match: ["ofd"],
             title: "OFD 版式文档已识别",
             category: "国产版式文档",
-            detail: "增强预览可用时会交给 OFD 浏览器端渲染器；回退模式提供安全摘要和下载入口。",
+            detail: "此格式暂不支持在线排版预览，请使用 OFD 阅读器打开。",
             notes: [["场景", "电子发票、公文、归档材料。"], ["边界", "OFD 高保真渲染需要专用解析器。"]]
           },
           {
             match: ["eml", "msg", "mbox"],
             title: "邮件归档已识别",
             category: "邮件",
-            detail: "EML/MBOX 会尽量在本地提取正文和附件名；MSG 可交给增强预览邮件链路，回退时只做安全摘要。",
-            notes: [["安全", "邮件 HTML 不会执行脚本。"], ["附件", "增强预览可进一步处理邮件中的附件预览。"]]
+            detail: "EML/MBOX 会尽量在本地提取正文和附件名；MSG 仅显示摘要。",
+            notes: [["安全", "邮件 HTML 不会执行脚本。"], ["附件", "不打开附件或加载远程内容。"]]
           },
           {
             match: ["dwg", "dxf", "dwf", "dwfx", "xps"],
@@ -1506,24 +1581,17 @@
             notes: [["边界", "不在浏览器里执行不可信二进制指令。"], ["建议", "业务侧优先提供 PDF、DXF 或受控 CAD 预览服务。"]]
           },
           {
-            match: ["drawio", "dio", "excalidraw", "mermaid", "mmd", "plantuml", "puml"],
-            title: "绘图/流程图已识别",
-            category: "绘图文件",
-            detail: "增强预览可用时会尝试渲染 Draw.io、Excalidraw、Mermaid、PlantUML 等图形；回退模式给出安全摘要。",
-            notes: [["场景", "架构图、流程图、白板草图、UML。"], ["策略", "图形渲染属于按需加载能力，不进入后台首屏。"]]
-          },
-          {
             match: ["xmind"],
             title: "XMind 脑图已识别",
             category: "脑图",
-            detail: "增强预览可用时会解析 XMind 包结构并渲染脑图；回退模式保留安全摘要。",
-            notes: [["场景", "知识结构、会议纪要、项目规划。"], ["建议", "需要高质量脑图缩放时使用增强预览链路。"]]
+            detail: "暂不支持在线渲染脑图，请下载后用 XMind 打开。",
+            notes: [["场景", "知识结构、会议纪要、项目规划。"], ["建议", "也可导出为 PDF 以查看版式。"]]
           },
           {
             match: ["geojson", "kml", "gpx", "shp"],
             title: "地理数据已识别",
             category: "地理数据",
-            detail: "增强预览可用时会尝试转为 GeoJSON 并渲染点线面；回退模式不解析坐标数据。",
+            detail: "浏览器中不加载地图资源，请用本地地图软件打开。",
             notes: [["场景", "轨迹、边界、轻量 GIS 数据。"], ["边界", "复杂坐标系和大体积 SHP 需要专用渲染器。"]]
           },
           {
@@ -1551,14 +1619,14 @@
             match: ["epub", "umd"],
             title: "电子书已识别",
             category: "电子书",
-            detail: "增强预览可用时会读取目录与章节资源；回退模式提供安全摘要。",
+            detail: "此格式暂不支持在线阅读，请下载后用本地阅读器打开。",
             notes: [["场景", "培训手册、长篇阅读材料。"], ["策略", "正文解析按需执行，避免大文件阻塞。"]]
           },
           {
             match: ["olb", "dra", "gds", "oas", "oasis"],
             title: "EDA 文件已识别",
             category: "电子设计附件",
-            detail: "增强预览可用时会尝试读取版图或封装结构；回退模式只做安全摘要。",
+            detail: "此格式仅显示文件信息，不读取设计内容。",
             notes: [["场景", "元件库、封装图纸、芯片版图初筛。"], ["边界", "预览不替代专业电气/几何校核。"]]
           },
           {
@@ -1612,290 +1680,29 @@
         return summary;
       }
 
-      async function renderOpenXml(kind) {
-        if (!("DecompressionStream" in window)) {
-          showStatus("当前浏览器不支持本地 Office 解压预览", "请使用最新版 Chrome、Edge 或 Firefox，或下载文件后打开。", "error");
-          return;
-        }
-
-        showStatus("正在解析文档", "文档会在浏览器本地渲染，不会发送到外部预览服务。");
+      async function renderLocalOffice() {
+        const signal = previewRequests.signal;
+        const limit = 32 * 1024 * 1024;
+        const tooLarge = "仅支持完整且不超过 32 MiB 的本地文档预览，请下载后打开。";
+        if (state.fileSize > limit) throw new Error(tooLarge);
+        showStatus("正在解析文档", "在浏览器本地只读预览，不会将文档发送给外部服务。");
         const response = await fetchFileContent("文档");
-
-        const zip = await loadZip(await response.arrayBuffer());
-        if (kind === "docx") await renderDocx(zip);
-        if (kind === "xlsx") await renderXlsx(zip);
-        if (kind === "pptx") await renderPptx(zip);
-      }
-
-      async function renderDocx(zip) {
-        const documentXml = await zip.text("word/document.xml");
-        if (!documentXml) throw new Error("DOCX 缺少 word/document.xml。");
-
-        const xml = parseXml(documentXml);
-        const body = firstByLocalName(xml, "body") || xml.documentElement;
-        const page = createDocPage();
-
-        for (const child of elementChildren(body)) {
-          if (localName(child) === "p") {
-            const paragraph = createDocParagraph(child);
-            if (paragraph) page.appendChild(paragraph);
-          } else if (localName(child) === "tbl") {
-            page.appendChild(createDocTable(child));
-          }
-        }
-
-        if (!page.childElementCount) {
-          const empty = document.createElement("p");
-          empty.textContent = "文档没有可提取的正文内容。";
-          page.appendChild(empty);
-        }
-
-        showDocPage(page);
-      }
-
-      async function renderXlsx(zip) {
-        const sharedStrings = await readSharedStrings(zip);
-        const worksheetNames = zip.names()
-          .filter((name) => /^xl\/worksheets\/sheet\d+\.xml$/i.test(name))
-          .sort(compareNumberedPath);
-
-        if (!worksheetNames.length) throw new Error("XLSX 缺少 worksheet 数据。");
-
-        const page = createDocPage();
-        for (let index = 0; index < Math.min(worksheetNames.length, 5); index += 1) {
-          const xml = parseXml(await zip.text(worksheetNames[index]));
-          const section = document.createElement("section");
-          section.className = "sheet-section";
-
-          const heading = document.createElement("h2");
-          heading.textContent = `Sheet ${index + 1}`;
-          section.appendChild(heading);
-
-          section.appendChild(createSheetTable(xml, sharedStrings));
-          page.appendChild(section);
-        }
-        showDocPage(page);
-      }
-
-      async function renderPptx(zip) {
-        const slideNames = zip.names()
-          .filter((name) => /^ppt\/slides\/slide\d+\.xml$/i.test(name))
-          .sort(compareNumberedPath);
-
-        if (!slideNames.length) throw new Error("PPTX 缺少 slide 数据。");
-
-        const page = createDocPage();
-        for (let index = 0; index < Math.min(slideNames.length, 30); index += 1) {
-          const xml = parseXml(await zip.text(slideNames[index]));
-          const section = document.createElement("section");
-          section.className = "slide-section";
-
-          const heading = document.createElement("h2");
-          heading.textContent = `Slide ${index + 1}`;
-          section.appendChild(heading);
-
-          const paragraphs = allByLocalName(xml, "p")
-            .map((node) => collectText(node).trim())
-            .filter(Boolean);
-
-          if (paragraphs.length) {
-            for (const text of paragraphs) {
-              const p = document.createElement("p");
-              p.textContent = text;
-              section.appendChild(p);
-            }
-          } else {
-            const p = document.createElement("p");
-            p.textContent = "此页没有可提取文本。";
-            section.appendChild(p);
-          }
-
-          page.appendChild(section);
-        }
-        showDocPage(page);
-      }
-
-      function createDocPage() {
-        const page = document.createElement("article");
-        page.className = "doc-page";
-        return page;
-      }
-
-      function showDocPage(page) {
-        clearViewer();
-        const wrapper = document.createElement("div");
-        wrapper.className = "doc-view";
-        wrapper.appendChild(page);
-        els.viewer.appendChild(wrapper);
-      }
-
-      function createDocParagraph(node) {
-        const text = collectText(node);
-        const style = getParagraphStyle(node).toLowerCase();
-        const trimmed = text.trim();
-
-        if (!trimmed && !text.includes("\n")) return null;
-
-        let tag = "p";
-        if (style.includes("title")) tag = "h1";
-        if (style.includes("heading1") || style.includes("heading 1")) tag = "h2";
-        if (style.includes("heading2") || style.includes("heading 2")) tag = "h3";
-
-        const element = document.createElement(tag);
-        element.textContent = text;
-        return element;
-      }
-
-      function createDocTable(tbl) {
-        const table = document.createElement("table");
-        for (const rowNode of elementChildren(tbl).filter((node) => localName(node) === "tr")) {
-          const row = document.createElement("tr");
-          const cells = elementChildren(rowNode).filter((node) => localName(node) === "tc");
-          for (const cellNode of cells) {
-            const cell = document.createElement("td");
-            const parts = allByLocalName(cellNode, "p")
-              .map((p) => collectText(p).trim())
-              .filter(Boolean);
-            cell.textContent = parts.join("\n");
-            row.appendChild(cell);
-          }
-          table.appendChild(row);
-        }
-        return table;
-      }
-
-      function getParagraphStyle(node) {
-        const pPr = elementChildren(node).find((child) => localName(child) === "pPr");
-        if (!pPr) return "";
-        const pStyle = elementChildren(pPr).find((child) => localName(child) === "pStyle");
-        return pStyle ? attr(pStyle, "val") : "";
-      }
-
-      async function readSharedStrings(zip) {
-        const xmlText = await zip.text("xl/sharedStrings.xml");
-        if (!xmlText) return [];
-        const xml = parseXml(xmlText);
-        return allByLocalName(xml, "si").map((node) => collectText(node));
-      }
-
-      function createSheetTable(xml, sharedStrings) {
-        const table = document.createElement("table");
-        table.className = "sheet-table";
-        const rows = allByLocalName(xml, "row").slice(0, 200);
-        let maxCol = 0;
-        const matrix = rows.map((row) => {
-          const values = [];
-          for (const cell of elementChildren(row).filter((node) => localName(node) === "c")) {
-            const ref = attr(cell, "r");
-            const col = ref ? columnIndex(ref.replace(/\d+/g, "")) : values.length;
-            values[col] = readCellValue(cell, sharedStrings);
-            maxCol = Math.max(maxCol, col);
-          }
-          return values;
+        const blob = await KVaultPreviewRead.readFragment(response, limit).catch(() => {
+          signal.throwIfAborted();
+          throw new Error(tooLarge);
         });
-
-        for (const values of matrix) {
-          const tr = document.createElement("tr");
-          for (let col = 0; col <= Math.min(maxCol, 30); col += 1) {
-            const td = document.createElement("td");
-            td.textContent = values[col] || "";
-            tr.appendChild(td);
-          }
-          table.appendChild(tr);
-        }
-
-        return table;
-      }
-
-      function readCellValue(cell, sharedStrings) {
-        const type = attr(cell, "t");
-        if (type === "inlineStr") {
-          const inline = firstByLocalName(cell, "is");
-          return inline ? collectText(inline) : "";
-        }
-
-        const valueNode = firstByLocalName(cell, "v");
-        const raw = valueNode ? valueNode.textContent : "";
-        if (type === "s") return sharedStrings[Number(raw)] || "";
-        return raw;
-      }
-
-      function columnIndex(letters) {
-        let value = 0;
-        for (const char of String(letters || "").toUpperCase()) {
-          const code = char.charCodeAt(0);
-          if (code < 65 || code > 90) continue;
-          value = value * 26 + (code - 64);
-        }
-        return Math.max(0, value - 1);
-      }
-
-      function compareNumberedPath(left, right) {
-        const a = Number((left.match(/(\d+)(?=\.xml$)/) || [0, 0])[1]);
-        const b = Number((right.match(/(\d+)(?=\.xml$)/) || [0, 0])[1]);
-        return a - b;
-      }
-
-      function parseXml(text) {
-        const xml = new DOMParser().parseFromString(text, "application/xml");
-        if (xml.getElementsByTagName("parsererror").length) {
-          throw new Error("文档 XML 解析失败。");
-        }
-        return xml;
-      }
-
-      function collectText(node) {
-        let output = "";
-        const walk = (current) => {
-          for (const child of current.childNodes || []) {
-            const name = localName(child);
-            if (name === "t") {
-              output += child.textContent || "";
-            } else if (name === "tab") {
-              output += "\t";
-            } else if (name === "br" || name === "cr") {
-              output += "\n";
-            } else {
-              walk(child);
-            }
-          }
-        };
-        walk(node);
-        return output;
-      }
-
-      function allByLocalName(root, name) {
-        const found = [];
-        const walk = (node) => {
-          if (localName(node) === name) found.push(node);
-          for (const child of node.childNodes || []) walk(child);
-        };
-        walk(root);
-        return found;
-      }
-
-      function firstByLocalName(root, name) {
-        return allByLocalName(root, name)[0] || null;
-      }
-
-      function elementChildren(node) {
-        return Array.from(node.childNodes || []).filter((child) => child.nodeType === 1);
-      }
-
-      function localName(node) {
-        return String(node?.localName || node?.nodeName || "").split(":").pop();
-      }
-
-      function attr(node, name) {
-        if (!node) return "";
-        return node.getAttribute(name)
-          || node.getAttribute(`w:${name}`)
-          || node.getAttribute(`r:${name}`)
-          || node.getAttribute(`a:${name}`)
-          || "";
+        signal.throwIfAborted();
+        const [{ createOfficeView }, bytes] = await Promise.all([
+          import("./preview-office.mjs"), blob.arrayBuffer()
+        ]);
+        const view = await createOfficeView(bytes, state.extension, signal);
+        signal.throwIfAborted();
+        clearViewer();
+        els.viewer.append(view);
       }
 
       async function loadZip(arrayBuffer) {
+        if (arrayBuffer.byteLength > PACKAGE_BYTES) throw new Error("压缩包超过在线预览大小上限。");
         const bytes = new Uint8Array(arrayBuffer);
         const view = new DataView(arrayBuffer);
         const eocd = findEndOfCentralDirectory(view);
@@ -1903,11 +1710,16 @@
 
         const totalEntries = view.getUint16(eocd + 10, true);
         const centralDirectoryOffset = view.getUint32(eocd + 16, true);
+        if (totalEntries > MAX_ENTRIES || centralDirectoryOffset + view.getUint32(eocd + 12, true) > eocd ||
+            view.getUint32(eocd + 4, true) || view.getUint16(eocd + 8, true) !== totalEntries) {
+          throw new Error("ZIP 目录不完整、跨卷或条目数超过上限。");
+        }
         const entries = new Map();
         let offset = centralDirectoryOffset;
+        let remaining = 48 * 1024 * 1024;
 
         for (let index = 0; index < totalEntries; index += 1) {
-          if (view.getUint32(offset, true) !== 0x02014b50) break;
+          if (offset + 46 > eocd || view.getUint32(offset, true) !== 0x02014b50) throw new Error("ZIP 目录无效。");
 
           const flags = view.getUint16(offset + 8, true);
           const method = view.getUint16(offset + 10, true);
@@ -1917,10 +1729,14 @@
           const extraLength = view.getUint16(offset + 30, true);
           const commentLength = view.getUint16(offset + 32, true);
           const localHeaderOffset = view.getUint32(offset + 42, true);
-          const nameBytes = bytes.slice(offset + 46, offset + 46 + fileNameLength);
+          if (!fileNameLength || fileNameLength > 4096 || offset + 46 + fileNameLength + extraLength + commentLength > eocd ||
+              localHeaderOffset + 30 > centralDirectoryOffset) throw new Error("ZIP 条目头无效。");
+          const nameBytes = bytes.subarray(offset + 46, offset + 46 + fileNameLength);
           const fileName = decodeZipName(nameBytes, flags);
 
+          if (entries.has(fileName) || fileName.includes("\0")) throw new Error("ZIP 文件名重复或无效。");
           entries.set(fileName, {
+            encrypted: Boolean(flags & 1),
             method,
             compressedSize,
             uncompressedSize,
@@ -1934,17 +1750,27 @@
         async function bytesFor(name) {
           const entry = entries.get(name);
           if (!entry) return null;
-          if (view.getUint32(entry.localHeaderOffset, true) !== 0x04034b50) {
+          if (entry.encrypted || (view.getUint16(entry.localHeaderOffset + 6, true) & 1)) throw new Error("请用本地工具打开加密条目。");
+          if (entry.uncompressedSize > Math.min(remaining, 16 * 1024 * 1024)) throw new Error("已达到本地解压预览上限。");
+          if (view.getUint32(entry.localHeaderOffset, true) !== 0x04034b50 ||
+              view.getUint16(entry.localHeaderOffset + 8, true) !== entry.method) {
             throw new Error(`ZIP 内部条目头缺失：${name}`);
           }
 
           const fileNameLength = view.getUint16(entry.localHeaderOffset + 26, true);
           const extraLength = view.getUint16(entry.localHeaderOffset + 28, true);
           const start = entry.localHeaderOffset + 30 + fileNameLength + extraLength;
-          const compressed = bytes.slice(start, start + entry.compressedSize);
-
-          if (entry.method === 0) return compressed;
-          if (entry.method === 8) return inflateRaw(compressed);
+          if (start + entry.compressedSize > centralDirectoryOffset || (entry.method === 0 && entry.uncompressedSize !== entry.compressedSize)) {
+            throw new Error("ZIP 内部条目大小无效。");
+          }
+          remaining -= entry.uncompressedSize;
+          const compressed = bytes.subarray(start, start + entry.compressedSize);
+          if (entry.method === 0) return compressed.slice();
+          if (entry.method === 8) {
+            const data = await inflatePackage(compressed, "deflate-raw", entry.uncompressedSize);
+            if (data.length !== entry.uncompressedSize) throw new Error("ZIP 内部条目不完整。");
+            return data;
+          }
           throw new Error(`不支持的 ZIP 压缩方式：${entry.method}`);
         }
 
@@ -1962,7 +1788,7 @@
       function findEndOfCentralDirectory(view) {
         const min = Math.max(0, view.byteLength - 0xffff - 22);
         for (let offset = view.byteLength - 22; offset >= min; offset -= 1) {
-          if (view.getUint32(offset, true) === 0x06054b50) return offset;
+          if (view.getUint32(offset, true) === 0x06054b50 && offset + 22 + view.getUint16(offset + 20, true) === view.byteLength) return offset;
         }
         return -1;
       }
@@ -1972,9 +1798,27 @@
         return decoder.decode(bytes);
       }
 
-      async function inflateRaw(bytes) {
-        const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
-        return new Uint8Array(await new Response(stream).arrayBuffer());
+      /** Bound actual decoded bytes as well as declared ZIP sizes; never inflate an entire unknown stream. */
+      async function inflatePackage(bytes, format, limit) {
+        const signal = previewRequests.signal;
+        const reader = new Blob([bytes]).stream().pipeThrough(new DecompressionStream(format), { signal }).getReader();
+        const parts = [];
+        let length = 0;
+        try {
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            length += value.byteLength;
+            if (length > limit) {
+              reader.cancel().catch(() => {});
+              throw new Error("压缩内容超出解压预览上限。");
+            }
+            parts.push(value);
+          }
+        } finally {
+          reader.releaseLock();
+        }
+        return new Uint8Array(await new Blob(parts).arrayBuffer());
       }
 
       function showStatus(title, detail = "", variant = "") {
