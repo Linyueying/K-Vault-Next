@@ -1,5 +1,5 @@
 // @ts-check
-import {watchPanel} from './panel-motion.mjs';
+import {watchPanel,watchTabs} from './panel-motion.mjs';
 import {useNativeFileTools} from './files3-tools-view.mjs';
 import {isFolderPath} from './files2-controller.mjs';
 
@@ -49,6 +49,8 @@ export const SharesView={name:'SharesView',props:{workspace:{type:Object,require
   compact.addEventListener('change',resize);
   onBeforeUnmount(()=>compact.removeEventListener('change',resize));
   watch(()=>[active(),tab(),folder(),search.value,filter.value,ws.auth.epoch],()=>{expanded.value=null;},{flush:'sync'});
+  const tabTrack=ref(null);
+  watchTabs(watch,tabTrack,()=>active()?tab():null);
   watchPanel(watch,()=>active()?tab()+':'+filter.value:null,'.nshare > [role=tabpanel]:not([hidden])');
   let job=null,alive=true;const abort=()=>{job?.abort();job=null;paths.value=new Set();status.value='idle';};
   const folderKnown=p=>active()&&status.value==='ready'&&p===folder()&&paths.value.has(p);
@@ -195,7 +197,7 @@ export const SharesView={name:'SharesView',props:{workspace:{type:Object,require
   }
   function tabBar(current){
     return h('div',{class:'ns-toolbar'},[
-      h('div',{class:'kv-segment kv-segment--scroll ns-tabs',role:'tablist','data-kv-tabkeys':'','aria-label':'分享类型'},
+      h('div',{ref:tabTrack,class:'kv-segment kv-segment--scroll ns-tabs',role:'tablist','data-kv-tabkeys':'','aria-label':'分享类型'},
         Object.entries(tabs).map(([key,title])=>jump([h('span',title)],'shares',
           {shareTab:key,path:current===key?folder():'',collectDraft:false},{
             key,id:'nshare-tab-'+key,class:'kv-segment__item',role:'tab','aria-selected':String(current===key),

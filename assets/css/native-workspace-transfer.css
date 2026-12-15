@@ -70,11 +70,6 @@ dialog.ntx .ntx-inner { padding:clamp(1rem,3vw,1.75rem) }
   .ntx-receipt-actions .ntx-receipt-action:hover {background:color-mix(in srgb,var(--text-main) 5%,transparent)}
 }
 .ntx-receipt-actions .ntx-receipt-action:active {background:color-mix(in srgb,var(--text-main) 10%,transparent)}
-@media (prefers-reduced-motion:no-preference) {
-  html:not([data-perf="low"]):not([data-native-covered]) .ntx-receipt-action {
-    transition:background-color var(--dur-fast) var(--ease-fluid);
-  }
-}
 @media (forced-colors:active) {
   .ntx-receipt-actions {outline:1px solid ButtonText}
   .ntx-receipt-actions::after {background:ButtonText}
@@ -102,6 +97,12 @@ html[data-theme=dark] .ntx-list a { color:var(--primary-light) }
 .ntx-url-actions { justify-content:flex-end }
 .ntx-check { flex:none; align-self:center; display:grid; place-items:center; min-width:44px; min-height:44px; margin-inline-start:calc(0px - var(--sp-2)) }
 .ntx-check input { accent-color:var(--primary) }
+.ntx-inline .ntx-history .kv-transfer-card:has(.ntx-check input:checked) {
+  border-color:var(--nv-accent); background:var(--nv-soft)
+}
+.ntx-inline :is(.ntx-url,.ntx-search,.ntx-setting) :is(input:not([type=checkbox]),textarea):focus {
+  border-color:var(--nv-accent)
+}
 .ntx :where(button,input,select,textarea,summary,a,[role=tabpanel]):focus-visible { outline:2px solid var(--focus-ring); outline-offset:2px }
 /* Match the desktop workbench edges while keeping form fields easy to scan.
    The tablet/mobile inline layout and the compatibility dialog stay as-is. */
@@ -118,9 +119,8 @@ html[data-theme=dark] .ntx-list a { color:var(--primary-light) }
   .ntx-line { align-items:flex-start; flex-wrap:wrap; gap:var(--sp-1) var(--sp-2) }
 }
 @media (prefers-reduced-motion:no-preference) {
-  html:not([data-perf=low]) .ntx-drop .kv-transfer-drop__icon { transition:transform var(--dur-base) var(--ease-apple) }
-  html:not([data-perf=low]) .ntx-drop.dragover .kv-transfer-drop__icon { transform:translateY(-3px) }
-  html:not([data-perf=low]) .ntx progress.kv-transfer-progress::-webkit-progress-value { transition:width var(--dur-base) var(--ease-apple) }
+  html:not([data-perf=low]):not([data-native-covered]) .ntx-drop .kv-transfer-drop__icon { transition:transform var(--dur-base) var(--ease-apple) }
+  html:not([data-perf=low]):not([data-native-covered]) .ntx-drop.dragover .kv-transfer-drop__icon { transform:translateY(-3px) }
 }
 html[data-perf=low] .ntx :is(.kv-transfer-drop,.kv-segment__item,.ui-switch span) { transition:none }
 @media (forced-colors:active) {

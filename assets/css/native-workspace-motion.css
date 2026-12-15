@@ -32,6 +32,15 @@
   html:not([data-perf="low"]) .nv-dock a[data-section]:not([aria-disabled="true"]):active > svg {
     transform: scale(.88);
   }
+  html:not([data-perf=low]):not([data-native-covered]) .nv-body {
+    & :is(.nf3-field,.ntx-url,.ntx-search,.ntx-setting) :is(input:not([type=checkbox]),textarea) {
+      transition:var(--transition-control)
+    }
+    & [data-native-view=home]:not([data-nv-enter]) .nv-home-activity {
+      transition:var(--transition-press),translate var(--dur-fast) var(--ease-fluid);
+      @starting-style { opacity:.6; translate:0 4px }
+    }
+  }
   /* Keep the file surface responsive to a quick reversal. Translate is
      independent of the transform used by Vue for a real sort. */
   html:not([data-perf=low]) .nf-view .nf-batch-panel {
@@ -242,3 +251,21 @@
   .nf-view .nf-mobile-search[aria-hidden=true] { display:none }
 }
 html[data-perf=low] .nf-mobile-search[aria-hidden=true] { display:none }
+
+/* The label and keyboard target stay put. Wrapped tabs use their measured
+   row and width. Without measurement the existing selected fill remains. */
+.nv-body :is(.ntx-switch,.ns-tabs) { position:relative; isolation:isolate }
+@media (prefers-reduced-motion:no-preference) and (forced-colors:none) {
+  html:not([data-perf=low]):not([data-native-covered]) .nv-body :is(.ntx-switch,.ns-tabs)[data-nv-marker] {
+    &::before {
+      content:""; position:absolute; inset:0 auto auto 0; pointer-events:none; z-index:-1;
+      width:var(--nv-span); height:var(--nv-height); transform:var(--nv-pose);
+      border-radius:calc(var(--r-md) - 3px); background:var(--nv-panel); box-shadow:var(--shadow-sm)
+    }
+    &[data-nv-travel]::before {
+      transition:transform var(--dur-base) var(--ease-fluid),width var(--dur-base) var(--ease-fluid)
+    }
+    & .kv-segment__item { transition:color var(--dur-fast) var(--ease-fluid); scale:none }
+    & .kv-segment__item[aria-selected=true] { background:none; box-shadow:none }
+  }
+}

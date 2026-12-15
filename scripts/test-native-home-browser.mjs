@@ -46,7 +46,7 @@ async function pageFixture(browser,{width=360,theme='dark',auth=role.admin,seedT
     if(url.pathname==='/api/manage/settings')return route.fulfill({json:{success:true}});
     if(url.pathname.startsWith('/api/'))return route.fulfill({json:{}});
     const file=url.pathname==='/'?'/index.html':url.pathname==='/promo'?'/promo.html':url.pathname;
-    if(!/^\/(?:assets\/[A-Za-z0-9_.\/-]+|index\.html|promo\.html|login\.html)$/.test(file)||file.includes('..'))return route.fulfill({status:404});
+    if(!/^\/(?:assets\/[A-Za-z0-9_.\/-]+|index\.html|promo\.html|login\.html|share\.html)$/.test(file)||file.includes('..'))return route.fulfill({status:404});
     try {
       const body=await readFile(path.join(ROOT,file.slice(1)));
       return route.fulfill({body,contentType:mime[path.extname(file)]||'application/octet-stream'});
@@ -1788,6 +1788,12 @@ test('browser: confirmed transfer actions share one surface and retain separate 
         });
         await page.goto(origin+'/?view=transfers');
         const view=page.locator('[data-native-transfer-view]');
+        await view.evaluate(el=>{
+          window.queueEntries=0;
+          el.addEventListener('transitionrun',e=>{
+            if(e.target.matches('.ntx-list > .kv-transfer-card')&&e.propertyName==='translate')window.queueEntries++;
+          });
+        });
         const choosing=page.waitForEvent('filechooser');
         await view.getByRole('button',{name:'选择文件',exact:true}).click();
         await (await choosing).setFiles({name:fileName,mimeType:'text/plain',buffer:Buffer.from('fixture')});
@@ -1843,6 +1849,8 @@ test('browser: confirmed transfer actions share one surface and retain separate 
         await opened.waitForLoadState();
         assert.equal(new URL(opened.url()).pathname,link);
         assert.equal(uploads,1);
+        assert.equal(await page.evaluate(()=>window.queueEntries),low||motion==='reduce'?0:1,
+          'a new task enters once, receipt updates never replay the card');
         assert.deepEqual(errors,[]);
       } finally {release.resolve();await ctx.close();}
     }
@@ -2001,6 +2009,7 @@ test('browser: native file dialogs, sharing and site settings use one capsule pe
       const {page,ctx,errors}=await pageFixture(browser,{width,theme:width<960?'light':'dark'});
       try {
         page.setDefaultTimeout(5000);
+        if(width===1440)await page.emulateMedia({reducedMotion:'no-preference'});
         const writes=[];
         const share={kvKey:'capsule.txt',fileName:'capsule.txt',sharePath:'/s/capsule',shareSlug:'capsule',active:true,expired:false};
         let shared=true,brand='Before';
@@ -2055,6 +2064,11 @@ test('browser: native file dialogs, sharing and site settings use one capsule pe
         await page.getByRole('button',{name:'检查更改',exact:true}).click();
         await page.getByRole('button',{name:'确认保存',exact:true}).click();
         await onlyCapsule('站点设置已保存。');
+        const management=page.locator('.ns-management');
+        await management.getByRole('button',{name:'影像展作品'}).click();
+        assert.equal(await management.evaluate(el=>getComputedStyle(el).animationName!=='none'),width===1440);
+        await management.getByRole('button',{name:'关闭此项'}).click();
+        await management.getByRole('button',{name:'影像展作品'}).waitFor();
         assert.deepEqual(writes,['folder','revoke','settings']);
         assert.deepEqual(errors,[]);
       }finally{await ctx.close();}
@@ -2470,4 +2484,86 @@ test('browser: a single recycle previews only the confirmed row, preserves undo 
       }finally{gate.resolve();await ctx.close();}
     }
   }finally{await browser.close();}
+});
+
+test('browser: local tab markers follow rapid keyboard changes and history reorders only retained cards',
+  {skip:!enabled,timeout:35_000},async()=>{
+  const browser=await createBrowser();
+  try {
+    for(const [width,theme,mode] of [[1440,'light','normal'],[390,'dark','normal'],[320,'dark','reduce'],[390,'light','low']]){
+      const {page,ctx,errors}=await pageFixture(browser,{width,theme});
+      try {
+        page.setDefaultTimeout(4000);
+        await page.emulateMedia({reducedMotion:mode==='reduce'?'reduce':'no-preference'});
+        await page.addInitScript(()=>localStorage.setItem('uploadHistory',JSON.stringify(
+          ['first','second'].map((name,i)=>({name,url:'/file/'+name,uploadTime:1700000000000+i})))));
+        await page.goto(origin+'/?view=transfers');
+        await page.locator('.ntx-drop').waitFor();
+        if(mode==='low')await page.evaluate(()=>document.documentElement.dataset.perf='low');
+        for(const selector of ['.ntx-switch','.ns-tabs']){
+          if(selector==='.ns-tabs')await page.locator(layout+' a[data-section=shares]').click();
+          const tabs=page.locator(selector);
+          await tabs.waitFor();
+          const moving=()=>tabs.evaluate(el=>el.getAnimations({subtree:true}).some(a=>
+            a.effect.pseudoElement==='::before'&&a.transitionProperty==='transform'&&a.effect.getTiming().duration>1));
+          assert.equal(await moving(),false,'initial selection is still');
+          await tabs.getByRole('tab').first().focus();
+          await page.keyboard.press('ArrowRight');
+          assert.equal(await moving(),mode==='normal');
+          await page.keyboard.press('Home');
+          await page.keyboard.press('End');
+          await tabs.evaluate(el=>Promise.allSettled(el.getAnimations({subtree:true}).map(a=>a.finished)));
+          assert.ok(await tabs.evaluate(el=>{
+            const active=el.querySelector('[aria-selected=true]'),style=getComputedStyle(el,'::before');
+            if(active!==el.lastElementChild||active!==document.activeElement)return false;
+            if(style.content==='none')return true;
+            const pos=new DOMMatrix(style.transform);
+            return Math.abs(pos.m41-active.offsetLeft)<1&&Math.abs(pos.m42-active.offsetTop)<1&&
+              Math.abs(parseFloat(style.width)-active.offsetWidth)<1;
+          }));
+          if(selector!=='.ntx-switch')continue;
+          const history=page.locator('.ntx-history');
+          await history.locator('.kv-transfer-card').first().waitFor();
+          await history.evaluate(el=>Promise.allSettled(el.closest('[role=tabpanel]').getAnimations().map(a=>a.finished)));
+          const result=await history.evaluate(async el=>{
+            const row=el.querySelector('li'),sort=el.querySelector('#ntx-history-sort');
+            const initial=row.getAnimations().length;
+            sort.value='old';sort.dispatchEvent(new Event('change',{bubbles:true}));
+            await new Promise(requestAnimationFrame);
+            return [initial,row===el.querySelector('li:last-child'),row.getAnimations().some(a=>
+              a.transitionProperty==='translate'&&a.effect.getTiming().duration>1)];
+          });
+          assert.deepEqual(result,[0,true,mode==='normal']);
+        }
+        assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+        assert.deepEqual(errors,[]);
+      } finally {await ctx.close();}
+    }
+  } finally {await browser.close();}
+});
+
+test('browser: bundle sort moves retained items and keeps the selected file in both layouts',
+  {skip:!enabled,timeout:25_000},async()=>{
+  const browser=await createBrowser();
+  const {ctx,page,errors}=await pageFixture(browser,{width:390,hasTouch:true});
+  try {
+    page.setDefaultTimeout(4000);
+    await page.emulateMedia({reducedMotion:'no-preference'});
+    await page.route('**/api/share-info?*',r=>r.fulfill({json:{bundle:true,files:
+      ['alpha.txt','beta.txt'].map(fileName=>({fileName,fileUrl:'/file/'+fileName,fileSize:42}))}}));
+    await page.goto(origin+'/share.html?b=fixture');
+    await page.getByRole('checkbox',{name:'alpha.txt'}).tap();
+    for(const selector of ['.blist','.bgrid']){
+      if(selector==='.bgrid')await page.getByTitle('网格视图').tap();
+      const result=await page.locator(selector).evaluate(async list=>{
+        const first=list.firstElementChild;
+        document.querySelector('button[title*="点击改"]').click();
+        await new Promise(requestAnimationFrame);
+        return [first===list.lastElementChild,first.getAnimations().some(a=>a.transitionProperty==='translate')];
+      });
+      assert.deepEqual(result,[true,true]);
+      assert.equal(await page.getByRole('checkbox',{name:'alpha.txt'}).getAttribute('aria-checked'),'true');
+    }
+    assert.deepEqual(errors,[]);
+  } finally {await ctx.close();await browser.close();}
 });

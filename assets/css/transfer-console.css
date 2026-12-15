@@ -110,7 +110,10 @@ progress.kv-transfer-progress::-moz-progress-bar {
   transition: none;
 }
 @media (prefers-reduced-motion: no-preference) {
-  :where(html:not([data-perf="low"]):not([data-native-covered])) .kv-transfer-drop {
+  :where(html:not([data-perf="low"]):not([data-native-covered])) progress.kv-transfer-progress[value]::-webkit-progress-value {
+    transition: width var(--dur-base) var(--ease-apple), background-color var(--dur-fast) var(--ease-fluid);
+  }
+  :where(html:not([data-perf="low"]):not([data-native-covered])) :is(.kv-transfer-drop, .kv-transfer-card__status) {
     transition: var(--transition-control);
   }
 }

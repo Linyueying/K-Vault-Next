@@ -432,6 +432,12 @@ body {
       transition-timing-function: var(--ease-press);
     }
   }
+  /* Only a membership/order change opts into the inverse position. */
+  :where(html:not([data-perf="low"]):not([data-native-covered])) .kv-reorder {
+    & > li { transition: var(--transition-state), translate var(--dur-base) var(--ease-fluid); }
+    &.kv-reordering > li { transition: none; translate: var(--kv-row-offset, none); }
+    &.kv-reordering > .kv-list-new { opacity: .6; translate: 0 4px; }
+  }
   /* 只在操作后的反馈出现时过渡；更新正文或重新开启动效不重播。 */
   :where(html:not([data-perf="low"]):not([data-native-covered])) .kv-feedback {
     transition: opacity var(--dur-fast) var(--ease-fluid), translate var(--dur-fast) var(--ease-fluid);

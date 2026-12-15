@@ -836,7 +836,7 @@
 
             <p v-if="bundleRefreshFailed" class="toolbar__stat" role="status">更新暂时失败，仍显示上次读取的文件。</p>
             <!-- 空态两种视图共用一份文案，只是外层容器不同 -->
-            <ul class="blist" v-if="bundleView === 'list'" ref="bundleResults">
+            <ul class="blist kv-reorder" v-if="bundleView === 'list'" ref="bundleResults">
               <li v-for="f in filteredFiles" :key="f.fileUrl || f.fileName" :data-ql-key="f.fileUrl" class="bitem kv-state" :class="{ 'is-picked': f.selected }">
                 <span class="check" :class="{ on: f.selected }" role="checkbox" tabindex="0" :aria-label="f.fileName" :aria-checked="f.selected"
                       @keydown.space.prevent @keyup.space.prevent="togglePick(f)" @click.stop="togglePick(f)">
@@ -871,7 +871,7 @@
               </li>
             </ul>
 
-            <ul class="bgrid" v-else ref="bundleResults">
+            <ul class="bgrid kv-reorder" v-else ref="bundleResults">
               <li v-for="f in filteredFiles" :key="f.fileUrl || f.fileName" :data-ql-key="f.fileUrl"
                   class="bcell kv-state" :class="[toneOf(f), { 'is-picked': f.selected }]">
                 <img v-if="f.fileUrl && isImage(f) && !f._thumbUnavailable" class="bcell__pic" :src="thumbOf(f)" :alt="f.fileName" loading="lazy" @error="onThumbError(f)" />
@@ -961,7 +961,7 @@
                   </button>
                 </div>
               </template>
-                <div v-if="fastDl.active" class="kv-transfer-card" :class="{ 'share-transfer--paused': fastDl.paused }">
+                <div v-if="fastDl.active" class="kv-transfer-card kv-feedback" :class="{ 'share-transfer--paused': fastDl.paused }">
                   <span class="kv-transfer-card__icon" aria-hidden="true"><i class="fas fa-arrow-down"></i></span>
                   <div class="kv-transfer-card__body">
                     <p class="kv-transfer-card__name">文件下载</p>
@@ -1435,6 +1435,13 @@ setTimeout(function () {
       }
     },
 
+    watch: {
+      // Reorder only for local controls. Silent membership refreshes stay still.
+      bundleQuery: 'moveBundleRows',
+      bundleSort: 'moveBundleRows',
+      bundleSortDir: 'moveBundleRows'
+    },
+
     mounted: function () {
       this.initTheme();
       var target = this.readShareTarget();
@@ -1465,6 +1472,9 @@ setTimeout(function () {
     },
 
     methods: {
+      moveBundleRows: function () {
+        KVault.animateListUpdate?.(this.$refs.bundleResults, Vue.nextTick);
+      },
       switchBundleView: function (next) {
         if (this.bundleView === next) return;
         this.bundleView = next;

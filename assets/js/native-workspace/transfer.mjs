@@ -1,5 +1,5 @@
 // @ts-check
-import {watchPanel} from './panel-motion.mjs';
+import {watchPanel,watchTabs} from './panel-motion.mjs';
 import {TransferHistory} from './transfer-history.mjs';
 import {createWorkspaceTransfers} from './transfer-state.mjs';
 export {createWorkspaceTransfers} from './transfer-state.mjs';
@@ -65,7 +65,12 @@ function transferSurface(inline){return {
     const ws=props.workspace, tx=ws.transfers, s=tx.state;
     const feedback=ws.feedback??(message=>message);
     if(inline)tx.bindSection(true);
-    if(inline)watchPanel(watch,()=>ws.route.section==='transfers'&&s.open&&!ws.auth.covered?s.tab:null,'.ntx-inline #ntx-content');
+    const tabTrack=ref(null);
+    if(inline){
+      const selection=()=>ws.route.section==='transfers'&&s.open&&!ws.auth.covered?s.tab:null;
+      watchPanel(watch,selection,'.ntx-inline #ntx-content');
+      watchTabs(watch,tabTrack,selection);
+    }
     const pageSize=60;
     const dialog=ref(null), picker=ref(null), tabFirst=ref(null), limit=ref(pageSize);
     const batch=ref(null),dragging=ref(false);
@@ -82,6 +87,12 @@ function transferSurface(inline){return {
       return live.concat(rest).slice(0,limit.value);
     }
     const items=computed(()=>pageRows(s.tasks.slice().reverse()));
+    const taskList=ref(null);
+    watch(items,(next,previous)=>{
+      if(!taskList.value||ws.auth.checking||ws.auth.covered||ws.route.section!=='transfers'||
+          next.length===previous.length&&next.every((r,i)=>r.id===previous[i].id))return;
+      /** @type {any} */(window).KVault?.animateListUpdate?.(taskList.value,nextTick,true);
+    });
     const observed=computed(()=>pageRows(s.observed));
     const urlActions=computed(()=>s.tasks.some(r=>r.kind==='url'&&
       (['queued','running','paused'].includes(r.status)||r.status==='failed'&&r.retryable)));
@@ -232,7 +243,7 @@ function transferSurface(inline){return {
       batch.value=null;dragging.value=false;clearNotice.value='';
     },{flush:'sync'});
     watch(urlActions,available=>{if(!available&&batch.value?.verb==='cancel')batch.value=null;});
-    return {tx,s,ws,inline,isAdmin,node,items,observed,urlActions,dragging,drag,leave,dropClick,invalid,icon,family,tone,batch,bulk,doBatch,pasteUrls,exclusive,chooseOriginal,dialog,picker,chooseFolder,tabFirst,picked,phases,bytes,pct,mayPause,mayRetry,copy,limit,pageSize,
+    return {tx,s,ws,inline,tabTrack,isAdmin,node,items,taskList,observed,urlActions,dragging,drag,leave,dropClick,invalid,icon,family,tone,batch,bulk,doBatch,pasteUrls,exclusive,chooseOriginal,dialog,picker,chooseFolder,tabFirst,picked,phases,bytes,pct,mayPause,mayRetry,copy,limit,pageSize,
       queueTitle,clearButton,keepButton,clearable,clearing,clearNotice,reviewClear,closeClear,tab:name=>tx.selectSurfaceTab(name)};
   },
   template:`
@@ -258,12 +269,12 @@ function transferSurface(inline){return {
             <button class="btn btn--sm" v-if="isAdmin && s.entry.path!=null" type="button" @click="ws.navigate('files',{path:s.entry.path,scope:'folder',q:'',category:''});tx.close()">核对原目录</button>
             <button class="btn btn--sm" v-if="inline" type="button" @click="tx.ordinaryQueue()">退出此入口，进入普通队列</button>
           </template><template v-else>
-          <div class="kv-segment kv-segment--wrap ntx-switch" role="tablist" data-kv-tabkeys aria-label="传输工具">
+          <div ref="tabTrack" class="kv-segment kv-segment--wrap ntx-switch" role="tablist" data-kv-tabkeys aria-label="传输工具">
             <button v-for="([k,n]) in [['queue','队列'],['url',isAdmin?'URL 转存':'访客 URL 转存'],['history',isAdmin?'本机历史':'我的本机记录']]" :key="k"
               class="kv-segment__item" type="button" role="tab" :id="'ntx-tab-'+k" aria-controls="ntx-content" :aria-selected="s.tab===k" :tabindex="s.tab===k?0:-1" @click="tab(k)">{{n}}</button>
           </div>
           <div id="ntx-content" role="tabpanel" :aria-labelledby="'ntx-tab-'+s.tab" tabindex="0">
-          <p v-if="s.message" class="ntx-msg" role="status">{{s.message}}</p>
+          <p v-if="s.message" class="ntx-msg kv-feedback" role="status">{{s.message}}</p>
           <section v-if="s.tab==='queue'" class="kv-transfer-drop ntx-drop" :class="{dragover:dragging}" aria-labelledby="ntx-upload"
             @dragenter="drag" @dragover="drag" @dragleave="leave" @click="dropClick">
             <div class="kv-transfer-drop__icon" aria-hidden="true"><svg viewBox="0 0 24 24" class="ntx-glyph"><path d="M7 17H6a4.5 4.5 0 0 1-.6-9 7 7 0 0 1 13.2-1 5 5 0 0 1 .4 10h-2M12 21V11m-4 4 4-4 4 4"/></svg></div>
@@ -278,7 +289,7 @@ function transferSurface(inline){return {
             <details class="ntx-options"><summary>可选参数</summary>
             <label>自定义文件名<input v-model="s.urlName" @input="tx.cancelProbe()" maxlength="255" placeholder="单个链接可用"></label>
             <label>来源页 Referer<input v-model="s.referer" @input="tx.cancelProbe()" placeholder="可选" type="url"></label></details>
-            <p v-if="s.probeLabel" role="status">{{s.probeLabel}}</p>
+            <p v-if="s.probeLabel" class="kv-feedback" role="status">{{s.probeLabel}}</p>
           </form>
           <div v-if="s.tab!=='history'" class="ntx-config">
             <div class="ntx-setting ntx-dest"><span><svg aria-hidden="true" class="ntx-glyph"><use href="#nv-folder"/></svg> 目标目录</span>
@@ -326,7 +337,7 @@ function transferSurface(inline){return {
                 </div>
               </div>
             </transition>
-            <p v-if="clearNotice" class="ntx-hint" role="status">{{clearNotice}}</p>
+            <p v-if="clearNotice" class="ntx-hint kv-feedback" role="status">{{clearNotice}}</p>
             <details v-if="urlActions" class="ntx-options"><summary>批量操作 URL 任务</summary>
               <div class="ntx-actions"><button class="btn btn--sm" type="button" :disabled="!tx.urlBatch('retry').length" @click="bulk('retry')">重试可重试的失败项</button>
               <button class="btn btn--sm" type="button" :disabled="!tx.urlBatch('cancel').length" @click="bulk('cancel')">取消进行中或等待的 URL 任务…</button></div>
@@ -340,15 +351,15 @@ function transferSurface(inline){return {
               </transition>
             </details>
             <p v-if="!s.tasks.length && !s.observed.length" class="ntx-empty nv-empty"><svg class="nv-empty-mark" aria-hidden="true"><use href="#nv-transfer"/></svg>队列为空。开始传输后，进度会显示在这里。</p>
-            <ol v-if="s.tasks.length" class="ntx-list" aria-label="本次传输"><li v-for="r in items" :key="r.id" class="kv-transfer-card">
+            <ol ref="taskList" v-show="s.tasks.length" class="ntx-list kv-reorder" aria-label="本次传输"><li v-for="r in items" :key="r.id" class="kv-transfer-card">
               <span class="kv-transfer-card__icon" aria-hidden="true"><i :class="icon(r)"></i></span>
               <div class="kv-transfer-card__body"><div class="ntx-line"><strong class="kv-transfer-card__name">{{r.name}}</strong><span class="kv-transfer-card__status" :class="'kv-transfer-card__status--'+tone(r.status)">{{r.status==='done'?'已收到回执':phases[r.status]}}</span></div>
               <p class="kv-transfer-card__meta"><span>{{r.storage}} · {{r.path || '根目录'}}</span><span v-if="r.total!=null">{{bytes(r.total)}}</span><span v-if="r.status==='running' && pct(r)!==null">{{pct(r)}}%</span></p>
               <progress v-if="['running','done'].includes(r.status) || r.status==='paused' && pct(r)!==null" class="kv-transfer-progress" :class="{'is-done':r.status==='done'}" max="100" :value="pct(r) ?? undefined" :aria-label="r.name+'传输进度'"></progress>
               <p class="kv-transfer-card__detail">{{r.status==='unknown'?r.detail:r.driver?.message || r.detail}}</p>
               <div v-if="r.status==='done' && r.link" class="ntx-receipt-actions" role="group" aria-label="回执操作">
-                <a class="ntx-receipt-action" :href="r.link" target="_blank" rel="noopener noreferrer"><svg class="ntx-glyph" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M13.5 3.5h7v7M20 4 10 14M9 5H6a3 3 0 0 0-3 3v10a3 3 0 0 0 3 3h10a3 3 0 0 0 3-3v-3"/></svg><span>打开文件</span></a>
-                <button class="ntx-receipt-action" type="button" @click="copy(r.link)"><svg class="ntx-glyph" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="8.25" y="8.25" width="12.75" height="13.25" rx="2.75"/><path d="M15.75 5.25a2.75 2.75 0 0 0-2.75-2.75H5.75A2.75 2.75 0 0 0 3 5.25V13a2.75 2.75 0 0 0 2.75 2.75"/></svg><span>复制链接</span></button>
+                <a class="ntx-receipt-action kv-press" :href="r.link" target="_blank" rel="noopener noreferrer"><svg class="ntx-glyph" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M13.5 3.5h7v7M20 4 10 14M9 5H6a3 3 0 0 0-3 3v10a3 3 0 0 0 3 3h10a3 3 0 0 0 3-3v-3"/></svg><span>打开文件</span></a>
+                <button class="ntx-receipt-action kv-press" type="button" @click="copy(r.link)"><svg class="ntx-glyph" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="8.25" y="8.25" width="12.75" height="13.25" rx="2.75"/><path d="M15.75 5.25a2.75 2.75 0 0 0-2.75-2.75H5.75A2.75 2.75 0 0 0 3 5.25V13a2.75 2.75 0 0 0 2.75 2.75"/></svg><span>复制链接</span></button>
               </div>
               <div v-else class="ntx-row-actions">
                 <button class="btn btn--ghost btn--sm" v-if="mayPause(r)" type="button" @click="tx.pause(r)">暂停</button>

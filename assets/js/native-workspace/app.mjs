@@ -1,4 +1,5 @@
 // @ts-check
+import { alignMarker } from './panel-motion.mjs';
 import { createWorkspace } from './state.mjs';
 import { HomeView } from './home.mjs';
 import { FilesView } from './files.mjs';
@@ -83,26 +84,7 @@ const app = createApp({
     const finish = (/** @type {AnimationEvent} */ e) => {
       if (e.target === arriving && e.animationName === 'nv-page-reveal') settle();
     };
-    // The single link strip changes position, size and safe-area insets. Read
-    // the actual item, not a viewport fraction or assumed tab width.
-    function align(travel = false) {
-      const dock = marker, active = dock?.querySelector('a[aria-current="page"]');
-      if (!dock || !(active instanceof HTMLElement)) return;
-      const {offsetLeft:x,offsetTop:y,offsetWidth:w,offsetHeight:h} = active;
-      if (active.offsetParent !== dock || !w || !h) {
-        dock.removeAttribute('data-nv-marker');
-        return;
-      }
-      const pos = `translate3d(${x}px,${y}px,0)`;
-      if (!travel && dock.style.getPropertyValue('--nv-pose') === pos &&
-          dock.style.getPropertyValue('--nv-span') === w+'px' &&
-          dock.style.getPropertyValue('--nv-height') === h+'px' && dock.hasAttribute('data-nv-marker')) return;
-      dock.toggleAttribute('data-nv-travel',travel && dock.hasAttribute('data-nv-marker'));
-      dock.style.setProperty('--nv-pose',pos);
-      dock.style.setProperty('--nv-span',w+'px');
-      dock.style.setProperty('--nv-height',h+'px');
-      dock.setAttribute('data-nv-marker','');
-    }
+    const align = (travel = false) => alignMarker(marker, 'a[aria-current="page"]', travel);
     // Initial selection and resizes snap into place. Without ResizeObserver
     // the original, semantic aria-current styling is the no-script fallback.
     void nextTick().then(() => {

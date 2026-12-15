@@ -1178,6 +1178,51 @@
     return { r, pad, gap, slotW, inner, step: slotW + gap, count };
   }
 
+  /**
+   * 在 Vue 更新稳定键列表前记录位置。只移动仍在原列表中的可见节点，
+   * 不保留离场内容。调用方只监听顺序或成员变化，进度和轮询不触发布局读取。
+   * @param {HTMLElement|null} list
+   * @param {(apply: () => void) => void} afterRender Vue nextTick
+   * @param {boolean} [revealNew] 新加入的本次传输可轻入
+   * @returns {void}
+   */
+  function animateListUpdate(list, afterRender, revealNew = false) {
+    const enabled = () => list?.isConnected && !list.closest('[data-perf=low],[data-native-covered],[data-nv-enter],[data-nv-panel-enter]') &&
+      window.matchMedia('(prefers-reduced-motion: no-preference)').matches;
+    if (!list || !enabled()) return;
+    const before = new Map();
+    const origin = list.getBoundingClientRect();
+    for (const row of list.children) before.set(row, row.getBoundingClientRect());
+    afterRender(() => {
+      if (!enabled() || !list.childElementCount) return;
+      // Interrupt a previous sort at its current visual position. Batch all
+      // reads before writing the inverse offsets and commit them together.
+      list.classList.add('kv-reordering');
+      const bounds = list.getBoundingClientRect();
+      const offsets = new Map();
+      for (const row of list.children) {
+        const box = row.getBoundingClientRect(), old = before.get(row);
+        if (!box.height || box.bottom <= Math.max(bounds.top, 0) || box.top >= Math.min(bounds.bottom, innerHeight)) continue;
+        if (!old) {
+          if (revealNew) offsets.set(row, null);
+        } else if (old.height && old.bottom > Math.max(origin.top, 0) && old.top < Math.min(origin.bottom, innerHeight)) {
+          const x = old.left - box.left, y = old.top - box.top;
+          if (x || y) offsets.set(row, x + 'px ' + y + 'px');
+        }
+      }
+      for (const [row, offset] of offsets) {
+        if (offset) row.style.setProperty('--kv-row-offset', offset);
+        else row.classList.add('kv-list-new');
+      }
+      if (offsets.size) void list.offsetWidth;
+      list.classList.remove('kv-reordering');
+      for (const [row, offset] of offsets) {
+        if (offset) row.style.removeProperty('--kv-row-offset');
+        else row.classList.remove('kv-list-new');
+      }
+    });
+  }
+
   /** Move focus without selecting a tab; buttons still activate on Enter/Space.
    * @param {KeyboardEvent} event
    * @returns {void}
@@ -1233,6 +1278,7 @@
     initNavbar: initNavbar,
     measureBottomDock: measureBottomDock,
     focusBottomDock: focusBottomDock,
+    animateListUpdate: animateListUpdate,
   };
 
   // 若 download-engine.js 先于 app-core.js 加载，立刻把下载引擎 API 挂到 window.KVault；
