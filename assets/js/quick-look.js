@@ -10,7 +10,7 @@
    * @typedef {{
    *   key?: string, url: string, name: string, size?: string|number,
    *   nativeImage?: boolean, useStoredThumbnail?: boolean,
-   *   copyUrl?: string, downloadUrl?: string, download?: () => void
+   *   copyUrl?: string, downloadUrl?: string, download?: () => void, mayPlay?: () => boolean
    * }} QuickLookItem
    */
 
@@ -32,9 +32,14 @@
    */
 
   /**
+   * @typedef {{ name: string, source: () => string }} TrackChoice
+   */
+
+  /**
    * 对外挂载的速览入口。
    * @typedef {{
    *   open: (items: Array<any>, index: number, source: Element|null, describe?: (item: any) => QuickLookItem) => void,
+   *   tracksFor: (reader: Document) => TrackChoice[],
    *   close: () => void
    * }} QuickLookApi
    */
@@ -42,12 +47,12 @@
   // 三个入口都先执行 preview-gestures.js；断言不改变已有的手势对象读取。
   // KVault 由仅供类型检查的 .d.ts 声明，仍在每次调用时解析原有裸全局标识符。
   const gestures = /** @type {Window & {KVaultPreviewGestures?: QuickLookGesturesApi}} */ (window).KVaultPreviewGestures;
-  const images = /\.(?:avif|gif|ico|jpe?g|jfif|png|webp|bmp|svg)$/i;
+  const images = /\.(?:avif|gif|ico|jpe?g|jfif|pjpeg|pjp|apng|png|webp|bmp|svg)$/i;
   const icons = {
     close: "xmark", previous: "chevron-left", next: "chevron-right", copy: "link",
     download: "arrow-down", out: "minus", reset: "expand", in: "plus",
   };
-  /** @type {{destroy: () => void}|null|undefined} */
+  /** @type {{destroy: () => void, tracksFor: (reader: Document) => TrackChoice[]}|null|undefined} */
   let active;
 
   /**
@@ -125,7 +130,7 @@
    * @param {number} index - 打开第几项
    * @param {Element|null} source - 触发元素
    * @param {(item: any) => QuickLookItem} describe - 原始项到速览项的映射
-   * @returns {{destroy: () => void}}
+   * @returns {{destroy: () => void, tracksFor: (reader: Document) => TrackChoice[]}}
    */
   function create(items, index, source, describe) {
     const aborter = new AbortController();
@@ -143,15 +148,17 @@
       <section class="ql-panel" tabindex="-1">
         <header class="ql-bar">
           <span class="ql-grip" aria-hidden="true"></span>
+          <span class="ql-mark" aria-hidden="true"><i></i></span>
           <div class="ql-heading" aria-live="polite">
             <h2 id="ql-title" class="ql-title"></h2>
             <span class="ql-meta"></span>
           </div>
-          <span class="ql-count" aria-hidden="true"></span>
+          <div class="ql-pager"><span class="ql-count" aria-hidden="true"></span></div>
         </header>
         <main class="ql-stage"></main>
         <footer class="ql-footer">
           <div class="ql-zoom-tools" hidden></div>
+          <div class="ql-actions"></div>
         </footer>
         <div class="ql-feedback" role="status" hidden></div>
       </section>`;
@@ -179,11 +186,12 @@
     zoomReset.classList.add("ql-zoom-value");
     zoomReset.textContent = "100%";
     zoomTools.append(zoomOut, zoomReset, zoomIn);
-    bar.insertBefore(previous, title.parentElement);
-    bar.append(next, close);
+    find(".ql-pager").prepend(previous);
+    find(".ql-pager").append(next);
+    find(".ql-pager").hidden = items.length < 2;
+    bar.append(close);
     download.classList.add("ql-button--primary");
-    footer.append(copy, download);
-    previous.hidden = next.hidden = items.length < 2;
+    find(".ql-actions").append(copy, download);
 
     let closing = false, content, frame, image, thumbnail, zoom, current, flight, painted, dragFrame = 0;
     let generation = 0, feedbackTimer = 0;
@@ -281,6 +289,7 @@
       release();
       const revision = ++generation;
       current = describe(items[index]);
+      find(".ql-mark i").className = KVault.fileIconClass(current.name);
       title.textContent = current.name;
       title.title = current.name;
       const ext = current.name.includes(".") ? current.name.split(".").pop().toUpperCase() : "";
@@ -294,6 +303,7 @@
       copy.hidden = !current.copyUrl;
       download.hidden = typeof current.download !== "function" && !safeUrl(current.downloadUrl);
       const noActions = copy.hidden && download.hidden;
+      find(".ql-actions").hidden = noActions;
       zoomTools.hidden = true;
       zoomOut.disabled = zoomReset.disabled = true;
       zoomIn.disabled = false;
@@ -542,8 +552,36 @@
         { opacity: 1, transform: "none" },
       ], { duration: 230, easing: "cubic-bezier(.2,.8,.25,1)" });
     }
-    return { destroy };
+    return { destroy, tracksFor };
+
+    /**
+     * 只返回本次速览中已有的同源候选，不枚举目录，也不把相邻文件的密码写进 iframe 地址。
+     * 选中后仍使用各自原本的文件流地址；切换、关闭或权限变化后旧引用作废。
+     * @param {Document} reader - 仅允许正在展示的预览文档查询
+     * @returns {TrackChoice[]}
+     */
+    function tracksFor(reader) {
+      const revision = generation;
+      const isCurrent = () => !closing && generation === revision && reader && reader === frame?.contentDocument &&
+        /^\/preview(?:\.html)?\/?$/.test(reader.location.pathname) && /\.m4s$/i.test(current.name);
+      if (!isCurrent()) return [];
+      const choices = [];
+      for (const [i, row] of items.entries()) {
+        if (i === index) continue;
+        const item = describe(row);
+        if (!/\.(m4s|m4a|aac|mp3|wav|ogg|opus|flac|mp4|m4v|webm)$/i.test(item.name)) continue;
+        const source = () => {
+          if (!isCurrent() || item.mayPlay?.() === false) return "";
+          const url = safeUrl(item.url);
+          return url?.origin === location.origin && /^\/file\/.+/.test(url.pathname) ? url.href : "";
+        };
+        if (source()) choices.push({ name: item.name, source });
+      }
+      return choices;
+    }
   }
 
-  (/** @type {Window & {KVaultQuickLook?: QuickLookApi}} */ (window)).KVaultQuickLook = { open, close: () => active?.destroy() };
+  (/** @type {Window & {KVaultQuickLook?: QuickLookApi}} */ (window)).KVaultQuickLook = {
+    open, close: () => active?.destroy(), tracksFor: reader => active?.tracksFor(reader) || [],
+  };
 })();
