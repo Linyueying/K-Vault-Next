@@ -191,7 +191,8 @@
       </template>
       <noscript><p>工作台需要 JavaScript。<a href="/promo.html">打开公开首页</a></p></noscript>
     </main>
-    <section v-cloak v-if="admitted &amp;&amp; w.auth.covered" class="nv-recheck" aria-label="会话验证">
+    <progress v-cloak v-if="admitted &amp;&amp; w.auth.checking &amp;&amp; !w.auth.showRetry" class="nv-check-progress" aria-label="会话验证"></progress>
+    <section v-cloak v-if="admitted &amp;&amp; w.auth.covered &amp;&amp; w.auth.showRetry" class="nv-recheck" aria-label="会话验证">
       <div class="nv-error">
         <p role="status">正在验证会话…</p>
         <button type="button" class="btn btn--primary btn--lg" @click="w.verify(null,true)">重新验证</button>

@@ -150,18 +150,18 @@ export function createWorkspace(vue, win) {
   const remembered = {home:nativeRoute('home'),files:nativeRoute('files'),shares:nativeRoute('shares'),transfers:nativeRoute('transfers'),settings:nativeRoute('settings')};
   let entry = initial;
   let presented='',lastReplay='',aliasPanel=false;
-  let ticket = 0;
-  /** @type {AbortController|null} */
+  /** @type {{controller:AbortController, done?:Promise<void>}|null} */
   let checkJob = null;
   let epochSignal = new AbortController();
-  let inactive = false;
+  let inactive = win.document.visibilityState === 'hidden';
   let toolSession=''; // Same-document history marker only; never store a folder, query, capability or return URL.
   /** @type {Session|null} */
   let admission = null;
   const scrollAt = {home:0,files:0,shares:0,transfers:0,settings:0};
   const current = () => win.location.pathname + win.location.search + win.location.hash;
-  const auth = vue.reactive({status:'pending', epoch:0, session:null, checking:false, covered:false});
+  const auth = vue.reactive({status:'pending', epoch:0, session:null, checking:false, covered:false, showRetry:false});
   const setCovered = (/** @type {boolean} */ on) => {
+    auth.showRetry = false;
     // CSS covers body-level top-layer UI immediately; its owner also destroys
     // private dialogs synchronously so a still-valid recheck cannot reopen them.
     win.document.documentElement.toggleAttribute('data-native-covered', on);
@@ -249,14 +249,38 @@ export function createWorkspace(vue, win) {
   /** Initial head-start value or a fresh check; a slower prior response cannot reopen a lost session.
    * A foreground probe covers private DOM but preserves an uninterrupted, still-valid desktop session.
    * @param {Promise<unknown>|null} [first] @param {boolean} [probe] @param {boolean} [denied] */
-  async function verify(first = null, probe = false, denied = false) {
-    const request = ++ticket;
-    checkJob?.abort();
-    const job = checkJob = new AbortController();
+  function verify(first = null, probe = false, denied = false) {
+    return startCheck(first, denied ? 'denied' : probe ? 'foreground' : 'initial');
+  }
+
+  function cancelCheck() {
+    checkJob?.controller.abort();
+    checkJob = null;
+  }
+
+  /** @typedef {'initial'|'foreground'|'denied'|'policy'} CheckMode */
+  /** @param {Promise<unknown>|null} first @param {CheckMode} mode */
+  function startCheck(first, mode) {
+    if (mode === 'policy' && checkJob?.done) return checkJob.done;
+    cancelCheck();
+    checkJob = {controller:new AbortController()};
+    checkJob.done = runCheck(checkJob.controller,first,mode);
+    return checkJob.done;
+  }
+
+  /** @param {AbortController} job @param {Promise<unknown>|null} first @param {CheckMode} mode */
+  async function runCheck(job, first, mode) {
+    const probe = mode === 'foreground' || mode === 'policy';
     entry = readWorkspaceRoute(win.location.href);
     if (!probe) invalidate();
-    auth.checking = true;
-    setCovered(true);
+    if (mode !== 'policy') {
+      auth.checking = true;
+      setCovered(true);
+    }
+    // Mask private surfaces immediately. Only a slow foreground check needs a retry UI.
+    const hint = mode === 'foreground' ? setTimeout(() => {
+      if (checkJob?.controller === job && !inactive) auth.showRetry = true;
+    }, 1000) : undefined;
     // Bound both response headers and JSON consumption. The initial head-start
     // promise and older fetch implementations may ignore an abort signal.
     const deadline = setTimeout(() => job.abort(), 12_000);
@@ -266,12 +290,14 @@ export function createWorkspace(vue, win) {
     });
     try {
       const source = admissionRoute(entry);
-      const session = await Promise.race([
+      let session = await Promise.race([
         first ? first.then(value => deriveWorkspaceSession(value,source)) : loadWorkspaceSession(source,{signal:job.signal,continuity:true}),
         cancelled,
       ]);
-      if (request !== ticket) return;
-      if (denied && session.role === 'admin') throw new Error('SESSION_REJECTED');
+      if (checkJob?.controller !== job) return;
+      if (mode === 'denied' && session.role === 'admin') throw new Error('SESSION_REJECTED');
+      // Navigation may continue during a business refusal. Scope any downgrade to the current URL.
+      if (mode === 'policy' && session.role !== 'admin') session = deriveWorkspaceSession(session.auth,admissionRoute(entry));
       // Tags never grant admission. Losing or changing an established tag
       // invalidates private state even for another login with the same role.
       const previousTag = admission?.auth.viewerTag;
@@ -283,12 +309,16 @@ export function createWorkspace(vue, win) {
         accept(session);
       }
     } catch {
-      if (request !== ticket) return;
+      if (checkJob?.controller !== job) return;
       if (probe) invalidate();
       auth.status = 'error';
     } finally {
       clearTimeout(deadline);
-      if (request === ticket) { checkJob = null; auth.checking = false; setCovered(inactive); presentBookmark(); }
+      clearTimeout(hint);
+      if (checkJob?.controller === job) {
+        checkJob = null;
+        if (mode !== 'policy') { auth.checking = false; setCovered(inactive); presentBookmark(); }
+      }
     }
   }
 
@@ -330,9 +360,9 @@ export function createWorkspace(vue, win) {
       throw new DOMException('Session expired','AbortError');
     }
     if (r.status === 403) {
-      // A provider or business policy can also say forbidden. Recheck admission,
-      // but do not discard the original rejection or replay its operation.
-      await verify(null,true);
+      // A provider refusal is not a logout. Toggling the foreground guard here
+      // would reopen the rejected list and trigger another 403 indefinitely.
+      await startCheck(null,'policy');
       if (epoch !== auth.epoch || auth.status !== 'admin') throw new DOMException('Session changed','AbortError');
     }
     return r;
@@ -430,7 +460,7 @@ export function createWorkspace(vue, win) {
   function openTransfers(tab='queue',path){if(admission&&!inactive&&!auth.checking)navigate('transfers',{transferTab:tab});}
   async function logout() {
     if (auth.status !== 'admin' || inactive || auth.checking) return;
-    ++ticket;
+    cancelCheck();
     win.KVaultConsistency?.forgetGlobalCheckpoint?.();
     invalidate(); setCovered(true);
     try {
@@ -441,7 +471,9 @@ export function createWorkspace(vue, win) {
     } catch { auth.status = 'error'; setCovered(false); }
   }
   const visibility = () => {
-    inactive = win.document.visibilityState === 'hidden';
+    const hidden = win.document.visibilityState === 'hidden';
+    if (inactive === hidden) return;
+    inactive = hidden;
     if (inactive) { if (admission) setCovered(true); }
     else if (admission) void verify(null,true);
     else if (!auth.checking && auth.status==='error') setCovered(false);
@@ -450,7 +482,7 @@ export function createWorkspace(vue, win) {
   win.addEventListener('hashchange',replay);
   win.addEventListener('kvault:session-lost',() => { void verify(null,false,true); });
   win.addEventListener('storage',e => { if (e.key === 'kvault:native-session-closed') { win.KVaultConsistency?.forgetGlobalCheckpoint?.();void verify(); } });
-  win.addEventListener('pagehide',() => { ++ticket; checkJob?.abort(); checkJob=null; inactive = true; invalidate(); setCovered(true); });
+  win.addEventListener('pagehide',() => { cancelCheck(); inactive = true; invalidate(); setCovered(true); });
   win.addEventListener('pageshow',e => { if (e.persisted) { inactive = false; void verify(); } });
   win.document.addEventListener('visibilitychange',visibility);
   return ws;

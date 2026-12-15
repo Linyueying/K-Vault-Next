@@ -147,6 +147,47 @@ test('browser: member Home shares one all-files search across breakpoints and pr
   } finally {await ctx.close();await browser.close();}
 });
 
+test('browser: a fast foreground check masks private content without flashing a retry, and a refused list stays stopped',
+  {skip:!enabled,timeout:30_000},async()=>{
+  const browser=await createBrowser();
+  const gate=Promise.withResolvers(),started=Promise.withResolvers();
+  let checks=0,reads=0;
+  const {page,ctx,errors}=await pageFixture(browser,{width:390,theme:'light',hasTouch:true,auth:()=>{
+    if(++checks===2){started.resolve();return gate.promise;}
+    return role.admin;
+  }});
+  try {
+    page.setDefaultTimeout(5000);
+    await page.route('**/api/manage/shares*',route=>route.fulfill({status:++reads===1?403:500,json:{}}));
+    await page.goto(origin+'/');
+    const home=page.locator('[data-native-view=home]');
+    await home.waitFor();
+    await page.clock.install();
+    await page.clock.pauseAt(new Date(Date.now()+2000));
+    await page.evaluate(()=>{
+      for(const visibilityState of ['hidden','visible']){
+        Object.defineProperty(document,'visibilityState',{configurable:true,value:visibilityState});
+        document.dispatchEvent(new Event('visibilitychange'));
+      }
+    });
+    await started.promise;
+    await page.clock.fastForward(500);
+    assert.equal(await home.isVisible(),false);
+    assert.ok(await page.getByRole('progressbar',{name:'会话验证'}).isVisible());
+    assert.equal(await page.locator('.nv-recheck').count(),0);
+    gate.resolve(role.admin);
+    await home.waitFor();
+    await page.clock.fastForward(2000);
+    assert.equal(await page.locator('.nv-check-progress').count(),0);
+    assert.equal(await page.locator('.nv-recheck').count(),0);
+    await page.clock.resume();
+    await page.locator(layout+' a[data-section="shares"]').click();
+    await page.getByText(/此列表未能读取/).waitFor();
+    assert.deepEqual([reads,checks],[1,3]);
+    assert.deepEqual(errors,[]);
+  } finally {gate.resolve(role.admin);await ctx.close();await browser.close();}
+});
+
 test('browser: foreground verification offers a visible retry and masks private views until admitted',
   {skip:!enabled,timeout:45_000},async()=>{
   const browser=await createBrowser();

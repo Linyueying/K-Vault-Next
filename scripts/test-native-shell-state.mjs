@@ -280,6 +280,70 @@ test('capsules are cleared on cover and do not announce twice or outlive admissi
   assert.deepEqual(messages,[]);
 });
 
+test('only a real foreground transition starts a probe and duplicate notifications cannot restart it',async t=>{
+  const pending=Promise.withResolvers(),signals=[];
+  t.mock.method(globalThis,'fetch',async (_url,{signal})=>{signals.push(signal);await pending.promise;return Response.json(admin);});
+  const {win,ws}=fixture();
+  await ws.verify(admitted);
+  const visible=state=>{win.document.visibilityState=state;win.document.dispatchEvent(new Event('visibilitychange'));};
+  visible('visible');
+  visible('hidden');visible('visible');visible('visible');
+  const started=signals.length;
+  pending.resolve();await tick();
+  assert.equal(started,1);
+  assert.equal(signals[0].aborted,false);
+  assert.equal(ws.auth.covered,false);
+  visible('visible');await tick();
+  assert.equal(signals.length,1);
+});
+
+test('concurrent business refusals share one session check without triggering view reloads',async t=>{
+  const pending=Promise.withResolvers();
+  const check=t.mock.method(globalThis,'fetch',async()=>{await pending.promise;return Response.json(admin);});
+  const {ws,respond,calls}=fixture('/?view=shares');
+  await ws.verify(admitted);
+  respond.next=async()=>new Response('',{status:403});
+  const requests=Promise.all([ws.verifiedFetch('/api/manage/shares'),ws.verifiedFetch('/api/manage/folders')]);
+  await tick();
+  const during=[ws.auth.checking,ws.auth.covered];
+  pending.resolve();
+  assert.deepEqual((await requests).map(r=>r.status),[403,403]);
+  assert.equal(check.mock.callCount(),1);
+  assert.deepEqual(during,[false,false]);
+  assert.equal(calls.length,2);
+});
+
+test('a silent 403 check applies a downgrade to the current route and cannot override a logout or 401',async t=>{
+  const check=t.mock.method(globalThis,'fetch');
+  for(const action of ['navigate','logout','cross-tab','401']){
+    const pending=Promise.withResolvers(),signals=[];
+    check.mock.mockImplementation(async (_url,{signal})=>{
+      signals.push(signal);
+      return signals.length===1?pending.promise:Response.json({authenticated:false,authRequired:true});
+    });
+    const {ws,win,respond}=fixture('/?upload=1');
+    await ws.verify(admitted);
+    respond.next=async()=>new Response('',{status:403});
+    const refused=assert.rejects(ws.verifiedFetch('/api/manage/shares'),{name:'AbortError'});
+    await tick();
+    if(action==='navigate')ws.navigate('files');
+    if(action==='logout'){
+      respond.next=async()=>Response.json({ok:true});
+      await ws.logout();
+    }
+    if(action==='cross-tab')win.dispatchEvent(Object.assign(new Event('storage'),{key:'kvault:native-session-closed'}));
+    if(action==='401'){
+      respond.next=async()=>new Response('',{status:401});
+      await assert.rejects(ws.verifiedFetch('/api/manage/list'),{name:'AbortError'});
+    }
+    pending.resolve(Response.json(action==='navigate'?guest:admin));
+    await refused;await tick();
+    assert.equal(signals[0].aborted,action!=='navigate',action);
+    assert.equal(ws.auth.status,'anonymous',action);
+    assert.equal(ws.auth.session,null);
+  }
+});
+
 test('foreground verification expires even on a stuck body and never admits late or superseded responses',async t=>{
   t.mock.timers.enable({apis:['setTimeout']});
   const body=Promise.withResolvers(),latest=Promise.withResolvers();
