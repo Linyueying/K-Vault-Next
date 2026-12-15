@@ -1779,10 +1779,18 @@ test('browser: URL queue shows the live filename and confirmed parts before comp
     assert.doesNotMatch(await card.innerText(),/连接中|private|cdn\.test/);
     for(const width of [320,390,1280]){
       await page.setViewportSize({width,height:800});
-      assert.ok(await card.evaluate(el=>el.scrollWidth<=el.clientWidth && document.documentElement.scrollWidth<=innerWidth));
-      const name=await card.locator('.kv-transfer-card__name').boundingBox();
-      const badge=await card.locator('.kv-transfer-card__status').boundingBox();
-      assert.ok(name.x+name.width<=badge.x && Math.abs(name.y-badge.y)<2);
+      // Read both elements in one layout snapshot after the viewport resize.
+      const geometry=await card.evaluate(el=>{
+        const name=el.querySelector('.kv-transfer-card__name')?.getBoundingClientRect();
+        const badge=el.querySelector('.kv-transfer-card__status')?.getBoundingClientRect();
+        return {
+          width:innerWidth,
+          fits:el.scrollWidth<=el.clientWidth && document.documentElement.scrollWidth<=innerWidth,
+          sameLine:Boolean(name?.width && name.height && badge?.width && badge.height &&
+            name.right<=badge.left && Math.abs(name.top-badge.top)<2),
+        };
+      });
+      assert.deepEqual(geometry,{width,fits:true,sameLine:true});
     }
     release.resolve();
     await card.getByText('已收到回执',{exact:true}).waitFor();

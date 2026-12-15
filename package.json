@@ -25,7 +25,7 @@
     "test:corners": "node --test scripts/test-product-corner-geometry.mjs",
     "test:telegram-download": "node scripts/test-telegram-download.mjs && node scripts/test-download-entrypoints.mjs && node scripts/test-share-download-security.mjs && node scripts/test-web-download-scheduler.mjs && node --test scripts/test-telegram-live-session.mjs scripts/test-telegram-live-range.mjs scripts/test-telegram-live-browser.mjs",
     "test:telegram-live-browser": "node scripts/test-telegram-live-browser.mjs --run",
-    "test:preview": "node --test scripts/test-preview-delivery.mjs scripts/test-preview-text-browser.mjs",
+    "test:preview": "node --test scripts/test-preview-delivery.mjs scripts/test-preview-text-browser.mjs scripts/test-preview-pdf-browser.mjs scripts/test-preview-office-browser.mjs scripts/test-preview-packages-browser.mjs scripts/test-preview-media-browser.mjs",
     "test:passkey": "node scripts/test-passkey.mjs",
     "test:passkey:browser": "node scripts/test-passkey-browser.mjs",
     "test:sessions": "node scripts/test-auth-sessions.mjs",

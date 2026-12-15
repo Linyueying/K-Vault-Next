@@ -64,8 +64,6 @@
     {"rule":"sensitive-log","path":"assets/js/index-share.js","key":"ad30beeb49b9f656b86330f1","count":1},
     {"rule":"sensitive-log","path":"assets/js/index-thumb.js","key":"6ea57b29374dec28d0538521","count":1},
     {"rule":"sensitive-log","path":"assets/js/index.js","key":"b8073b8bd210000f799568a3","count":1},
-    {"rule":"sensitive-log","path":"assets/js/preview-page.js","key":"72ce96371115cc8034875df0","count":1},
-    {"rule":"sensitive-log","path":"assets/js/preview-page.js","key":"bd07d2323ce4a9ce6baceed9","count":1},
     {"rule":"sensitive-log","path":"functions/api/airdrop/join.js","key":"79166298192dd47a9c5fc8aa","count":1},
     {"rule":"sensitive-log","path":"functions/api/airdrop/upload.js","key":"79166298192dd47a9c5fc8aa","count":1},
     {"rule":"sensitive-log","path":"functions/api/airdrop/upload.js","key":"99975953d4c393cdb1c248a0","count":1},
