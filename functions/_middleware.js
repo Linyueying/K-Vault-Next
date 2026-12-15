@@ -295,6 +295,11 @@ async function harden(response, context, hotlinkEnabled = false) {
     extra['Referrer-Policy'] = 'no-referrer';
     extra['X-Frame-Options'] = 'DENY';
     extra['Cache-Control'] = 'no-store';
+  } else if (pathname === '/login' || pathname === '/login.html') {
+    extra['Content-Security-Policy'] = "default-src 'none'; script-src 'self'; script-src-attr 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; worker-src 'none'";
+    extra['X-Frame-Options'] = 'DENY';
+    extra['Referrer-Policy'] = 'same-origin';
+    extra['Cache-Control'] = 'no-store';
   } else if (pathname === '/vault' || pathname === '/vault.html') {
     extra['Content-Security-Policy'] = "default-src 'none'; script-src 'self'; script-src-attr 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; worker-src 'none'";
     extra['X-Frame-Options'] = 'DENY';

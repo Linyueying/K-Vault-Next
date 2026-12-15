@@ -25,7 +25,7 @@
 | 旧文本粘贴 `paste.html` | 兼容跳转到 `vault.html`，脚本转发原 query 和 hash；保留无脚本兜底，不恢复独立粘贴业务。 |
 | 收文件 `collect.html` | `collect.js` 编排外部提交，复用上传引擎并调用 `/api/collect`。收件凭证取自 URL fragment，经授权头发送，不改放查询字符串；保留重试提交标识及服务端权限和配额校验。 |
 | 旧收件管理 `collect-admin.html` | 由 `collect-admin-redirect.js` 跳转到 `/admin/shares?tab=collect`，只按现有行为转发 `folder`，不扩大可转发参数。管理操作留在后台。 |
-| 登录 `login.html` | 编排会话检查、密码与 Passkey 登录；复用 `passkey.js` 和 `/api/auth/`，站点会话由服务端校验，页面跳转不是权限边界。 |
+| 登录 `login.html` | `login-page.js` 编排会话检查、密码与 Passkey 登录；复用 `passkey.js` 和 `/api/auth/`，站点会话由服务端校验，页面跳转不是权限边界。 |
 | 接入 `webdav.html` | 展示接入说明、连接与挂载状态；WebDAV／MCP 的鉴权、协议和访问策略仍归 `/dav`、`/mcp` 和管理接口。 |
 | 宣传 `promo.html` | 独立的普通未登录首屏，可读取公开展廊和品牌信息；呈现登录及显式访客入口，不承担会话鉴权职责。 |
 | 备用首页 `index2.html` | 独立页面，仍有自己的行内启动、传输和投送交互；保留现有直接访问及回归覆盖，不把它当作跳转页或 `index.html` 的脚本所有者。 |

@@ -305,13 +305,14 @@
    *   统一 credentials:'include'、统一错误抛出、统一 401 语义
    * ------------------------------------------------------------------ */
   /**
-   * @typedef {{ method?: string, headers?: Record<string, string>, body?: unknown, onUnauthorized?: boolean }} FetchJsonOptions
+   * @typedef {{ method?: string, headers?: Record<string, string>, body?: unknown, onUnauthorized?: boolean, signal?: AbortSignal, redirect?: RequestRedirect }} FetchJsonOptions
    * @typedef {Error & { status?: number, data?: unknown }} FetchJsonError
    */
 
   /**
    * @param {RequestInfo | URL} url
    * @param {FetchJsonOptions} [options]
+   * @returns {Promise<any>} 解析后的响应内容，非成功状态抛出 FetchJsonError。
    */
   function fetchJSON(url, options) {
     var opts = options || {};
@@ -321,6 +322,8 @@
       credentials: "include",
       headers: Object.assign({}, opts.headers || {}),
     };
+    if (opts.signal) init.signal = opts.signal;
+    if (opts.redirect) init.redirect = opts.redirect;
     if (opts.body !== undefined) {
       if (typeof opts.body === "string" || opts.body instanceof FormData) {
         init.body = opts.body;

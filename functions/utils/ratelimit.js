@@ -1,10 +1,10 @@
 // @ts-check
 /**
- * 通用限流工具（KV 固定窗口 + 账户级失败锁定）。
+ * 通用限流工具（实例内计数 + KV 辅助的固定窗口与账户锁定）。
  *
  * 设计原则（与 checkTokenRateLimit 对齐）：
  * - 使用 img_url KV 存储计数器/状态，key 带窗口起点或 TTL，自动过期，不膨胀。
- * - KV 读失败 → 放行（fail-open），避免限流组件自身故障导致全站不可用。
+ * - KV 读失败时仍保留本地计数，避免限流组件自身故障导致全站不可用。
  * - KV 写失败 → 仅告警，不影响请求放行。
  * - 限流是「节流」而非「强阻断」：KV 最终一致下允许轻微超量，足够挡住暴力破解 /
  *   扫号，不追求精确计数（硬限制应依赖 Cloudflare Rate Limiting / WAF）。
@@ -168,12 +168,36 @@ export async function fixedWindowRateLimit({ env, key, namespace, windowMs, max,
  * @property {number} lockedUntil
  */
 
+/** @type {Map<string, AccountLockState>} */
+const accountLocks = new Map();
+
+/**
+ * Merge the latest synchronous count with the best-effort KV snapshot.
+ * @param {string} key
+ * @param {AccountLockState} snapshot
+ * @param {number} now
+ * @param {number} windowMs
+ * @returns {AccountLockState}
+ */
+function currentLock(key, snapshot, now, windowMs) {
+  let state = { fails: 0, firstFailAt: 0, lockedUntil: 0 };
+  for (const entry of [snapshot, accountLocks.get(key)]) {
+    if (!entry) continue;
+    if (entry.lockedUntil > now) {
+      if (entry.lockedUntil > state.lockedUntil) state = entry;
+    } else if (!state.lockedUntil && !entry.lockedUntil &&
+               now - entry.firstFailAt < windowMs && entry.fails > state.fails) {
+      state = entry;
+    }
+  }
+  return state;
+}
+
 /**
  * getAccountLockState 返回给 applyFailure 的内部凭证（仅未锁定时非 null）。
  * @typedef {object} AccountLockInternal
  * @property {string} kvKey
  * @property {AccountLockState} state
- * @property {number} now
  * @property {number} ttlSeconds
  */
 
@@ -195,18 +219,15 @@ export async function getAccountLockState(env, account, namespace, { windowMs, l
   const ns = sanitizeKey(namespace);
   const key = sanitizeKey(account);
   const kvKey = `${RL_NS}:lock:${ns}:${key}`;
-  const now = Date.now();
-  const empty = { locked: false, retryAfterMs: 0, fails: 0, _internal: null };
-
-  if (!env?.img_url) return empty;
-
-  let state = { fails: 0, firstFailAt: 0, lockedUntil: 0 };
+  let snapshot = { fails: 0, firstFailAt: 0, lockedUntil: 0 };
   try {
-    const raw = await env.img_url.get(kvKey, { type: 'json' });
-    if (raw && typeof raw === 'object') state = { ...state, ...raw };
+    const raw = await env.img_url?.get(kvKey, { type: 'json' });
+    if (raw && typeof raw === 'object') snapshot = { ...snapshot, ...raw };
   } catch {
-    return empty;
+    // The isolate still enforces the account cooldown when KV is unavailable.
   }
+  const now = Date.now();
+  const state = currentLock(kvKey, snapshot, now, windowMs || 900_000);
 
   if (Number(state.lockedUntil) > now) {
     return {
@@ -225,7 +246,7 @@ export async function getAccountLockState(env, account, namespace, { windowMs, l
     locked: false,
     retryAfterMs: 0,
     fails: Number(state.fails || 0),
-    _internal: { kvKey, state, now, ttlSeconds },
+    _internal: { kvKey, state, ttlSeconds },
   };
 }
 
@@ -239,35 +260,21 @@ export async function getAccountLockState(env, account, namespace, { windowMs, l
  * @returns {Promise<{locked: boolean, retryAfterMs: number, fails: number}>}
  */
 export async function applyFailure(env, internal, { maxFails, windowMs, lockMs }) {
-  if (!internal || !env?.img_url) {
-    return { locked: false, retryAfterMs: 0, fails: 0 };
+  if (!internal) return { locked: false, retryAfterMs: 0, fails: 0 };
+
+  // Re-read local state and record before the first await. In-flight failures
+  // can finish after a different request has already started the cooldown.
+  const now = Date.now();
+  const state = currentLock(internal.kvKey, internal.state, now, windowMs);
+  if (state.lockedUntil > now) {
+    return { locked: true, retryAfterMs: state.lockedUntil - now, fails: state.fails };
   }
-
-  const now = internal.now;
-  let state = internal.state;
-  let firstFailAt = Number(state.firstFailAt || 0);
-  let fails = Number(state.fails || 0);
-
-  // 滑动窗口：距首次失败超过 windowMs 则重置计数
-  if (firstFailAt && now - firstFailAt > windowMs) {
-    fails = 0;
-    firstFailAt = 0;
-  }
-
-  fails += 1;
-  if (firstFailAt === 0) firstFailAt = now;
-
-  let lockedUntil = 0;
-  if (fails >= maxFails) {
-    lockedUntil = now + lockMs;
-  }
-
+  const fails = state.fails + 1;
+  const lockedUntil = fails >= maxFails ? now + lockMs : 0;
+  const updated = { fails, firstFailAt: state.firstFailAt || now, lockedUntil };
+  setBoundedEntry(accountLocks, internal.kvKey, updated);
   try {
-    await env.img_url.put(
-      internal.kvKey,
-      JSON.stringify({ fails, firstFailAt, lockedUntil }),
-      { expirationTtl: internal.ttlSeconds }
-    );
+    await env.img_url?.put(internal.kvKey, JSON.stringify(updated), { expirationTtl: internal.ttlSeconds });
   } catch {
     console.warn('[ratelimit] lock state write failed');
   }
@@ -286,11 +293,10 @@ export async function applyFailure(env, internal, { maxFails, windowMs, lockMs }
  * @param {string} namespace
  */
 export async function resetFailures(env, account, namespace) {
-  if (!env?.img_url) return;
-  const ns = sanitizeKey(namespace);
-  const key = sanitizeKey(account);
+  const kvKey = `${RL_NS}:lock:${sanitizeKey(namespace)}:${sanitizeKey(account)}`;
+  accountLocks.delete(kvKey);
   try {
-    await env.img_url.delete(`${RL_NS}:lock:${ns}:${key}`);
+    await env.img_url?.delete(kvKey);
   } catch {
     console.warn('[ratelimit] lock state delete failed');
   }

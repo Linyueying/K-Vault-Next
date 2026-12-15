@@ -1863,6 +1863,7 @@ test('browser: login stays put on auth service errors and redirects only after c
   const {page,ctx}=await pageFixture(browser,{});
   try {
     page.setDefaultTimeout(5000);
+    await page.setViewportSize({width:1280,height:800});
     let checkMode='preview',loginMode='success',checks=0,posts=0;
     await page.route('**/api/auth/check',r=>{
       checks++;
@@ -2566,4 +2567,56 @@ test('browser: bundle sort moves retained items and keeps the selected file in b
     }
     assert.deepEqual(errors,[]);
   } finally {await ctx.close();await browser.close();}
+});
+
+test('browser: login cools down only the limited method and retries session confirmation without credentials',
+  {skip:!enabled,timeout:30_000},async()=>{
+  const browser=await createBrowser();
+  const {page,ctx,errors}=await pageFixture(browser,{width:320,hasTouch:true});
+  try {
+    page.setDefaultTimeout(5000);
+    let posts=0,checks=0;
+    const policy = (await readFile(path.join(ROOT,'_headers'),'utf8')).split('\n/login.html\n')[1]
+      .match(/Content-Security-Policy: (.+)/)[1];
+    await page.route('**/login.html?*',async r=>r.fulfill({
+      body:await readFile(path.join(ROOT,'login.html')),contentType:'text/html',
+      headers:{'Content-Security-Policy':policy},
+    }));
+    await page.route('**/api/auth/passkey',r=>r.fulfill({
+      status:429,json:{success:false,error:{code:'PASSKEY_RATE_LIMIT',retryAfterMs:1000}},
+    }));
+    await page.route('**/api/auth/check',r=>{
+      checks++;
+      assert.equal(r.request().headers()['x-kvault-session-only'],'1');
+      if(checks===2)return r.fulfill({status:503,json:{}});
+      return r.fulfill({json:{authenticated:checks>=3,authRequired:true,passkeyAvailable:true}});
+    });
+    await page.route('**/api/auth/login',r=>{
+      posts++;
+      assert.equal(r.request().postDataJSON().remember,false);
+      return posts===1?r.fulfill({status:429,headers:{'Retry-After':'2'},body:''}):r.fulfill({json:{success:true}});
+    });
+    const button=page.locator('#loginBtn'),passkey=page.locator('#passkeyLoginBtn');
+    await page.goto(origin+'/login.html?redirect='+encodeURIComponent('/folder/..//other.invalid'));
+    await passkey.waitFor();
+    await passkey.click();
+    await page.getByRole('button',{name:/Passkey .*秒后重试/}).waitFor();
+    assert.ok(await button.isEnabled());
+    await page.locator('#username').fill('fixture');
+    await page.locator('#password').fill('fixture');
+    await page.locator('#remember').uncheck();
+    await page.getByRole('button',{name:'显示密码'}).click();
+    await page.getByRole('button',{name:'使用 Passkey 登录'}).waitFor();
+    await button.click();
+    await page.getByRole('button',{name:/密码登录 .*秒后重试/}).waitFor();
+    assert.equal(await page.locator('#password').getAttribute('type'),'password');
+    assert.ok(await button.isDisabled());
+    assert.ok(await passkey.isEnabled());
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+    await button.click();
+    await page.getByRole('button',{name:'重新检查登录状态'}).click();
+    await page.waitForURL(origin+'/');
+    assert.equal(posts,2);
+    assert.deepEqual(errors,[]);
+  }finally{await ctx.close();await browser.close();}
 });
