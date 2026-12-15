@@ -38,12 +38,22 @@ export function isTelegramSessionId(id) {
  *
  * @param {any} env - Pages environment (needs the `img_url` KV binding and `DB`)
  * @param {string} id - Upload task id
+ * @param {string|null} [telegramTicket] Local chunk reservation, for conflict reporting only
  * @returns {Promise<UploadTask>}
  */
-export async function readUploadTask(env, id) {
+export async function readUploadTask(env, id, telegramTicket = null) {
   if (isStagedSessionId(id)) return stagedContract(env, id);
   if (isS3NativeId(id)) return env.img_url.get(s3NativeTaskKey(id), { type: 'json' });
   if (!isTelegramSessionId(id)) return env.img_url.get(`upload:${id}`, { type: 'json' });
+  if (telegramTicket) {
+    // Distinguish two contenders for an idle ticket from a later retry while
+    // a sender is active. Only the conditional UPDATE can authorize a send.
+    const row = await env.DB.prepare(`SELECT s.contract,s.expires_at,EXISTS (
+      SELECT 1 FROM telegram_channel_permits p WHERE p.chat_id=s.chat_id AND p.upload_id=s.upload_id
+        AND p.chunk_index=s.next_index AND p.ticket=? AND p.sending=0
+    ) AS reserved FROM telegram_upload_sessions s WHERE s.upload_id=?`).bind(telegramTicket, id).first();
+    return row ? { ...JSON.parse(row.contract), expiresAt: row.expires_at, hadTelegramReservation: row.reserved === 1 } : null;
+  }
   const row = await env.DB.prepare('SELECT contract,expires_at FROM telegram_upload_sessions WHERE upload_id=?').bind(id).first();
   return row ? { ...JSON.parse(row.contract), expiresAt: row.expires_at } : null;
 }

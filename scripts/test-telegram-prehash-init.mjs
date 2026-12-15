@@ -12,7 +12,7 @@ const planned = 8 * MiB;
 const sha = ({ start, end }) => createHash('sha256').update(`${start}:${end}`).digest('hex');
 
 function setup({ read, chunkSize = planned, mode = 'telegram', resume = false, plan = {},
-  expectedFirstTicket = 'fixture-ticket', clock = performance } = {}) {
+  handoff = false, expectedFirstTicket = 'fixture-ticket', clock = performance } = {}) {
   const init = Promise.withResolvers();
   const events = [];
   const file = {
@@ -52,10 +52,13 @@ function setup({ read, chunkSize = planned, mode = 'telegram', resume = false, p
     },
     async xhrUpload(url, blob, _progress, _timeout, _item, _type, digest, ticket, headers) {
       const index = Number(new URL(url).searchParams.get('chunkIndex'));
-      events.push({ phase: 'send', index, ticket, attemptId: headers?.['X-Telegram-Upload-Attempt'] });
+      const next = headers?.['X-Telegram-Next-Part'];
+      events.push({ phase: 'send', index, ticket, next, attemptId: headers?.['X-Telegram-Upload-Attempt'] });
       assert.equal(digest, sha(blob));
       if (mode === 'telegram') assert.equal(ticket, index === 0 ? expectedFirstTicket : 'fixture-ticket');
-      return { success: true, partNumber: index + 1, etag: 'fixture-' + index, sha256: digest };
+      const nextPermit = handoff && index === 0 && next === sha(file.slice(planned, file.size))
+        ? { chunkIndex: 1, ticket: 'fixture-ticket', validForMs: 15000 } : undefined;
+      return { success: true, partNumber: index + 1, etag: 'fixture-' + index, sha256: digest, nextPermit };
     },
   });
   const item = app.createUploadTask(file, mode);
@@ -70,6 +73,35 @@ function setup({ read, chunkSize = planned, mode = 'telegram', resume = false, p
 }
 
 const firstPermit = { chunkIndex: 0, ticket: 'init-ticket', validForMs: 15000 };
+
+test('Telegram overlaps both digests with init and skips the second prepare on handoff', async () => {
+  const r = setup({ plan: { resumed: false, firstPermit }, expectedFirstTicket: firstPermit.ticket, handoff: true });
+  const work = r.start();
+  await flush();
+  r.init.resolve();
+  await work;
+  assert.deepEqual(r.events.map(e => e.phase), ['init', 'hash', 'hash', 'send', 'send', 'complete']);
+  assert.equal(r.events[3].next, sha({ start: planned, end: 12 * MiB }));
+  assert.deepEqual(r.events.at(-1).payload.partChecksums, [sha({ start: 0, end: planned }), r.events[3].next]);
+});
+
+test('Telegram starts the first send without waiting for a slow second digest and retries a failed pre-read', async () => {
+  const gate = Promise.withResolvers();
+  let secondReads = 0;
+  const r = setup({ plan: { resumed: false, firstPermit }, expectedFirstTicket: firstPermit.ticket,
+    read: blob => blob.start === planned && ++secondReads === 1 ? gate.promise : undefined });
+  const work = r.start();
+  await flush();
+  assert.equal(secondReads, 1);
+  r.init.resolve();
+  await flush();
+  assert.deepEqual(r.events.filter(e => e.phase === 'send').map(e => e.index), [0]);
+  assert.equal(r.events.find(e => e.phase === 'send').next, undefined);
+  gate.reject(new Error('temporary second digest failure'));
+  await work;
+  assert.equal(secondReads, 2);
+  assert.equal(r.firstPermit().sha256, sha({ start: planned, end: 12 * MiB }));
+});
 
 test('fresh Telegram first permit saves one control request and still waits for the digest', async () => {
   const gate = Promise.withResolvers();
@@ -124,7 +156,8 @@ test('fresh Telegram first digest overlaps init without opening a permit or uplo
   assert.deepEqual(r.events.map(e => e.phase), ['init', 'hash']);
   gate.resolve(sha({ start: 0, end: planned }));
   await flush();
-  assert.deepEqual(r.events.map(e => e.phase), ['init', 'hash']);
+  assert.deepEqual(r.events.map(e => e.phase), ['init', 'hash', 'hash']);
+  assert.equal(r.events[2].blob.start, planned);
   r.init.resolve();
   await work;
   assert.deepEqual(r.firstReads(), [planned]);

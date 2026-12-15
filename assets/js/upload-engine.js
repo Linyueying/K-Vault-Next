@@ -932,9 +932,11 @@
   }
 
   function rememberTelegramPermit(pacing, next, issuedAt) {
+    const waitMs = next?.waitMs === undefined ? 0 : next.waitMs;
     if (typeof next?.ticket === "string" && next.ticket && Number.isInteger(next.chunkIndex) && Number.isFinite(next.validForMs) &&
-        next.validForMs > 1000 && next.validForMs <= 15000) {
-      pacing.permit = { ...next, expiresAt: issuedAt + next.validForMs - 1000 };
+        Number.isSafeInteger(waitMs) && waitMs >= 0 && waitMs <= 3200 &&
+        next.validForMs > waitMs + 1000 && next.validForMs <= 15000) {
+      pacing.permit = { ...next, readyAt: issuedAt + waitMs, expiresAt: issuedAt + next.validForMs - 1000 };
     }
   }
 
@@ -953,8 +955,14 @@
     if (offered) {
       delete pacing.permit;
       if (offered.chunkIndex === part.chunkIndex && !doc?.hidden && perfNow() < offered.expiresAt) {
-        metrics?.add?.(task, "carriedPermitCount");
-        return { state: "send", ticket: offered.ticket };
+        const delay = Math.ceil(offered.readyAt - perfNow());
+        if (delay > 0) await measure("permitWaitMs", () => sleep(delay, signal, onWait));
+        signal.throwIfAborted();
+        const now = perfNow();
+        if (!doc?.hidden && now >= offered.readyAt && now < offered.expiresAt) {
+          metrics?.add?.(task, "carriedPermitCount");
+          return { state: "send", ticket: offered.ticket };
+        }
       }
     }
     // Only the prepare response reflects the channel's remaining wait now.
@@ -1316,16 +1324,35 @@
           recoverCompleted: Boolean(!forceFreshSession && item.uploadId),
         }), measure, computeDelay);
 
-        // Only a fresh Telegram upload can pre-read part zero before init.
-        // The existing digest queue bounds reads; init still owns the contract.
-        const earlyDigest = freshTelegram &&
-          !checksumsBySize.get(plannedChunkSize)?.has(0)
-          ? hashPart(file.slice(0, plannedChunkSize), ctx.assertActive, hashBlob, item).catch(() => null)
-          : null;
+        const lookahead = new Map();
+        const prehash = (index, width) => {
+          const entry = {};
+          const previous = lookahead.get(index - 1);
+          // Capture before yielding: the foreground may cache a join on this digest.
+          const cached = checksumsBySize.get(width)?.get(index);
+          entry.digest = (async () => {
+            if (previous) await previous.digest;
+            entry.hash = await (cached ??
+              hashPart(file.slice(index * width, (index + 1) * width), ctx.assertActive, hashBlob, item));
+            return entry.hash;
+          })().catch(() => null);
+          lookahead.set(index, entry);
+          return entry.digest;
+        };
+        // A first permit can remove the prepare RTT that normally overlaps
+        // digest 1. Use spare init time without ever waiting for it to send 0.
+        let initializing = true;
+        if (freshTelegram && !checksumsBySize.get(plannedChunkSize)?.has(0)) {
+          prehash(0, plannedChunkSize).then(hash => {
+            if (hash && initializing && firstAttemptId && plannedTotalChunks > 1 && !getDoc()?.hidden) {
+              prehash(1, plannedChunkSize);
+            }
+          });
+        }
         const initData = await initRequest.catch(error => {
           if (protectOriginal() && (isUploadExpiredError(error) || isTransientUploadError(error))) throw unknownCompletion();
           throw error;
-        });
+        }).finally(() => { initializing = false; });
         // Lookup-only admission never falls through to fresh work, chunk writes
         // or completion. A sampled original must verify the completed manifest.
         if(ctx.receiptOnly && (initData.completed!==true || !/^[a-f0-9]{64}$/i.test(initData.completionSha256 || "")))throw unknownCompletion();
@@ -1395,10 +1422,7 @@
           hashes = new Map();
           checksumsBySize.set(chunkSize, hashes);
         }
-        const lookahead = new Map();
-        if (earlyDigest && isTelegramChunked && chunkSize === plannedChunkSize) {
-          lookahead.set(0, { digest: earlyDigest });
-        }
+        if (!isTelegramChunked || chunkSize !== plannedChunkSize) lookahead.clear();
         const readPartHash = (index, blob) =>
           hashPart(blob ?? file.slice(index * chunkSize, (index + 1) * chunkSize), ctx.assertActive, hashBlob, item);
         const getPartHash = (index, blob) => {
@@ -1459,16 +1483,7 @@
         const prehashNext = index => {
           if (!isTelegramChunked || !integrity || index >= totalChunks || doneSet.has(index) ||
               lookahead.has(index)) return;
-          const entry = {};
-          // Wait for the nearer read to finish. Each part recovers its own digest on demand.
-          const previous = lookahead.get(index - 1);
-          const cached = hashes.get(index);
-          entry.digest = (async () => {
-            if (previous) await previous.digest;
-            entry.hash = await (cached ?? readPartHash(index));
-            return entry.hash;
-          })().catch(() => null);
-          lookahead.set(index, entry);
+          prehash(index, chunkSize);
         };
         const collectedParts = (pending?.parts || initData.parts || []).filter(p => doneSet.has(p.partNumber - 1));
         repairMissingChunks = null;
@@ -1593,6 +1608,7 @@
                     isTelegramChunked ? {
                       "X-Telegram-Upload-Attempt": attemptId,
                       "X-Telegram-Next-Part": lookahead.get(index + 1)?.hash,
+                      "X-Telegram-Paced-Permit": lookahead.get(index + 1)?.hash ? "1" : undefined,
                     } : undefined,
                   );
                   prehashNext(index + 2);
