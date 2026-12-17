@@ -586,10 +586,9 @@ export function createWorkspaceTransfers(workspace, hooks = {}) {
     // Do not await capability fetching before opening the Android picker.
     pick?.(pickerKind==='folder'?'folder':'file'); return true;
   }
-  // Mobile document pickers may return a change event before the foreground
-  // authentication probe has finished. Retain this explicit selection in memory,
-  // bound to its original owner and folder. Never issue a write during the probe
-  // or carry it into a different admission.
+  // Keep an explicit picker selection bound to its original owner and folder.
+  // If authentication is changing during the picker callback, do not send a
+  // write during the check or carry it into a different admission.
   function waitForPickerAdmission(owner) {
     if (!owns(owner)) return Promise.resolve(false);
     if (!workspace.auth.checking && !workspace.auth.covered) return Promise.resolve(true);

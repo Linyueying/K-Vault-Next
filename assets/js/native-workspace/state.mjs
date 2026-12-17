@@ -153,15 +153,15 @@ export function createWorkspace(vue, win) {
   /** @type {{controller:AbortController, done?:Promise<void>}|null} */
   let checkJob = null;
   let epochSignal = new AbortController();
-  let inactive = win.document.visibilityState === 'hidden';
+  // Only a real page departure suspends this document, not a hidden tab.
+  let inactive = false;
   let toolSession=''; // Same-document history marker only; never store a folder, query, capability or return URL.
   /** @type {Session|null} */
   let admission = null;
   const scrollAt = {home:0,files:0,shares:0,transfers:0,settings:0};
   const current = () => win.location.pathname + win.location.search + win.location.hash;
-  const auth = vue.reactive({status:'pending', epoch:0, session:null, checking:false, covered:false, showRetry:false});
+  const auth = vue.reactive({status:'pending', epoch:0, session:null, checking:false, covered:false});
   const setCovered = (/** @type {boolean} */ on) => {
-    auth.showRetry = false;
     // CSS covers body-level top-layer UI immediately; its owner also destroys
     // private dialogs synchronously so a still-valid recheck cannot reopen them.
     win.document.documentElement.toggleAttribute('data-native-covered', on);
@@ -246,11 +246,10 @@ export function createWorkspace(vue, win) {
     else ws.notice='传输面板暂时不可用；未开始任何传输。';
   }
 
-  /** Initial head-start value or a fresh check; a slower prior response cannot reopen a lost session.
-   * A foreground probe covers private DOM but preserves an uninterrupted, still-valid desktop session.
-   * @param {Promise<unknown>|null} [first] @param {boolean} [probe] @param {boolean} [denied] */
-  function verify(first = null, probe = false, denied = false) {
-    return startCheck(first, denied ? 'denied' : probe ? 'foreground' : 'initial');
+  /** Initial head-start value or a fresh check; an older response cannot reopen a lost session.
+   * @param {Promise<unknown>|null} [first] @returns {Promise<void>} */
+  function verify(first = null) {
+    return startCheck(first, 'initial');
   }
 
   function cancelCheck() {
@@ -258,7 +257,7 @@ export function createWorkspace(vue, win) {
     checkJob = null;
   }
 
-  /** @typedef {'initial'|'foreground'|'denied'|'policy'} CheckMode */
+  /** @typedef {'initial'|'denied'|'policy'} CheckMode */
   /** @param {Promise<unknown>|null} first @param {CheckMode} mode */
   function startCheck(first, mode) {
     if (mode === 'policy' && checkJob?.done) return checkJob.done;
@@ -270,17 +269,13 @@ export function createWorkspace(vue, win) {
 
   /** @param {AbortController} job @param {Promise<unknown>|null} first @param {CheckMode} mode */
   async function runCheck(job, first, mode) {
-    const probe = mode === 'foreground' || mode === 'policy';
+    const probe = mode === 'policy';
     entry = readWorkspaceRoute(win.location.href);
     if (!probe) invalidate();
     if (mode !== 'policy') {
       auth.checking = true;
       setCovered(true);
     }
-    // Mask private surfaces immediately. Only a slow foreground check needs a retry UI.
-    const hint = mode === 'foreground' ? setTimeout(() => {
-      if (checkJob?.controller === job && !inactive) auth.showRetry = true;
-    }, 1000) : undefined;
     // Bound both response headers and JSON consumption. The initial head-start
     // promise and older fetch implementations may ignore an abort signal.
     const deadline = setTimeout(() => job.abort(), 12_000);
@@ -314,7 +309,6 @@ export function createWorkspace(vue, win) {
       auth.status = 'error';
     } finally {
       clearTimeout(deadline);
-      clearTimeout(hint);
       if (checkJob?.controller === job) {
         checkJob = null;
         if (mode !== 'policy') { auth.checking = false; setCovered(inactive); presentBookmark(); }
@@ -356,11 +350,11 @@ export function createWorkspace(vue, win) {
     if (epoch !== auth.epoch || auth.status !== 'admin') throw new DOMException('Session changed','AbortError');
     if (r.status === 401 || unavailable) {
       if(r.status===401)win.KVaultConsistency?.forgetGlobalCheckpoint?.();
-      void verify(null,false,true);
+      void startCheck(null,'denied');
       throw new DOMException('Session expired','AbortError');
     }
     if (r.status === 403) {
-      // A provider refusal is not a logout. Toggling the foreground guard here
+      // A provider refusal is not a logout. Toggling the workspace guard here
       // would reopen the rejected list and trigger another 403 indefinitely.
       await startCheck(null,'policy');
       if (epoch !== auth.epoch || auth.status !== 'admin') throw new DOMException('Session changed','AbortError');
@@ -470,20 +464,11 @@ export function createWorkspace(vue, win) {
       void verify();
     } catch { auth.status = 'error'; setCovered(false); }
   }
-  const visibility = () => {
-    const hidden = win.document.visibilityState === 'hidden';
-    if (inactive === hidden) return;
-    inactive = hidden;
-    if (inactive) { if (admission) setCovered(true); }
-    else if (admission) void verify(null,true);
-    else if (!auth.checking && auth.status==='error') setCovered(false);
-  };
   win.addEventListener('popstate',replay);
   win.addEventListener('hashchange',replay);
-  win.addEventListener('kvault:session-lost',() => { void verify(null,false,true); });
+  win.addEventListener('kvault:session-lost',() => { void startCheck(null,'denied'); });
   win.addEventListener('storage',e => { if (e.key === 'kvault:native-session-closed') { win.KVaultConsistency?.forgetGlobalCheckpoint?.();void verify(); } });
   win.addEventListener('pagehide',() => { cancelCheck(); inactive = true; invalidate(); setCovered(true); });
   win.addEventListener('pageshow',e => { if (e.persisted) { inactive = false; void verify(); } });
-  win.document.addEventListener('visibilitychange',visibility);
   return ws;
 }

@@ -393,7 +393,7 @@ export function createAdvancedSettings(ws,group,{reactive=x=>x,passkey=()=>globa
       return {desc:'撤销「'+row(id).label+'」并退出使用此通行密钥登录的会话',run:async()=>{
         const headers=await step(rev,'passkey:revoke:'+id);
         const done=await json(rev,'/api/auth/passkey','POST',{action:'revoke',id},headers);valid(done.success===true && typeof done.signedOut==='boolean');
-        if(done.signedOut){await ws.verify(null,false);return {signedOut:true};}
+        if(done.signedOut){await ws.verify();return {signedOut:true};}
       }};
     }
     if(s.panel==='webdav') {

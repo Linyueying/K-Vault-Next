@@ -11,6 +11,13 @@ const guest = {authenticated:false,authRequired:true,uploadBootstrap:{version:1,
   airdrop:{enabled:true,guestAllowed:false,guestReceiveAllowed:true}};
 const admitted = Promise.resolve(admin);
 const tick = () => new Promise(resolve => setImmediate(resolve));
+function visibility(win,...states){
+  for(const state of states){
+    win.document.visibilityState=state;
+    win.document.dispatchEvent(new Event('visibilitychange'));
+  }
+}
+const restored = () => Object.assign(new Event('pageshow'),{persisted:true});
 
 function fixture(path = '/') {
   let url = new URL(path,origin);
@@ -145,7 +152,7 @@ test('bookmarks render at the correct primary section without rewriting paramete
 test('legacy transfers are presented after admission once per navigation; no write, replay or stale retry on primary tab switch',async()=>{
   const path='/upload.html?folder=one&folder=two&retry=example#history',got=[];
   const {ws,win,pages}=fixture(path);ws.transfers.openEntry=p=>got.push([p.getAll('folder'),p.get('retry'),p.get('tab'),ws.auth.checking]);
-  await ws.verify(admitted);await ws.verify(admitted,true);
+  await ws.verify(admitted);visibility(win,'hidden','visible');await tick();
   assert.deepEqual(got,[[['one','two'],'example','history',false]]);
   ws.navigate('settings');ws.navigate('transfers');assert.ok(!win.location.search.includes('retry'));assert.equal(got.length,1);
   ws.navigate('settings');win.history.pushState(null,'',path);win.dispatchEvent(new Event('popstate'));win.dispatchEvent(new Event('hashchange'));
@@ -249,19 +256,19 @@ test('Mixed guest-upload plus Airdrop code does not join without receive permiss
   assert.equal(requests,2);
 });
 
-test('global counters survive pagehide, failed checks or a foreground cover but are forgotten on real loss or explicit logout with the inspector closed',async t=>{
+test('global counters survive pagehide, failed checks or visibility changes but are forgotten on real loss or explicit logout with the inspector closed',async t=>{
   t.mock.method(globalThis,'fetch',async()=>Response.json({authenticated:false,authRequired:true}));
-  for(const action of ['pagehide','probe','unavailable','guest','logout','401','cross-tab']){
+  for(const action of ['pagehide','visibility','unavailable','guest','logout','401','cross-tab']){
     const {win,ws,respond}=fixture();let clears=0;win.KVaultConsistency={forgetGlobalCheckpoint(){clears++;}};
     await ws.verify(admitted);assert.equal(clears,0);
     if(action==='pagehide')win.dispatchEvent(new Event('pagehide'));
-    if(action==='probe')await ws.verify(admitted,true);
-    if(action==='unavailable')await ws.verify(Promise.reject(Error('no network')),true);
-    if(action==='guest')await ws.verify(Promise.resolve({authenticated:false,authRequired:true}),true);
+    if(action==='visibility')visibility(win,'hidden','visible');
+    if(action==='unavailable')await ws.verify(Promise.reject(Error('no network')));
+    if(action==='guest')await ws.verify(Promise.resolve({authenticated:false,authRequired:true}));
     if(action==='logout'){await ws.logout();await tick();}
     if(action==='401'){respond.next=async()=>new Response('',{status:401});await assert.rejects(ws.verifiedFetch('/api/admin/db-status'));await tick();}
     if(action==='cross-tab'){const e=new Event('storage');Object.assign(e,{key:'kvault:native-session-closed'});win.dispatchEvent(e);await tick();}
-    if(['pagehide','probe','unavailable'].includes(action))assert.equal(clears,0,action);else assert.ok(clears>=1,action);
+    if(['pagehide','visibility','unavailable'].includes(action))assert.equal(clears,0,action);else assert.ok(clears>=1,action);
   }
 });
 
@@ -274,27 +281,28 @@ test('capsules are cleared on cover and do not announce twice or outlive admissi
   win.KVault={showToast:(...args)=>messages.push(args),clearToasts:()=>{messages.length=0;}};
   assert.equal(ws.feedback('复制成功'),'');
   assert.deepEqual(messages,[['复制成功','success']]);
-  win.document.visibilityState='hidden';
-  win.document.dispatchEvent(new Event('visibilitychange'));
+  win.dispatchEvent(new Event('pagehide'));
   assert.equal(ws.feedback('过期回执'),'');
   assert.deepEqual(messages,[]);
 });
 
-test('only a real foreground transition starts a probe and duplicate notifications cannot restart it',async t=>{
-  const pending=Promise.withResolvers(),signals=[];
-  t.mock.method(globalThis,'fetch',async (_url,{signal})=>{signals.push(signal);await pending.promise;return Response.json(admin);});
-  const {win,ws}=fixture();
+test('visibility changes never recheck, mask or block existing authenticated requests',async t=>{
+  const authCheck=t.mock.method(globalThis,'fetch',async()=>Response.json(admin));
+  const {ws,win,respond,covered,calls}=fixture('/?view=transfers');
   await ws.verify(admitted);
-  const visible=state=>{win.document.visibilityState=state;win.document.dispatchEvent(new Event('visibilitychange'));};
-  visible('visible');
-  visible('hidden');visible('visible');visible('visible');
-  const started=signals.length;
-  pending.resolve();await tick();
-  assert.equal(started,1);
-  assert.equal(signals[0].aborted,false);
-  assert.equal(ws.auth.covered,false);
-  visible('visible');await tick();
-  assert.equal(signals.length,1);
+  const epoch=ws.auth.epoch;
+  const first=Promise.withResolvers();
+  respond.next=(_u,init)=>{assert.equal(init.signal.aborted,false);return first.promise;};
+  const inflight=ws.verifiedFetch('/api/manage/upload/init',{method:'POST'});
+  visibility(win,'hidden');
+  first.resolve(Response.json({ok:true}));assert.equal((await inflight).status,200);
+  respond.next=async()=>Response.json({ok:true});
+  assert.equal((await ws.verifiedFetch('/api/manage/upload/complete',{method:'POST'})).status,200);
+  visibility(win,'visible','visible','hidden','visible');await tick();
+  assert.equal(authCheck.mock.callCount(),0);
+  assert.deepEqual([ws.auth.checking,ws.auth.covered,ws.auth.epoch],[false,false,epoch]);
+  assert.equal(covered.has('data-native-covered'),false);
+  assert.deepEqual(calls.map(([path])=>path),['/api/manage/upload/init','/api/manage/upload/complete']);
 });
 
 test('concurrent business refusals share one session check without triggering view reloads',async t=>{
@@ -344,7 +352,7 @@ test('a silent 403 check applies a downgrade to the current route and cannot ove
   }
 });
 
-test('foreground verification expires even on a stuck body and never admits late or superseded responses',async t=>{
+test('BFCache restoration verification expires even on a stuck body and never admits late or superseded responses',async t=>{
   t.mock.timers.enable({apis:['setTimeout']});
   const body=Promise.withResolvers(),latest=Promise.withResolvers();
   const signals=[];
@@ -355,8 +363,8 @@ test('foreground verification expires even on a stuck body and never admits late
   const {ws,win,covered,calls}=fixture('/?view=files');
   await ws.verify(admitted);
   const epoch=ws.auth.epoch;
-  const visible=state=>{win.document.visibilityState=state;win.document.dispatchEvent(new Event('visibilitychange'));};
-  visible('hidden');visible('visible');await tick();
+  win.dispatchEvent(new Event('pagehide'));
+  win.dispatchEvent(restored());await tick();
   assert.ok(covered.has('data-native-covered'));
   assert.equal(ws.auth.checking,true);
   await assert.rejects(ws.verifiedFetch('/api/manage/document',{method:'POST'}),{name:'AbortError'});
@@ -377,7 +385,7 @@ test('foreground verification expires even on a stuck body and never admits late
   assert.deepEqual(calls,[]);
 });
 
-test('a manual foreground retry cancels the older probe, preserves a valid epoch and never replays writes',async t=>{
+test('a manual retry cancels the older admission check and never replays writes',async t=>{
   const blocked=Promise.withResolvers(),signals=[];
   t.mock.method(globalThis,'fetch',async(_url,{signal})=>{
     signals.push(signal);
@@ -386,11 +394,11 @@ test('a manual foreground retry cancels the older probe, preserves a valid epoch
   const {ws,calls}=fixture('/?view=shares');
   await ws.verify(admitted);
   const epoch=ws.auth.epoch;
-  const prior=ws.verify(null,true);
-  await ws.verify(null,true);
+  const prior=ws.verify();
+  await ws.verify();
   assert.equal(signals[0].aborted,true);
   blocked.resolve(new Response('',{status:401}));await prior;
-  assert.deepEqual([ws.auth.status,ws.auth.epoch,ws.auth.checking,ws.auth.covered],['admin',epoch,false,false]);
+  assert.deepEqual([ws.auth.status,ws.auth.epoch,ws.auth.checking,ws.auth.covered],['admin',epoch+2,false,false]);
   assert.deepEqual(calls,[]);
 });
 
@@ -403,12 +411,15 @@ test('a changed or lost verified continuity tag retires old administrator state,
     return Response.json(auth(next));
   });
   for(const [from,to,shouldClear] of [[tag,tag,false],[tag,changed,true],[tag,null,true],[null,null,false]]){
-    const {ws}=fixture('/?view=shares');
+    const {ws,respond}=fixture('/?view=shares');
     await ws.verify(Promise.resolve(auth(from)));
     const epoch=ws.auth.epoch;
     ws.transfers.count=3;
     next=to;
-    await ws.verify(null,true);
+    respond.next=async()=>new Response('',{status:403});
+    const checked=ws.verifiedFetch('/api/manage/shares');
+    if(shouldClear)await assert.rejects(checked,{name:'AbortError'});
+    else assert.equal((await checked).status,403);
     assert.equal(ws.auth.status,'admin');
     assert.equal(ws.auth.epoch,epoch+Number(shouldClear));
     assert.equal(ws.transfers.count,shouldClear?0:3);

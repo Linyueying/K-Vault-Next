@@ -17,11 +17,6 @@ html[data-theme="dark"] .nv-body { --nv-accent:var(--primary-light) }
 [data-native-covered] [data-protected], [data-native-covered] .nv-account-menu,
 [data-native-covered] .ql-dialog { visibility:hidden; pointer-events:none }
 [data-native-covered] .ql-dialog::backdrop { background:var(--bg-body); backdrop-filter:none }
-.nv-check-progress {position:fixed;inset:0 0 auto;width:100%;height:3px;border:0;accent-color:var(--nv-accent)}
-.nv-recheck {position:fixed;inset:0;z-index:100;display:flex;padding:var(--nv-edge);overflow:auto;background:var(--ui-bg)}
-.nv-recheck .nv-error {width:min(100%,24rem);margin:auto;text-align:center}
-.nv-recheck p {margin:0 0 var(--sp-3);font-weight:600}
-.nv-recheck .btn {min-height:44px}
 .nv-body :where(button,input,summary,a):focus-visible { outline:3px solid var(--focus-ring); outline-offset:3px }
 :where(.nv-body button,.nv-body input) { font:inherit }
 .nv-body button:not(:disabled), .nv-body summary { cursor:pointer }
