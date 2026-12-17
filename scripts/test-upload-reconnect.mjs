@@ -313,6 +313,36 @@ function controlledParts(t, { totalChunks = 3, mode = 'telegram', read, onContro
     prepares: () => controls.filter(c => c.action === 'prepare').map(c => c.payload.chunkIndex) };
 }
 
+for (const pause of [false, true]) {
+  test(`Telegram paced permit ${pause ? 'can be paused' : 'skips both prepare requests without sending early'}`, async t => {
+    const r = controlledParts(t, { totalChunks: 2 });
+    const upload = r.start();
+    await flush();
+    assert.equal(r.writes[0].headers.get('X-Telegram-Paced-Permit'), '1');
+    r.writes[0].reply({ nextPermit: { chunkIndex: 1, ticket: 'paced', validForMs: 15000, waitMs: 1200 } });
+    await flush();
+    t.mock.timers.tick(1000);
+    await flush();
+    t.mock.timers.tick(199);
+    await flush();
+    assert.equal(r.writes.length, 1);
+    assert.deepEqual(r.prepares(), [0]);
+    if (pause) {
+      r.app.pauseUpload(r.item);
+      await assert.rejects(upload, /__ABORTED__/);
+      t.mock.timers.tick(2000);
+      assert.equal(r.writes.length, 1);
+    } else {
+      t.mock.timers.tick(1);
+      await flush();
+      assert.equal(r.writes[1].headers.get('X-Upload-Permit'), 'paced');
+      r.writes[1].reply();
+      await upload;
+    }
+    assert.deepEqual(r.prepares(), [0]);
+  });
+}
+
 test('Telegram reads at most two parts ahead and sends only confirmed successors', async t => {
   const indices = [0, 1, 2, 3, 4];
   const r = controlledParts(t, { totalChunks: indices.length });

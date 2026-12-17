@@ -38,14 +38,14 @@
     pdf: "pdf",
     apk: "apk",
     archive: "zip rar 7z tar gz gzip tgz bz2 tbz tbz2 xz txz zst lz lzma",
-    image: "png jpg jpeg jfif gif webp avif svg bmp ico tif tiff heic heif",
-    video: "mp4 webm mov mkv avi m4v mpeg mpg m2ts",
-    audio: "mp3 wav flac aac ogg opus m4a oga aiff wma",
+    image: "png jpg jpeg jfif pjpeg pjp apng gif webp avif svg bmp ico tif tiff heic heif",
+    video: "mp4 webm mov mkv avi m4v mpeg mpg m2ts m4s",
+    audio: "mp3 wav flac aac ogg opus m4a m4b weba oga aiff wma",
     document: "doc docx odt rtf pages",
     spreadsheet: "xls xlsx ods csv tsv numbers",
     presentation: "ppt pptx odp key",
-    text: "txt md markdown log",
-    code: "js mjs cjs jsx tsx ts css scss html htm json xml yml yaml py sh bash zsh sql go rs java c cpp h cs rb php swift toml ini vue svelte"
+    text: "txt md markdown log srt vtt lrc ass ssa ics vcf rst",
+    code: "js mjs cjs jsx tsx ts css scss html htm json xml yml yaml py sh bash zsh sql go rs java c cpp h cs rb php swift toml ini vue svelte jsonl ndjson json5 jsonc properties env dart lua less sass astro cts xhtml rss atom xsd xsl plist gradle fish clj"
   };
   var FILE_ICON_FAMILY_BY_EXT = Object.create(null);
   Object.keys(FILE_ICON_EXTENSIONS).forEach(function (family) {
@@ -59,6 +59,7 @@
     var t = String(mime || "").split(";")[0].trim().toLowerCase();
     // .ts can mean TypeScript or MPEG transport stream.
     if (ext === "ts" && t.startsWith("video/")) return "video";
+    if (ext === "m4s" && t.startsWith("audio/")) return "audio";
     var known = FILE_ICON_FAMILY_BY_EXT[ext];
     if (known) return known;
     if (t === "application/pdf") return "pdf";
@@ -305,13 +306,14 @@
    *   统一 credentials:'include'、统一错误抛出、统一 401 语义
    * ------------------------------------------------------------------ */
   /**
-   * @typedef {{ method?: string, headers?: Record<string, string>, body?: unknown, onUnauthorized?: boolean }} FetchJsonOptions
+   * @typedef {{ method?: string, headers?: Record<string, string>, body?: unknown, onUnauthorized?: boolean, signal?: AbortSignal, redirect?: RequestRedirect }} FetchJsonOptions
    * @typedef {Error & { status?: number, data?: unknown }} FetchJsonError
    */
 
   /**
    * @param {RequestInfo | URL} url
    * @param {FetchJsonOptions} [options]
+   * @returns {Promise<any>} 解析后的响应内容，非成功状态抛出 FetchJsonError。
    */
   function fetchJSON(url, options) {
     var opts = options || {};
@@ -321,6 +323,8 @@
       credentials: "include",
       headers: Object.assign({}, opts.headers || {}),
     };
+    if (opts.signal) init.signal = opts.signal;
+    if (opts.redirect) init.redirect = opts.redirect;
     if (opts.body !== undefined) {
       if (typeof opts.body === "string" || opts.body instanceof FormData) {
         init.body = opts.body;
@@ -1178,6 +1182,51 @@
     return { r, pad, gap, slotW, inner, step: slotW + gap, count };
   }
 
+  /**
+   * 在 Vue 更新稳定键列表前记录位置。只移动仍在原列表中的可见节点，
+   * 不保留离场内容。调用方只监听顺序或成员变化，进度和轮询不触发布局读取。
+   * @param {HTMLElement|null} list
+   * @param {(apply: () => void) => void} afterRender Vue nextTick
+   * @param {boolean} [revealNew] 新加入的本次传输可轻入
+   * @returns {void}
+   */
+  function animateListUpdate(list, afterRender, revealNew = false) {
+    const enabled = () => list?.isConnected && !list.closest('[data-perf=low],[data-native-covered],[data-nv-enter],[data-nv-panel-enter]') &&
+      window.matchMedia('(prefers-reduced-motion: no-preference)').matches;
+    if (!list || !enabled()) return;
+    const before = new Map();
+    const origin = list.getBoundingClientRect();
+    for (const row of list.children) before.set(row, row.getBoundingClientRect());
+    afterRender(() => {
+      if (!enabled() || !list.childElementCount) return;
+      // Interrupt a previous sort at its current visual position. Batch all
+      // reads before writing the inverse offsets and commit them together.
+      list.classList.add('kv-reordering');
+      const bounds = list.getBoundingClientRect();
+      const offsets = new Map();
+      for (const row of list.children) {
+        const box = row.getBoundingClientRect(), old = before.get(row);
+        if (!box.height || box.bottom <= Math.max(bounds.top, 0) || box.top >= Math.min(bounds.bottom, innerHeight)) continue;
+        if (!old) {
+          if (revealNew) offsets.set(row, null);
+        } else if (old.height && old.bottom > Math.max(origin.top, 0) && old.top < Math.min(origin.bottom, innerHeight)) {
+          const x = old.left - box.left, y = old.top - box.top;
+          if (x || y) offsets.set(row, x + 'px ' + y + 'px');
+        }
+      }
+      for (const [row, offset] of offsets) {
+        if (offset) row.style.setProperty('--kv-row-offset', offset);
+        else row.classList.add('kv-list-new');
+      }
+      if (offsets.size) void list.offsetWidth;
+      list.classList.remove('kv-reordering');
+      for (const [row, offset] of offsets) {
+        if (offset) row.style.removeProperty('--kv-row-offset');
+        else row.classList.remove('kv-list-new');
+      }
+    });
+  }
+
   /** Move focus without selecting a tab; buttons still activate on Enter/Space.
    * @param {KeyboardEvent} event
    * @returns {void}
@@ -1233,6 +1282,7 @@
     initNavbar: initNavbar,
     measureBottomDock: measureBottomDock,
     focusBottomDock: focusBottomDock,
+    animateListUpdate: animateListUpdate,
   };
 
   // 若 download-engine.js 先于 app-core.js 加载，立刻把下载引擎 API 挂到 window.KVault；

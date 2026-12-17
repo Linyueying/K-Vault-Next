@@ -106,9 +106,9 @@ async function buildAirdropInfo(env) {
       nodes,
       ttlMinutes: cfg.ttlMinutes
     };
-  } catch (e) {
+  } catch {
     // 能力探测失败不该让登录检查整个挂掉：按"不可用"处理，前端隐藏入口
-    console.error('Airdrop capability error:', e);
+    console.error('Airdrop capability unavailable');
     return { enabled: false, guestAllowed: false, guestReceiveAllowed: true, nodes: [] };
   }
 }
@@ -124,6 +124,18 @@ export async function onRequestGet(context) {
   try {
     const includeUpload = new URL(request.url).searchParams.get('upload') === '1';
     const authRequired = isAuthRequired(env);
+    // Login needs proof of the browser cookie, without Basic fallback or
+    // unrelated upload and airdrop configuration reads.
+    if (!includeUpload && request.headers.get('X-KVault-Session-Only') === '1') {
+      const auth = await checkAuthentication(context, { guardBasic: false });
+      if (auth.reason === 'session-unavailable') {
+        return jsonResponse({ authenticated: false, authRequired, code: 'SESSION_UNAVAILABLE' }, 503);
+      }
+      return jsonResponse({
+        authenticated: auth.authenticated, authRequired,
+        passkeyAvailable: Boolean(passkeySite(request, env)),
+      });
+    }
     let guestConfig, airdrop, authResult;
     if (includeUpload) {
       // These independent reads can finish together. The result is still
@@ -203,9 +215,8 @@ export async function onRequestGet(context) {
       ...(includeUpload && authResult.reason === 'session' && authResult.viewerTag ? { viewerTag: authResult.viewerTag } : {}),
     });
 
-  } catch (error) {
-    // 细节只在服务端留痕，不回显给客户端
-    console.error('Auth check error:', error);
+  } catch {
+    console.error('Auth check failed');
     return jsonResponse(
       { authenticated: false, authRequired: true, error: 'Auth check failed' },
       500
@@ -214,7 +225,7 @@ export async function onRequestGet(context) {
 }
 
 /**
- * 认证态响应一律 `no-store` + `Vary: Cookie`。
+ * 认证态响应一律 `no-store`，并按认证头和检查模式设置 Vary。
  *
  * 这个响应随会话 Cookie 变化。缺 `no-store` 时，中间缓存（或浏览器启发式
  * 缓存）可能把「已登录」的结果拿去应答另一个人 —— 那是最糟糕的一类缓存事故。
@@ -228,7 +239,7 @@ function jsonResponse(body, status = 200) {
     headers: {
       'Content-Type': 'application/json',
       'Cache-Control': 'no-store',
-      Vary: 'Cookie',
+      Vary: 'Cookie, Authorization, X-KVault-Session-Only',
     },
   });
 }

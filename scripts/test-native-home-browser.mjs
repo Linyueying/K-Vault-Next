@@ -46,7 +46,7 @@ async function pageFixture(browser,{width=360,theme='dark',auth=role.admin,seedT
     if(url.pathname==='/api/manage/settings')return route.fulfill({json:{success:true}});
     if(url.pathname.startsWith('/api/'))return route.fulfill({json:{}});
     const file=url.pathname==='/'?'/index.html':url.pathname==='/promo'?'/promo.html':url.pathname;
-    if(!/^\/(?:assets\/[A-Za-z0-9_.\/-]+|index\.html|promo\.html|login\.html)$/.test(file)||file.includes('..'))return route.fulfill({status:404});
+    if(!/^\/(?:assets\/[A-Za-z0-9_.\/-]+|index\.html|promo\.html|login\.html|share\.html)$/.test(file)||file.includes('..'))return route.fulfill({status:404});
     try {
       const body=await readFile(path.join(ROOT,file.slice(1)));
       return route.fulfill({body,contentType:mime[path.extname(file)]||'application/octet-stream'});
@@ -54,6 +54,78 @@ async function pageFixture(browser,{width=360,theme='dark',auth=role.admin,seedT
   });
   return {ctx,page,requests,errors};
 }
+
+test('browser: collect groups destination and creation, clears only the selected revoked record after confirmation',
+  {skip:!enabled,timeout:30_000},async()=>{
+  const browser=await createBrowser();
+  try {
+    const {page,errors}=await pageFixture(browser,{width:390,theme:'light',hasTouch:true});
+    const active={id:'a'.repeat(32),title:'活动照片',folder_path:'',expires_at:Date.now()+86400000,backend:'telegram',revoked:0};
+    const past={...active,id:'b'.repeat(32),title:'期末作业',revoked:1,backend:'r2'};
+    const writes=[];
+    await page.route('**/api/manage/collect*',route=>{
+      if(route.request().method()==='GET')return route.fulfill({json:{links:writes.length?[active]:[active,past],
+        hasMore:false,defaultStorage:'telegram',storages:{r2:true,telegram:true}}});
+      writes.push(route.request().postDataJSON());
+      return route.fulfill({json:{ok:true,id:past.id,cleared:true}});
+    });
+    await page.goto(origin+'/?view=shares&tab=collect');
+    const main=page.locator('#nshare-page-collect');
+    const btn=name=>main.getByRole('button',{name,exact:true});
+    await btn('清除记录').waitFor();
+    assert.equal(await main.getByRole('button',{name:/默认使用|私有 R2/}).count(),0);
+    assert.equal(await main.getByRole('region',{name:'收件目标目录'}).getByRole('button',{name:'新建收件链接'}).isEnabled(),true);
+    assert.equal(await btn('撤销收件链接').count(),1);
+    assert.equal(await btn('查看投递').count(),2);
+    await page.setViewportSize({width:320,height:720});
+    assert.equal(await main.evaluate(el=>el.scrollWidth<=el.clientWidth+1),true);
+    await btn('清除记录').click();
+    await main.getByText('期末作业',{exact:true}).waitFor();
+    await main.getByText(/不会删除已接收的文件/).waitFor();
+    await btn('取消').click();assert.deepEqual(writes,[]);
+    await btn('清除记录').click();await btn('确认：清除记录').click();
+    await btn('撤销收件链接').waitFor();
+    await main.getByText('期末作业',{exact:true}).waitFor({state:'detached'});
+    assert.deepEqual(writes,[{action:'clear-record',id:past.id,confirmed:true}]);
+    assert.equal(await btn('清除记录').count(),0);
+    assert.deepEqual(errors,[]);
+  }finally{await browser.close();}
+});
+
+test('browser: creating a collection uses only the verified folder and current storage, including legacy drafts',
+  {skip:!enabled,timeout:30_000},async()=>{
+  const browser=await createBrowser();
+  try {
+    const {page,errors}=await pageFixture(browser,{width:1440,theme:'dark'});
+    const writes=[];
+    await page.route('**/api/manage/folders',route=>route.fulfill({json:{success:true,folders:[{path:'Art'}]}}));
+    await page.route('**/api/manage/collect*',route=>{
+      if(route.request().method()==='GET')return route.fulfill({json:{links:[],hasMore:false,defaultStorage:'telegram',storages:{r2:true,telegram:true}}});
+      writes.push(route.request().postDataJSON());
+      return route.fulfill({status:201,json:{id:'a'.repeat(32),url:origin+'/collect.html#'+'b'.repeat(64)}});
+    });
+    const body=await readFile(path.join(ROOT,'index.html'));
+    await page.route('**/admin/shares?*',route=>route.fulfill({body,contentType:'text/html'}));
+    const main=page.locator('#nshare-page-collect');
+    const btn=name=>main.getByRole('button',{name,exact:true});
+    await page.goto(origin+'/?view=shares&tab=collect');
+    await btn('选择目录').click();await btn('Art').click();
+    await btn('新建收件链接').click();
+    await main.getByText('目标目录：Art',{exact:true}).waitFor();
+    assert.equal(await btn('Telegram').getAttribute('aria-pressed'),'true');
+    await btn('私有 R2').click();
+    await main.getByLabel('收件标题',{exact:true}).fill('作业');
+    await btn('核对并继续').click();assert.deepEqual(writes,[]);
+    await btn('确认：创建收件链接').click();
+    await main.getByLabel('一次性收件链接').waitFor();
+    assert.deepEqual(writes.map(b=>[b.action,b.folderPath,b.storage]),[['create','Art','r2']]);
+    await page.goto(origin+'/admin/shares?tab=collect&folder=Art');
+    await main.getByText('目标目录：Art',{exact:true}).waitFor();
+    assert.equal(await btn('Telegram').getAttribute('aria-pressed'),'true');
+    assert.equal(writes.length,1);
+    assert.deepEqual(errors,[]);
+  }finally{await browser.close();}
+});
 
 test('browser: native entry paints before auth and never requests code on section switches',
   {skip:!enabled,timeout:60_000},async()=>{
@@ -1669,6 +1741,65 @@ test('browser: device theme switches immediately and survives reload',
   } finally {await browser.close();}
 });
 
+test('browser: URL queue shows the live filename and confirmed parts before completion',
+  {skip:!enabled,timeout:30_000},async()=>{
+  const browser=await createBrowser();
+  const release=Promise.withResolvers();
+  try {
+    const {page,errors}=await pageFixture(browser,{width:360,theme:'light'});
+    page.setDefaultTimeout(5000);
+    const fileName='旅行记录-2026-夏季-'+'long-name-'.repeat(4)+'01.mp4';
+    const chunkSize=8*1024**2,size=2*chunkSize;
+    await page.route('**/api/manage/upload/options',r=>r.fulfill({json:{options:[{
+      id:'r2',label:'R2',maxBytes:size,directThreshold:65536,supportsChunkUpload:true}]}}));
+    await page.route('**/api/manage/upload/url',r=>r.fulfill({json:{ok:true,rangeChunked:true,
+      storage:'r2',fileName,size,chunkSize,totalChunks:2,validator:'etag',acceptRanges:true}}));
+    await page.route('**/api/manage/upload/init',r=>r.fulfill({json:{uploadId:'7'.repeat(32),parts:[]}}));
+    await page.route('**/api/chunked-upload/url-chunk',async r=>{
+      const {chunkIndex}=r.request().postDataJSON();
+      if(chunkIndex)await release.promise;
+      else await new Promise(resolve=>setTimeout(resolve,150)); // Allow one real speed sample.
+      await r.fulfill({json:{success:true,partNumber:chunkIndex+1,etag:'e'+chunkIndex,size:chunkSize}});
+    });
+    await page.route('**/api/manage/upload/complete',r=>r.fulfill({json:{src:'/file/result',fileName,size}}));
+    await page.goto(origin+'/?view=transfers');
+    const view=page.locator('[data-native-transfer-view]');
+    await view.getByRole('tab',{name:'URL 转存',exact:true}).click();
+    await view.getByLabel('文件直链').fill('https://cdn.test/download?token=private');
+    await view.getByRole('button',{name:'加入转存队列'}).click();
+    const card=view.locator('.kv-transfer-card');
+    const bar=card.getByRole('progressbar',{name:fileName+'传输进度'});
+    await card.getByText('分片 1/2',{exact:true}).waitFor();
+    assert.equal(await bar.getAttribute('value'),'50');
+    assert.equal(await card.locator('.kv-transfer-card__name').innerText(),fileName);
+    assert.equal(await card.locator('.kv-transfer-card__status').innerText(),'上传中');
+    assert.match(await card.innerText(),/已上传 8.0 MiB \/ 16.0 MiB/);
+    assert.match(await card.innerText(),/iB\/s.*剩余约/s);
+    assert.ok(await card.getByRole('button',{name:'暂停'}).isEnabled());
+    assert.doesNotMatch(await card.innerText(),/连接中|private|cdn\.test/);
+    for(const width of [320,390,1280]){
+      await page.setViewportSize({width,height:800});
+      // Read both elements in one layout snapshot after the viewport resize.
+      const geometry=await card.evaluate(el=>{
+        const name=el.querySelector('.kv-transfer-card__name')?.getBoundingClientRect();
+        const badge=el.querySelector('.kv-transfer-card__status')?.getBoundingClientRect();
+        return {
+          width:innerWidth,
+          fits:el.scrollWidth<=el.clientWidth && document.documentElement.scrollWidth<=innerWidth,
+          sameLine:Boolean(name?.width && name.height && badge?.width && badge.height &&
+            name.right<=badge.left && Math.abs(name.top-badge.top)<2),
+        };
+      });
+      assert.deepEqual(geometry,{width,fits:true,sameLine:true});
+    }
+    release.resolve();
+    await card.getByText('已收到回执',{exact:true}).waitFor();
+    assert.equal(await bar.getAttribute('value'),'100');
+    assert.doesNotMatch(await card.innerText(),/MiB\/s|剩余约/);
+    assert.deepEqual(errors,[]);
+  } finally {release.resolve();await browser.close();}
+});
+
 test('browser: desktop transfer surfaces align with the workspace without stretching URL fields',
   {skip:!enabled,timeout:35_000},async()=>{
   const browser=await createBrowser();
@@ -1788,6 +1919,12 @@ test('browser: confirmed transfer actions share one surface and retain separate 
         });
         await page.goto(origin+'/?view=transfers');
         const view=page.locator('[data-native-transfer-view]');
+        await view.evaluate(el=>{
+          window.queueEntries=0;
+          el.addEventListener('transitionrun',e=>{
+            if(e.target.matches('.ntx-list > .kv-transfer-card')&&e.propertyName==='translate')window.queueEntries++;
+          });
+        });
         const choosing=page.waitForEvent('filechooser');
         await view.getByRole('button',{name:'选择文件',exact:true}).click();
         await (await choosing).setFiles({name:fileName,mimeType:'text/plain',buffer:Buffer.from('fixture')});
@@ -1843,6 +1980,8 @@ test('browser: confirmed transfer actions share one surface and retain separate 
         await opened.waitForLoadState();
         assert.equal(new URL(opened.url()).pathname,link);
         assert.equal(uploads,1);
+        assert.equal(await page.evaluate(()=>window.queueEntries),low||motion==='reduce'?0:1,
+          'a new task enters once, receipt updates never replay the card');
         assert.deepEqual(errors,[]);
       } finally {release.resolve();await ctx.close();}
     }
@@ -1855,6 +1994,7 @@ test('browser: login stays put on auth service errors and redirects only after c
   const {page,ctx}=await pageFixture(browser,{});
   try {
     page.setDefaultTimeout(5000);
+    await page.setViewportSize({width:1280,height:800});
     let checkMode='preview',loginMode='success',checks=0,posts=0;
     await page.route('**/api/auth/check',r=>{
       checks++;
@@ -2001,6 +2141,7 @@ test('browser: native file dialogs, sharing and site settings use one capsule pe
       const {page,ctx,errors}=await pageFixture(browser,{width,theme:width<960?'light':'dark'});
       try {
         page.setDefaultTimeout(5000);
+        if(width===1440)await page.emulateMedia({reducedMotion:'no-preference'});
         const writes=[];
         const share={kvKey:'capsule.txt',fileName:'capsule.txt',sharePath:'/s/capsule',shareSlug:'capsule',active:true,expired:false};
         let shared=true,brand='Before';
@@ -2055,6 +2196,11 @@ test('browser: native file dialogs, sharing and site settings use one capsule pe
         await page.getByRole('button',{name:'检查更改',exact:true}).click();
         await page.getByRole('button',{name:'确认保存',exact:true}).click();
         await onlyCapsule('站点设置已保存。');
+        const management=page.locator('.ns-management');
+        await management.getByRole('button',{name:'影像展作品'}).click();
+        assert.equal(await management.evaluate(el=>getComputedStyle(el).animationName!=='none'),width===1440);
+        await management.getByRole('button',{name:'关闭此项'}).click();
+        await management.getByRole('button',{name:'影像展作品'}).waitFor();
         assert.deepEqual(writes,['folder','revoke','settings']);
         assert.deepEqual(errors,[]);
       }finally{await ctx.close();}
@@ -2470,4 +2616,138 @@ test('browser: a single recycle previews only the confirmed row, preserves undo 
       }finally{gate.resolve();await ctx.close();}
     }
   }finally{await browser.close();}
+});
+
+test('browser: local tab markers follow rapid keyboard changes and history reorders only retained cards',
+  {skip:!enabled,timeout:35_000},async()=>{
+  const browser=await createBrowser();
+  try {
+    for(const [width,theme,mode] of [[1440,'light','normal'],[390,'dark','normal'],[320,'dark','reduce'],[390,'light','low']]){
+      const {page,ctx,errors}=await pageFixture(browser,{width,theme});
+      try {
+        page.setDefaultTimeout(4000);
+        await page.emulateMedia({reducedMotion:mode==='reduce'?'reduce':'no-preference'});
+        await page.addInitScript(()=>localStorage.setItem('uploadHistory',JSON.stringify(
+          ['first','second'].map((name,i)=>({name,url:'/file/'+name,uploadTime:1700000000000+i})))));
+        await page.goto(origin+'/?view=transfers');
+        await page.locator('.ntx-drop').waitFor();
+        if(mode==='low')await page.evaluate(()=>document.documentElement.dataset.perf='low');
+        for(const selector of ['.ntx-switch','.ns-tabs']){
+          if(selector==='.ns-tabs')await page.locator(layout+' a[data-section=shares]').click();
+          const tabs=page.locator(selector);
+          await tabs.waitFor();
+          const moving=()=>tabs.evaluate(el=>el.getAnimations({subtree:true}).some(a=>
+            a.effect.pseudoElement==='::before'&&a.transitionProperty==='transform'&&a.effect.getTiming().duration>1));
+          assert.equal(await moving(),false,'initial selection is still');
+          await tabs.getByRole('tab').first().focus();
+          await page.keyboard.press('ArrowRight');
+          assert.equal(await moving(),mode==='normal');
+          await page.keyboard.press('Home');
+          await page.keyboard.press('End');
+          await tabs.evaluate(el=>Promise.allSettled(el.getAnimations({subtree:true}).map(a=>a.finished)));
+          assert.ok(await tabs.evaluate(el=>{
+            const active=el.querySelector('[aria-selected=true]'),style=getComputedStyle(el,'::before');
+            if(active!==el.lastElementChild||active!==document.activeElement)return false;
+            if(style.content==='none')return true;
+            const pos=new DOMMatrix(style.transform);
+            return Math.abs(pos.m41-active.offsetLeft)<1&&Math.abs(pos.m42-active.offsetTop)<1&&
+              Math.abs(parseFloat(style.width)-active.offsetWidth)<1;
+          }));
+          if(selector!=='.ntx-switch')continue;
+          const history=page.locator('.ntx-history');
+          await history.locator('.kv-transfer-card').first().waitFor();
+          await history.evaluate(el=>Promise.allSettled(el.closest('[role=tabpanel]').getAnimations().map(a=>a.finished)));
+          const result=await history.evaluate(async el=>{
+            const row=el.querySelector('li'),sort=el.querySelector('#ntx-history-sort');
+            const initial=row.getAnimations().length;
+            sort.value='old';sort.dispatchEvent(new Event('change',{bubbles:true}));
+            await new Promise(requestAnimationFrame);
+            return [initial,row===el.querySelector('li:last-child'),row.getAnimations().some(a=>
+              a.transitionProperty==='translate'&&a.effect.getTiming().duration>1)];
+          });
+          assert.deepEqual(result,[0,true,mode==='normal']);
+        }
+        assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+        assert.deepEqual(errors,[]);
+      } finally {await ctx.close();}
+    }
+  } finally {await browser.close();}
+});
+
+test('browser: bundle sort moves retained items and keeps the selected file in both layouts',
+  {skip:!enabled,timeout:25_000},async()=>{
+  const browser=await createBrowser();
+  const {ctx,page,errors}=await pageFixture(browser,{width:390,hasTouch:true});
+  try {
+    page.setDefaultTimeout(4000);
+    await page.emulateMedia({reducedMotion:'no-preference'});
+    await page.route('**/api/share-info?*',r=>r.fulfill({json:{bundle:true,files:
+      ['alpha.txt','beta.txt'].map(fileName=>({fileName,fileUrl:'/file/'+fileName,fileSize:42}))}}));
+    await page.goto(origin+'/share.html?b=fixture');
+    await page.getByRole('checkbox',{name:'alpha.txt'}).tap();
+    for(const selector of ['.blist','.bgrid']){
+      if(selector==='.bgrid')await page.getByTitle('网格视图').tap();
+      const result=await page.locator(selector).evaluate(async list=>{
+        const first=list.firstElementChild;
+        document.querySelector('button[title*="点击改"]').click();
+        await new Promise(requestAnimationFrame);
+        return [first===list.lastElementChild,first.getAnimations().some(a=>a.transitionProperty==='translate')];
+      });
+      assert.deepEqual(result,[true,true]);
+      assert.equal(await page.getByRole('checkbox',{name:'alpha.txt'}).getAttribute('aria-checked'),'true');
+    }
+    assert.deepEqual(errors,[]);
+  } finally {await ctx.close();await browser.close();}
+});
+
+test('browser: login cools down only the limited method and retries session confirmation without credentials',
+  {skip:!enabled,timeout:30_000},async()=>{
+  const browser=await createBrowser();
+  const {page,ctx,errors}=await pageFixture(browser,{width:320,hasTouch:true});
+  try {
+    page.setDefaultTimeout(5000);
+    let posts=0,checks=0;
+    const policy = (await readFile(path.join(ROOT,'_headers'),'utf8')).split('\n/login.html\n')[1]
+      .match(/Content-Security-Policy: (.+)/)[1];
+    await page.route('**/login.html?*',async r=>r.fulfill({
+      body:await readFile(path.join(ROOT,'login.html')),contentType:'text/html',
+      headers:{'Content-Security-Policy':policy},
+    }));
+    await page.route('**/api/auth/passkey',r=>r.fulfill({
+      status:429,json:{success:false,error:{code:'PASSKEY_RATE_LIMIT',retryAfterMs:1000}},
+    }));
+    await page.route('**/api/auth/check',r=>{
+      checks++;
+      assert.equal(r.request().headers()['x-kvault-session-only'],'1');
+      if(checks===2)return r.fulfill({status:503,json:{}});
+      return r.fulfill({json:{authenticated:checks>=3,authRequired:true,passkeyAvailable:true}});
+    });
+    await page.route('**/api/auth/login',r=>{
+      posts++;
+      assert.equal(r.request().postDataJSON().remember,false);
+      return posts===1?r.fulfill({status:429,headers:{'Retry-After':'2'},body:''}):r.fulfill({json:{success:true}});
+    });
+    const button=page.locator('#loginBtn'),passkey=page.locator('#passkeyLoginBtn');
+    await page.goto(origin+'/login.html?redirect='+encodeURIComponent('/folder/..//other.invalid'));
+    await passkey.waitFor();
+    await passkey.click();
+    await page.getByRole('button',{name:/Passkey .*秒后重试/}).waitFor();
+    assert.ok(await button.isEnabled());
+    await page.locator('#username').fill('fixture');
+    await page.locator('#password').fill('fixture');
+    await page.locator('#remember').uncheck();
+    await page.getByRole('button',{name:'显示密码'}).click();
+    await page.getByRole('button',{name:'使用 Passkey 登录'}).waitFor();
+    await button.click();
+    await page.getByRole('button',{name:/密码登录 .*秒后重试/}).waitFor();
+    assert.equal(await page.locator('#password').getAttribute('type'),'password');
+    assert.ok(await button.isDisabled());
+    assert.ok(await passkey.isEnabled());
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+    await button.click();
+    await page.getByRole('button',{name:'重新检查登录状态'}).click();
+    await page.waitForURL(origin+'/');
+    assert.equal(posts,2);
+    assert.deepEqual(errors,[]);
+  }finally{await ctx.close();await browser.close();}
 });

@@ -1,4 +1,5 @@
 // @ts-check
+import { validAuthOrigin } from '../../utils/auth-request.js';
 import { hasStepUp } from '../../utils/step-up.js';
 import { checkAuthentication, isAuthRequired } from '../../utils/auth.js';
 import { hasSessionDatabase, listSessions, revokeSessions } from '../../utils/auth-sessions.js';
@@ -43,8 +44,8 @@ export async function onRequestGet(context) {
     const auth = await authorize(context);
     if (auth instanceof Response) return auth;
     return json({ sessions: await listSessions(context.env, auth) });
-  } catch (error) {
-    console.error('List sessions:', error);
+  } catch {
+    console.error('List sessions failed');
     return apiError('SESSIONS_UNAVAILABLE', '暂时无法读取设备列表。', 503);
   }
 }
@@ -57,9 +58,7 @@ export async function onRequestGet(context) {
 export async function onRequestDelete(context) {
   const { request, env } = context;
   const url = new URL(request.url);
-  const origin = request.headers.get('Origin');
-  if ((origin && origin !== url.origin) ||
-      ['cross-site', 'same-site'].includes(request.headers.get('Sec-Fetch-Site'))) {
+  if (!validAuthOrigin(request)) {
     return apiError('SESSION_ORIGIN', '请求来源无效。', 403);
   }
 
@@ -82,7 +81,7 @@ export async function onRequestDelete(context) {
     return json({ revoked: await revokeSessions(env, auth, id) });
   } catch (error) {
     if (error.status) return apiError(error.code, error.message, error.status);
-    console.error('Revoke sessions:', error);
+    console.error('Revoke sessions failed');
     return apiError('SESSIONS_UNAVAILABLE', '暂时无法撤销会话。', 503);
   }
 }

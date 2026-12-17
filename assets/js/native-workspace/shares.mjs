@@ -1,5 +1,5 @@
 // @ts-check
-import {watchPanel} from './panel-motion.mjs';
+import {watchPanel,watchTabs} from './panel-motion.mjs';
 import {useNativeFileTools} from './files3-tools-view.mjs';
 import {isFolderPath} from './files2-controller.mjs';
 
@@ -49,6 +49,8 @@ export const SharesView={name:'SharesView',props:{workspace:{type:Object,require
   compact.addEventListener('change',resize);
   onBeforeUnmount(()=>compact.removeEventListener('change',resize));
   watch(()=>[active(),tab(),folder(),search.value,filter.value,ws.auth.epoch],()=>{expanded.value=null;},{flush:'sync'});
+  const tabTrack=ref(null);
+  watchTabs(watch,tabTrack,()=>active()?tab():null);
   watchPanel(watch,()=>active()?tab()+':'+filter.value:null,'.nshare > [role=tabpanel]:not([hidden])');
   let job=null,alive=true;const abort=()=>{job?.abort();job=null;paths.value=new Set();status.value='idle';};
   const folderKnown=p=>active()&&status.value==='ready'&&p===folder()&&paths.value.has(p);
@@ -80,10 +82,10 @@ export const SharesView={name:'SharesView',props:{workspace:{type:Object,require
     const file=k==='shares',bundle=k==='bundles',link=k==='links',folderShare=bundle&&r.folderShare;
     const title=file?r.fileName||'未命名文件':bundle?(folderShare?r.folderPath||r.title:r.title)||'文件合集':label;
     const media=file||k==='inbox',fIcon=media&&kv?.fileIconClass?.(r.fileName||r.name||'',r.fileType||'',false);
-    const icon=fIcon?h('i',{class:fIcon}):ico(link?'copy':folderShare?'folder':bundle?'stack':'inbox');
+    const icon=fIcon?h('i',{class:fIcon}):ico(folderShare?'folder':bundle?'stack':'inbox');
     const meta=file?[r.shareSlug?'/s/'+r.shareSlug:'自动短链',nonnegative(r.fileSize)?kv?.formatBytes?.(r.fileSize):'',expiry(r.shareExpiresAt),providers[r.storageType]||'']:
       bundle?[nonnegative(r.fileCount)?r.fileCount+' 个文件':'',expiry(r.expiresAt),nonnegative(r.missingCount)&&r.missingCount>0?'有 '+r.missingCount+' 个成员未找到':'']:
-      link?[r.folder_path||'根目录',r.backend==='r2'?'私有 R2':r.backend==='telegram'?'Telegram':'存储未返回',r.expires_at>0?expiry(r.expires_at):'']:
+      link?[r.folder_path||'根目录',!r.revoked&&r.expires_at>0?expiry(r.expires_at):'']:
       [sub];
     const linkStatus=link&&(r.revoked?'已撤销':r.target_lost?'目标不可用':!nonnegative(r.expires_at)||r.expires_at===0?'状态未返回':r.expires_at<=Date.now()?'已到期':'收件中');
     const badges=file||bundle?[folderShare&&chip('实时'),r.passwordProtected===true&&chip([ico('lock'),'密码'],'lock'),byStatus(r)!=='生效中'&&chip(byStatus(r),'warn')]:link?[chip(linkStatus,linkStatus==='收件中'?'':'warn')]:[];
@@ -111,7 +113,7 @@ export const SharesView={name:'SharesView',props:{workspace:{type:Object,require
       e.preventDefault();e.stopPropagation();expanded.value=null;
       e.currentTarget.querySelector('.ns-more')?.focus({preventScroll:true});
     };
-    return h('li',{class:['ns-row',r.expired===true&&'is-muted'],key},[
+    return h('li',{class:['ns-row',link&&'ns-collect-row',(r.expired===true||link&&r.revoked)&&'is-muted'],key},[
       h('div',{class:'ns-main'},[h('span',{class:['ns-file-icon',folderShare&&'is-folder'],'aria-hidden':'true'},[icon]),h('div',{class:'ns-body'},[
         h('div',{class:'ns-name-line'},[h('strong',{class:'ns-name',title},title),nameTag&&nameTag!==title&&h('span',{class:'ns-tag',title:nameTag},nameTag)]),
         h('div',{class:'ns-meta'},[...meta.filter(Boolean).map((v,i)=>h('span',{class:['ns-meta-piece',file&&i===0&&'ns-slug']},v)),...badges])])]),
@@ -140,7 +142,7 @@ export const SharesView={name:'SharesView',props:{workspace:{type:Object,require
       }):(k==='shares'||bundle)&&createLink(bundle?'选择多个文件':'选择文件')
     ]);
   }
-  const appearance={row,displayState,filterRows:(rows,k)=>filterShareDisplay(rows,k,search.value,filter.value)};
+  const appearance={row,displayState,collectDestination:folders,filterRows:(rows,k)=>filterShareDisplay(rows,k,search.value,filter.value)};
   const tools=useNativeFileTools(ws,{mayFile:()=>false,selected:()=>[],folder,mayFolder:folderKnown,
     refresh:async()=>{},committed:()=>{},appearance},'shares');
   onBeforeUnmount(()=>{alive=false;abort();});
@@ -175,10 +177,12 @@ export const SharesView={name:'SharesView',props:{workspace:{type:Object,require
       ])
     ]);
   }
-  function folders(){
-    const p=folder(),label=tab()==='collect'?'收件目标目录':'实时分享目录';
-    return h('section',{class:'nshare-destination','aria-label':label},[
+  /** @param {{create:()=>void,disabled:boolean,notice:string}} [collect] */
+  function folders(collect){
+    const p=folder(),label=collect?'收件目标目录':'实时分享目录';
+    return h('section',{class:['nshare-destination',collect&&'ns-collect-create'],'aria-label':label},[
       h('div',{class:'nf3-actions'},[
+        collect&&h('span',{class:'ns-file-icon','aria-hidden':'true'},[ico('folder')]),
         h('strong',{class:'ns-destination-label'},label),
         h('span',{class:'ns-destination-path',title:p||'根目录'},p||'根目录'),
         btn(pick.value?'收起目录':'选择目录',()=>{if(pick.value)closePicker();else pick.value=true;},{
@@ -190,12 +194,17 @@ export const SharesView={name:'SharesView',props:{workspace:{type:Object,require
       // Keep only the grid track mounted so rapid reversals retain their height.
       h('div',{class:'collapse ns-picker-fold',inert:!pick.value||undefined},[
         h(Transition,{name:'ns-picker'},()=>pick.value?picker(p):null)
-      ])
+      ]),
+      collect?.notice&&h('p',{role:'status'},collect.notice),
+      collect&&btn([ico('plus'),h('span','新建收件链接')],()=>{
+        if(pick.value)closePicker();
+        collect.create();
+      },{class:'btn btn--primary ns-create',disabled:collect.disabled})
     ]);
   }
   function tabBar(current){
     return h('div',{class:'ns-toolbar'},[
-      h('div',{class:'kv-segment kv-segment--scroll ns-tabs',role:'tablist','data-kv-tabkeys':'','aria-label':'分享类型'},
+      h('div',{ref:tabTrack,class:'kv-segment kv-segment--scroll ns-tabs',role:'tablist','data-kv-tabkeys':'','aria-label':'分享类型'},
         Object.entries(tabs).map(([key,title])=>jump([h('span',title)],'shares',
           {shareTab:key,path:current===key?folder():'',collectDraft:false},{
             key,id:'nshare-tab-'+key,class:'kv-segment__item',role:'tab','aria-selected':String(current===key),
@@ -240,7 +249,7 @@ export const SharesView={name:'SharesView',props:{workspace:{type:Object,require
       tabBar(k),
       showTools&&searchTools(bundle,state.locked),
       ...Object.keys(tabs).map(key=>h('section',{key,id:'nshare-page-'+key,role:'tabpanel','aria-labelledby':'nshare-tab-'+key,hidden:k!==key},k===key?[
-        collect||bundle?folders():null,
+        bundle?folders():null,
         tools.render()
       ]:[])),
     ]);

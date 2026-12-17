@@ -11,6 +11,11 @@ import { inferFileType } from './file-type.js';
 export const MAX_BYTES = 4 * 1024 * 1024;
 const CLEAN_AFTER = 60 * 60 * 1000;
 const DAY = 86400000;
+// collect_links.target_lost: 0 = attached, 1 = folder lost, 2 = detached
+// from admin history after revocation. Keep the original link, FK receipts
+// and R2 binding evidence. LIVE, acceptance and both folder triggers already
+// require 0; legacy revoke writes only revoked=1 and cannot undo detachment.
+const HISTORY_CLEARED = 2;
 let inFlight=0;
 
 function invalidLink() { fail(404,'链接不可用。'); }
@@ -273,7 +278,7 @@ export async function managerRequest(context) {
     if(url.searchParams.has('download'))return downloadEntry(context,id(url.searchParams.get('download')));
     if(request.method==='HEAD')fail(405,'不支持此操作。');
     const offset=num(Number(url.searchParams.get('offset')||0),0,10000000);
-    const rows=await statement(env,'SELECT id,title,folder_path,created_at,expires_at,max_files,max_file_bytes,max_total_bytes,revoked,target_lost,backend FROM collect_links ORDER BY created_at DESC,id DESC LIMIT 51 OFFSET ?',offset).all();
+    const rows=await statement(env,'SELECT id,title,folder_path,created_at,expires_at,max_files,max_file_bytes,max_total_bytes,revoked,target_lost,backend FROM collect_links WHERE target_lost<>? ORDER BY created_at DESC,id DESC LIMIT 51 OFFSET ?',HISTORY_CLEARED,offset).all();
     return json({links:rows.results.slice(0,50),hasMore:rows.results.length>50,defaultStorage:await preferredStorage(env),storages:{telegram:Boolean(collectTelegramConfig(env)),r2:Boolean(env.R2_BUCKET?.head)}});
   }
   const b=await adminBody(request);
@@ -284,13 +289,28 @@ export async function managerRequest(context) {
     return json({ok:true,defaultStorage:b.storage});
   }
   if (b.action==='revoke') {
-    const r=await statement(env,'UPDATE collect_links SET revoked=1 WHERE id=?',id(b.id)).run();
+    const r=await statement(env,'UPDATE collect_links SET revoked=1 WHERE id=? AND target_lost<>?',id(b.id),HISTORY_CLEARED).run();
     if (!changedCount(r)) fail(404,'未找到链接。');
     return json({ok:true});
   }
+  if (b.action==='clear-record') {
+    const link=id(b.id);
+    if (b.confirmed!==true) fail(400,'请确认清除这条收件记录。');
+    // One conditional write, never a read-then-delete. A visitor reservation
+    // requires LIVE and every nonterminal or unknown state blocks detachment.
+    const r=await statement(env,`
+      UPDATE collect_links SET target_lost=?
+      WHERE id=? AND revoked=1 AND target_lost IN (0,1)
+        AND NOT EXISTS (
+          SELECT 1 FROM collect_entries e WHERE e.link_id=collect_links.id
+            AND e.state NOT IN ('accepted','rejected','failed','collision')
+        )`,HISTORY_CLEARED,link).run();
+    if (!changedCount(r)) fail(409,'请刷新收件记录，确认链接已撤销且投递均已处理。');
+    return json({ok:true,cleared:true,id:link});
+  }
   if (b.action==='submissions') {
     const offset=num(b.offset??0,0,10000000);
-    const r=await statement(env,"SELECT e.id,e.name,e.bytes,e.state,e.created_at,l.backend AS storage FROM collect_entries e JOIN collect_links l ON l.id=e.link_id WHERE e.link_id=? AND (e.state IN ('received','accepted','discard','rejected') OR (l.backend='telegram' AND e.state IN ('mp_open','mp_cleanup','tg_discard'))) ORDER BY e.created_at DESC,e.id DESC LIMIT 51 OFFSET ?",id(b.id),offset).all();
+    const r=await statement(env,"SELECT e.id,e.name,e.bytes,e.state,e.created_at,l.backend AS storage FROM collect_entries e JOIN collect_links l ON l.id=e.link_id WHERE e.link_id=? AND l.target_lost<>? AND (e.state IN ('received','accepted','discard','rejected') OR (l.backend='telegram' AND e.state IN ('mp_open','mp_cleanup','tg_discard'))) ORDER BY e.created_at DESC,e.id DESC LIMIT 51 OFFSET ?",id(b.id),HISTORY_CLEARED,offset).all();
     return json({entries:r.results.slice(0,50),hasMore:r.results.length>50});
   }
   if (b.action==='accept') return acceptEntry(env,id(b.id));

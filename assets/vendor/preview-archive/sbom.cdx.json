@@ -1,0 +1,136 @@
+{
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.6",
+  "serialNumber": "urn:uuid:1987d415-8d4e-5310-a991-994d5d3f6385",
+  "version": 1,
+  "metadata": {
+    "timestamp": "2026-11-08T14:12:55.507Z",
+    "tools": {
+      "components": [
+        {
+          "type": "application",
+          "name": "WASM Zoo metadata generator",
+          "version": "0.19.0",
+          "externalReferences": [
+            {
+              "type": "vcs",
+              "url": "https://github.com/ttomohisa/wasm-zoo"
+            }
+          ]
+        },
+        {
+          "type": "application",
+          "name": "Emscripten",
+          "version": "6.0.6",
+          "properties": [
+            {
+              "name": "wasm-zoo:commit",
+              "value": "ce75e06884093bcefb86a6b8fd56a5d62a4cc245"
+            }
+          ]
+        }
+      ]
+    },
+    "component": {
+      "type": "application",
+      "bom-ref": "pkg:generic/wasm-zoo/libarchive@3.8.11?profile=browser-full&zoo=0.3.3",
+      "group": "wasm-zoo",
+      "name": "libarchive",
+      "version": "3.8.11",
+      "licenses": [
+        {
+          "license": {
+            "name": "BSD-2-Clause"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "wasm-zoo:profile",
+          "value": "browser-full"
+        },
+        {
+          "name": "wasm-zoo:builder-version",
+          "value": "0.3.3"
+        },
+        {
+          "name": "wasm-zoo:target",
+          "value": "browser"
+        },
+        {
+          "name": "wasm-zoo:sbom-completeness",
+          "value": "best-effort exact inventory from pinned build inputs"
+        }
+      ]
+    }
+  },
+  "components": [
+    {
+      "type": "library",
+      "bom-ref": "upstream:libarchive:3.8.11",
+      "name": "libarchive",
+      "version": "3.8.11",
+      "licenses": [
+        {
+          "license": {
+            "name": "BSD-2-Clause"
+          }
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/libarchive/libarchive"
+        },
+        {
+          "type": "website",
+          "url": "https://www.libarchive.org/"
+        }
+      ],
+      "properties": [
+        {
+          "name": "wasm-zoo:upstream-ref",
+          "value": "v3.8.11"
+        },
+        {
+          "name": "wasm-zoo:upstream-commit",
+          "value": "03036ffa409a2aa1c5bbad35be2202641a040fda"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "external:libarchive:browser-full:0:zlib",
+      "name": "zlib",
+      "version": "1.3.2",
+      "properties": [
+        {
+          "name": "wasm-zoo:source-description",
+          "value": "zlib 1.3.2 (Emscripten port)"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "external:libarchive:browser-full:1:bzip2",
+      "name": "bzip2",
+      "version": "1.0.6",
+      "properties": [
+        {
+          "name": "wasm-zoo:source-description",
+          "value": "bzip2 1.0.6 (Emscripten port)"
+        }
+      ]
+    }
+  ],
+  "dependencies": [
+    {
+      "ref": "pkg:generic/wasm-zoo/libarchive@3.8.11?profile=browser-full&zoo=0.3.3",
+      "dependsOn": [
+        "upstream:libarchive:3.8.11",
+        "external:libarchive:browser-full:0:zlib",
+        "external:libarchive:browser-full:1:bzip2"
+      ]
+    }
+  ]
+}

@@ -524,7 +524,8 @@ export const FilesView = {
       ownsPreview = true;
       quick.open(files,files.indexOf(row),event.currentTarget,item => {
         const url = new URL(fileHref(item),location.origin).href;
-        return {key:item.name,url,name:displayName(item),size:item.metadata.fileSize,nativeImage:true,copyUrl:copyDestination(item),download:() => download(item)};
+        return {key:item.name,url,name:displayName(item),size:item.metadata.fileSize,nativeImage:true,copyUrl:copyDestination(item),
+          mayPlay:() => !previewCovered() && mayRead(item),download:() => download(item)};
       });
     };
     const copy = async (row,trigger) => {

@@ -1,3 +1,4 @@
+import {watchPanel} from './panel-motion.mjs';
 import {PANELS,SCOPE,TOKEN_STORAGES,availableDatabaseActions,DB_SERIES_LIMIT,databaseSeriesKind,createAdvancedSettings,tokenForm} from './settings-advanced-model.mjs';
 
 const phaseText={idle:'待开始',checking:'正在迁移或核对',review:'需要核对',ready:'D1 已接管',kv:'兼容 KV 模式',
@@ -16,6 +17,8 @@ export const AdvancedSettings={
     const s=hub.s,form=ref(tokenForm()),explicitTokenForm=ref(false),editing=ref(''),label=ref(''),show=ref(false),listLimit=ref(40);
     const work=ref(null),locatorInput=ref(null),publishForm=reactive({title:'',tag:''});
     if(props.initialPublication)hub.openPublication(props.initialPublication);
+    watchPanel(watch,()=>ws.route.section==='settings'&&ws.route.group===props.group&&!ws.auth.covered&&!ws.auth.checking
+      ?s.panel:null,'.native-settings .ns-management');
     const drafts=()=>s.data?.items?.map(()=>({title:'',approved:false}))||[];
     const batchDraft=ref(drafts());
     const dav=reactive({username:'',password:'',backend:'',root:null});
@@ -182,10 +185,10 @@ export const AdvancedSettings={
           h('ul',d.codes.map((r,i)=>h('li',{key:i},[r.label+' · ',h('code',r.code)]))),
           field('输入已知的 KV 键，仅在本机匹配',h('input',{ref:locatorInput,type:'password',maxlength:2048,autocomplete:'off',spellcheck:false,disabled:locked})),
           btn('在本机匹配编号',()=>{const f=locatorInput.value;if(f){const value=f.value;f.value='';void hub.matchLocator(value);}},locked),
-          s.locatorResult?h('p',{role:'status'},s.locatorResult):null]):null,
+          s.locatorResult?h('p',{role:'status',class:'kv-feedback'},s.locatorResult):null]):null,
         h('div',{class:'ns-actions'},ops.map(op=>btn(actions[op],()=>hub.prepare(op),locked))),
         seriesKind&&!s.series?btn(seriesKind==='continue-series'?'连续推进已开始的迁移':'连续推进已开始的清理',()=>hub.prepare(seriesKind),locked):null,
-        s.series?h('div',{class:'ns-review'},[hint('本次续跑已收到 '+s.series.done+' / '+DB_SERIES_LIMIT+' 次批次回执。停止只阻止后续请求；服务端在途批次不能撤回。'),
+        s.series?h('div',{class:'ns-review kv-feedback'},[hint('本次续跑已收到 '+s.series.done+' / '+DB_SERIES_LIMIT+' 次批次回执。停止只阻止后续请求；服务端在途批次不能撤回。'),
           btn(s.series.stopped?'已停止续跑':'停止后续请求',hub.stopSeries,s.series.stopped)]):null,
         d.canConfigure && !d.busy && d.kv && d.d1 && typeof d.dual==='boolean'?
           h('div',{class:'ns-actions'},[btn((d.dual?'关闭':'启用')+'旧 KV 双写',()=>hub.prepare('dual'),locked),d.dualSource==='kv'?btn('恢复部署的双写策略',()=>hub.prepare('dual-default'),locked):null]):hint('当前迁移状态不允许改动 KV 双写。')];
@@ -206,15 +209,15 @@ export const AdvancedSettings={
       const items=PANELS[props.group]||[];
       if(!items.length || ws.auth.status!=='admin' || ws.route.section!=='settings' || ws.route.group!==props.group)return null;
       const item=s.panel==='publication'?['publication','公开到影像展']:items.find(([k])=>k===s.panel);
-      if(!item)return h('div',{class:'ns-card'},[h('h3','管理操作'),hint('只有打开某项后才读取对应数据。'),h('div',{class:'ns-operation-list'},
+      if(!item)return h('div',{class:'ns-card ns-management'},[h('h3','管理操作'),hint('只有打开某项后才读取对应数据。'),h('div',{class:'ns-operation-list'},
         items.map(([k,t])=>h('button',{type:'button',key:k,class:'ns-operation',disabled:k==='passkeys'&&ws.auth.session?.auth?.passkeyAvailable!==true,
           onClick:()=>void hub.open(k)},t)))]);
       const content=s.loaded && s.data ? (s.panel==='publication'?publication(s.data):s.panel==='show'?exhibition(s.data):s.panel==='tokens'?tokens(s.data):s.panel==='webdav'?webdav(s.data):['devices','passkeys'].includes(s.panel)?proofPanels(s.data):maintenance(s.data)) : [];
-      return h('div',{class:'ns-card','data-settings-panel':s.panel},[h('h3',item[1]),btn('关闭此项',close),
+      return h('div',{class:'ns-card ns-management','data-settings-panel':s.panel},[h('h3',item[1]),btn('关闭此项',close),
         ...content,publicationResults(),s.busy?hint('正在处理…'):null,
-        s.review?h('div',{class:'ns-review'},[h('strong','确认以下操作？'),hint(s.review),
+        s.review?h('div',{class:'ns-review kv-feedback'},[h('strong','确认以下操作？'),hint(s.review),
           h('div',{class:'ns-actions'},[btn(hub.confirmLabel,()=>void hub.commit(),s.busy),btn('取消',hub.cancel,s.busy)])]):null,
-        receipt(),s.message?h('p',{class:'ns-note',role:s.failed?'alert':'status'},s.message):null,
+        receipt(),s.message?h('p',{class:'ns-note kv-feedback',role:s.failed?'alert':'status'},s.message):null,
         s.panel==='publication'?btn('核对已展示作品',()=>void hub.open('show'),s.busy||!!s.review):s.panel==='connections'?(s.failed&&!s.loaded?btn('返回检测说明',()=>void hub.open('connections'),s.busy):null):btn('重新读取',()=>void hub.open(s.panel,{range:s.data?.range}),s.busy || !!s.review),
       ]);
     };

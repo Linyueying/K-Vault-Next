@@ -181,7 +181,7 @@ export const SettingsView={
         key==='show'&&['journal','gallery','filmstrip'].includes(c.draft.style)?h('a',{class:'ns-btn',href:'/show?preview_style='+c.draft.style,target:'_blank',rel:'noopener noreferrer'},'在公开页预览样式'):null,
         ...fields.map(f=>editor(g,key,c,f,rec.meta,busy)),
         !rec.meta.kv ? hint('未绑定可写 KV。此处仅显示当前配置。') : null,
-        review?h('div',{class:'ns-review'},[
+        review?h('div',{class:'ns-review kv-feedback'},[
           h('strong','确认更改「'+label+'」？'),
           h('ul',fields.filter(f=>dirty.includes(f.key)).map(f=>h('li',{key:f.key},f.label+'：'+valueText(f,c.base[f.key],rec.meta)+' → '+valueText(f,c.draft[f.key],rec.meta)))),
           hint(key==='mcp' && c.draft.enabled && rec.meta.tools.length && rec.meta.tools.every(name=>c.draft.disabledTools.includes(name)) ? '所有工具都已关闭，连接的客户端将无法调用任何工具。' : '更改保存在站点，与此设备的本机偏好无关。'),
@@ -191,7 +191,7 @@ export const SettingsView={
             {class:'ns-btn ns-primary',disabled:busy}),
           action('撤销本项更改',()=>store.reset(g.id,key),{disabled:busy})]):null,
         canRestore(key,c) && rec.meta.kv && !dirty.length && !['uncertain','checking','saving'].includes(c.status) ?
-          (c.status==='restore-review' ? h('div',{class:'ns-review'},[
+          (c.status==='restore-review' ? h('div',{class:'ns-review kv-feedback'},[
             h('strong','恢复「'+label+'」的部署默认值？'),
             hint(key==='webdav'?'将删除后台保存的账号、密码及设置覆盖。已挂载客户端可能断开。':
               key==='mcp'?'将删除端点及工具开关的覆盖，已连接客户端可能断开。':'仅清除本站保存的这一组覆盖，恢复部署时的配置。'),
@@ -199,7 +199,7 @@ export const SettingsView={
           action('恢复部署默认值',()=>store.reviewRestore(g.id,key))) : null,
         c.status==='uncertain'? action('重新读取此项',()=>void store.reloadCard(g.id,key)):null,
         c.status==='checking'?hint('正在核对当前设置…'):null,
-        c.message?h('p',{class:'ns-note',role:['error','uncertain'].includes(c.status)?'alert':'status'},c.message):null,
+        c.message?h('p',{class:'ns-note kv-feedback',role:['error','uncertain'].includes(c.status)?'alert':'status'},c.message):null,
       ])]);
     }
     function protectedView(g) {

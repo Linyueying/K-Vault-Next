@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
 import { wrapAsD1 } from './test-utils.mjs';
+import { onRequest as middleware } from '../functions/_middleware.js';
 import { onRequestPost as login } from '../functions/api/auth/login.js';
 import { onRequestPost as logout } from '../functions/api/auth/logout.js';
 import { onRequestDelete as revoke, onRequestGet as list } from '../functions/api/auth/sessions.js';
@@ -13,6 +14,7 @@ import { onRequest as admin } from '../functions/api/admin/_middleware.js';
 import { onRequest as thumb } from '../functions/api/thumb/_middleware.js';
 import { onRequest as dav } from '../functions/dav/[[path]].js';
 import { authClientIp, authFailureGuard, manageAnonymousRetryAfter } from '../functions/utils/auth-failure-guard.js';
+import { verifySitePassword } from '../functions/utils/auth-password.js';
 import { onRequestPost as uploadChunk } from '../functions/api/chunked-upload/chunk.js';
 import {
   onRequestGet as getSettings,
@@ -41,7 +43,7 @@ async function signIn(env, userAgent, { remember, expectedMaxAge = 86400 } = {})
   if (remember !== undefined) payload.remember = remember;
   const response = await login(context(env, '/api/auth/login', null, {
     method: 'POST', body: JSON.stringify(payload),
-    headers: { 'User-Agent': userAgent },
+    headers: { 'User-Agent': userAgent, 'Content-Type': 'application/json' },
   }));
   assert.equal(response.status, 200, await response.clone().text());
   const cookie = response.headers.get('Set-Cookie');
@@ -83,7 +85,7 @@ test('protected password entries share a cooldown without blocking established s
   const sessionRequest = make('/api/manage/list', { headers: { 'User-Agent': 'Synthetic browser' } }).request;
   const cookie = 'k_vault_session=' + await createSession(username, env, sessionRequest);
   const loginForm = () => make('/api/auth/login', {
-    method: 'POST', body: JSON.stringify({ username: 'unknown-fixture', password: 'invalid-fixture' }),
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: 'unknown-fixture', password: 'invalid-fixture' }),
   });
   const davWrong = () => make('/dav/', { method: 'OPTIONS', headers: { Authorization: wrong } });
   const adminWrong = () => make('/api/admin/tokens', { headers: { Authorization: wrong } });
@@ -114,6 +116,10 @@ test('protected password entries share a cooldown without blocking established s
 
   for (const response of [
     await login(loginForm()),
+    await passkeyAction(make('/api/auth/passkey', {
+      method: 'POST', cookie, headers: { Origin: origin, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'step-password', target: 'passkey:add', password }),
+    })),
     await manage[1](make('/api/manage/list', { headers: { Authorization: wrong } })),
     await admin(adminWrong()),
     await admin(make('/api/admin/d1-upgrade', {
@@ -532,7 +538,7 @@ test('password login returns a retryable service error without replacing the ses
   // An unsuccessful session insert must not send an invalid cookie to either browser.
   const original = env.DB.batch;
   const tryLogin = () => login(context(env, '/api/auth/login', existing, {
-    method: 'POST', body: JSON.stringify({ username, password }),
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username, password }),
   }));
   for (const failure of [() => [{}, {}, { meta: { changes: 0 } }], () => { throw new Error('fixture unavailable'); }]) {
     env.DB.batch = async () => failure();
@@ -745,5 +751,156 @@ test('workspace continuity is opt-in, per verified cookie and never authenticate
     } else {
       for(const key of records.keys())assert.ok(!key.includes(viewerTag));
     }
+  }
+});
+
+test('login and logout validate request origin, JSON size and credential types before changing sessions', async t => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => { invalidateRuntimeConfigCache(); db.close(); });
+  const env = { DB: wrapAsD1(db), BASIC_USER: username, BASIC_PASS: password, DISABLE_RATE_LIMIT: 'true' };
+  const payload = JSON.stringify({ user: username, pass: password, remember: false });
+  const post = (body, headers = {}) => login(context(env, '/api/auth/login', null, {
+    method: 'POST', headers: { 'Content-Type': 'application/json; charset=utf-8', Origin: origin, ...headers }, body,
+  }));
+  for (const [status, body, headers] of [
+    [403, payload, { Origin: 'https://other.test' }],
+    [403, payload, { Origin: 'null' }],
+    [403, payload, { 'Sec-Fetch-Site': 'same-site' }],
+    [415, payload, { 'Content-Type': 'text/plain' }],
+    [400, '{'], [400, '[]'], [400, JSON.stringify({ username, password: [password] })],
+    [400, JSON.stringify({ username, password, remember: 'false' })],
+    [413, payload + ' '.repeat(32768)],
+  ]) {
+    const response = await post(body, headers);
+    assert.equal(response.status, status);
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+    assert.equal(response.headers.has('set-cookie'), false);
+  }
+  const result = await post(payload);
+  assert.equal(result.status, 200);
+  assert.doesNotMatch(result.headers.get('set-cookie'), /Max-Age/);
+  const cookie = result.headers.get('set-cookie').split(';')[0];
+  const denied = await logout(context(env, '/api/auth/logout', cookie, { method: 'POST', headers: { Origin: 'https://other.test' } }));
+  assert.equal(denied.status, 403);
+  assert.equal(denied.headers.has('set-cookie'), false);
+  const confirmed = await check(context(env, '/api/auth/check', cookie, { headers: { 'X-KVault-Session-Only': '1' } }));
+  assert.deepEqual(await confirmed.json(), { authenticated: true, authRequired: true, passkeyAvailable: true });
+});
+
+test('concurrent password failures lock login and password step-up without KV and allow recovery', async t => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => { invalidateRuntimeConfigCache(); db.close(); });
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const user = 'local-lock-fixture';
+  const env = { DB: wrapAsD1(db), BASIC_USER: user, BASIC_PASS: password };
+  const cookie = 'k_vault_session=' + await createSession(user, env);
+  const post = (value, step = false) => {
+    const body = step ? { action: 'step-password', target: 'passkey:add', password: value } : { username: user, password: value };
+    return (step ? passkeyAction : login)(context(env, step ? '/api/auth/passkey' : '/api/auth/login', cookie, {
+      method: 'POST', headers: { Origin: origin, 'Content-Type': 'application/json', 'CF-Connecting-IP': '192.0.2.190' },
+      body: JSON.stringify(body),
+    }));
+  };
+  const attempts = await Promise.all(Array.from({length: 5}, (_, i) => post('invalid-fixture', i === 0)));
+  assert.equal(attempts.filter(r => r.status === 429).length, 1);
+  for (const step of [true, false]) {
+    const response = await post(password, step);
+    assert.equal(response.status, 429);
+    assert.equal(response.headers.get('retry-after'), '900');
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+  }
+  assert.ok((await checkAuthentication(context(env, '/', cookie))).authenticated);
+  now += 900_000;
+  assert.equal((await post(password)).status, 200);
+});
+
+test('account lock state is indistinguishable to unauthenticated callers and polling costs IP budget', async t => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => { invalidateRuntimeConfigCache(); db.close(); });
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const user = 'lock-leak-fixture';
+  const env = { DB: wrapAsD1(db), BASIC_USER: user, BASIC_PASS: password };
+  const attempt = (ip, body) => login(context(env, '/api/auth/login', null, {
+    method: 'POST',
+    headers: { Origin: origin, 'Content-Type': 'application/json', 'CF-Connecting-IP': ip },
+    body: JSON.stringify(body),
+  }));
+
+  // A missing username is a plain 400 before any lock exists...
+  const missingBefore = await attempt('192.0.2.201', { password: 'invalid-fixture' });
+  assert.equal(missingBefore.status, 400);
+
+  // Five failures on the configured account trigger the lock. The triggering
+  // attempt already answers with the generic rate-limit shape.
+  for (let i = 0; i < 4; i++) {
+    assert.equal((await attempt('192.0.2.202', { username: user, password: 'invalid-fixture' })).status, 401);
+  }
+  const triggering = await attempt('192.0.2.202', { username: user, password: 'invalid-fixture' });
+  assert.equal(triggering.status, 429);
+  const triggeringBody = await triggering.json();
+  assert.equal(triggeringBody.code, 'RATE_LIMITED');
+  assert.equal(triggeringBody.retryAfterMs % 60_000, 0);
+
+  // Part-way through the lock the remaining time must only be visible in
+  // whole minutes, and wrong username / wrong password / correct password
+  // must all receive the identical response.
+  now += 61_234;
+  const duringLock = [];
+  for (const [ip, body] of [
+    ['192.0.2.203', { username: 'no-such-user', password: 'invalid-fixture' }],
+    ['192.0.2.204', { username: user, password: 'invalid-fixture' }],
+    ['192.0.2.205', { username: user, password }],
+  ]) {
+    const response = await attempt(ip, body);
+    duringLock.push({
+      status: response.status,
+      retryAfter: response.headers.get('retry-after'),
+      body: await response.json(),
+    });
+  }
+  assert.deepEqual(duringLock[1], duringLock[0]);
+  assert.deepEqual(duringLock[2], duringLock[0]);
+  assert.equal(duringLock[0].status, 429);
+  assert.equal(duringLock[0].body.code, 'RATE_LIMITED');
+  assert.equal(duringLock[0].body.retryAfterMs, 840_000);
+  assert.equal(duringLock[0].retryAfter, '840');
+
+  // ...and a missing username stays the same 400 while locked, revealing nothing.
+  const missingDuring = await attempt('192.0.2.206', { password: 'invalid-fixture' });
+  assert.equal(missingDuring.status, 400);
+  assert.deepEqual(await missingDuring.json(), await missingBefore.json());
+
+  // Polling during the lock consumes the shared IP failure budget: after 30
+  // locked attempts from one address the guard itself starts throttling it.
+  const pollIp = '192.0.2.207';
+  const pollContext = () => context(env, '/api/auth/login', null, {
+    method: 'POST', headers: { 'CF-Connecting-IP': pollIp },
+  });
+  for (let i = 0; i < 30; i++) {
+    const result = await verifySitePassword(pollContext(), 'no-such-user', 'invalid-fixture');
+    assert.equal(result.accepted, false);
+    assert.ok(result.retryAfterMs > 0);
+  }
+  assert.ok(authFailureGuard(pollContext().request, env).retryAfterMs() > 0);
+});
+
+test('browser session confirmation ignores Basic credentials and malformed Basic is rejected', async () => {
+  const env = { BASIC_USER: username, BASIC_PASS: password };
+  const authorization = 'Basic ' + btoa(username + ':' + password);
+  const make = headers => context(env, '/api/auth/check', null, { headers: { Authorization: authorization, ...headers } });
+  assert.equal((await (await check(make({ 'X-KVault-Session-Only': '1' }))).json()).authenticated, false);
+  assert.equal((await checkAuthentication(make({ Authorization: authorization + ' extra' }))).authenticated, false);
+  assert.equal((await checkAuthentication(make({}))).authenticated, true);
+});
+
+test('login page blocks framing, inline scripts, form submissions and caching', async () => {
+  for (const path of ['/login', '/login.html']) {
+    const response = await middleware(context({}, path));
+    assert.equal(response.headers.get('Cache-Control'), 'no-store');
+    assert.equal(response.headers.get('X-Frame-Options'), 'DENY');
+    assert.match(response.headers.get('Content-Security-Policy'), /script-src 'self';/);
+    assert.match(response.headers.get('Content-Security-Policy'), /form-action 'none'/);
   }
 });

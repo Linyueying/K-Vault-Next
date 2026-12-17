@@ -43,6 +43,10 @@ export const TransferHistory={
     const feedback=p.workspace.feedback??(message=>message);
     const epoch=p.workspace.auth.epoch, active=()=>p.tx.historyActive(epoch),s=p.tx.state;
     const list=computed(()=>{const kw=query.value.trim().toLowerCase();return s.history.filter(r=>(!kw||[r.name,r.link].some(v=>String(v||'').toLowerCase().includes(kw)))&&(filter.value==='all'||kind(r,win.KVault)===filter.value)).sort((a,b)=>sort.value==='name'?a.name.localeCompare(b.name,'zh-CN'):sort.value==='size'?b.size-a.size:sort.value==='old'?a.uploadTime-b.uploadTime:b.uploadTime-a.uploadTime);});
+    const historyList=ref(null);
+    watch([query,filter,sort,()=>s.history.length],()=>{
+      if(active())win.KVault?.animateListUpdate?.(historyList.value,win.Vue.nextTick);
+    });
     const checked=computed(()=>list.value.filter(r=>selected.value.has(r.identity)));
     function toggle(row){const n=new Set(selected.value);if(n.has(row.identity))n.delete(row.identity);else n.add(row.identity);selected.value=n;}
     function all(){const n=new Set(selected.value),off=checked.value.length===list.value.length;for(const r of list.value)off?n.delete(r.identity):n.add(r.identity);selected.value=n;}
@@ -75,7 +79,7 @@ export const TransferHistory={
     onBeforeUnmount(stop);watch(()=>[query.value,filter.value,sort.value],()=>{count.value=60;confirm.value=null;});
     watch(()=>p.workspace.auth.checking,b=>{if(b){stop();confirm.value=null;}},{flush:'sync'});
     const icon=r=>win.KVault?.fileIconClass?.(r.name,'',false)||'kv-file-icon kv-file-icon--file';
-    return {s,icon,query,filter,sort,format,count,selected,checked,list,confirm,review,remove,all,toggle,save,copy,scanLinks,stop,checking,progress};
+    return {s,icon,historyList,query,filter,sort,format,count,selected,checked,list,confirm,review,remove,all,toggle,save,copy,scanLinks,stop,checking,progress};
   },
   template:`<section class="ntx-history" aria-labelledby="ntx-history-title">
     <h2 id="ntx-history-title" class="ntx-section-title">上传记录</h2>
@@ -87,7 +91,7 @@ export const TransferHistory={
       <div class="ntx-setting"><label for="ntx-history-sort">排序</label><span class="kv-choice"><select v-model="sort" id="ntx-history-sort" aria-label="排序" v-product-choice><option v-for="([v,t]) in [['new','最新'],['old','最早'],['name','名称'],['size','大小']]" :key="v" :value="v">{{t}}</option></select></span></div>
       <div class="ntx-setting"><label for="ntx-history-format">链接格式</label><span class="kv-choice"><select v-model="format" id="ntx-history-format" aria-label="链接格式" v-product-choice><option v-for="([v,t]) in [['url','链接'],['markdown','Markdown'],['html','HTML'],['bbcode','BBCode'],['ubb','UBB']]" :key="v" :value="v">{{t}}</option></select></span></div>
     </details>
-    <p v-if="!list.length" class="ntx-empty">没有匹配记录。</p><div v-else class="ntx-actions">
+    <p v-if="!list.length" class="ntx-empty kv-feedback">没有匹配记录。</p><div v-else class="ntx-actions">
       <button class="btn btn--sm" type="button" @click="all">{{checked.length===list.length?'取消全选':'选择全部匹配项'}}</button>
       <button class="btn btn--sm" type="button" @click="save">{{checked.length?'导出所选':'导出匹配项'}}</button>
       <template v-if="checked.length">
@@ -95,7 +99,7 @@ export const TransferHistory={
         <button class="btn btn--sm" type="button" :disabled="s.historyDownloadBusy || !checked.some(r=>r.link===r.url)" @click="tx.downloadHistory(checked.map(r=>r.identity),workspace.auth.epoch)">下载所选普通文件</button>
         <button class="btn btn--sm" type="button" @click="review(checked)">移除所选本机记录</button>
       </template></div>
-    <ol v-if="list.length" class="ntx-list"><li v-for="r in list.slice(0,count)" :key="r.identity" class="kv-transfer-card">
+    <ol v-if="list.length" ref="historyList" class="ntx-list kv-reorder"><li v-for="r in list.slice(0,count)" :key="r.identity" class="kv-transfer-card">
       <label class="ntx-check"><input type="checkbox" :checked="selected.has(r.identity)" @change="toggle(r)" :aria-label="'选择 '+r.name"></label>
       <span class="kv-transfer-card__icon" aria-hidden="true"><i :class="icon(r)"></i></span>
       <div class="kv-transfer-card__body"><div class="ntx-line"><span class="kv-transfer-card__name"><a v-if="r.link" :href="r.link" target="_blank" rel="noopener noreferrer">{{r.name}}</a><span v-else>{{r.name}} · 分享链接待核对</span></span><small>{{bytes(r.size)}}</small></div>

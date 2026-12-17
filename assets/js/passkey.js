@@ -19,7 +19,7 @@
    * app-core.js 提供的 KVault.fetchJSON（login.html / vault.html / admin.html
    * 均先加载 app-core.js 再加载本文件，见各页 <script> 顺序）。
    * @typedef {{
-   *   fetchJSON: (url: RequestInfo | URL, options?: {method?: string, headers?: Record<string, string>, body?: unknown, onUnauthorized?: boolean}) => Promise<any>
+   *   fetchJSON: (url: RequestInfo | URL, options?: {method?: string, headers?: Record<string, string>, body?: unknown, onUnauthorized?: boolean, signal?: AbortSignal, redirect?: RequestRedirect}) => Promise<any>
    * }} KVaultApi
    */
 
@@ -43,12 +43,24 @@
    * @param {string} [grant] - 二次认证授权（step-up 通过后下发）
    * @returns {Promise<any>}
    */
-  function post(action, data, grant) {
-    return KVault.fetchJSON(endpoint, {
-      method: "POST",
-      body: { action, ...data },
-      headers: grant ? { [header]: grant } : {},
-    });
+  async function post(action, data, grant) {
+    // Bound only the network request. The authenticator has its own timeout.
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 12_000);
+    try {
+      const result = await KVault.fetchJSON(endpoint, {
+        method: "POST", redirect: "error", signal: controller.signal,
+        body: { action, ...data },
+        headers: grant ? { [header]: grant } : {},
+      });
+      if (result?.success !== true) throw new Error("无法确认验证结果。");
+      return result;
+    } catch (error) {
+      if (controller.signal.aborted) throw new Error("验证请求超时，请检查网络。");
+      throw error;
+    } finally {
+      clearTimeout(timeout);
+    }
   }
 
   /**
@@ -135,7 +147,12 @@
           grant = result.grant;
           dialog.close();
         } catch (error) {
-          if (dialog.open) status.textContent = error.message || "二次认证失败。";
+          if (dialog.open) {
+            const delay = Number(error.data?.error?.retryAfterMs);
+            status.textContent = delay > 0
+              ? `操作过于频繁，请在 ${Math.ceil(delay / 1000)} 秒后重试。`
+              : error.message || "二次认证失败。";
+          }
         } finally {
           submit.disabled = passkey.disabled = false;
         }
