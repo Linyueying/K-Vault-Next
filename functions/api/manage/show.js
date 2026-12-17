@@ -1,7 +1,7 @@
 // @ts-check
 import { sanitizeShareText } from '../../utils/share-options.js';
 import {
-  SHOW_WRITE_LIMIT, guardedShowPublish, showCursor, showFiles, showJson, showKind, showPage, showReady,
+  SHOW_WRITE_LIMIT, confirmShowSource, guardedShowPublish, publishShowBatch, showCursor, showJson, showPage, showReady,
 } from '../../utils/show.js';
 
 /**
@@ -14,7 +14,7 @@ function normalizeTag(value) {
   return sanitizeShareText(value.normalize('NFKC').trim().replace(/^#+/, '').replace(/\s+/gu, ' '), 40);
 }
 
-const notConfigured = () => showJson({ error: 'Show 需要绑定 D1 数据库（DB）。' }, 503);
+const notConfigured = () => showJson({ error: 'Show 暂不可用，请检查 D1 数据库绑定与影像展来源结构。' }, 503);
 
 /**
  * GET /api/manage/show → 分页列出 Show 作品（管理端；未就绪时 503）。
@@ -44,10 +44,11 @@ export async function onRequestPost({ request, env }) {
   } catch {
     return showJson({ error: '无法读取发布请求' }, 400);
   }
-  if (body?.action === 'edit' || body?.action === 'remove') {
+  if (['edit','edit-pending','remove','confirm-source'].includes(body?.action)) {
     const { action, id } = body;
     if (!Number.isSafeInteger(id) || id <= 0) return showJson({ error: '作品编号无效' }, 400);
 
+    if (action === 'confirm-source') return confirmShowSource(env, id, body.stamp);
     if (action === 'remove') {
       await env.DB.prepare('DELETE FROM show_entries WHERE id = ?').bind(id).run();
       return showJson({ ok: true });
@@ -56,9 +57,13 @@ export async function onRequestPost({ request, env }) {
     const title = sanitizeShareText(body.title, 120);
     const caption = sanitizeShareText(body.caption, 800);
     const tag = body.tag === undefined ? null : normalizeTag(body.tag);
+    // A hidden-copy edit must never become a live edit during another tab's confirmation.
+    const pending = action === 'edit-pending';
+    const condition = pending ? " AND (source_ref IS NULL OR source_ref LIKE 'retired:%')" : '';
     const saved = await env.DB.prepare(
-      'UPDATE show_entries SET title = ?, caption = ?, tag = COALESCE(?, tag) WHERE id = ? RETURNING tag'
+      'UPDATE show_entries SET title = ?, caption = ?, tag = COALESCE(?, tag) WHERE id = ?' + condition + ' RETURNING tag'
     ).bind(title, caption, tag, id).first();
+    if (!saved && pending) return showJson({ error: '展品状态已变动，请重新核对。' }, 409);
     return saved ? showJson({ ok: true, title, caption, tag: saved.tag }) : showJson({ error: '作品已移出 Show' }, 404);
   }
 
@@ -77,16 +82,5 @@ export async function onRequestPost({ request, env }) {
     if(entries.length!==1)return showJson({error:'带来源核对的发布只能选择一个作品。'},400);
     return guardedShowPublish(env,keys[0],titles.get(keys[0]),tag,body.ifMatch);
   }
-  const files = await showFiles(env, keys);
-  const accepted = keys.filter(key => showKind(key, files.get(key)));
-  const timestamp = Date.now();
-  let added = 0;
-  if (accepted.length) {
-    const statements = accepted.map(key => env.DB.prepare(
-      'INSERT INTO show_entries (file_key, published_at, title, tag) VALUES (?, ?, ?, ?) ON CONFLICT(file_key) DO NOTHING'
-    ).bind(key, timestamp, titles.get(key), tag));
-    const results = await env.DB.batch(statements);
-    added = results.reduce((sum, result) => sum + (result.meta?.changes || 0), 0);
-  }
-  return showJson({ added, existing: accepted.length - added, rejected: keys.length - accepted.length });
+  return publishShowBatch(env,titles,tag);
 }

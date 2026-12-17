@@ -83,7 +83,12 @@ function showPage(d,before) {
     const customTitle=text(r.customTitle,120),name=r.kind && r.fileName!==r.fileKey?text(r.fileName,512):'';
     // For deleted/protected media the backend may fall back to a storage key as the file name or title.
     // Never retain that fallback, src, the raw fileKey or directory/provider locators.
-    return {id:r.id,kind:r.kind,title:customTitle||name||'未命名作品',customTitle,caption:text(r.caption,800),tag:text(r.tag,40),at:stamp(r.publishedAt)};
+    const sourcePending=r.kind===null&&r.sourcePending===true,c=r.candidate;
+    const candidate=sourcePending&&cleanText(c?.fileName,1024)&&c.fileName&&cleanText(c.folder,1024)&&
+      uint(c.size)&&c.size>0&&uint(c.at)&&typeof c.stamp==='string'&&/^[a-f0-9]{64}$/.test(c.stamp)?
+      {fileName:c.fileName,folder:c.folder,size:c.size,at:c.at,stamp:c.stamp}:null;
+    return {id:r.id,kind:r.kind,title:customTitle||name||'未命名作品',customTitle,caption:text(r.caption,800),tag:text(r.tag,40),
+      at:stamp(r.publishedAt),sourcePending,candidate};
   });
   valid(d.next===null || (showID(d.next)&&rows.length>0&&d.next===prev));return {rows,next:d.next};
 }
@@ -434,16 +439,30 @@ export function createAdvancedSettings(ws,group,{reactive=x=>x,passkey=()=>globa
       }};
     }
     if(s.panel==='show'){
-      const {id}=params,r=row(id);valid(showID(id)&&r&&['edit','remove'].includes(kind)&&(kind==='remove'||r.kind));
+      const {id}=params,r=row(id);
+      if(kind==='confirm-source'){
+        valid(showID(id)&&r?.sourcePending&&r.candidate&&visible());
+        const c=r.candidate;
+        const desc='重新公开当前文件「'+c.fileName+'」，来源：'+(c.folder||'根目录')+'，大小：'+c.size+' 字节，上传时间：'+
+          new Date(c.at).toLocaleString()+'。无法确认它是否为原作品。保留标题「'+(r.customTitle||'沿用文件名称')+
+          '」、说明「'+(r.caption||'无')+'」和标签「'+(r.tag||'无')+'」。任何访客均可查看、保存或转发该文件及原文件名。';
+        return {desc,publishes:true,run:async()=>{
+          assertActive(rev);valid(visible());
+          const d=await json(rev,'/api/manage/show','POST',{action:kind,id,stamp:c.stamp});
+          if(d?.ok!==true||d.id!==id)throw Error('NO_RECEIPT');
+        }};
+      }
+      valid(showID(id)&&r&&['edit','remove'].includes(kind)&&(kind==='remove'||r.kind||r.sourcePending));
       const patch=kind==='edit'?showPatch(params):null;
       valid(!patch || patch.title!==r.customTitle || patch.caption!==r.caption || patch.tag!==r.tag);
       const desc=kind==='remove'?'从公开影像展撤下「'+r.title+'」，不删除网盘原文件。':
-        '修改已展示的作品「'+r.title+'」：标题「'+(patch.title||'沿用文件名称')+'」，标签「'+(patch.tag||'无')+'」，说明 '+Array.from(patch.caption).length+' 字。';
+        (r.sourcePending?'仅编辑文案，不会公开作品「':'修改已展示的作品「')+r.title+'」：标题「'+(patch.title||'沿用文件名称')+'」，标签「'+(patch.tag||'无')+'」，说明 '+Array.from(patch.caption).length+' 字。';
       return {desc,run:async()=>{
         // No optimistic ETag is supported. Catch observable changes before the write; never retry a lost receipt.
         const fresh=(await readShow(rev,id===Number.MAX_SAFE_INTEGER?null:id+1)).rows.find(x=>x.id===id);
-        if(!fresh || fresh.kind!==r.kind || fresh.customTitle!==r.customTitle || fresh.caption!==r.caption || fresh.tag!==r.tag){const e=Error('STALE');e.status=409;throw e;}
-        const d=await json(rev,'/api/manage/show','POST',{action:kind,id,...(patch||{})});
+        if(!fresh || fresh.kind!==r.kind || fresh.sourcePending!==r.sourcePending || fresh.customTitle!==r.customTitle || fresh.caption!==r.caption || fresh.tag!==r.tag){const e=Error('STALE');e.status=409;throw e;}
+        const action=patch&&r.sourcePending?'edit-pending':kind;
+        const d=await json(rev,'/api/manage/show','POST',{action,id,...(patch||{})});
         if(d?.ok!==true || (patch && (d.title!==patch.title || d.caption!==patch.caption || d.tag!==patch.tag)))throw Error('NO_RECEIPT');
       }};
     }
@@ -506,5 +525,7 @@ export function createAdvancedSettings(ws,group,{reactive=x=>x,passkey=()=>globa
     }catch(e){if(current(rev)){s.failed=true;s.message=settledError(e,true);s.loaded=false;}}
     finally{if(current(rev))s.busy=false;}
   }
-  return {s,open,openPublication,stopPublication,pageShow,matchLocator,stopSeries,prepare,commit,cancel,close,conceal,dispose(){close();dead=true;}};
+  return {s,open,openPublication,stopPublication,pageShow,matchLocator,stopSeries,prepare,commit,cancel,close,conceal,
+    get confirmLabel(){return s.panel==='publication'||pending?.publishes?'确认公开':'确认操作';},
+    dispose(){close();dead=true;}};
 }

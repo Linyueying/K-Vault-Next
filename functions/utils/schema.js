@@ -899,6 +899,38 @@ const M0038_STAGED_UPLOAD_SESSIONS = [
   `CREATE INDEX IF NOT EXISTS idx_staged_session_expiry ON staged_upload_sessions(expires_at)`,
 ];
 
+// Existing exhibits have no proof of origin. NULL deliberately means hidden,
+// not "look in KV". A compatible old writer will also leave this column NULL.
+const M0039_SHOW_SOURCE = [
+  `ALTER TABLE show_entries ADD COLUMN source_ref TEXT`,
+];
+
+// Keep the indexed source on ordinary edits, moves within a folder tree,
+// permission changes and trash/restore. Deletion, replacement or changing
+// the backing object retires it, even if a later insert reuses the same ID.
+// Rotate the tombstone to invalidate an in-progress administrator review.
+const M0040_SHOW_SOURCE_LIFECYCLE = [
+  `CREATE INDEX IF NOT EXISTS idx_show_source ON show_entries(source_ref)`,
+  `CREATE TRIGGER IF NOT EXISTS show_source_deleted AFTER DELETE ON files BEGIN
+    UPDATE show_entries SET source_ref='retired:' || hex(randomblob(16))
+    WHERE source_ref='d1:' || OLD.id OR file_key=OLD.kv_key;
+  END`,
+  `CREATE TRIGGER IF NOT EXISTS show_source_inserted AFTER INSERT ON files BEGIN
+    UPDATE show_entries SET source_ref='retired:' || hex(randomblob(16))
+    WHERE source_ref='d1:' || NEW.id OR file_key=NEW.kv_key;
+  END`,
+  `CREATE TRIGGER IF NOT EXISTS show_source_changed AFTER UPDATE OF
+    id, kv_key, is_folder, storage, storage_key, storage_extra, content_sha, file_size, uploaded_at, created_at ON files
+    WHEN OLD.id IS NOT NEW.id OR OLD.kv_key IS NOT NEW.kv_key OR OLD.is_folder IS NOT NEW.is_folder
+      OR OLD.storage IS NOT NEW.storage OR OLD.storage_key IS NOT NEW.storage_key OR OLD.storage_extra IS NOT NEW.storage_extra
+      OR OLD.content_sha IS NOT NEW.content_sha OR OLD.file_size IS NOT NEW.file_size
+      OR OLD.uploaded_at IS NOT NEW.uploaded_at OR OLD.created_at IS NOT NEW.created_at
+    BEGIN
+      UPDATE show_entries SET source_ref='retired:' || hex(randomblob(16))
+      WHERE source_ref IN ('d1:' || OLD.id, 'd1:' || NEW.id) OR file_key IN (OLD.kv_key, NEW.kv_key);
+    END`,
+];
+
 export const MIGRATIONS = [
   { id: '0001_files', statements: M0001_FILES },
   {
@@ -994,6 +1026,12 @@ export const MIGRATIONS = [
   { id: '0036_file_request_multipart', atomic: true, statements: M0036_FILE_REQUEST_MULTIPART },
   { id: '0037_file_request_telegram', atomic: true, statements: M0037_FILE_REQUEST_TELEGRAM },
   { id: '0038_staged_upload_sessions', atomic: true, statements: M0038_STAGED_UPLOAD_SESSIONS },
+  {
+    id: '0039_show_source',
+    guard: { type: 'column', table: 'show_entries', column: 'source_ref' },
+    statements: M0039_SHOW_SOURCE,
+  },
+  { id: '0040_show_source_lifecycle', atomic: true, statements: M0040_SHOW_SOURCE_LIFECYCLE },
 ];
 
 // ============================================================================
@@ -1193,6 +1231,19 @@ function normalizedDdl(sql) {
   return String(sql || '').replace(/\bIF\s+NOT\s+EXISTS\b/gi, '').replace(/\s+/g, '').replace(/;$/, '').toLowerCase();
 }
 
+// Some restore tools copy rows and schema_migrations but omit triggers. A
+// marker alone must not enable Show, nor should a damaged gallery stop uploads.
+export async function inspectShowSource(env) {
+  const result = await env.DB.prepare(
+    "SELECT name, sql FROM sqlite_master WHERE name LIKE 'show_source_%' OR name='idx_show_source'"
+  ).all();
+  const actual = new Map(requireRows(result, 'show sqlite_master').map(row => [row.name, normalizedDdl(row.sql)]));
+  return Object.fromEntries(M0040_SHOW_SOURCE_LIFECYCLE.map(sql => {
+    const name = /^CREATE (?:INDEX|TRIGGER) IF NOT EXISTS (\w+)/.exec(sql)[1];
+    return [name, actual.get(name) === normalizedDdl(sql)];
+  }));
+}
+
 const COLLECT_OBJECTS = [...M0035_FILE_REQUESTS, ...M0036_FILE_REQUEST_MULTIPART].flatMap(sql => {
   const match = /^CREATE (INDEX|TRIGGER) IF NOT EXISTS (\w+)/.exec(sql);
   return match ? [{ kind: match[1].toLowerCase(), name: match[2], sql }] : [];
@@ -1346,6 +1397,7 @@ const REQUIRED_COLUMNS = [
   { table: 'files', column: 'share_description' },
   { table: 'bundles', column: 'title' },
   { table: 'bundles', column: 'description' },
+  { table: 'show_entries', column: 'source_ref' },
 ];
 
 async function columnExists(env, table, column) {
@@ -1432,6 +1484,11 @@ export async function schemaStatus(env, options = {}) {
     result.constraints = collection.constraints;
   } catch (error) {
     result.error ||= `无法读取收件结构: ${error?.message || String(error)}`;
+  }
+  try {
+    Object.assign(result.objects, await inspectShowSource(env));
+  } catch (error) {
+    result.error ||= `无法读取影像展来源结构: ${error?.message || String(error)}`;
   }
 
   // 5) 行数（可选）
