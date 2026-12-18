@@ -12,6 +12,14 @@ const privateRoute=path=>/^\/api\/(?:manage(?:\/|$)|admin(?:\/|$)|status$)/.test
 const staticCode=path=>/^\/assets\/[^?]+\.(?:m?js|css)$/.test(path);
 const rootSelector='#workspace-entry';
 const layout='nav[aria-label="工作台分区"]';
+const setVisibility=(page,hidden)=>page.evaluate(h=>{
+  Object.defineProperty(document,'visibilityState',{configurable:true,get:()=>h?'hidden':'visible'});
+  document.dispatchEvent(new Event('visibilitychange'));
+},hidden);
+const resumeFromHistory=page=>page.evaluate(()=>{
+  window.dispatchEvent(new PageTransitionEvent('pagehide',{persisted:true}));
+  window.dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true}));
+});
 // Scope write capability exactly as the public bootstrap does; no private provider details.
 const publicBootstrap=open=>({version:1,status:200,storage:{guestUpload:{enabled:true,maxFileSize:1048576},
   ...(open?{telegram:{configured:true}}:{}),
@@ -219,13 +227,12 @@ test('browser: member Home shares one all-files search across breakpoints and pr
   } finally {await ctx.close();await browser.close();}
 });
 
-test('browser: a fast foreground check masks private content without flashing a retry, and a refused list stays stopped',
+test('browser: background transitions leave the workbench active, and a refused list stays stopped',
   {skip:!enabled,timeout:30_000},async()=>{
   const browser=await createBrowser();
-  const gate=Promise.withResolvers(),started=Promise.withResolvers();
   let checks=0,reads=0;
   const {page,ctx,errors}=await pageFixture(browser,{width:390,theme:'light',hasTouch:true,auth:()=>{
-    if(++checks===2){started.resolve();return gate.promise;}
+    checks++;
     return role.admin;
   }});
   try {
@@ -234,44 +241,30 @@ test('browser: a fast foreground check masks private content without flashing a 
     await page.goto(origin+'/');
     const home=page.locator('[data-native-view=home]');
     await home.waitFor();
-    await page.clock.install();
-    await page.clock.pauseAt(new Date(Date.now()+2000));
-    await page.evaluate(()=>{
-      for(const visibilityState of ['hidden','visible']){
-        Object.defineProperty(document,'visibilityState',{configurable:true,value:visibilityState});
-        document.dispatchEvent(new Event('visibilitychange'));
-      }
-    });
-    await started.promise;
-    await page.clock.fastForward(500);
-    assert.equal(await home.isVisible(),false);
-    assert.ok(await page.getByRole('progressbar',{name:'会话验证'}).isVisible());
-    assert.equal(await page.locator('.nv-recheck').count(),0);
-    gate.resolve(role.admin);
-    await home.waitFor();
-    await page.clock.fastForward(2000);
-    assert.equal(await page.locator('.nv-check-progress').count(),0);
-    assert.equal(await page.locator('.nv-recheck').count(),0);
-    await page.clock.resume();
+    for(const hidden of [true,false,true,false]){
+      await setVisibility(page,hidden);
+      assert.equal(await home.isVisible(),true);
+      assert.equal(await page.locator('.nv-main[inert],.nv-bar[inert],.nv-recheck,.nv-check-progress').count(),0);
+    }
+    assert.equal(checks,1);
     await page.locator(layout+' a[data-section="shares"]').click();
     await page.getByText(/此列表未能读取/).waitFor();
-    assert.deepEqual([reads,checks],[1,3]);
+    assert.deepEqual([reads,checks],[1,2]);
     assert.deepEqual(errors,[]);
-  } finally {gate.resolve(role.admin);await ctx.close();await browser.close();}
+  } finally {await ctx.close();await browser.close();}
 });
 
-test('browser: foreground verification offers a visible retry and masks private views until admitted',
+test('browser: history restoration verifies admission, times out safely and permits retry without writing',
   {skip:!enabled,timeout:45_000},async()=>{
   const browser=await createBrowser();
   try {
     for(const [width,identity,path] of [[320,role.guest,'/?upload=1'],[1440,role.admin,'/?view=files']]){
-      const hanging=Promise.withResolvers(),started=Promise.withResolvers(),late=Promise.withResolvers();
+      const hanging=Promise.withResolvers(),started=Promise.withResolvers();
       let attempt=0;
       const {page,ctx,requests,errors}=await pageFixture(browser,{width,auth:()=>{
         attempt++;
         if(attempt===2){started.resolve();return hanging.promise;}
         if(attempt===4)return new Response('',{status:401});
-        if(attempt===6)return late.promise;
         return identity;
       }});
       try {
@@ -281,44 +274,30 @@ test('browser: foreground verification offers a visible retry and masks private 
         await page.goto(origin+path);
         const view=page.locator(identity===role.admin?'[data-native-view=files]':'[data-native-view=home]');
         await view.waitFor();
-        const resume=()=>page.evaluate(()=>{
-          for(const visibilityState of ['hidden','visible']){
-            Object.defineProperty(document,'visibilityState',{configurable:true,value:visibilityState});
-            document.dispatchEvent(new Event('visibilitychange'));
-          }
-        });
-        await resume();await started.promise;
-        const panel=page.locator('.nv-recheck');
-        await panel.getByRole('status').waitFor();
-        const retry=panel.getByRole('button',{name:'重新验证'});
+        await page.clock.install();
+        await resumeFromHistory(page);await started.promise;
+        assert.equal(await view.count(),0,'old private view is removed while the restored document verifies');
+        assert.equal(await page.locator('.nv-recheck,.nv-check-progress').count(),0);
+        await page.clock.fastForward(12_001);
+        const error=page.locator('.nv-error');
+        await error.waitFor();
+        assert.equal(await page.locator('[data-native-view]').count(),0);
+        const retry=error.getByRole('button',{name:'重试'});
         assert.ok(await retry.evaluate(el=>{
           const r=el.getBoundingClientRect();
           return r.height>=44&&r.left>=0&&r.right<=innerWidth&&el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
         }));
-        assert.equal(await view.isVisible(),false);
-        assert.equal(await page.locator('.nv-bar').isVisible(),false);
         await retry.click();await view.waitFor();
         hanging.resolve({authenticated:false,authRequired:true});
-        assert.equal(await panel.count(),0);
         assert.equal(attempt,3);
-        await resume();
-        await page.locator('.nv-error').waitFor();
+        await resumeFromHistory(page);
+        await error.waitFor();
         assert.equal(await page.locator('[data-native-view]').count(),0);
-        await page.locator('.nv-error').getByRole('button',{name:'重试'}).click();
-        await view.waitFor();
+        await retry.click();await view.waitFor();
         assert.equal(attempt,5);
-        await page.clock.install();
-        await resume();await panel.waitFor();
-        await page.clock.fastForward(12_001);
-        await page.locator('.nv-error').waitFor();
-        assert.equal(await page.locator('[data-native-view]').count(),0);
-        await page.locator('.nv-error').getByRole('button',{name:'重试'}).click();
-        await view.waitFor();
-        late.resolve({authenticated:false,authRequired:true});
-        assert.equal(attempt,7);
         if(identity===role.guest)assert.equal(requests.some(privateRoute),false);
         assert.deepEqual(writes,[]);assert.deepEqual(errors,[]);
-      } finally {hanging.resolve(identity);late.resolve(identity);await ctx.close();}
+      } finally {hanging.resolve(identity);await ctx.close();}
     }
   } finally {await browser.close();}
 });
@@ -365,26 +344,27 @@ test('browser: member Home links to verified transfers only until the queue is c
   } finally {await browser.close();}
 });
 
-test('browser: a running upload survives a matching foreground check without another send',
+test('browser: running and queued uploads finish while hidden, without a session check or duplicate send',
   {skip:!enabled,timeout:35_000},async()=>{
   const browser=await createBrowser();
-  const release=Promise.withResolvers(),check=Promise.withResolvers(),started=Promise.withResolvers();
+  const release=Promise.withResolvers();
   try {
     const {page,ctx,errors}=await pageFixture(browser,{width:390});
     try {
       page.setDefaultTimeout(6000);
-      const fileName='foreground-fixture.txt',viewerTag='a'.repeat(64),headers=[];
-      let uploads=0;
+      const files=['visibility-first.txt','visibility-second.txt'],viewerTag='a'.repeat(64),headers=[],uploads=[];
       await page.route('**/api/auth/check?upload=1',async r=>{
         headers.push(r.request().headers()['x-kvault-continuity']);
-        if(headers.length===2){started.resolve();await check.promise;}
         await r.fulfill({json:{...role.admin,viewerTag}});
       });
       await page.route('**/api/manage/upload/options',r=>r.fulfill({json:{options:[{
         id:'r2',label:'R2',maxBytes:1048576,directThreshold:65536,supportsChunkUpload:true}]}}));
       await page.route('**/api/manage/upload/direct',async r=>{
-        uploads++;
-        await release.promise;
+        const body=r.request().postDataBuffer()?.toString()||'';
+        const fileName=files.find(name=>body.includes(name));
+        assert.ok(fileName);
+        uploads.push(fileName);
+        if(fileName===files[0])await release.promise;
         await r.fulfill({json:[{src:'/file/'+fileName,fileName,size:7}]});
       });
       await page.goto(origin+'/?view=transfers');
@@ -392,48 +372,56 @@ test('browser: a running upload survives a matching foreground check without ano
       const choosing=page.waitForEvent('filechooser');
       await view.getByRole('button',{name:'选择文件',exact:true}).click();
       const sent=page.waitForRequest('**/api/manage/upload/direct');
-      await (await choosing).setFiles({name:fileName,mimeType:'text/plain',buffer:Buffer.from('fixture')});
+      await (await choosing).setFiles(files.map(name=>({name,mimeType:'text/plain',buffer:Buffer.from('fixture')})));
       await sent;
-      const card=view.locator('.kv-transfer-card').filter({hasText:fileName});
-      await card.waitFor();
-      const immediate=await card.evaluate(el=>{
-        const frame=()=>{
-          const main=el.closest('.nv-main'),bar=document.querySelector('.nv-bar');
-          return [getComputedStyle(el).visibility,getComputedStyle(main).opacity,main.inert,bar.inert];
-        };
-        const frames=[frame()];
-        for(const visibilityState of ['hidden','visible']){
-          Object.defineProperty(document,'visibilityState',{configurable:true,value:visibilityState});
-          document.dispatchEvent(new Event('visibilitychange'));
-          frames.push(frame());
-        }
-        return frames;
-      });
-      await started.promise;
-      assert.deepEqual(headers,['1','1']);
-      assert.deepEqual(immediate,[['visible','1',false,false],['hidden','0',true,true],['hidden','0',true,true]]);
-      const cover=page.locator('.nv-recheck');
-      await cover.waitFor();
-      assert.equal(await card.isVisible(),false);
-      assert.ok(await cover.evaluate(el=>{
-        const retry=el.querySelector('button'),r=retry.getBoundingClientRect();
-        const underlying=document.querySelector('[data-native-transfer-view] button:not([disabled])');
-        underlying.focus();
-        return document.activeElement!==underlying && el.contains(document.elementFromPoint(8,8)) &&
-          retry.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
-      }));
-      assert.equal(uploads,1);
-      check.resolve();
-      await card.waitFor();
-      assert.equal(await page.locator('.nv-main[inert],.nv-bar[inert]').count(),0);
+      const first=view.locator('.kv-transfer-card').filter({hasText:files[0]});
+      const second=view.locator('.kv-transfer-card').filter({hasText:files[1]});
+      await first.waitFor();
+      assert.deepEqual(uploads,[files[0]]);
+      await setVisibility(page,true);
+      assert.equal(await first.isVisible(),true);
       release.resolve();
-      await card.getByRole('link',{name:'打开文件',exact:true}).waitFor();
-      assert.equal(uploads,1);
-      assert.deepEqual(headers,['1','1']);
+      await first.getByRole('link',{name:'打开文件',exact:true}).waitFor();
+      await second.getByRole('link',{name:'打开文件',exact:true}).waitFor();
+      await setVisibility(page,false);
+      assert.deepEqual(uploads,files);
+      assert.deepEqual(headers,['1']);
+      assert.equal(await page.locator('.nv-main[inert],.nv-bar[inert],.nv-recheck,.nv-check-progress').count(),0);
       assert.equal(await page.evaluate(tag=>JSON.stringify([localStorage,sessionStorage,history.state,location.href]).includes(tag),viewerTag),false);
       assert.deepEqual(errors,[]);
-    } finally {release.resolve();check.resolve();await ctx.close();}
+    } finally {release.resolve();await ctx.close();}
   } finally {await browser.close();}
+});
+
+test('browser: batch download reaches the browser without a session check while hidden',
+  {skip:!enabled,timeout:30_000},async()=>{
+  const browser=await createBrowser();
+  let checks=0;
+  const {page,ctx,errors}=await pageFixture(browser,{width:390,auth:()=>{checks++;return role.admin;}});
+  try {
+    const names=['fixture-a.txt','fixture-b.txt'];
+    page.setDefaultTimeout(6000);
+    await page.addInitScript(()=>localStorage.setItem('adminViewMode','list'));
+    await page.route('**/api/manage/list?*',r=>r.fulfill({json:{success:true,keys:names.map(name=>({
+      name,metadata:{fileName:name,mimeType:'text/plain',folderPath:'',storageType:'r2',TimeStamp:1234,fileSize:name.length}
+    })),after:null}}));
+    await page.goto(origin+'/?view=files');
+    const shell=page.locator('.nf-browser');
+    await shell.getByRole('button',{name:'选择',exact:true}).click();
+    for(const name of names)await shell.getByRole('checkbox',{name:'批量选择：'+name}).check();
+    const first=page.waitForEvent('download');
+    await shell.getByRole('button',{name:'下载所选文件'}).click();
+    const d1=await first;
+    const second=page.waitForEvent('download',{predicate:d=>d.suggestedFilename()!==d1.suggestedFilename()});
+    await setVisibility(page,true);
+    const d2=await second;
+    assert.equal(await page.evaluate(()=>document.visibilityState),'hidden');
+    assert.deepEqual([d1.suggestedFilename(),d2.suggestedFilename()].sort(),names);
+    assert.deepEqual([d1.url(),d2.url()].map(url=>new URL(url).pathname).sort(),names.map(name=>'/file/'+name));
+    await setVisibility(page,false);
+    assert.equal(checks,1);
+    assert.deepEqual(errors,[]);
+  }finally{await ctx.close();await browser.close();}
 });
 
 test('browser: old share and upload bookmarks retain one primary selection and never dispatch a write on Back',
@@ -639,7 +627,7 @@ test('browser: failure does not fetch private data and explicit retry restores a
   } finally {await browser.close();}
 });
 
-test('browser: background/foreground recheck immediately retires private top-layer preview; scoped guests never inherit it',
+test('browser: real page departure retires private top-layer preview; scoped guests never inherit it',
   {skip:!enabled,timeout:45_000},async()=>{
   const browser=await createBrowser();
   const identity={...role.guest,airdrop:{enabled:true,guestAllowed:false,guestReceiveAllowed:true,nodes:[]}};
@@ -654,21 +642,17 @@ test('browser: background/foreground recheck immediately retires private top-lay
     await page.goto(origin+'/?view=files',{waitUntil:'domcontentloaded'});
     const row=page.locator('.nf-main').getByText(name,{exact:true}), dialog=page.locator('body > dialog.ql-dialog[open]');
     await row.click(); await dialog.waitFor({state:'visible'});
-    const lifecycle=hidden=>page.evaluate(h=>{
-      Object.defineProperty(document,'visibilityState',{configurable:true,get:()=>h?'hidden':'visible'});
-      document.dispatchEvent(new Event('visibilitychange'));
-      return {covered:document.documentElement.hasAttribute('data-native-covered'),preview:!!document.querySelector('body > dialog.ql-dialog')};
-    },hidden);
+    await setVisibility(page,true);
+    assert.equal(await dialog.count(),1,'window visibility alone does not reset the workbench');
+    await setVisibility(page,false);
+    assert.equal(checks,1);
     const pending=Promise.withResolvers(); next=pending.promise;
-    assert.deepEqual(await lifecycle(true),{covered:true,preview:false});
-    assert.deepEqual(await lifecycle(false),{covered:true,preview:false});
-    // The page is still covered during a deliberately held auth response.
-    await page.waitForFunction(()=>document.documentElement.hasAttribute('data-native-covered'));
+    await resumeFromHistory(page);
+    assert.equal(await dialog.count(),0);
+    assert.equal(await page.locator('[data-native-view=files]').count(),0);
     pending.resolve(role.admin);
-    await page.waitForFunction(()=>!document.documentElement.hasAttribute('data-native-covered'));
-    assert.equal(await dialog.count(),0); await row.click(); await dialog.waitFor({state:'visible'});
-    // A failed recheck lands on promo and retains the exact administrator return location.
-    next=identity; await lifecycle(true); await lifecycle(false);
+    await row.click();await dialog.waitFor({state:'visible'});
+    next=identity;await resumeFromHistory(page);
     await page.waitForURL(/\/promo\.html/);
     assert.equal(new URL(page.url()).searchParams.get('from'),'/?view=files');
     const privateBefore=requests.filter(privateRoute).length;
@@ -694,12 +678,7 @@ test('browser: AirDrop is warmed only for admitted capabilities; a failed room a
     assert.deepEqual(room(),[]);
     assert.equal(await page.locator('[data-global-airdrop]').count(),0);
     caps={...caps,guestReceiveAllowed:true};
-    await page.evaluate(()=>{
-      for(const state of ['hidden','visible']){
-        Object.defineProperty(document,'visibilityState',{configurable:true,value:state});
-        document.dispatchEvent(new Event('visibilitychange'));
-      }
-    });
+    await resumeFromHistory(page);
     await page.waitForFunction(()=>window.AirdropPanel&&window.KVaultAirdropWire);
     await page.locator('[data-global-airdrop]').click();
     await page.getByRole('textbox',{name:'连接码'}).waitFor();
@@ -841,8 +820,7 @@ test('browser: one dock tracks rapid switches, Back and resize; private views ne
     await page.evaluate(()=>delete document.documentElement.dataset.perf);
     assert.equal((await step('files')).motion,'nf-return');
     const concealed=await page.evaluate(()=>{
-      Object.defineProperty(document,'visibilityState',{configurable:true,get:()=> 'hidden'});
-      document.dispatchEvent(new Event('visibilitychange'));
+      window.dispatchEvent(new PageTransitionEvent('pagehide',{persisted:true}));
       const view=document.querySelector('[data-native-view=files]');
       return [getComputedStyle(view).visibility,!!view.querySelector('[data-nv-enter]'),document.querySelector('.nv-dock').hasAttribute('data-nv-travel')];
     });
@@ -1366,8 +1344,7 @@ test('browser: Files commands float above list and grid, restore focus and retir
         await file.click();await menu.waitFor();await page.goBack();await page.locator('[data-native-view=home]').waitFor();
         assert.equal(await menu.count(),0);await files.click();await file.click();await menu.waitFor();
         assert.equal(await page.evaluate(()=>{
-          Object.defineProperty(document,'visibilityState',{configurable:true,get:()=> 'hidden'});
-          document.dispatchEvent(new Event('visibilitychange'));
+          window.dispatchEvent(new PageTransitionEvent('pagehide',{persisted:true}));
           return !!document.querySelector('dialog.file-action-dialog[open]');
         }),false);
         assert.deepEqual(errors,[]);
@@ -2033,9 +2010,9 @@ test('browser: share edits resume only after a fresh matching list, without repl
   try {
     for(const [width,bundle] of [[320,false],[390,true],[1440,false]]){
       const original={...role.admin,viewerTag:'a'.repeat(64)};
-      let identity=original;
-      const {page,ctx,errors}=await pageFixture(browser,{width,auth:()=>identity,hasTouch:width<680,theme:bundle?'light':'dark'});
-      const authGate=Promise.withResolvers(),listGate=Promise.withResolvers();
+      let identity=original, checks=0;
+      const {page,ctx,errors}=await pageFixture(browser,{width,auth:()=>{checks++;return identity;},hasTouch:width<680,theme:bundle?'light':'dark'});
+      const listGate=Promise.withResolvers();
       try {
         page.setDefaultTimeout(4000);
         const file={kvKey:'file.txt',fileName:'file.txt',shareSlug:'file',shareTitle:'原题',active:true};
@@ -2050,21 +2027,17 @@ test('browser: share edits resume only after a fresh matching list, without repl
         await page.goto(origin+'/?view=shares&tab='+(bundle?'bundles':'files'));
         const app=page.locator('.nshare'),edit=app.getByRole('button',{name:'编辑',exact:true});
         const title=app.getByLabel('分享标题',{exact:true}),password=app.locator('input[type=password]');
-        const visibility=hidden=>page.evaluate(h=>{
-          Object.defineProperty(document,'visibilityState',{configurable:true,get:()=>h?'hidden':'visible'});
-          document.dispatchEvent(new Event('visibilitychange'));
-        },hidden);
+        const visibility=hidden=>setVisibility(page,hidden);
         await edit.click();
         await title.fill('未提交草稿');await password.fill('temporary-only');
         await app.getByLabel('说明',{exact:true}).fill('公开说明');
         await app.getByLabel(/^有效天数/).fill('3');
         if(!bundle)await app.getByLabel(/^短链名/).fill('not-restored');
-        identity=authGate.promise;
         await visibility(true);
         await title.waitFor({state:'detached'});
         await visibility(false);
         assert.equal(await password.count(),0);
-        authGate.resolve(original);identity=original;
+        assert.equal(checks,1);
         await app.locator('.ns-empty.is-loading').waitFor();
         assert.equal(await title.count(),0);
         listGate.resolve();
@@ -2109,7 +2082,8 @@ test('browser: share edits resume only after a fresh matching list, without repl
         assert.equal(await title.count(),0);
         await edit.click();await title.fill('不要带到另一个会话');
         identity=width===390?role.admin:{...original,viewerTag:'b'.repeat(64)};
-        await visibility(true);await visibility(false);await edit.waitFor();
+        await resumeFromHistory(page);await edit.waitFor();
+        assert.equal(checks,2);
         assert.equal(await title.count(),0);
         assert.deepEqual(writes,[]);
         if(width===1440){
@@ -2128,7 +2102,7 @@ test('browser: share edits resume only after a fresh matching list, without repl
           assert.equal(writes.length,1);
         }
         assert.deepEqual(errors,[]);
-      }finally{authGate.resolve(original);listGate.resolve();await ctx.close();}
+      }finally{listGate.resolve();await ctx.close();}
     }
   }finally{await browser.close();}
 });
