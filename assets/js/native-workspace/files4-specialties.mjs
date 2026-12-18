@@ -104,9 +104,13 @@ export function createFileSpecialties(ws,authority,state,transferCenter){
       live.task?.finish?.({status:status==='rejected'?'failed':status==='paused'?'handed-off':'unknown',detail:same()?message:'会话已变化，请重新核对任务。'});
       if(same()){
         state.status=status;
-        // Batch deletion failure surfaces in the top capsule like its success;
-        // the inline line only remains as fallback when no capsule was shown.
-        state.message=kind==='trash-mixed'&&still()?(ws.feedback?.(message,'error')??message):message;
+        // Batch deletion failure surfaces in the top capsule like its success.
+        // The inline line remains as fallback, and as partial-progress detail
+        // when some items were already confirmed.
+        if(kind==='trash-mixed'&&still()){
+          const fallback=ws.feedback?.(message,'error')??message;
+          state.message=state.confirmed?message:fallback;
+        }else state.message=message;
         // Only an acknowledged prefix may stay hidden through the readback.
         if(kind==='trash-mixed')state.preview=still()?state.preview.slice(0,state.confirmed):[];
       }

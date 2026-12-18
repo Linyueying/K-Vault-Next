@@ -1346,7 +1346,10 @@ test('browser: Files commands float above list and grid, restore focus and retir
           assert.ok(hit,'the closing dialog and backdrop must release pointer input immediately');
         }else await page.keyboard.press('Escape');
         await page.waitForFunction(()=>document.activeElement?.classList.contains('nf-more'));
-        assert.ok(await focus(file));assert.deepEqual(writes,[]);
+        assert.ok(await focus(file));
+        // Only the 320px pass executes a move (directly, no second confirmation);
+        // the cancelled trash confirmation never writes.
+        assert.deepEqual(writes,width===320?['/api/manage/files/move-folder']:[]);
         await file.click();await menu.waitFor();await page.goBack();await page.locator('[data-native-view=home]').waitFor();
         assert.equal(await menu.count(),0);await files.click();await file.click();await menu.waitFor();
         assert.equal(await page.evaluate(()=>{
