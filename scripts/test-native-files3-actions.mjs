@@ -149,3 +149,22 @@ test('real folder bundle follows newly registered members without a new snapshot
   await registerFileRecord(env,'r2:new.jpg',{fileName:'新照片.jpg',folderPath:p+'/春',storageType:'r2',r2Key:'new.jpg',TimeStamp:1800000000000,fileSize:8});await reader.open('bundles');
   assert.equal(r.rows.find(row=>row.slug==='live-album').fileCount,1);await act('revoke-bundle',{slug:'live-album'});await reader.open('bundles');assert.deepEqual(r.rows,[]);
 });
+
+test('deletion result surfaces in the top capsule on success and failure, inline only as fallback',async()=>{
+  const capsules=[];
+  const make=(reply)=>{const ws={auth:{status:'admin',epoch:1},route:{section:'files'},
+    feedback:(text,tone='success')=>{capsules.push([text,tone]);return '';},
+    verifiedFetch:async()=>reply};const a=actionsState();return {a,writer:createFileActions(ws,a,origin,()=>{})};};
+  const target={kind:'file',id:'r2:gone.bin',label:'gone.bin'};
+  const okCase=make(Response.json({success:true,entry:{id:target.id,trashedAt:200}}));
+  assert.ok(okCase.writer.stage(fileAction('trash-file',target),()=>true));await okCase.writer.confirm();
+  assert.deepEqual(capsules.at(-1),['已移入回收站。','success']);assert.equal(okCase.a.feedback,'');
+  const failCase=make(Response.json({success:false},{status:409}));
+  assert.ok(failCase.writer.stage(fileAction('trash-file',target),()=>true));await failCase.writer.confirm();
+  assert.deepEqual(capsules.at(-1),['状态或短链已冲突，请核对后重试。','error']);assert.equal(failCase.a.feedback,'');
+  // Without a capsule channel the inline line still carries the failure.
+  const bare={auth:{status:'admin',epoch:1},route:{section:'files'},verifiedFetch:async()=>Response.json({success:false},{status:409})};
+  const a=actionsState(),writer=createFileActions(bare,a,origin,()=>{});
+  assert.ok(writer.stage(fileAction('trash-file',target),()=>true));await writer.confirm();
+  assert.match(a.feedback,/冲突/);
+});
