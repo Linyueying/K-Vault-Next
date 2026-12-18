@@ -92,16 +92,24 @@ export const HomeView = {
     const canOpenAir=computed(()=>props.airdrop?.canOpen.value===true);
     const categoryRoute=(key,favorite=false)=>({path:'',q:'',category:key,scope:'all',storage:'',favorite,tool:''});
     const recentAllowed=computed(()=>props.compact&&admin.value&&w.route.section==='home'&&!w.auth.covered&&!w.auth.checking);
+    const recentPreference='kvault:home-recent-hidden';
+    const recentHidden=ref(false);
+    try {recentHidden.value=win.localStorage.getItem(recentPreference)==='1';} catch { /* Keep a session-only choice. */ }
+    function toggleRecent() {
+      recentHidden.value=!recentHidden.value;
+      try {win.localStorage.setItem(recentPreference,recentHidden.value?'1':'0');} catch { /* Still usable without storage. */ }
+    }
+    const recentReadAllowed=computed(()=>recentAllowed.value&&!recentHidden.value);
     const recent=ref(/** @type {RecentFile[]} */([]));
     const recentPhase=ref('loading'),recentRevision=ref(0);
     const recentRoute=row=>({...categoryRoute(''),path:row.path,scope:'folder',sort:'dateDesc',locate:row.name});
-    watch(()=>/** @type {[boolean,number,number]} */([recentAllowed.value,w.auth.epoch,recentRevision.value]),([allowed,epoch],_,cleanup)=>{
+    watch(()=>/** @type {[boolean,number,number]} */([recentReadAllowed.value,w.auth.epoch,recentRevision.value]),([allowed,epoch],_,cleanup)=>{
       recent.value=[];
       recentPhase.value='loading';
       if(!allowed)return;
       const job=new AbortController();
       let current=true;
-      const live=()=>current&&recentAllowed.value&&w.auth.epoch===epoch;
+      const live=()=>current&&recentReadAllowed.value&&w.auth.epoch===epoch;
       let deadline;
       // Start after the initial visible update; never make the shell wait on the index.
       const start=setTimeout(async()=>{
@@ -124,7 +132,7 @@ export const HomeView = {
     }
     watch(()=>[w.auth.checking,w.auth.covered,w.route.section],()=>{dragged.value=false;});
     return {w,admin,completed,canUpload,canReceive,canOpenAir,loadingAir,categories,categoryRoute,drag,dragged,
-      recentAllowed,recent,recentPhase,recentRoute,retryRecent:()=>{recentRevision.value++;},receive:()=>props.airdrop?.open(true)};
+      recentAllowed,recentHidden,toggleRecent,recent,recentPhase,recentRoute,retryRecent:()=>{recentRevision.value++;},receive:()=>props.airdrop?.open(true)};
   },
   template:`
     <article class="nv-home" aria-labelledby="nv-home-title">
@@ -159,17 +167,24 @@ export const HomeView = {
         </section>
 
         <section v-if="recentAllowed" class="ui-group nv-home-card nv-home-recent" aria-labelledby="nv-recent-heading" data-smoothed-surface>
-          <div class="nv-home-section-title"><h2 id="nv-recent-heading">最近文件</h2>
+          <div class="nv-home-section-title"><div class="nv-recent-heading"><h2 id="nv-recent-heading">最近文件</h2>
+            <button type="button" class="nv-recent-toggle" :aria-expanded="!recentHidden" aria-controls="nv-recent-content"
+              :aria-label="recentHidden?'显示最近文件':'隐藏最近文件'" :title="recentHidden?'显示最近文件':'隐藏最近文件'" @click="toggleRecent">
+              <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M2 12s3.6-6 10-6 10 6 10 6-3.6 6-10 6S2 12 2 12Z"/><circle cx="12" cy="12" r="2.6"/>
+                <path v-if="recentHidden" d="m4 3 16 18"/></svg>
+            </button></div>
             <a :href="w.href('files',{...categoryRoute(''),sort:'dateDesc'})" @click.left.exact.prevent="w.navigate('files',{...categoryRoute(''),sort:'dateDesc'})">前往文件<span aria-hidden="true"> ›</span></a></div>
-          <p v-if="recentPhase==='loading'" class="nv-recent-status" role="status">正在读取最近文件…</p>
-          <div v-else-if="recentPhase==='error'" class="nv-recent-status nv-recent-error"><p role="status">暂时无法读取最近文件</p><button class="btn btn--ghost" type="button" @click="retryRecent">重试</button></div>
-          <p v-else-if="!recent.length" class="nv-recent-status">还没有文件，上传后会显示在这里。</p>
-          <ul v-else class="nv-recent-list"><li v-for="row in recent" :key="row.name">
-            <a class="ui-row" :href="w.href('files',recentRoute(row))" @click.left.exact.prevent="w.navigate('files',recentRoute(row))">
-              <span class="ui-row__icon" aria-hidden="true"><i :class="row.icon"></i></span><span class="nv-recent-name" :title="row.label">{{row.label}}</span>
-              <time v-if="row.date" :datetime="row.iso">{{row.date}}</time><span aria-hidden="true">›</span>
-            </a>
-          </li></ul>
+          <div id="nv-recent-content" :hidden="recentHidden"><template v-if="!recentHidden">
+            <p v-if="recentPhase==='loading'" class="nv-recent-status" role="status">正在读取最近文件…</p>
+            <div v-else-if="recentPhase==='error'" class="nv-recent-status nv-recent-error"><p role="status">暂时无法读取最近文件</p><button class="btn btn--ghost" type="button" @click="retryRecent">重试</button></div>
+            <p v-else-if="!recent.length" class="nv-recent-status">还没有文件，上传后会显示在这里。</p>
+            <ul v-else class="nv-recent-list"><li v-for="row in recent" :key="row.name">
+              <a class="ui-row" :href="w.href('files',recentRoute(row))" @click.left.exact.prevent="w.navigate('files',recentRoute(row))">
+                <span class="ui-row__icon" aria-hidden="true"><i :class="row.icon"></i></span><span class="nv-recent-name" :title="row.label">{{row.label}}</span>
+                <time v-if="row.date" :datetime="row.iso">{{row.date}}</time><span aria-hidden="true">›</span>
+              </a>
+            </li></ul>
+          </template></div>
         </section>
 
         <section v-if="admin" class="ui-group nv-home-card nv-home-types" aria-labelledby="nv-types-heading" data-smoothed-surface>

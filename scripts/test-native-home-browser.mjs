@@ -219,6 +219,40 @@ test('browser: mobile Home reads recent uploads across folders and links to thei
   } finally {await f.ctx.close();await browser.close();}
 });
 
+test('browser: mobile Home eye collapses recent files and remembers it without a hidden read',
+  {skip:!enabled,timeout:30_000},async()=>{
+  const browser=await createBrowser();
+  const {page,ctx,errors}=await pageFixture(browser,{width:320,theme:'dark',hasTouch:true});
+  try {
+    let reads=0;
+    await page.route('**/api/manage/list?limit=3',r=>{
+      reads++;
+      return r.fulfill({json:{keys:[{name:'mobile.png',metadata:{fileName:'手机照片.png',folderPath:'',TimeStamp:1700000000000}}]}});
+    });
+    const recent=page.getByRole('region',{name:'最近文件'});
+    const hide=recent.getByRole('button',{name:'隐藏最近文件'}),show=recent.getByRole('button',{name:'显示最近文件'});
+    const row=recent.getByRole('link',{name:/手机照片/});
+    await page.goto(origin+'/');
+    await row.waitFor();
+    assert.equal(await hide.getAttribute('aria-expanded'),'true');
+    assert.ok(await hide.evaluate(el=>el.offsetWidth>=44&&el.offsetHeight>=44&&el.querySelector('svg').getBoundingClientRect().width<=20));
+    await hide.tap();
+    assert.equal(await show.getAttribute('aria-expanded'),'false');
+    assert.equal(await recent.locator('.nv-recent-name').count(),0);
+    await page.reload();
+    await show.waitFor();
+    await page.waitForLoadState('networkidle');
+    assert.equal(reads,1,'collapsed preference prevents a fetch on reload');
+    assert.equal(await recent.locator('.nv-recent-name').count(),0);
+    await show.tap();
+    await row.waitFor();
+    assert.equal(reads,2);
+    assert.equal(await hide.getAttribute('aria-expanded'),'true');
+    assert.equal(await recent.getByRole('link',{name:/前往文件/}).isVisible(),true);
+    assert.deepEqual(errors,[]);
+  } finally {await ctx.close();await browser.close();}
+});
+
 test('browser: member Home shares one all-files search across breakpoints and preserves the drop and URL targets',
   {skip:!enabled,timeout:30_000},async()=>{
   const browser=await createBrowser();
