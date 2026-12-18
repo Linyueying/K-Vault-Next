@@ -1,6 +1,37 @@
 // @ts-check
+import {isFolderPath} from './files2-controller.mjs';
 import {uploadRole, publicUploadNodes} from './transfer-state.mjs';
 /** @typedef {Window & {Vue?:import('./state.mjs').NativeVue}} HomeWindow */
+
+/** @typedef {{name:string,label:string,path:string,date:string,iso:string,icon:string}} RecentFile */
+const recentLimit = 3;
+const date = new Intl.DateTimeFormat('zh-CN',{month:'numeric',day:'numeric'});
+const fileKey = key => typeof key==='string' && key!=='' && key!=='.' && key!=='..' &&
+  !/[\\\x00-\x1f\x7f]/u.test(key) && key.length<=2048 && key.trim()===key;
+
+/** Render a bounded, read-only slice of the existing admin list. The endpoint
+ * sorts by upload time across folders; do not infer global recency from a Files
+ * page (which is filtered, paged by key, and often not mounted).
+ * @param {import('./files2-controller.mjs').FilesWorkspace['verifiedFetch']} read
+ * @param {AbortSignal} signal
+ * @param {(name:string,mime:string)=>string} icon
+ * @returns {Promise<RecentFile[]>} */
+async function readRecentFiles(read,signal,icon) {
+  const response=await read('/api/manage/list?limit='+recentLimit,{signal,headers:{Accept:'application/json'}});
+  if(!response.ok)throw Error('RECENT_FILES_UNAVAILABLE');
+  const body=await response.json();
+  if(body?.success===false || !Array.isArray(body?.keys) || body.keys.length>recentLimit)throw Error('RECENT_FILES_INVALID');
+  const seen=new Set();
+  return body.keys.flatMap(row=>{
+    const key=row?.name, meta=row?.metadata, label=meta?.fileName, path=meta?.folderPath??'';
+    if(!fileKey(key)||typeof label!=='string'||!label.trim()||!isFolderPath(path)||path.length>2048||
+        meta.trashedAt||seen.has(key))return [];
+    seen.add(key);
+    const timestamp=Number(meta.TimeStamp);
+    const time=Number.isFinite(timestamp)&&timestamp>0&&timestamp<=8640000000000000 ? new Date(timestamp) : null;
+    return [{name:key,label,path,icon:icon(label,meta.mimeType),date:time?date.format(time):'',iso:time?time.toISOString():''}];
+  });
+}
 
 const categories = [
   ['image','图片','image',''], ['video','视频','video','is-purple'],
@@ -39,8 +70,8 @@ const FolderArt = {
   </svg>`
 };
 
-/** The landing page contains shortcuts only. The root owns file picking, receipt delivery and
- * Airdrop; Files and Transfers own their lists. Visiting Home must not fetch a second list. */
+/** The root owns file picking, receipt delivery and Airdrop. Mobile Home only reads
+ * a bounded summary; Files and Transfers still own their full lists. */
 export const HomeView = {
   name:'HomeView', props:{compact:Boolean,workspace:{type:Object,required:true},airdrop:{type:Object,default:null}},
   components:{FolderArt},
@@ -60,13 +91,40 @@ export const HomeView = {
     const loadingAir=computed(()=>props.airdrop?.loading?.value===true);
     const canOpenAir=computed(()=>props.airdrop?.canOpen.value===true);
     const categoryRoute=(key,favorite=false)=>({path:'',q:'',category:key,scope:'all',storage:'',favorite,tool:''});
+    const recentAllowed=computed(()=>props.compact&&admin.value&&w.route.section==='home'&&!w.auth.covered&&!w.auth.checking);
+    const recent=ref(/** @type {RecentFile[]} */([]));
+    const recentPhase=ref('loading'),recentRevision=ref(0);
+    const recentRoute=row=>({...categoryRoute(''),path:row.path,scope:'folder',sort:'dateDesc',locate:row.name});
+    watch(()=>/** @type {[boolean,number,number]} */([recentAllowed.value,w.auth.epoch,recentRevision.value]),([allowed,epoch],_,cleanup)=>{
+      recent.value=[];
+      recentPhase.value='loading';
+      if(!allowed)return;
+      const job=new AbortController();
+      let current=true;
+      const live=()=>current&&recentAllowed.value&&w.auth.epoch===epoch;
+      let deadline;
+      // Start after the initial visible update; never make the shell wait on the index.
+      const start=setTimeout(async()=>{
+        deadline=setTimeout(()=>job.abort(),12000);
+        try {
+          const rows=await readRecentFiles(w.verifiedFetch,job.signal,(name,mime)=>
+            (/** @type {any} */(win)).KVault?.fileIconClass?.(name,mime)||'kv-file-icon kv-file-icon--file');
+          if(live()&&!job.signal.aborted){recent.value=rows;recentPhase.value='ready';}
+          else if(live()&&job.signal.aborted)recentPhase.value='error';
+        } catch {
+          if(live())recentPhase.value='error';
+        } finally {clearTimeout(deadline);}
+      },0);
+      cleanup(()=>{current=false;clearTimeout(start);clearTimeout(deadline);job.abort();});
+    },{immediate:true,flush:'sync'});
     // Feedback only: do not consume drop/paste or start any work here.
     const dragged=ref(false);
     function drag(event) {
       dragged.value=event.type==='dragenter'&&Array.from(event.dataTransfer?.types||[]).includes('Files');
     }
     watch(()=>[w.auth.checking,w.auth.covered,w.route.section],()=>{dragged.value=false;});
-    return {w,admin,completed,canUpload,canReceive,canOpenAir,loadingAir,categories,categoryRoute,drag,dragged,receive:()=>props.airdrop?.open(true)};
+    return {w,admin,completed,canUpload,canReceive,canOpenAir,loadingAir,categories,categoryRoute,drag,dragged,
+      recentAllowed,recent,recentPhase,recentRoute,retryRecent:()=>{recentRevision.value++;},receive:()=>props.airdrop?.open(true)};
   },
   template:`
     <article class="nv-home" aria-labelledby="nv-home-title">
@@ -75,19 +133,19 @@ export const HomeView = {
         <div class="nv-library-pins" v-if="admin">
           <a :href="w.href('files',categoryRoute('',true))" @click.left.exact.prevent="w.navigate('files',categoryRoute('',true))">
             <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m12 3 2.9 5.9 6.5 1-4.7 4.5 1.1 6.5L12 18l-5.8 2.9 1.1-6.5-4.7-4.5 6.5-1Z"/></svg>收藏</a>
-          <a :href="w.href('files',{tool:'trash'})" @click.left.exact.prevent="w.navigate('files',{tool:'trash'})">
+          <a v-if="!compact" :href="w.href('files',{tool:'trash'})" @click.left.exact.prevent="w.navigate('files',{tool:'trash'})">
             <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 6h16M9 6V3h6v3m-9 1 1 12q0 2 2 2h6q2 0 2-2l1-12M10 10v7m4-7v7"/></svg>回收站</a>
         </div>
       </header>
       <div class="nv-home-grid" :class="{'nv-home-grid--member':admin && canUpload}">
         <section v-if="canUpload" class="ui-group nv-home-card nv-home-upload" aria-labelledby="nv-upload-title" :data-corner-profile="admin ? 'round' : null" data-smoothed-surface>
           <div class="nv-home-section-title"><h2 id="nv-upload-title">快速上传</h2></div>
-          <p v-if="admin" id="nv-upload-hint" class="kv-transfer-drop__hint">拖入文件，或直接粘贴截图</p>
+          <p v-if="admin" id="nv-upload-hint" class="kv-transfer-drop__hint">{{ compact ? '支持相册、文件及链接转存' : '拖入文件，或直接粘贴截图' }}</p>
           <button type="button" class="kv-transfer-drop nv-home-drop" :class="{dragover:dragged}" :data-native-upload-ready="w.auth.checking || w.auth.covered ? null : ''"
             :disabled="w.auth.checking || w.auth.covered" aria-label="选择文件上传" :aria-describedby="admin ? 'nv-upload-hint' : null" @click="w.uploadTo()" @dragenter="drag" @dragleave="drag" @drop="drag">
             <span class="kv-transfer-drop__icon" aria-hidden="true"><folder-art/></span>
             <strong class="kv-transfer-drop__title"><svg aria-hidden="true"><use href="#nv-upload"/></svg>{{dragged?'松开以上传':'选择文件'}}</strong>
-            <small v-if="!admin" class="kv-transfer-drop__hint">也可拖入文件，或粘贴截图</small>
+            <small v-if="!admin" class="kv-transfer-drop__hint">{{ compact ? '从相册或文件中选择' : '也可拖入文件，或粘贴截图' }}</small>
           </button>
           <div v-if="admin" class="nv-home-section-title nv-home-url">
             <a :href="w.href('transfers',{transferTab:'url'})" @click.left.exact.prevent="w.navigate('transfers',{transferTab:'url'})">
@@ -100,6 +158,20 @@ export const HomeView = {
           <button type="button" class="btn btn--primary" :aria-busy="loadingAir" :disabled="!canOpenAir" @click="receive">{{ loadingAir ? '正在加载…' : '输入连接码' }}</button>
         </section>
 
+        <section v-if="recentAllowed" class="ui-group nv-home-card nv-home-recent" aria-labelledby="nv-recent-heading" data-smoothed-surface>
+          <div class="nv-home-section-title"><h2 id="nv-recent-heading">最近文件</h2>
+            <a :href="w.href('files',{...categoryRoute(''),sort:'dateDesc'})" @click.left.exact.prevent="w.navigate('files',{...categoryRoute(''),sort:'dateDesc'})">前往文件<span aria-hidden="true"> ›</span></a></div>
+          <p v-if="recentPhase==='loading'" class="nv-recent-status" role="status">正在读取最近文件…</p>
+          <div v-else-if="recentPhase==='error'" class="nv-recent-status nv-recent-error"><p role="status">暂时无法读取最近文件</p><button class="btn btn--ghost" type="button" @click="retryRecent">重试</button></div>
+          <p v-else-if="!recent.length" class="nv-recent-status">还没有文件，上传后会显示在这里。</p>
+          <ul v-else class="nv-recent-list"><li v-for="row in recent" :key="row.name">
+            <a class="ui-row" :href="w.href('files',recentRoute(row))" @click.left.exact.prevent="w.navigate('files',recentRoute(row))">
+              <span class="ui-row__icon" aria-hidden="true"><i :class="row.icon"></i></span><span class="nv-recent-name" :title="row.label">{{row.label}}</span>
+              <time v-if="row.date" :datetime="row.iso">{{row.date}}</time><span aria-hidden="true">›</span>
+            </a>
+          </li></ul>
+        </section>
+
         <section v-if="admin" class="ui-group nv-home-card nv-home-types" aria-labelledby="nv-types-heading" data-smoothed-surface>
           <div class="nv-home-section-title"><h2 id="nv-types-heading">文件分类</h2>
             <a :href="w.href('files',categoryRoute(''))" @click.left.exact.prevent="w.navigate('files',categoryRoute(''))">全部文件<span aria-hidden="true"> ›</span></a></div>
@@ -109,20 +181,17 @@ export const HomeView = {
         </section>
 
         <section class="ui-group nv-home-card nv-home-tools" aria-labelledby="nv-tools-heading" data-smoothed-surface>
-          <div class="nv-home-section-title"><h2 id="nv-tools-heading">常用工具</h2>
-            <button v-if="admin && compact && airdrop?.available.value" type="button" class="nv-top-action" data-global-airdrop :aria-busy="loadingAir" :disabled="!canOpenAir" @click="airdrop.open()">
-              <svg aria-hidden="true"><use href="#nv-air"/></svg>{{ loadingAir ? '加载中…' : '隔空投送' }}</button>
-          </div>
+          <div class="nv-home-section-title"><h2 id="nv-tools-heading">常用工具</h2></div>
           <div class="nv-tools">
-            <button v-if="!admin && compact && airdrop?.available.value" type="button" class="ui-row" data-global-airdrop :aria-busy="loadingAir" :disabled="!canOpenAir" @click="airdrop.open()">
+            <button v-if="compact && airdrop?.available.value" type="button" class="ui-row" data-global-airdrop :aria-busy="loadingAir" :disabled="!canOpenAir" @click="airdrop.open()">
               <span class="ui-row__icon" aria-hidden="true"><svg><use href="#nv-air"/></svg></span><span class="ui-row__body"><b class="ui-row__title">隔空投送</b><small class="ui-row__sub">{{ loadingAir ? '正在加载…' : '连接其他设备' }}</small></span><span aria-hidden="true">›</span></button>
             <a class="ui-row" v-if="admin" :href="w.href('shares',{shareTab:'collect',path:'',collectDraft:false})" @click.left.exact.prevent="w.navigate('shares',{shareTab:'collect',path:'',collectDraft:false})">
               <span class="ui-row__icon" aria-hidden="true"><svg><use href="#nv-inbox"/></svg></span><span class="ui-row__body"><b class="ui-row__title">收文件</b><small class="ui-row__sub">管理收件链接</small></span><span aria-hidden="true">›</span></a>
             <a class="ui-row" href="/vault.html" target="_blank" rel="noopener noreferrer" aria-label="密码库，新标签页打开"><span class="ui-row__icon" aria-hidden="true"><svg><use href="#nv-lock"/></svg></span>
               <span class="ui-row__body"><b class="ui-row__title">密码库</b><small class="ui-row__sub">独立安全空间</small></span><span aria-hidden="true">↗</span></a>
-            <a class="ui-row" href="/show" target="_blank" rel="noopener noreferrer" aria-label="公开影像展，新标签页打开"><span class="ui-row__icon" aria-hidden="true"><svg><use href="#nv-image"/></svg></span>
+            <a class="ui-row" href="/show" target="_blank" rel="noopener noreferrer" aria-label="公开影像展，新标签页打开"><span class="ui-row__icon" aria-hidden="true"><svg><use :href="compact ? '#nv-gallery' : '#nv-image'"/></svg></span>
               <span class="ui-row__body"><b class="ui-row__title">公开影像展</b><small class="ui-row__sub">浏览公开作品</small></span><span aria-hidden="true">↗</span></a>
-            <a class="ui-row" v-if="admin" href="/webdav.html" target="_blank" rel="noopener noreferrer" aria-label="外部接入，新标签页打开"><span class="ui-row__icon" aria-hidden="true"><svg><use href="#nv-folder"/></svg></span>
+            <a class="ui-row" v-if="admin" href="/webdav.html" target="_blank" rel="noopener noreferrer" aria-label="外部接入，新标签页打开"><span class="ui-row__icon" aria-hidden="true"><svg><use :href="compact ? '#nv-plug' : '#nv-folder'"/></svg></span>
               <span class="ui-row__body"><b class="ui-row__title">外部接入</b><small class="ui-row__sub">WebDAV · MCP</small></span><span aria-hidden="true">↗</span></a>
           </div>
         </section>
