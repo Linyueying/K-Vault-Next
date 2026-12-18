@@ -161,9 +161,9 @@ export function createFileActions(ws,state,origin,applied,owner='files',fence=nu
         if(!same())continue;
         if(sent&&!receipt){if(fence&&shareGroup(command)){fence.review=shareGroup(command);fence.version++;}else state.needsReview=true;if(show())state.feedback='未收到可信的完成回执。请先核对实际列表，不会自动重发。';}
         else if(show())state.feedback=receipt?err.message:'操作未提交。';
-        // Deletion results always surface in the top capsule, success or failure;
-        // the inline line only remains as fallback when no capsule was shown.
-        if(show()&&state.feedback&&['trash-file','trash-folder','purge'].includes(command.kind)){
+        // Deletion and move results always surface in the top capsule, success
+        // or failure; the inline line only remains as fallback if none was shown.
+        if(show()&&state.feedback&&['trash-file','trash-folder','purge','move-file','move-folder'].includes(command.kind)){
           state.feedback=ws.feedback?.(state.feedback,'error')??state.feedback;
         }
       } finally {if(same()){if(fence&&shareGroup(command))fence.busy=false;keys.delete(command.lock);state.busy=keys.size;}item.resolve();}

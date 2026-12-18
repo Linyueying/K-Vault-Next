@@ -168,3 +168,19 @@ test('deletion result surfaces in the top capsule on success and failure, inline
   assert.ok(writer.stage(fileAction('trash-file',target),()=>true));await writer.confirm();
   assert.match(a.feedback,/冲突/);
 });
+
+test('move result surfaces in the top capsule on success and failure',async()=>{
+  const {organizerCommand}=await import('../assets/js/native-workspace/files4-organize.mjs');
+  const capsules=[];
+  const row={name:'item-1',metadata:{fileName:'菜单回归.pdf',folderPath:'',TimeStamp:1728359869440,storageType:'r2'}};
+  const make=(reply)=>{const ws={auth:{status:'admin',epoch:1},route:{section:'files'},
+    feedback:(text,tone='success')=>{capsules.push([text,tone]);return '';},
+    verifiedFetch:async()=>reply};const a=actionsState();return {a,writer:createFileActions(ws,a,origin,()=>{})};};
+  const command=()=>organizerCommand({kind:'move-file',row},'目录',p=>p===''||p==='目录');
+  const okCase=make(Response.json({success:true,key:'item-1',targetFolderPath:'目录',requested:1,moved:1,notFound:[]}));
+  assert.ok(okCase.writer.stage(command(),()=>true));await okCase.writer.confirm();
+  assert.deepEqual(capsules.at(-1),['文件已移动。','success']);assert.equal(okCase.a.feedback,'');
+  const failCase=make(Response.json({success:false},{status:409}));
+  assert.ok(failCase.writer.stage(command(),()=>true));await failCase.writer.confirm();
+  assert.equal(capsules.at(-1)[1],'error');assert.match(capsules.at(-1)[0],/冲突/);assert.equal(failCase.a.feedback,'');
+});

@@ -1305,7 +1305,13 @@ test('browser: Files commands float above list and grid, restore focus and retir
           const move=panel.getByRole('button',{name:'移动到此处'});
           assert.ok(await move.isDisabled());
           await panel.getByRole('button',{name:'目录',exact:true}).click();
-          await move.click();await panel.getByText(/从「根目录」移动到「目录」/).waitFor();
+          // No second confirmation: choosing the destination executes the move
+          // and the result surfaces as a top capsule.
+          await page.route('**/api/manage/files/move-folder',r=>r.fulfill({json:{
+            success:true,key:'item-1',targetFolderPath:'目录',requested:1,moved:1,notFound:[]}}));
+          await move.click();
+          await page.locator('.toast.success').filter({hasText:'文件已移动。'}).waitFor();
+          assert.equal(await panel.getByRole('button',{name:'确认移动'}).count(),0);
           await page.keyboard.press('Escape');
         }
         if(width<960){

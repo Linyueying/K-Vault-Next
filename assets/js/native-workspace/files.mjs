@@ -540,7 +540,7 @@ export const FilesView = {
       const links=rows.map(copyDestination);
       if (links.some(link=>!link)) { notify('部分分享链接尚未确认，本次没有复制。','info');return false; }
       const epoch=workspace.auth.epoch, ok=await kv.copyText(links.join('\n'));
-      if (workspace.auth.epoch===epoch && !previewCovered()) notify(ok?'已复制所选链接':'未能复制，请重试。',ok?'success':'error');
+      if (workspace.auth.epoch===epoch && !previewCovered()) notify(ok?'已复制 '+links.length+' 个链接':'未能复制，请重试。',ok?'success':'error');
       return ok;
     }
     function downloadFiles(rows) {
