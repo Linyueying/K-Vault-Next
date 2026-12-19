@@ -277,12 +277,36 @@ test('URL range transfer reuses old probe/init/chunk/complete method; no new API
 test('drop readers skip OS metadata; transfer component contains no nested app or primary nav',async()=>{
   const x=new File(['x'],'x'),junk=new File(['x'],'Thumbs.db');
   const entry=f=>({isFile:true,file:cb=>cb(f)});let i=0;
-  const dir={isDirectory:true,createReader:()=>({readEntries:cb=>cb(i++?[]:[entry(x),entry(junk)])})};
+  const dir={name:'Photos',isDirectory:true,createReader:()=>({readEntries:cb=>cb(i++?[]:[entry(x),entry(junk)])})};
   const r=await droppedFiles({items:[{kind:'file',webkitGetAsEntry:()=>dir}],files:[]},()=>true);
-  assert.deepEqual(r.files,[x]);assert.equal(r.truncated,false);
+  assert.deepEqual(r.files,[x]);assert.equal(r.folders.get(x),'Photos');assert.equal(r.truncated,false);
   assert.doesNotMatch(TransferPanel.template,/<iframe|<nav|createApp|workspace\/.*template/i);
 });
 
+
+test('directory drop sends each file to its own path and only creates empty leaves',async()=>{
+  const f=rig({handle:(path,body)=>{assert.equal(path,'/api/manage/folders');return Response.json({success:true,path:body.path});}});
+  const plain=new File(['a'],'plain.txt'),nested=new File(['a'],'nested.txt');
+  const dirs=new Map([[nested,'Photos/2026']]);
+  await f.tx.drop([plain,nested],'here',{folders:dirs,empty:['Photos/Empty','Photos/Empty']});
+  await wait(()=>f.xhrs.length===1);
+  assert.equal(f.xhrs[0].body.get('folderPath'),'here');
+  f.xhrs[0].reply([{src:'/file/plain',fileName:'plain.txt'}]);
+  await wait(()=>f.xhrs.length===2);
+  assert.equal(f.xhrs[1].body.get('folderPath'),'here/Photos/2026');
+  f.xhrs[1].reply([{src:'/file/nested',fileName:'nested.txt'}]);
+  await f.tx.idle();
+  assert.deepEqual(f.calls.filter(c=>c.path==='/api/manage/folders').map(c=>c.body),[{path:'here/Photos/Empty'}]);
+  assert.equal(f.receipts[1].folderPath,'here/Photos/2026');
+});
+
+test('directory drop rejects guest paths and malformed names without uploading to root',async()=>{
+  for(const role of ['admin','guest','open']){
+    const f=rig({role});const a=new File(['a'],'plain.txt');
+    assert.equal(await f.tx.drop([a],'',{folders:new Map([[a,role==='admin'?'Directory/../Oops':'Directory']]),empty:[]}),false);
+    assert.equal(f.xhrs.length,0);assert.equal(f.calls.length,0);
+  }
+});
 
 test('protected or expiring receipt/history never substitutes a raw direct link',async()=>{
   for(const sharePath of ['/s/r2%3Aabc%2Fq.txt','https://bad.test/leak','/s/../escape','']){

@@ -414,8 +414,8 @@ export async function onRequestPost(context) {
 
   // D1 优先；未绑定时回落 KV（并失效快照）
   const d1 = await ensureFolderMarker(env, path);
-  if ((d1.disabled || !d1.ok) && await isD1Required(env)) return folderIndexUnavailable();
   if (d1.disabled) {
+    if (await isD1Required(env)) return folderIndexUnavailable();
     await env.img_url.put(`folder:${path}`, '', {
       metadata: {
         folderMarker: true,
@@ -424,6 +424,9 @@ export async function onRequestPost(context) {
       },
     });
     await invalidateFolderSnapshot(env);
+  } else if (!d1.ok) {
+    // D1 已绑定但写入未获确认，不回落 KV，也不报创建成功。
+    return folderIndexUnavailable();
   }
 
   return json({ success: true, path });

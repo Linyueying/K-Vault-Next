@@ -440,6 +440,7 @@ export function createWorkspaceTransfers(workspace, hooks = {}) {
       const deliveryKey=receipt.src.slice(6);
       const detail={...record,epoch:owner.epoch,key:deliveryKey,deliveryKey,fileType,nameKnown};
       try { workspace.onUploadReceipt?.(detail); } catch {}
+      if(internals.get(row.id)?.directoryDrop){try {workspace.onUploadFolders?.(row.path);} catch {}}
       try { win.dispatchEvent?.(new Event('kvault:upload-published')); } catch {}
     }
     report(owner,'done');
@@ -564,20 +565,72 @@ export function createWorkspaceTransfers(workspace, hooks = {}) {
       make(owner,option,share); void pump(); return true;
     } catch (e) { if(owns(owner)) note(e); return false; }
   }
-  function drop(files,path=destination()) {
+  /** Stage normal files and one directory tree against the same admitted destination.
+   * @param {Iterable<File>|ArrayLike<File>} files
+   * @param {string|null} [path]
+   * @param {{folders:Map<File,string>,empty:string[]}|null} [tree]
+   * @returns {Promise<boolean>} */
+  async function drop(files,path=destination(),tree=null) {
     const selected=Array.from(files || []).filter(f => typeof f?.slice==='function' && typeof f.name==='string' && number(f.size));
-    if (!selected.length) return Promise.resolve(false);
-    return admit(path,(owner,option,share) => {
+    /** @type {Map<File,string>} */ const paths=new Map();
+    /** @type {string[]} */ let empty=[];
+    if(tree) {
+      if(uploadRole(workspace.auth)!=='admin'){
+        workspace.notice='访客上传不支持文件夹，请选择单个或多个文件。';return false;
+      }
+      if(!validPath(path)){workspace.notice='请打开并确认一个目标目录后再上传。';return false;}
+      const localPath=relative=>{
+        const target=path?path+'/'+relative:relative;
+        if(!relative||!validPath(relative)||!validPath(target)||relative.split('/').some(part=>part.length>512))
+          throw Error('文件夹名称或路径无效，没有上传，也没有改投根目录。');
+        return target;
+      };
+      try {
+        for(const f of selected)if(tree.folders.has(f))paths.set(f,localPath(tree.folders.get(f)));
+        empty=[...new Set(tree.empty.map(localPath))];
+        // KV marker keys have a 512-byte limit. Do not start a partially valid tree.
+        if(empty.length>100||empty.some(p=>new TextEncoder().encode('folder:'+p).length>512))
+          throw Error('空文件夹过多或路径过长，请分批拖入或缩短目录名。');
+      } catch(e){workspace.notice=e.message;return false;}
+    }
+    if(!selected.length&&!empty.length)return false;
+    const staged=selected.length?admit(path,(owner,option,share) => {
       for (const file of selected) {
         const node=choice(option,file.size);
-        const row=newRow('file',file.name,file.size,path,node.id);
+        const row=newRow('file',file.name,file.size,paths.get(file)??path,node.id);
         if (file.size>node.maxBytes && !(node.id==='s3' && owner.role==='admin')) {
           row.status='failed';row.detail='文件超过所选存储节点的上限';owner.observer?.update(row);continue;
         }
         row.shareRequested=!!(share?.slug || share?.password || share?.expires_in);
-        internals.set(row.id,{owner,file,share,queued:performance.now()});
+        internals.set(row.id,{owner,file,share,directoryDrop:paths.has(file),queued:performance.now()});
       }
-    });
+    }):open('queue',path);
+    const owner=current;
+    if(!await staged||!owns(owner))return false;
+    if(!empty.length)return true;
+    // Non-empty directories are derived from uploaded file metadata. Only
+    // empty leaves need explicit markers; one request at a time, never replay.
+    let confirmed=0;
+    try {
+      for(const target of empty){
+        check(owner);
+        const response=await workspace.verifiedFetch('/api/manage/folders',{
+          method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({path:target}),signal:owner.abort.signal
+        });
+        if(!response.ok)throw Error();
+        const result=await response.json();
+        check(owner);
+        if(result?.success!==true||result.path!==target)throw Error();
+        confirmed++;
+      }
+      state.message='已创建 '+confirmed+' 个空文件夹。';
+      return true;
+    } catch {
+      if(owns(owner))state.message='已确认 '+confirmed+'/'+empty.length+' 个空文件夹，其余未确认；请在「文件」中核对。';
+      return false;
+    } finally {
+      if(confirmed&&owns(owner))workspace.onUploadFolders?.();
+    }
   }
   function choose(path=destination(),pickerKind='file') {
     if (!validPath(path)) {workspace.notice='请先选择并确认目标目录。';return false;}

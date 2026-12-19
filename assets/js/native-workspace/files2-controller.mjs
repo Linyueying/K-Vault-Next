@@ -88,6 +88,7 @@ export function createFilesBrowser(workspace, state) {
   // Generations belong to this principal and the one retained query, never to
   // the global DOM event. Hidden sections keep just a dirty bit, not a reader.
   let listVersion = 0, retryHead = false;
+  /** @type {ReturnType<typeof setTimeout>|undefined} */ let folderRefresh;
   /** @type {ReturnType<typeof setTimeout>|undefined} */ let uploadTimer;
   const foreground = () => current() && !workspace.auth.checking && !workspace.auth.covered;
   const cancelTimer = () => {clearTimeout(uploadTimer); uploadTimer=undefined;};
@@ -110,7 +111,20 @@ export function createFilesBrowser(workspace, state) {
   }
   const stopList = () => { listJob?.abort(); listJob = null; state.busy = false; state.paging = false; };
   const stopFolders = () => { folderJob?.abort(); folderJob = null; state.folderBusy = false; };
-  const stopReads = () => { cancelTimer(); stopList(); stopFolders(); };
+  const stopReads = () => { cancelTimer(); clearTimeout(folderRefresh);folderRefresh=undefined;stopList();stopFolders(); };
+  /** Invalidate an already retained tree after a confirmed same-identity write.
+   * A hidden Files view remains read-free until it is opened again.
+   * @param {string} [path] A known path does not need a new tree read. */
+  function foldersChanged(path){
+    if((path&&knownFolders.has(path))||stopped||workspace.auth.status!=='admin'||workspace.auth.epoch!==epoch)return;
+    state.folderReady=false;state.folderError='';
+    if(!active()||folderRefresh)return;
+    folderRefresh=setTimeout(()=>{
+      folderRefresh=undefined;
+      stopFolders();
+      if(active()&&!workspace.auth.checking&&!workspace.auth.covered)void sync();
+    },120);
+  }
   const resetList = () => { cancelTimer(); listVersion=0; retryHead=false; stopList(); visited.clear(); Object.assign(state,{rows:[],after:null,listReady:false,listError:''}); };
   // Invoked synchronously when the auth identity changes, including while Files is hidden.
   const resetAuth = () => { listVersion=0; retryHead=false; stopReads(); key = ''; epoch = workspace.auth.epoch; visited.clear(); knownFolders.clear(); Object.assign(state,filesState()); };
@@ -244,7 +258,7 @@ export function createFilesBrowser(workspace, state) {
     return Promise.all([!route.cross && !state.folderReady && !state.folderError ? folders() : undefined,
       !state.listReady && !state.listError ? page(null) : undefined]);
   };
-  return { sync, resetAuth, current, hasFolder, uploaded, scheduleUploads, next:() => state.after && page(state.after),
+  return { sync, resetAuth, current, hasFolder, uploaded, foldersChanged, scheduleUploads, next:() => state.after && page(state.after),
     retryList:() => retryHead ? page(null,++listVersion) : page(state.after),
     retryFolders:folders, dispose:() => { stopped = true; resetAuth(); },
     /** @returns {boolean} */
