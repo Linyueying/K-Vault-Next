@@ -240,8 +240,6 @@ html[data-theme=dark] .nv-body {
 .nv-home .nv-home-url {position:relative;pointer-events:none}
 .nv-home .nv-home-url a {pointer-events:auto}
 .nv-home-grid--member .nv-tools {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--sp-1) var(--sp-3)}
-.nv-home-grid--member .nv-top-action {padding:0;border:0;background:none;font-size:var(--fs-sm);font-weight:550}
-.nv-home-grid--member .nv-top-action svg {width:1.05rem;height:1.05rem}
 .nv-home-grid--member .nv-tools .ui-row+.ui-row:before {content:none}
 .nv-home-grid--member .nv-tools .ui-row {min-width:0;gap:var(--sp-2);padding-inline:var(--sp-1)}
 .nv-home-grid--member .nv-home-types {display:flex;flex-direction:column}
@@ -263,6 +261,21 @@ html[data-theme=dark] .nv-body {
   .nv-home-grid--member .nv-tools .ui-row {gap:var(--sp-3);min-height:4rem;padding-inline:var(--sp-2)}
 }
 @media(max-width:959px){
+  /* Give the Chinese workbench one local sans stack, including the pre-auth heading. */
+  .nv-main :is(.nv-home,.nv-skeleton) {
+    --font-sans:system-ui,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC","Noto Sans SC",sans-serif;
+    font-family:var(--font-sans)
+  }
+  .nv-main :is(.nv-home,.nv-skeleton) h1 {font-family:inherit;font-weight:700;letter-spacing:-.02em}
+  .nv-home-grid--member .nv-home-url a {
+    min-height:44px;justify-content:center;padding-inline:var(--sp-3);
+    border:1px solid color-mix(in srgb,var(--nv-accent) 36%,transparent);border-radius:var(--r-pill);
+    background:color-mix(in srgb,var(--nv-panel) 82%,transparent)
+  }
+  .nv-home-grid--member .nv-home-url a:is(:focus-visible,:active) {border-color:var(--nv-accent);background:var(--nv-soft)}
+  .nv-home-grid--member .nv-tools [data-global-airdrop] {grid-column:1/-1}
+  .nv-home-grid--member .nv-tools [data-global-airdrop] .ui-row__body {flex-direction:row;align-items:center;justify-content:space-between;gap:var(--sp-2);flex-wrap:wrap}
+  .nv-home-grid--member .nv-tools button[data-global-airdrop] > span:last-child {display:inline}
   /* Reuse the existing search and query, not a second header or search model. */
   .nv-bar--library {position:relative;padding:calc(var(--sp-3) + env(safe-area-inset-top)) var(--nv-edge) 0}
   .nv-bar--library .nv-bar-inner {display:flex;padding:0;gap:var(--sp-2)}

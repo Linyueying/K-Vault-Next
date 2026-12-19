@@ -149,3 +149,18 @@ html[data-theme="dark"] .nv-body { --nv-accent:var(--primary-light) }
   html:not([data-perf="low"]) .nv-dock a {transition:color var(--dur-fast) var(--ease-fluid)}
 }
 @media (forced-colors:active){.nv-body :is(.nv-dock,.nv-top-action) {border:1px solid CanvasText}.nv-dock a[aria-current="page"]{outline:2px solid Highlight}}
+
+/* Mobile Home's private, three-row upload summary. */
+.nv-home .nv-recent-heading {display:flex;align-items:center;min-width:0}
+.nv-home .nv-recent-toggle {display:grid;place-items:center;flex:none;width:44px;height:44px;padding:0;border:0;border-radius:var(--r-sm);background:none;color:var(--ui-secondary);cursor:pointer}
+.nv-home .nv-recent-toggle svg {width:1rem;height:1rem}
+.nv-home .nv-recent-toggle:is(:focus-visible,:active) {background:var(--ui-fill)}
+.nv-home .nv-recent-list {list-style:none;margin:var(--sp-1) 0 0;padding:0}
+.nv-home .nv-recent-list li+li {border-top:1px solid var(--ui-separator)}
+.nv-home .nv-recent-list .ui-row {min-height:var(--h-ctrl-lg);gap:var(--sp-2);padding:var(--sp-1) 0;text-decoration:none}
+.nv-home .nv-recent-list .ui-row__icon {flex:none;width:2rem;height:2rem}
+.nv-home .nv-recent-name {flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.nv-home :is(.nv-recent-list time,.nv-recent-list .ui-row>span:last-child,.nv-recent-status) {color:var(--ui-secondary);font-size:var(--fs-sm)}
+.nv-home .nv-recent-status {padding-block:var(--sp-2)}
+.nv-home .nv-recent-error {display:flex;align-items:center;justify-content:space-between;gap:var(--sp-2)}
+.nv-home .nv-recent-error .btn {min-height:var(--h-ctrl-lg)}

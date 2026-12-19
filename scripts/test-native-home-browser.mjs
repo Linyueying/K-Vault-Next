@@ -155,8 +155,8 @@ test('browser: native entry paints before auth and never requests code on sectio
         await page.locator(rootSelector+'[data-workspace-ready][data-auth-state=admin]').waitFor();
         await page.locator('[data-native-upload-ready]').waitFor();
         await page.waitForLoadState('networkidle');
-        assert.equal(requests.includes('/api/manage/list'),false,'Home does not fetch a duplicate recent-files list');
-        assert.equal(await page.getByText(/最近(?:上传)?文件/).count(),0);
+        assert.equal(requests.filter(x=>x==='/api/manage/list').length,width<960?1:0,'only mobile admin Home loads one recent slice');
+        assert.equal(await page.getByRole('heading',{name:'最近文件'}).count(),width<960?1:0);
         const start=requests.length;
         await page.evaluate(()=>{window.__nativeHomeDom=document.querySelector('[data-native-view=home]');});
         for(const area of ['files','shares','transfers','settings','home']){
@@ -174,6 +174,83 @@ test('browser: native entry paints before auth and never requests code on sectio
       } finally {gate.resolve(role.admin);await f.ctx.close();}
     }
   } finally {await browser.close();}
+});
+
+test('browser: mobile Home reads recent uploads across folders and links to their files without leaking to guests',
+  {skip:!enabled,timeout:30_000},async()=>{
+  const browser=await createBrowser();
+  const row=(name,label,path,offset)=>({name,metadata:{fileName:label,TimeStamp:1700000000000+offset,folderPath:path}});
+  const rows=[row('field.jpg','野外照片.jpg','相册',3),row('budget.pdf','预算表.pdf','',2),row('song.mp3','歌曲.mp3','音乐',1)];
+  const f=await pageFixture(browser,{width:320,theme:'light',hasTouch:true});
+  try {
+    let recentReads=0;
+    f.page.setDefaultTimeout(6000);
+    await f.page.route('**/api/manage/list?*',r=>{
+      const p=new URL(r.request().url()).searchParams;
+      if(p.has('limit')){
+        assert.deepEqual([...p],[['limit','3']]);
+        return r.fulfill(++recentReads===1?{status:500,json:{}}:{json:{keys:rows}});
+      }
+      const folder=p.get('folder'), q=p.get('q');
+      return r.fulfill({json:{keys:rows.filter(x=>q?x.name===q:x.metadata.folderPath===folder),after:null}});
+    });
+    await f.page.route('**/api/manage/folders',r=>r.fulfill({json:{folders:[{path:'相册'},{path:'音乐'}]}}));
+    await f.page.goto(origin+'/');
+    const recent=f.page.getByRole('region',{name:'最近文件'});
+    await recent.getByText('暂时无法读取最近文件').waitFor();
+    await recent.getByRole('button',{name:'重试'}).click();
+    await recent.getByRole('link',{name:/野外照片/}).waitFor();
+    assert.deepEqual(await recent.locator('.nv-recent-name').allTextContents(),rows.map(x=>x.metadata.fileName));
+    assert.match(await recent.getByRole('link',{name:/野外照片/}).getAttribute('href'),/locate=field\.jpg/);
+    assert.equal(await recent.locator('time').count(),3);
+    assert.ok(await recent.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+    assert.equal(recentReads,2);
+    await recent.getByRole('link',{name:/野外照片/}).click();
+    await f.page.locator('[data-native-view=files]:visible').getByText('野外照片.jpg',{exact:true}).first().waitFor();
+    assert.equal(new URL(f.page.url()).searchParams.get('locate'),'field.jpg');
+    assert.deepEqual(f.errors,[]);
+    const g=await pageFixture(browser,{width:390,auth:role.guest});
+    try {
+      await g.page.goto(origin+'/?upload=1');
+      await g.page.getByRole('heading',{name:'文件传输'}).waitFor();
+      assert.equal(await g.page.getByRole('heading',{name:'最近文件'}).count(),0);
+      assert.ok(!g.requests.includes('/api/manage/list'));
+    } finally {await g.ctx.close();}
+  } finally {await f.ctx.close();await browser.close();}
+});
+
+test('browser: mobile Home eye collapses recent files and remembers it without a hidden read',
+  {skip:!enabled,timeout:30_000},async()=>{
+  const browser=await createBrowser();
+  const {page,ctx,errors}=await pageFixture(browser,{width:320,theme:'dark',hasTouch:true});
+  try {
+    let reads=0;
+    await page.route('**/api/manage/list?limit=3',r=>{
+      reads++;
+      return r.fulfill({json:{keys:[{name:'mobile.png',metadata:{fileName:'手机照片.png',folderPath:'',TimeStamp:1700000000000}}]}});
+    });
+    const recent=page.getByRole('region',{name:'最近文件'});
+    const hide=recent.getByRole('button',{name:'隐藏最近文件'}),show=recent.getByRole('button',{name:'显示最近文件'});
+    const row=recent.getByRole('link',{name:/手机照片/});
+    await page.goto(origin+'/');
+    await row.waitFor();
+    assert.equal(await hide.getAttribute('aria-expanded'),'true');
+    assert.ok(await hide.evaluate(el=>el.offsetWidth>=44&&el.offsetHeight>=44&&el.querySelector('svg').getBoundingClientRect().width<=20));
+    await hide.tap();
+    assert.equal(await show.getAttribute('aria-expanded'),'false');
+    assert.equal(await recent.locator('.nv-recent-name').count(),0);
+    await page.reload();
+    await show.waitFor();
+    await page.waitForLoadState('networkidle');
+    assert.equal(reads,1,'collapsed preference prevents a fetch on reload');
+    assert.equal(await recent.locator('.nv-recent-name').count(),0);
+    await show.tap();
+    await row.waitFor();
+    assert.equal(reads,2);
+    assert.equal(await hide.getAttribute('aria-expanded'),'true');
+    assert.equal(await recent.getByRole('link',{name:/前往文件/}).isVisible(),true);
+    assert.deepEqual(errors,[]);
+  } finally {await ctx.close();await browser.close();}
 });
 
 test('browser: member Home shares one all-files search across breakpoints and preserves the drop and URL targets',
@@ -199,6 +276,19 @@ test('browser: member Home shares one all-files search across breakpoints and pr
       assert.equal(await page.getByRole('search').count(),1);
       assert.equal(await search.inputValue(),'   暑期照片 01  ');
       assert.equal(await page.locator('[data-global-airdrop]:visible').count(),1);
+      const compact=width<960;
+      assert.equal(await home.locator('#nv-upload-hint').textContent(),compact?'支持相册、文件及链接转存':'拖入文件，或直接粘贴截图');
+      assert.equal(await home.getByRole('link',{name:'回收站',exact:true}).count(),compact?0:1);
+      assert.equal(await home.getByRole('link',{name:'收藏',exact:true}).count(),1);
+      assert.equal(await home.locator('.nv-tools [data-global-airdrop]').count(),compact?1:0);
+      for(const [href,symbol] of [['/show',compact?'nv-gallery':'nv-image'],['/webdav.html',compact?'nv-plug':'nv-folder']]){
+        assert.equal(await home.locator('.nv-tools a[href="'+href+'"] use').getAttribute('href'),'#'+symbol);
+        assert.equal(await page.locator('symbol#'+symbol).count(),1);
+      }
+      if(compact){
+        assert.ok(await home.locator('#nv-home-title').evaluate(el=>getComputedStyle(el).fontFamily===getComputedStyle(el.closest('article').querySelector('h2')).fontFamily&&Number(getComputedStyle(el).fontWeight)>=700));
+        assert.ok(await home.locator('.nv-home-url a').evaluate(el=>getComputedStyle(el).borderTopStyle==='solid'&&getComputedStyle(el).backgroundColor!=='rgba(0, 0, 0, 0)'));
+      }
       const layout=await home.evaluate(el=>{
         const box=selector=>el.querySelector(selector).getBoundingClientRect();
         const upload=box('.nv-home-upload'),types=box('.nv-home-types'),tools=box('.nv-home-tools');
@@ -214,7 +304,7 @@ test('browser: member Home shares one all-files search across breakpoints and pr
       });
       assert.deepEqual(layout,{overflow:false,bannerPicks:true,paired:width>=960,reachable:true},'Home at '+width+'px');
     }
-    assert.equal(requests.some(privateRoute),false);
+    assert.equal(requests.filter(privateRoute).every(x=>x==='/api/manage/list'),true);
     await search.press('Enter');
     await page.locator('[data-native-view=files]').waitFor();
     const params=new URL(page.url()).searchParams;
@@ -331,7 +421,7 @@ test('browser: member Home links to verified transfers only until the queue is c
       await jump.waitFor();
       assert.match(await jump.innerText(),/已完成 1 项传输/);
       assert.doesNotMatch(await home.innerText(),/transfer-fixture/);
-      assert.ok(!requests.some(u=>u==='/api/manage/list'||u==='/api/manage/folders'));
+      assert.ok(!requests.includes('/api/manage/folders'));
       assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
       await jump.click();
       await page.locator('#ntx-tab-queue[aria-selected=true]').waitFor();await card.waitFor();
@@ -580,7 +670,11 @@ test('browser: guest and open touch navigation hides private controls without di
         const admin=auth===role.admin;
         assert.deepEqual(await page.locator(layout+' a:visible').evaluateAll(items=>items.map(a=>a.dataset.section)),
           admin?['home','files','shares','transfers','settings']:['home','transfers','settings']);
-        if(!admin)assert.equal(await page.getByRole('search').count(),0);
+        if(!admin){
+          assert.equal(await page.getByRole('search').count(),0);
+          assert.equal(await page.locator('.nv-home-drop .kv-transfer-drop__hint').textContent(),width<960?'从相册或文件中选择':'也可拖入文件，或粘贴截图');
+          assert.equal(await page.locator('.nv-home-url').count(),0);
+        }
         await page.locator(layout+' [data-section=settings]').tap();
         if(admin)await page.locator('[data-settings-group=device]').tap();
         await page.locator('label[for=ns-live]').waitFor();
@@ -1605,7 +1699,7 @@ test('browser: mobile Files owns the directory commands, with a single dock and 
     await menu.waitFor();
     const position=await menu.evaluate(el=>el.matches(':modal')&&el.getBoundingClientRect().left>=10);
     assert.ok(position,'the menu must open next to its trigger on the first frame');
-    for(const name of ['分享当前目录','核对当前目录','回收当前目录'])assert.ok(await menu.getByRole('button',{name}).isVisible());
+    for(const name of ['回收站','分享当前目录','核对当前目录','回收当前目录'])assert.ok(await menu.getByRole('button',{name}).isVisible());
     await page.keyboard.press('Escape');
     await page.locator('.nv-dock [data-section=settings]').click();
     await account.click();
