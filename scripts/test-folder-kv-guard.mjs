@@ -160,6 +160,23 @@ console.log('[2] POST 建目录（D1 可用）');
   check('缺 path → 400', (await post(makeEnv(), {})).status === 400);
 }
 
+{
+  const path = 'docs/empty';
+  const env = makeEnv();
+  env._db.exec(`CREATE TRIGGER fail_folder BEFORE INSERT ON files WHEN NEW.is_folder = 1
+    BEGIN SELECT RAISE(ABORT, 'fixture folder write failed'); END`);
+  const res = await post(env, { path });
+  check('D1 非强制但写入失败 → 503，不返回成功回执', res.status === 503 && (await res.json()).success === false);
+  check('D1 写失败不改写 KV', env.img_url._watch.put === 0);
+
+  const kv = makeWatchKv();
+  const required = await post({ img_url: kv, KVAULT_REQUIRE_D1: '1' }, { path });
+  check('要求 D1 但未绑定 → 503，不写 KV', required.status === 503 && kv._watch.put === 0);
+  const fallback = await post({ img_url: kv }, { path });
+  check('未绑定且不要求 D1 → 写入 KV 后成功', fallback.status === 200 &&
+    (await fallback.json()).path === path && kv._store.get('folder:' + path)?.folderPath === path);
+}
+
 /* ============================================================
  * [3] PUT 移动目录
  * ============================================================ */

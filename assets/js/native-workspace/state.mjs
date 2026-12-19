@@ -176,7 +176,7 @@ export function createWorkspace(vue, win) {
   const route = vue.reactive(fromAddress(initial,win.history.state?.kvaultFileFolder));
   const transfers = vue.reactive({count:0});
   const ws = vue.reactive({auth, route, transfers, notice:'', loginHref:workspaceLogin(win.location.origin,current()),
-    feedback, navigate, closeFileTool, applyLocatedFolder, uploadTo, openTransfers, verifiedFetch, verify, logout, href, onUploadReceipt:null});
+    feedback, navigate, closeFileTool, applyLocatedFolder, uploadTo, openTransfers, verifiedFetch, verify, logout, href, onUploadReceipt:null,onUploadFolders:null});
   let offTransfers = () => {};
 
   /** Short, non-sensitive feedback uses the existing polite capsule stack.

@@ -19,31 +19,57 @@ export function installWorkspaceTransfers(workspace, hooks) {
   return transfers;
 }
 
-/** Direct native file drops include folders. Traverse bounded batches serially; an epoch
- * change drops pending picks instead of admitting them as the next identity.
- * @param {DataTransfer} data @param {()=>boolean} valid @returns {Promise<{files:File[],truncated:boolean}>}
+/**
+ * Capture entries in the drop event, then read their children serially. Keep
+ * relative folders separate from File objects (not writable on all browsers).
+ * @param {DataTransfer} data @param {()=>boolean} valid
+ * @returns {Promise<{files:File[], folders:Map<File,string>, empty:string[], directories:boolean, truncated:boolean}>}
  */
 export async function droppedFiles(data,valid) {
-  const entries=Array.from(data.items || []).filter(i=>i.kind==='file').map(i=>i.webkitGetAsEntry?.()).filter(Boolean);
-  if(!entries.some(e=>e.isDirectory)) return {files:Array.from(data.files || []),truncated:false};
-  const files=[]; let truncated=false;
-  const walk=async (e,depth) => {
-    if (!valid()) return;
-    if (files.length>=5000 || depth>20) {truncated=true;return;}
-    if(e.isFile) {
-      const f=await new Promise(resolve=>e.file(resolve,()=>resolve(null)));
-      if(f && !/^(?:\.DS_Store|\.localized|thumbs\.db|desktop\.ini)$/i.test(f.name)) files.push(f);
-    } else if(e.isDirectory) {
-      const reader=e.createReader();
-      while(valid() && files.length<5000) {
-        const batch=await new Promise((resolve,reject)=>reader.readEntries(resolve,reject));
-        if(!batch.length)break;
-        for(const child of batch) {await walk(child,depth+1);if(files.length>=5000){truncated=true;break;}}
+  const items=Array.from(data.items||[]).filter(i=>i.kind==='file').map(item=>{
+    const entry=item.webkitGetAsEntry?.();
+    return {entry,file:entry?null:item.getAsFile?.()};
+  });
+  const directories=items.some(i=>i.entry?.isDirectory);
+  /** @type {File[]} */ const files=[];
+  /** @type {Map<File,string>} */ const folders=new Map();
+  /** @type {string[]} */ const empty=[];
+  if(!directories)return {files:Array.from(data.files||[]),folders,empty,directories,truncated:false};
+  let truncated=false,visited=0;
+  const stop=()=>files.length>=5000||visited>=10000;
+  /** @param {FileSystemEntry} entry @param {string} parent @param {number} depth */
+  async function walk(entry,parent,depth) {
+    if(!valid())return;
+    if(stop()||depth>20){truncated=true;return;}
+    visited++;
+    if(entry.isFile) {
+      /** @type {File} */ const file=await new Promise((resolve,reject)=>(/** @type {FileSystemFileEntry} */(entry)).file(resolve,reject));
+      if(valid()&&!/^(?:\.DS_Store|\.localized|thumbs\.db|desktop\.ini)$/i.test(file.name)){
+        files.push(file);if(parent)folders.set(file,parent);
+      }
+    } else if(entry.isDirectory) {
+      if(!entry.name||entry.name.includes('/'))throw Error('Invalid folder entry');
+      const path=parent?parent+'/'+entry.name:entry.name;
+      const reader=(/** @type {FileSystemDirectoryEntry} */(entry)).createReader();
+      let content=false;
+      while(valid()&&!stop()){
+        /** @type {FileSystemEntry[]} */ const batch=await new Promise((resolve,reject)=>reader.readEntries(resolve,reject));
+        if(!batch.length){if(!content&&valid()&&!truncated)empty.push(path);return;}
+        for(const child of batch) {
+          const before=files.length+empty.length;
+          await walk(child,path,depth+1);
+          content ||= files.length+empty.length>before;
+          if(stop()){truncated=true;return;}
+        }
       }
     }
-  };
-  for(const e of entries)await walk(e,0);
-  return {files,truncated};
+  }
+  for(const {entry,file} of items){
+    if(!valid())break;
+    if(stop()){truncated=true;break;}
+    if(entry)await walk(entry,'',0);else if(file)files.push(file);
+  }
+  return {files,folders,empty,directories,truncated};
 }
 
 const phases={queued:'等待中',running:'进行中',paused:'已暂停',cancelling:'正在取消',cancelled:'已取消',failed:'失败',unknown:'结果待核对',done:'已完成','handed-off':'已交给浏览器'};
@@ -201,13 +227,14 @@ function transferSurface(inline){return {
       dragging.value=false;
       if(!Array.from(e.dataTransfer?.types || []).includes('Files') || e.defaultPrevented)return;
       e.preventDefault();
-      if(ws.auth.checking || !['admin','guest','open'].includes(ws.auth.status))return;
+      if(ws.auth.checking || ws.auth.covered || !['admin','guest','open'].includes(ws.auth.status))return;
       if(!['home','files'].includes(ws.route.section)&&!(s.open&&s.tab==='queue'))return;
       if(s.entry&&!(s.entry.kind==='folder'&&s.entry.ready))return;
-      const path=tx.destination(), epoch=ws.auth.epoch, valid=()=>ws.auth.epoch===epoch && !ws.auth.checking;
+      const path=tx.destination(), epoch=ws.auth.epoch, valid=()=>ws.auth.epoch===epoch && !ws.auth.checking && !ws.auth.covered;
       void droppedFiles(e.dataTransfer,valid).then(async result=>{
-        if(!valid())return; await tx.drop(result.files,path);
-        if(valid() && result.truncated)s.message='文件夹较大，已达到本次读取的数量或层级上限。';
+        if(!valid())return;
+        const ok=await tx.drop(result.files,path,result.directories?result:null);
+        if(valid()&&ok&&result.truncated)s.message='文件夹较大，本次只处理了上限以内的内容。';
       }).catch(()=>{if(valid())s.message='读取拖入的文件夹失败，请直接选择文件。';});
     }
     function over(e) {

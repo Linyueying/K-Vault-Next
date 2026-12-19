@@ -434,6 +434,59 @@ test('browser: member Home links to verified transfers only until the queue is c
   } finally {await browser.close();}
 });
 
+test('browser: desktop folder drop inside Files preserves nested uploads, empty leaves and loose files',
+  {skip:!enabled,timeout:30_000},async()=>{
+  const browser=await createBrowser();
+  const {page,ctx,errors}=await pageFixture(browser,{width:1200,theme:'light'});
+  try {
+    page.setDefaultTimeout(7000);
+    const writes=[],markers=[];let folderReads=0;
+    await page.route('**/api/manage/upload/options',r=>r.fulfill({json:{options:[
+      {id:'r2',label:'R2',maxBytes:1048576,directThreshold:65536,supportsChunkUpload:true}]}}));
+    await page.route('**/api/manage/folders',r=>{
+      if(r.request().method()==='POST'){
+        const {path}=r.request().postDataJSON();markers.push(path);
+        return r.fulfill({json:{success:true,path}});
+      }
+      folderReads++;
+      const paths=['已有目录',...(markers.length?['已有目录/照片','已有目录/照片/空目录']:[]),
+        ...writes.filter(([name])=>name==='nested.txt').map(([,path])=>path)];
+      return r.fulfill({json:{success:true,folders:[...new Set(paths)].map(path=>({path}))}});
+    });
+    await page.route('**/api/manage/upload/direct',r=>{
+      const b=r.request().postDataBuffer().toString();
+      const name=b.match(/filename="([^"]+)"/)[1], path=b.match(/name="folderPath"\r\n\r\n([^\r]*)/)[1];
+      writes.push([name,path]);return r.fulfill({json:[{src:'/file/'+name,fileName:name,size:7}]});
+    });
+    await page.goto(origin+'/?view=files&folder='+encodeURIComponent('已有目录'));
+    await page.locator('.nf-tree button:enabled').first().waitFor();
+    assert.equal(folderReads,1);
+    await page.evaluate(()=>{
+      const data=new DataTransfer();
+      const file=name=>new File(['fixture'],name,{type:'text/plain'});
+      const leaf=name=>({name,isFile:true,file:cb=>queueMicrotask(()=>cb(file(name)))});
+      const dir=(name,children)=>({name,isDirectory:true,createReader:()=>{
+        const batches=[...children.map(child=>[child]),[]];return {readEntries:cb=>queueMicrotask(()=>cb(batches.shift()))};
+      }});
+      const loose=file('loose.txt');data.items.add(loose);
+      Object.defineProperty(data,'items',{value:[
+        {kind:'file',webkitGetAsEntry:()=>dir('照片',[dir('子目录',[leaf('nested.txt')]),dir('空目录',[])])},
+        {kind:'file',webkitGetAsEntry:()=>null,getAsFile:()=>loose}
+      ]});
+      document.querySelector('[data-native-view=files]').dispatchEvent(new DragEvent('drop',{bubbles:true,cancelable:true,dataTransfer:data}));
+    });
+    const queue=page.locator('[data-native-transfer-view]');
+    await queue.getByText('已创建 1 个空文件夹。',{exact:true}).waitFor();
+    await queue.locator('.kv-transfer-card').filter({hasText:'loose.txt'}).getByText('已收到回执',{exact:true}).first().waitFor();
+    assert.deepEqual(writes.sort(),[['loose.txt','已有目录'],['nested.txt','已有目录/照片/子目录']]);
+    assert.deepEqual(markers,['已有目录/照片/空目录']);
+    await page.locator(layout+' a[data-section="files"]').click();
+    await page.locator('[data-native-view=files]:visible').getByText('照片',{exact:true}).first().waitFor();
+    assert.equal(folderReads,2);
+    assert.deepEqual(errors,[]);
+  } finally {await ctx.close();await browser.close();}
+});
+
 test('browser: running and queued uploads finish while hidden, without a session check or duplicate send',
   {skip:!enabled,timeout:35_000},async()=>{
   const browser=await createBrowser();

@@ -10,7 +10,7 @@ import {useNativeFileTools} from './files3-tools-view.mjs';
 import {createFileReceipts} from './files3-receipts.mjs';
 import { createFilesBrowser, fileCategories, fileStorages, fileSorts, fileHref, filesQuery, clearedSearch, filesState, isFolderPath, readStorage } from './files2-controller.mjs';
 
-/** @typedef {import('./files2-controller.mjs').FilesWorkspace & {href:(section:string,patch?:object)=>string,canUploadHere?:(()=>boolean)|null,onUploadReceipt?:((value:unknown)=>boolean)|null,transfers?:{observeDownload?:()=>boolean}}} Workspace */
+/** @typedef {import('./files2-controller.mjs').FilesWorkspace & {href:(section:string,patch?:object)=>string,canUploadHere?:(()=>boolean)|null,onUploadReceipt?:((value:unknown)=>boolean)|null,onUploadFolders?:((path?:string)=>void)|null,transfers?:{observeDownload?:()=>boolean}}} Workspace */
 /** @typedef {import('./files2-controller.mjs').FilesRoute} Route */
 /** @typedef {import('./files2-controller.mjs').FileEntry} FileEntry */
 /** @typedef {import('./files2-controller.mjs').FolderEntry} FolderEntry */
@@ -256,7 +256,7 @@ export const FilesView = {
       io.uploaded(path);
     });
     // Private shared store only; never consume a global DOM event or infer a management identity from a delivery URL.
-    workspace.canUploadHere = allowDrop; workspace.onUploadReceipt = onReceipt;
+    workspace.canUploadHere = allowDrop; workspace.onUploadReceipt = onReceipt; workspace.onUploadFolders = io.foldersChanged;
     watch(() => state.rows,rows => receipts.reconcile(rows),{flush:'sync'});
     const route = shallowRef(emptyRoute()), seen = ref(false), draft = ref(''), scope = ref('folder');
     const rememberedSort=ref('dateDesc'),sort=computed(()=>workspace.route.sort||rememberedSort.value);
@@ -455,6 +455,7 @@ export const FilesView = {
     onBeforeUnmount(() => {
       if (workspace.canUploadHere === allowDrop) workspace.canUploadHere = null;
       if (workspace.onUploadReceipt === onReceipt) workspace.onUploadReceipt = null;
+      if (workspace.onUploadFolders === io.foldersChanged) workspace.onUploadFolders = null;
       closePreview(); endDownload(); receipts.clear(); bookmark.reset(); presentation.clear(); io.dispose();
     });
     const motion=useFilesMotion(Vue,workspace,{mode,route,cap,presentation,received,state,preview:()=>recyclePreview.value});
