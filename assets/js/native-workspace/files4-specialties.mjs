@@ -103,7 +103,14 @@ export function createFileSpecialties(ws,authority,state,transferCenter){
       const message=e instanceof OperationStop?e.message:'本次没有可核对的完成回执。';
       live.task?.finish?.({status:status==='rejected'?'failed':status==='paused'?'handed-off':'unknown',detail:same()?message:'会话已变化，请重新核对任务。'});
       if(same()){
-        state.status=status;state.message=message;
+        state.status=status;
+        // Batch deletion failure surfaces in the top capsule like its success.
+        // The inline line remains as fallback, and as partial-progress detail
+        // when some items were already confirmed.
+        if(kind==='trash-mixed'&&still()){
+          const fallback=ws.feedback?.(message,'error')??message;
+          state.message=state.confirmed?message:fallback;
+        }else state.message=message;
         // Only an acknowledged prefix may stay hidden through the readback.
         if(kind==='trash-mixed')state.preview=still()?state.preview.slice(0,state.confirmed):[];
       }

@@ -1305,7 +1305,13 @@ test('browser: Files commands float above list and grid, restore focus and retir
           const move=panel.getByRole('button',{name:'移动到此处'});
           assert.ok(await move.isDisabled());
           await panel.getByRole('button',{name:'目录',exact:true}).click();
-          await move.click();await panel.getByText(/从「根目录」移动到「目录」/).waitFor();
+          // No second confirmation: choosing the destination executes the move
+          // and the result surfaces as a top capsule.
+          await page.route('**/api/manage/files/move-folder',r=>r.fulfill({json:{
+            success:true,key:'item-1',targetFolderPath:'目录',requested:1,moved:1,notFound:[]}}));
+          await move.click();
+          await page.locator('.toast.success').filter({hasText:'文件已移动。'}).waitFor();
+          assert.equal(await panel.getByRole('button',{name:'确认移动'}).count(),0);
           await page.keyboard.press('Escape');
         }
         if(width<960){
@@ -1340,7 +1346,10 @@ test('browser: Files commands float above list and grid, restore focus and retir
           assert.ok(hit,'the closing dialog and backdrop must release pointer input immediately');
         }else await page.keyboard.press('Escape');
         await page.waitForFunction(()=>document.activeElement?.classList.contains('nf-more'));
-        assert.ok(await focus(file));assert.deepEqual(writes,[]);
+        assert.ok(await focus(file));
+        // Only the 320px pass executes a move (directly, no second confirmation);
+        // the cancelled trash confirmation never writes.
+        assert.deepEqual(writes,width===320?['/api/manage/files/move-folder']:[]);
         await file.click();await menu.waitFor();await page.goBack();await page.locator('[data-native-view=home]').waitFor();
         assert.equal(await menu.count(),0);await files.click();await file.click();await menu.waitFor();
         assert.equal(await page.evaluate(()=>{

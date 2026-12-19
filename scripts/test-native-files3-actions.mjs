@@ -149,3 +149,38 @@ test('real folder bundle follows newly registered members without a new snapshot
   await registerFileRecord(env,'r2:new.jpg',{fileName:'新照片.jpg',folderPath:p+'/春',storageType:'r2',r2Key:'new.jpg',TimeStamp:1800000000000,fileSize:8});await reader.open('bundles');
   assert.equal(r.rows.find(row=>row.slug==='live-album').fileCount,1);await act('revoke-bundle',{slug:'live-album'});await reader.open('bundles');assert.deepEqual(r.rows,[]);
 });
+
+test('deletion result surfaces in the top capsule on success and failure, inline only as fallback',async()=>{
+  const capsules=[];
+  const make=(reply)=>{const ws={auth:{status:'admin',epoch:1},route:{section:'files'},
+    feedback:(text,tone='success')=>{capsules.push([text,tone]);return '';},
+    verifiedFetch:async()=>reply};const a=actionsState();return {a,writer:createFileActions(ws,a,origin,()=>{})};};
+  const target={kind:'file',id:'r2:gone.bin',label:'gone.bin'};
+  const okCase=make(Response.json({success:true,entry:{id:target.id,trashedAt:200}}));
+  assert.ok(okCase.writer.stage(fileAction('trash-file',target),()=>true));await okCase.writer.confirm();
+  assert.deepEqual(capsules.at(-1),['已移入回收站。','success']);assert.equal(okCase.a.feedback,'');
+  const failCase=make(Response.json({success:false},{status:409}));
+  assert.ok(failCase.writer.stage(fileAction('trash-file',target),()=>true));await failCase.writer.confirm();
+  assert.deepEqual(capsules.at(-1),['状态或短链已冲突，请核对后重试。','error']);assert.equal(failCase.a.feedback,'');
+  // Without a capsule channel the inline line still carries the failure.
+  const bare={auth:{status:'admin',epoch:1},route:{section:'files'},verifiedFetch:async()=>Response.json({success:false},{status:409})};
+  const a=actionsState(),writer=createFileActions(bare,a,origin,()=>{});
+  assert.ok(writer.stage(fileAction('trash-file',target),()=>true));await writer.confirm();
+  assert.match(a.feedback,/冲突/);
+});
+
+test('move result surfaces in the top capsule on success and failure',async()=>{
+  const {organizerCommand}=await import('../assets/js/native-workspace/files4-organize.mjs');
+  const capsules=[];
+  const row={name:'item-1',metadata:{fileName:'菜单回归.pdf',folderPath:'',TimeStamp:1728359869440,storageType:'r2'}};
+  const make=(reply)=>{const ws={auth:{status:'admin',epoch:1},route:{section:'files'},
+    feedback:(text,tone='success')=>{capsules.push([text,tone]);return '';},
+    verifiedFetch:async()=>reply};const a=actionsState();return {a,writer:createFileActions(ws,a,origin,()=>{})};};
+  const command=()=>organizerCommand({kind:'move-file',row},'目录',p=>p===''||p==='目录');
+  const okCase=make(Response.json({success:true,key:'item-1',targetFolderPath:'目录',requested:1,moved:1,notFound:[]}));
+  assert.ok(okCase.writer.stage(command(),()=>true));await okCase.writer.confirm();
+  assert.deepEqual(capsules.at(-1),['文件已移动。','success']);assert.equal(okCase.a.feedback,'');
+  const failCase=make(Response.json({success:false},{status:409}));
+  assert.ok(failCase.writer.stage(command(),()=>true));await failCase.writer.confirm();
+  assert.equal(capsules.at(-1)[1],'error');assert.match(capsules.at(-1)[0],/冲突/);assert.equal(failCase.a.feedback,'');
+});

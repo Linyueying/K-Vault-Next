@@ -147,3 +147,14 @@ test('batch trash cannot project a stale selection or retain it across a round t
     if(logout)assert.deepEqual(f.s,specialtyState());
   }
 });
+
+test('batch deletion result surfaces in the top capsule on success and failure',async()=>{
+  const capsules=[];
+  const withCapsule=f=>{f.ws.feedback=(text,tone='success')=>{capsules.push([text,tone]);return '';};return f;};
+  const okCase=withCapsule(fixture((_url,_method,b)=>ok({success:true,entry:{kind:b.kind,id:b.operation||b.id,folderPath:b.id,trashedAt:235}})));
+  assert.equal(await okCase.service.trashBatch([file('one'),file('two')]),true);
+  assert.deepEqual(capsules.at(-1),['已确认将 2 项移入回收站。','success']);assert.equal(okCase.s.message,'');
+  const failCase=withCapsule(fixture(()=>Response.json({success:false},{status:409})));
+  assert.equal(await failCase.service.trashBatch([file('one')]),false);
+  assert.equal(capsules.at(-1)[1],'error');assert.match(capsules.at(-1)[0],/服务器拒绝/);assert.equal(failCase.s.message,'');
+});
