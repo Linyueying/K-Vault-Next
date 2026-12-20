@@ -36,6 +36,11 @@ export async function tryByteCacheMatch(context) {
   if (method !== 'GET' && method !== 'HEAD') return null;
   if (context.__kvBundleAccess || context.__kvSignedLink) return null;
 
+  // Only complete objects fit in this cache. Even a small Range of a larger
+  // Telegram file would pay for a guaranteed miss before resolving file_path.
+  const metadata = context.__kvFileMetadata;
+  if (metadata?.storageType === 'telegram' && Number(metadata.fileSize) > BYTE_CACHE_MAX_BYTES) return null;
+
   const baseKey = buildByteCacheKey(request.url, requestFileId(context), context.__kvFileMetadata?.contentVersion);
   const rangeHeader = method === 'GET' ? request.headers.get('Range') : null;
 

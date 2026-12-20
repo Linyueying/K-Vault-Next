@@ -174,8 +174,6 @@
     {"rule":"sensitive-log","path":"functions/utils/file-delivery/http-providers.js","key":"fee271fe73638749ba878f64","count":1},
     {"rule":"sensitive-log","path":"functions/utils/file-delivery/r2.js","key":"697bf7c3ed077fba6d0b01f8","count":1},
     {"rule":"sensitive-log","path":"functions/utils/file-delivery/responses.js","key":"19a43526f056a3b69496a11f","count":1},
-    {"rule":"sensitive-log","path":"functions/utils/file-delivery/telegram-origin.js","key":"4965cd35f960767859ff0396","count":2},
-    {"rule":"sensitive-log","path":"functions/utils/file-delivery/telegram-origin.js","key":"55237bbcb98d41d212ba609d","count":1},
     {"rule":"sensitive-log","path":"functions/utils/file-delivery/telegram.js","key":"de900cd0e38ef940f5d154b6","count":1},
     {"rule":"sensitive-log","path":"functions/utils/file-record.js","key":"4fbcd679176f55d481bdd2ca","count":1},
     {"rule":"sensitive-log","path":"functions/utils/file-record.js","key":"a7541f7a627d5b33e59dd1db","count":1},

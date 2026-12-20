@@ -622,11 +622,76 @@
     return worker;
   }
 
+  // Start loading the writer alongside Service Worker registration. Only the
+  // temporary OPFS handle crosses this boundary, never a user-picked file.
+  function startTelegramSpoolWriter() {
+    if (typeof Worker !== "function" || isConstrainedMemoryDevice()) return null;
+    var worker;
+    try { worker = new Worker("/assets/js/telegram-spool-worker.js"); }
+    catch { return null; }
+    var pending = new Map(), nextId = 0, stopped = false, buffers = [];
+
+    function stop(error) {
+      if (stopped) return;
+      stopped = true;
+      worker.terminate();
+      buffers.length = 0;
+      pending.forEach(function (task) {
+        clearTimeout(task.timer);
+        task.reject(error || new Error("浏览器临时文件写入中断"));
+      });
+      pending.clear();
+    }
+    worker.onerror = worker.onmessageerror = function () { stop(); };
+    worker.onmessage = function (event) {
+      var reply = event.data, task = pending.get(reply?.id);
+      if (!task || reply.type !== task.type || reply.ok !== true) {
+        var error = new Error("浏览器临时文件写入失败");
+        if (reply?.quota) error.name = "QuotaExceededError";
+        stop(error);
+        return;
+      }
+      if (reply.buffer?.byteLength === TELEGRAM_WRITE_BYTES && buffers.length < 2) buffers.push(reply.buffer);
+      clearTimeout(task.timer);
+      pending.delete(reply.id);
+      task.resolve();
+    };
+
+    function send(type, fields, transfer) {
+      return new Promise(function (resolve, reject) {
+        if (stopped) { reject(new Error("浏览器临时文件写入中断")); return; }
+        var id = ++nextId;
+        var timer = setTimeout(stop, type === "open" || type === "abort" ? 3000 : 120000);
+        pending.set(id, { type: type, resolve: resolve, reject: reject, timer: timer });
+        try { worker.postMessage(Object.assign({ id: id, type: type }, fields), transfer || []); }
+        catch (error) { stop(error); }
+      });
+    }
+
+    return {
+      stop: stop,
+      buffers: buffers,
+      open: async function (handle) {
+        await send("open", { handle: handle });
+        return {
+          async write({ position, data }) {
+            var bytes = data instanceof Blob ? new Uint8Array(await data.arrayBuffer()) : data;
+            await send("write", { position: position, bytes: bytes }, [bytes.buffer]);
+          },
+          truncate: function (size) { return send("truncate", { size: size }); },
+          async close() { try { await send("close"); } finally { stop(); } },
+          async abort() { try { if (!stopped) await send("abort"); } finally { stop(); } },
+        };
+      },
+    };
+  }
+
   async function openTelegramDownloadSpool(totalBytes) {
     if (!canStageTelegramDownload()) return null;
     var storage = navigator.storage;
     var folder;
     var name;
+    var dedicated;
     try {
       if (typeof storage.estimate === "function") {
         var estimate = await storage.estimate().catch(function () { return {}; });
@@ -634,6 +699,7 @@
       }
       // Opening OPFS needn't wait for worker activation. Don't create a
       // temporary file until both are ready and the quota check has passed.
+      dedicated = startTelegramSpoolWriter();
       var [worker, directory] = await Promise.all([
         telegramDownloadWorker(),
         storage.getDirectory().then(root => root.getDirectoryHandle(SPOOL_DIR_NAME, { create: true })),
@@ -641,14 +707,22 @@
       folder = directory;
       name = Date.now() + "-" + crypto.randomUUID();
       var handle = await folder.getFileHandle(name, { create: true });
-      var writer = await handle.createWritable();
+      // Fallback is safe only during initialization, before the first Range.
+      var writer;
+      if (dedicated) {
+        try { writer = await dedicated.open(handle); }
+        catch { dedicated.stop(); dedicated = null; }
+      }
+      if (!writer) writer = await handle.createWritable();
       return {
         name: name,
         worker: worker,
         writer: writer,
+        buffers: dedicated?.buffers,
         remove: function () { return folder.removeEntry(name).catch(function () {}); },
       };
     } catch (err) {
+      dedicated?.stop();
       if (name) await folder.removeEntry(name).catch(function () {});
       return null;
     }
@@ -832,7 +906,7 @@
     if (!rawHeaders) return headers;
     var entries = typeof Headers === "function" ? new Headers(rawHeaders).entries() : Object.entries(rawHeaders);
     for (var pair of entries) {
-      if (!/^(range|if-range|x-kvault-download-start)$/i.test(pair[0])) headers[pair[0]] = pair[1];
+      if (!/^(range|if-range|x-kvault-download-start|x-kvault-path-prefetch)$/i.test(pair[0])) headers[pair[0]] = pair[1];
     }
     return headers;
   }
@@ -1023,7 +1097,7 @@
     }
   }
 
-  async function readSpoolBatches(reader, remaining, touch, check, signal, record, write) {
+  async function readSpoolBatches(reader, remaining, touch, check, signal, record, write, buffers) {
     var finished = false;
     function stop() { reader.cancel().catch(function () {}); }
     signal.addEventListener("abort", stop, { once: true });
@@ -1031,7 +1105,7 @@
       var received = 0;
       while (received < remaining) {
         var size = Math.min(TELEGRAM_WRITE_BYTES, remaining - received);
-        var buffer = new ArrayBuffer(size);
+        var buffer = (size === TELEGRAM_WRITE_BYTES && buffers?.pop()) || new ArrayBuffer(size);
         var filled = 0;
         while (filled < size) {
           var step = await reader.read(new Uint8Array(buffer, filled, size - filled));
@@ -1058,7 +1132,7 @@
           finished = true;
           touch(true);
         }
-        await write(new Uint8Array(buffer, 0, size));
+        await write(new Uint8Array(buffer, 0, size), size);
         if (!finished) {
           check();
           touch(false);
@@ -1069,6 +1143,72 @@
       if (!finished && !signal.aborted) stop();
       reader.releaseLock();
     }
+  }
+
+  // One batch belongs to the positional writer while the reader fills the
+  // other. Recycle a BYOB buffer only after its write completes, submit the
+  // tail only after EOF and drain pending writes before retrying a Range.
+  async function readTelegramToDisk(ctx, seg, res, remaining, reservation, io) {
+    var { touch, check, signal, abort, record } = io;
+    var pending = null, failure = null, writeMs = 0, waitMs = 0;
+
+    async function drain() {
+      if (!pending) return;
+      var start = Date.now();
+      await pending;
+      waitMs += Date.now() - start;
+      pending = null;
+      if (failure) throw failure;
+    }
+
+    async function submit(data, length) {
+      if (pending) await drain();
+      check();
+      var started = Date.now();
+      var batch = Array.isArray(data) ? new Blob(data) : data;
+      pending = ctx.writeAt(seg.start + seg.committed, batch).then(function () {
+        var elapsed = Date.now() - started;
+        ctx.metrics.writeMs += elapsed;
+        writeMs += elapsed;
+        seg.committed += length;
+      }, function (err) {
+        failure = err;
+        abort(); // Wake a stalled read now. drain() preserves the disk error.
+      });
+    }
+
+    try {
+      var reader = ctx.spool ? tryByteReader(res.body) : null;
+      if (reader) {
+        await readSpoolBatches(reader, remaining, touch, check, signal, record, submit, ctx.spool.buffers);
+      } else {
+        var chunks = [], buffered = 0, received = 0;
+        await readResponseBody(res, touch, check, signal, async function (bytes) {
+          if (received + bytes.byteLength > remaining) throw downloadError("分段响应超出请求长度", "invalid");
+          record(bytes.byteLength);
+          for (var pos = 0; pos < bytes.byteLength;) {
+            check();
+            var take = Math.min(TELEGRAM_WRITE_BYTES - buffered, bytes.byteLength - pos);
+            chunks.push(bytes.subarray(pos, pos + take));
+            buffered += take;
+            received += take;
+            pos += take;
+            if (buffered === TELEGRAM_WRITE_BYTES && received < remaining) {
+              await submit(chunks, buffered);
+              chunks = [];
+              buffered = 0;
+            }
+          }
+        }, true, reservation);
+        if (received !== remaining) throw new Error("分段下载提前中断");
+        touch(true);
+        if (buffered) await submit(chunks, buffered);
+      }
+    } finally {
+      touch(true);
+      await drain();
+    }
+    return { writeMs: writeMs, waitMs: waitMs };
   }
 
   // =========================================================================
@@ -1228,7 +1368,7 @@
         clearTimeout(timer);
         timer = null;
         touch(false);
-        return await consume(res, touch, check, ctrl.signal);
+        return await consume(res, touch, check, ctrl.signal, function () { ctrl.abort(); });
       } catch (err) {
         ctrl.abort();
         if (res?.body?.cancel && !res.body.locked) res.body.cancel().catch(function () {});
@@ -1270,8 +1410,9 @@
 
     ctx.writeAt = async function (position, data) {
       try {
+        var length = data.size ?? data.byteLength; // The dedicated writer transfers the backing buffer.
         await ctx.writable.write({ type: "write", position: position, data: data });
-        ctx.highestWritten = Math.max(ctx.highestWritten, position + (data.size ?? data.byteLength));
+        ctx.highestWritten = Math.max(ctx.highestWritten, position + length);
       } catch (err) {
         throw downloadError(
           err?.name === "QuotaExceededError" ? "浏览器可用存储不足，无法保存这个文件" : "无法写入下载文件",
@@ -1438,6 +1579,8 @@
     var windowAt = Date.now();
     var windowBytes = 0;
     var previousRate = 0;
+    var canPrefetch = telegram && meta.pathPrefetch && ctx.origin === new URL(window.location.href).origin &&
+      new URL(ctx.url, window.location.href).pathname.startsWith("/file/");
 
     function scheduleRetry(seg, error, generation, discardedBytes) {
       if (!planSegmentRetry(ctx, seg, error, telegram)) {
@@ -1467,7 +1610,7 @@
       var start = seg.start + retained;
       var remaining = seg.length - retained;
       var bytesRead = 0;
-      var diskMs = 0;
+      var diskMs = 0, diskWaitMs = 0;
       var started = Date.now();
       var end = seg.start + seg.length - 1;
       ctx.active++;
@@ -1478,13 +1621,14 @@
         try {
           var headers = Object.assign({}, ctx.baseHeaders, { Range: "bytes=" + start + "-" + end });
           if (meta.etag) headers["If-Range"] = meta.etag;
-          if (meta.pathPrefetch && telegram && limit === 1 && ctx.metrics.retries === 0 &&
-              !ctx.pauseEpoch && ctx.active === 1 && seg.index + 1 === next && next < count &&
-              ctx.origin === new URL(window.location.href).origin) {
-            headers["X-KVault-Path-Prefetch"] = "1";
+          if (canPrefetch && !ctx.metrics.retries && !ctx.pauseEpoch && !retained && seg.index + 1 === next) {
+            // Warm the next window, not the siblings being dispatched now.
+            // Uniform Blob parts may fill the memory budget before the lane cap.
+            var ahead = parts && !lengths ? Math.min(limit, Math.floor(budget / chunkSize)) : limit;
+            if (ahead > 0 && seg.index + ahead < count) headers["X-KVault-Path-Prefetch"] = String(ahead);
           }
           var timeout = Math.max(telegram ? 60000 : 30000, estimateDownloadTimeout(remaining, laneSpeed));
-          blob = await ctx.request("GET", headers, timeout, async function (res, touch, check, signal) {
+          blob = await ctx.request("GET", headers, timeout, async function (res, touch, check, signal, abort) {
             var id = res.headers.get("X-KVault-Download-Id");
             if (/^[0-9a-f-]{36}$/i.test(id)) seg.id = id;
             ctx.checkStatus(res);
@@ -1497,30 +1641,6 @@
             if (res.status === 200 && meta.etag) throw downloadError("服务器未接受分段续传", "version");
             validateContentRange(res, start, end, ctx.total);
             validateExpectedLength(downloadLength(res.headers), remaining);
-            var chunks = [];
-            var buffered = 0;
-            // Keep Telegram's in-memory lanes from holding all raw network
-            // buffers through EOF. These private batches are only published
-            // after the existing segment-length validation succeeds.
-            var sealed = telegram && !ctx.writable ? [] : null;
-            var batchBytes = 0;
-
-            async function writeBatch(data, length, before) {
-              await ctx.writeAt(seg.start + seg.committed, data);
-              var elapsed = Date.now() - before;
-              diskMs += elapsed;
-              ctx.metrics.writeMs += elapsed;
-              seg.committed += length;
-            }
-
-            async function flushBatch() {
-              if (!buffered) return;
-              var before = Date.now();
-              await writeBatch(new Blob(chunks), buffered, before);
-              chunks = [];
-              buffered = 0;
-            }
-
             function record(bytes) {
               if (bytesRead === 0) {
                 if (receivingBodies++ === 0 && lastBodyEnd !== null) {
@@ -1531,31 +1651,20 @@
               ctx.tracker.recordReceived(bytes);
             }
 
-            var reader = streamToDisk && ctx.spool ? tryByteReader(res.body) : null;
-            if (reader) {
-              await readSpoolBatches(reader, remaining, touch, check, signal, record,
-                function (bytes) { return writeBatch(bytes, bytes.byteLength, Date.now()); });
+            if (streamToDisk) {
+              var timing = await readTelegramToDisk(ctx, seg, res, remaining, reservedBytes, {
+                touch: touch, check: check, signal: signal, abort: abort, record: record,
+              });
+              diskMs = timing.writeMs;
+              diskWaitMs = timing.waitMs;
               return null;
             }
 
-            async function bufferForDisk(bytes) {
-              for (var pos = 0; pos < bytes.byteLength;) {
-                check();
-                var take = Math.min(TELEGRAM_WRITE_BYTES - buffered, bytes.byteLength - pos);
-                chunks.push(bytes.subarray(pos, pos + take));
-                buffered += take;
-                pos += take;
-                // Keep the final batch until EOF confirms the response was exactly framed.
-                if (buffered === TELEGRAM_WRITE_BYTES && seg.committed + buffered < seg.length) {
-                  await flushBatch();
-                }
-              }
-            }
-
+            // Only publish in-memory batches after validating the entire segment.
+            var chunks = [], sealed = telegram ? [] : null, batchBytes = 0;
             await readResponseBody(res, touch, check, signal, function (bytes) {
               if (bytesRead + bytes.byteLength > remaining) throw downloadError("分段响应超出请求长度", "invalid");
               record(bytes.byteLength);
-              if (streamToDisk) return bufferForDisk(bytes);
               chunks.push(bytes);
               if (sealed) {
                 batchBytes += bytes.byteLength;
@@ -1565,20 +1674,16 @@
                   batchBytes = 0;
                 }
               }
-            }, streamToDisk, reservedBytes);
+            }, false, reservedBytes);
             if (bytesRead !== remaining) throw new Error("分段下载提前中断");
-            if (streamToDisk) {
-              touch(true);
-              await flushBatch();
-              return null;
-            }
             return new Blob(sealed?.length ? sealed.concat(chunks) : chunks);
           });
         } finally {
           ctx.active--;
           if (bytesRead > 0 && --receivingBodies === 0) lastBodyEnd = Date.now();
         }
-        var networkMs = Math.max(1, Date.now() - started - diskMs);
+        // A write overlapping a network read must not be subtracted twice.
+        var networkMs = Math.max(1, Date.now() - started - diskWaitMs);
         var bps = 1000 * remaining / networkMs;
         laneSpeed = laneSpeed ? 0.75 * laneSpeed + 0.25 * bps : bps;
         if (fatal || ctx.cancelled) return;

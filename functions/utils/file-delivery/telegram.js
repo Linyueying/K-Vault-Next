@@ -6,7 +6,6 @@ import { getRecordWithKey } from './access.js';
 import { addResponseHeaders, errorResponse, getMimeType } from './responses.js';
 import { handleChunkedTelegramFile } from './telegram-chunks.js';
 import {
-  invalidateTelegramFilePath,
   parseTelegramDownloadRetryAfter,
   resolveTelegramFilePathDetailed,
 } from './telegram-origin.js';
@@ -50,8 +49,9 @@ export async function handleSignedTelegramFile(context, signedMeta, hasMetadata)
 }
 
 async function serveTelegramFile(context, env, fileId, fileName, mimeType) {
+  let failedPath;
   for (let attempt = 0; attempt < 2; attempt++) {
-    const path = await resolveTelegramFilePathDetailed(env, fileId, context);
+    const path = await resolveTelegramFilePathDetailed(env, fileId, context, { failedPath });
     if (!path.ok) return errorResponse('Failed to get file path from Telegram', path.status, {
       'Retry-After': path.retryAfter || null,
     });
@@ -66,7 +66,7 @@ async function serveTelegramFile(context, env, fileId, fileName, mimeType) {
     const status = upstream.status;
     await upstream.body?.cancel().catch(() => {});
     if (attempt === 0 && [400, 404, 410].includes(status)) {
-      await invalidateTelegramFilePath(env, fileId, context);
+      failedPath = path.path;
       continue;
     }
     const retryAfter = upstream.headers.get('Retry-After');
