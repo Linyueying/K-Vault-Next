@@ -2106,7 +2106,9 @@
         ctx.checkCancelled();
         var telegram = meta.storageHint === "telegram-chunked";
         ctx.total = meta.length || 0;
-        if (opts.requireTelegramChunks && !telegram) return fallback("storage-moved", meta);
+        // A previously unknown target can move after we opened its Telegram
+        // spool. Release it in finally, just as for a known Telegram link.
+        if ((opts.requireTelegramChunks || ctx.spool) && !telegram) return fallback("storage-moved", meta);
         var layout = telegram
           ? telegramDownloadLayout(meta)
           : { lengths: null, chunkSize: resolveDownloadSegmentSize(ctx.total) };

@@ -390,7 +390,7 @@ test('pausing during a pending write resumes at the committed offset, discarding
   assert.deepEqual(writes, [[0, 1], [batch, 2], [2 * batch, 2]]);
 });
 
-for (const mode of ['success', 'unsupported', 'failed-write', 'cancel']) {
+for (const mode of ['success', 'unsupported', 'failed-write', 'cancel', 'storage-moved']) {
   test('dedicated OPFS writer transfers bounded batches and releases its lock: ' + mode, async () => {
     const batch = 1024 * 1024, size = 3 * batch + 19, spool = testSpool(size);
     const source = Uint8Array.from({ length: size }, (_, i) => (i >>> 9) + i);
@@ -435,7 +435,18 @@ for (const mode of ['success', 'unsupported', 'failed-write', 'cancel']) {
       }
       terminate() { terminated++; }
     };
+    const requests = [];
     const download = loadDownloader(async (_url, req) => {
+      requests.push(req.method);
+      if (mode === 'storage-moved' && requests.length > 1) {
+        if (req.method === 'HEAD') return new Response(null, { headers: {
+          'X-KVault-Storage': 'r2', 'Content-Length': String(size),
+        } });
+        if (requests.length === 2) return new Response(null, { status: 412, headers: {
+          'X-KVault-Download-Error': 'version-changed',
+        } });
+        return new Response(source);
+      }
       if (req.method === 'HEAD') {
         const head = telegramHead(size);
         head.headers.set('X-KVault-Chunk-Size', String(size));
@@ -450,6 +461,13 @@ for (const mode of ['success', 'unsupported', 'failed-write', 'cancel']) {
       await Promise.race([writing.promise, job.promise]);
       job.cancel();
       await assert.rejects(job.promise, /__CANCELLED__/);
+      assert.equal(spool.getSaved(), undefined);
+    } else if (mode === 'storage-moved') {
+      const result = await job.promise;
+      assert.equal(result.reason, 'storage-moved');
+      assert.equal(result.fallbackNative, true);
+      assert.deepEqual(requests, ['HEAD', 'GET', 'HEAD']);
+      assert.deepEqual(events, ['open', 'abort', 'unlocked']);
       assert.equal(spool.getSaved(), undefined);
     } else if (mode === 'failed-write') {
       await assert.rejects(job.promise, /无法写入/);
