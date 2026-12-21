@@ -174,7 +174,56 @@ test('actual range upload reuses server part receipts, completion, and authorize
   assert.equal(f.calls.every(x=>x.guarded),true);assert.equal([...f.prefs.keys()].some(x=>x.startsWith('adminChunkResume:')),false);
 });
 
-test('native multipart pause preserves original session; ambiguous cancel is not retryable',async()=>{
+test('file cards show the current upload rate and stop estimating while waiting for a receipt',async t=>{
+  let now=Date.now();
+  t.mock.method(Date,'now',()=>now);
+  const f=rig(),size=64*1024;
+  await f.tx.drop([new File([new Uint8Array(size)],'file.bin')],'');
+  await wait(()=>f.xhrs.length===1);
+  const request=f.xhrs[0],card=()=>taskCard(f.tx.state.tasks[0]);
+  now+=1000;
+  request.upload.onprogress({lengthComputable:true,loaded:20000,total:80000});
+  assert.equal(card().amount,'已发送 16.0 KiB / 64.0 KiB');
+  assert.equal(card().percent,25);
+  assert.equal(card().rate,'16.0 KiB/s');
+  assert.equal(card().eta,'剩余约 3 秒');
+  request.upload.onload({lengthComputable:true,loaded:80000,total:80000});
+  assert.equal(card().percent,99);
+  assert.equal(card().rate,'');assert.equal(card().eta,'');
+  request.reply([{src:'/file/ok',size}]);await f.tx.idle();
+  assert.equal(card().percent,100);
+});
+
+test('resumed upload sums parallel sends without counting the restored part as new traffic',async t=>{
+  let now=Date.now();
+  t.mock.method(Date,'now',()=>now);
+  const M=1024**2,chunkSize=5*M,size=3*chunkSize;
+  const file=new File([new Uint8Array(size)],'resume.bin');
+  const hash=await globalThis.KVaultUploadEngine.hashFileBlob(file.slice(0,chunkSize));
+  const f=rig({handle(path){
+    if(path.endsWith('/init'))return Response.json({uploadId:'a'.repeat(32),chunkSize,totalChunks:3,storageMode:'r2',
+      uploadedChunks:[0],parts:[{partNumber:1,etag:'first'}],partChecksums:[hash]});
+    return Response.json({src:'/file/resumed',size});
+  }});
+  await f.tx.drop([file],'');await wait(()=>f.xhrs.length===2);
+  const row=f.tx.state.tasks[0];
+  assert.equal(row.bytes,chunkSize);assert.equal(taskCard(row).rate,'');
+  f.xhrs[0].upload.onprogress({lengthComputable:true,loaded:M,total:chunkSize});
+  now+=1000;
+  f.xhrs[1].upload.onprogress({lengthComputable:true,loaded:M,total:chunkSize});
+  assert.equal(taskCard(row).amount,'已发送 7.0 MiB / 15.0 MiB');
+  assert.equal(taskCard(row).rate,'2.0 MiB/s');
+  assert.equal(taskCard(row).eta,'剩余约 4 秒');
+  for(const xhr of f.xhrs){
+    const partNumber=1+Number(xhr.url.searchParams.get('chunkIndex'));
+    xhr.reply({success:true,partNumber,etag:'e'+partNumber,sha256:xhr.headers.get('X-Chunk-SHA256')});
+  }
+  await f.tx.idle();assert.equal(row.status,'done');
+});
+
+test('native multipart pause preserves original session; ambiguous cancel is not retryable',async t=>{
+  let now=Date.now();
+  t.mock.method(Date,'now',()=>now);
   for(const outcome of ['pause','cancel-unknown','cancel-confirmed']){
     const id='8'.repeat(32),size=1*1024**2+1;
     const f=rig({handle(path,body){
@@ -185,11 +234,17 @@ test('native multipart pause preserves original session; ambiguous cancel is not
     await f.tx.drop([new File([new Uint8Array(size)],'part.bin')],'dest');await wait(()=>f.xhrs.length===1);
     const row=f.tx.state.tasks[0];
     if(outcome==='pause'){
+      now+=1000;
+      f.xhrs[0].upload.onprogress({lengthComputable:true,loaded:512*1024,total:size});
+      assert.equal(taskCard(row).rate,'512.0 KiB/s');
+      assert.equal(taskCard(row).eta,'剩余约 2 秒');
       assert.equal(f.tx.pause(row),true);await f.tx.idle();assert.equal(row.status,'paused');
+      assert.equal(taskCard(row).rate,'');assert.equal(taskCard(row).eta,'');
       const saved=new Map(f.prefs);
       assert.deepEqual(f.tx.clearableIds(),[]);assert.equal(f.tx.clearCompleted([row.id],1),0);assert.deepEqual(f.prefs,saved);
       assert.equal(f.calls.some(c=>c.path.endsWith('/abort')),false);assert.equal(f.tx.retry(row),true);
       await wait(()=>f.xhrs.length===2);const inits=f.calls.filter(c=>c.path.endsWith('/init'));assert.equal(inits[1].body.uploadId,id);
+      assert.equal(taskCard(row).rate,'');
       f.xhrs[1].reply({success:true,partNumber:1,etag:'e',sha256:f.xhrs[1].headers.get('X-Chunk-SHA256')});await f.tx.idle();assert.equal(row.status,'done');
     }else{
       const cleared=await f.tx.cancel(row);await f.tx.idle();assert.equal(cleared,outcome==='cancel-confirmed');

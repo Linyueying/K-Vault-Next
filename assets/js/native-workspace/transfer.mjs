@@ -108,6 +108,13 @@ export function taskCard(row) {
     ? Math.min(99,Math.max(0,Math.floor(100*received/total))) : null;
   const card={name:row.name,storage:row.storage,status:done?'已收到回执':phases[row.status],percent,
     amount:bytes(total),detail:row.detail,rate:'',eta:''};
+  if(row.kind==='file' && (running || row.status==='paused') && total>0) {
+    card.amount='已发送 '+bytes(received)+' / '+bytes(total);
+    if(running && row.speedBps>0 && received<total) {
+      card.rate=bytes(Math.round(row.speedBps))+'/s';
+      card.eta=remainingTime(Math.ceil((total-received)/row.speedBps));
+    }
+  }
   if(!task || done)return card;
   card.name=urlName(task) || row.name;
   card.storage=(connecting && task.probeMeta?.storage) || task.storage || row.storage;
@@ -197,8 +204,8 @@ function transferSurface(inline){return {
     const cards=computed(()=>items.value.map(r=>{
       const card=taskCard(r);
       if(r.kind==='url')card.storage=s.nodes.find(n=>n.id===card.storage)?.label || r.storage;
-      const urlProgress=r.kind==='url' && ['running','paused'].includes(r.status) && !!card.amount;
-      return {r,card,urlProgress};
+      const showProgress=['running','paused'].includes(r.status) && !!card.amount;
+      return {r,card,showProgress};
     }));
     const observed=computed(()=>pageRows(s.observed).map(r=>{
       const active=r.kind==='download' && (r.status==='running' || r.status==='paused');
@@ -455,16 +462,15 @@ function transferSurface(inline){return {
               </transition>
             </details>
             <p v-if="!s.tasks.length && !s.observed.length" class="ntx-empty nv-empty"><svg class="nv-empty-mark" aria-hidden="true"><use href="#nv-transfer"/></svg>队列为空。开始传输后，进度会显示在这里。</p>
-            <ol ref="taskList" v-show="s.tasks.length" class="ntx-list kv-reorder" aria-label="本次传输"><li v-for="{r,card,urlProgress} in cards" :key="r.id" class="kv-transfer-card">
+            <ol ref="taskList" v-show="s.tasks.length" class="ntx-list kv-reorder" aria-label="本次传输"><li v-for="{r,card,showProgress} in cards" :key="r.id" class="kv-transfer-card">
               <span class="kv-transfer-card__icon" aria-hidden="true"><i :class="icon(card)"></i></span>
               <div class="kv-transfer-card__body" :class="{'ntx-url-task':r.kind==='url'}">
               <div class="ntx-line"><strong class="kv-transfer-card__name">{{card.name}}</strong><span class="kv-transfer-card__status" :class="'kv-transfer-card__status--'+tone(r.status)">{{card.status}}</span></div>
               <p class="kv-transfer-card__meta">
                 <span>{{card.storage}} · {{r.path || '根目录'}}</span>
-                <span v-if="card.amount && !urlProgress">{{card.amount}}</span>
-                <span v-if="!urlProgress && r.status==='running' && card.percent!==null">{{card.percent}}%</span>
+                <span v-if="card.amount && !showProgress">{{card.amount}}</span>
               </p>
-              <p v-if="urlProgress" class="kv-transfer-card__meta ntx-progress-amount">
+              <p v-if="showProgress" class="kv-transfer-card__meta ntx-progress-amount">
                 <span>{{card.amount}}</span><strong v-if="card.percent!==null">{{card.percent}}%</strong>
               </p>
               <progress v-if="['running','done'].includes(r.status) || r.status==='paused' && card.percent!==null" class="kv-transfer-progress" :class="{'is-done':r.status==='done'}" max="100" :value="card.percent ?? undefined" :aria-label="card.name+'传输进度'"></progress>

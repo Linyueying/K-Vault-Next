@@ -1879,6 +1879,44 @@ test('browser: device theme switches immediately and survives reload',
   } finally {await browser.close();}
 });
 
+test('browser: file upload queue shows sent bytes, speed and ETA before the receipt',
+  {skip:!enabled,timeout:30_000},async()=>{
+  const browser=await createBrowser();
+  try {
+    const {page,errors}=await pageFixture(browser,{width:360,theme:'light'});
+    page.setDefaultTimeout(5000);
+    const size=64*1024,fileName='upload.bin';
+    await page.route('**/api/manage/upload/options',r=>r.fulfill({json:{options:[{
+      id:'r2',label:'R2',maxBytes:size,directThreshold:size,supportsChunkUpload:true}]}}));
+    await page.route('**/api/manage/upload/direct',r=>r.fulfill({json:[{src:'/file/upload',fileName,size}]}));
+    await page.goto(origin+'/?view=transfers');
+    await page.evaluate(()=>{
+      const send=XMLHttpRequest.prototype.send;
+      XMLHttpRequest.prototype.send=function(body){
+        if(!(body instanceof FormData) || !body.has('file'))return send.call(this,body);
+        window.finishUpload=()=>send.call(this,body);
+        setTimeout(()=>this.upload.dispatchEvent(new ProgressEvent('progress',
+          {lengthComputable:true,loaded:1,total:4})),450);
+      };
+    });
+    const choosing=page.waitForEvent('filechooser');
+    await page.getByRole('button',{name:'选择文件',exact:true}).click();
+    await (await choosing).setFiles({name:fileName,mimeType:'application/octet-stream',buffer:Buffer.alloc(size)});
+    const card=page.locator('.kv-transfer-card').filter({hasText:fileName});
+    await card.getByText(/剩余约/).waitFor();
+    assert.match(await card.innerText(),/已发送 16\.0 KiB \/ 64\.0 KiB.*25%.*KiB\/s.*剩余约/s);
+    for(const width of [320,390,1280]){
+      await page.setViewportSize({width,height:800});
+      assert.ok(await card.evaluate(el=>el.scrollWidth<=el.clientWidth && document.documentElement.scrollWidth<=innerWidth));
+    }
+    await page.evaluate(()=>window.finishUpload());
+    await card.getByText('已收到回执',{exact:true}).waitFor();
+    assert.equal(await card.getByRole('progressbar').getAttribute('value'),'100');
+    assert.doesNotMatch(await card.innerText(),/KiB\/s|剩余约/);
+    assert.deepEqual(errors,[]);
+  } finally {await browser.close();}
+});
+
 test('browser: download queue shows live speed and ETA only while receiving bytes',
   {skip:!enabled,timeout:30_000},async()=>{
   const browser=await createBrowser();

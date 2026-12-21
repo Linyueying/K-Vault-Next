@@ -446,7 +446,7 @@ export function createWorkspaceTransfers(workspace, hooks = {}) {
     return record;
   }
   function newRow(kind, name, size, path, storage, id='') {
-    const row = reactive({id:id || win.crypto?.randomUUID?.() || 'transfer-'+Date.now().toString(36)+'-'+ (++serial).toString(36),kind,name,total:size,bytes:0,
+    const row = reactive({id:id || win.crypto?.randomUUID?.() || 'transfer-'+Date.now().toString(36)+'-'+ (++serial).toString(36),kind,name,total:size,bytes:0,speedBps:0,
       path,storage,status:'queued',detail:'等待传输',url:'',link:'',shareRequested:false,pauseable:true,retryable:false,cooldownUntil:0,driver:null});
     state.tasks.push(row); current?.observer?.bind(row);
     return row;
@@ -519,7 +519,7 @@ export function createWorkspaceTransfers(workspace, hooks = {}) {
           },
           onSession:(id,clear,info) => { d.uploadId=id;d.clear=clear;if(info){d.fileId=info.fileId;d.chunkSize=info.chunkSize;} },
           onProgress:p => { if (!owns(owner) || row.status!=='running' || p.phase==='success') return;
-            row.bytes=p.bytes; row.detail=p.text || '上传中'; },
+            row.bytes=p.bytes; row.speedBps=p.speedBps; row.detail=p.text || '上传中'; },
           onReceipt:r => {d.receipt=r;},
         });
         if (!owns(owner) || row.status!=='running') return;
@@ -739,7 +739,7 @@ export function createWorkspaceTransfers(workspace, hooks = {}) {
     if (!mayStart() || !owns(d?.owner) || !['paused','failed','cancelled'].includes(row.status) ||
         (row.status!=='paused' && !row.retryable) || row.cooldownUntil>Date.now()) return false;
     if(row.kind==='url') d.url.requeue();
-    d.dispatch=null; row.pauseable=true;row.detail='等待恢复';const last=row.status;row.status='queued';
+    d.dispatch=null; row.pauseable=true;row.speedBps=0;row.detail='等待恢复';const last=row.status;row.status='queued';
     if(last==='paused')d.owner.observer?.update(row);else d.owner.observer?.bind(row);
     void pump();return true;
   }
