@@ -139,7 +139,7 @@ test('oversize Telegram downloads without disk support do not issue an unbounded
   await assert.rejects(download('https://vault.test/file/sample', { maxBlobBytes: 4 }).promise, /无法暂存/);
 });
 
-function testSpool(size = 24) {
+function testSpool(size = 24, beforeWrite) {
   const data = new Uint8Array(size);
   const writes = [];
   const files = new Map();
@@ -154,6 +154,7 @@ function testSpool(size = 24) {
         async createWritable() {
           return {
             async write({ position, data: part }) {
+              if (beforeWrite) await beforeWrite({ position, data: part });
               const isView = ArrayBuffer.isView(part);
               const bytes = isView ? part : new Uint8Array(await part.arrayBuffer());
               writes.push({ position, size: bytes.byteLength, isView });
@@ -201,7 +202,7 @@ function testSpool(size = 24) {
       createElement() { return { remove() {} }; },
     },
   };
-  return { files, removed, writes, globals, getSaved: () => saved };
+  return { files, removed, writes, globals, data, getSaved: () => saved };
 }
 
 test('Telegram startup opens the OPFS directory during worker activation without creating a file early', async () => {
@@ -285,6 +286,205 @@ test('OPFS uses exact BYOB batches with byte streams, retaining fallback and rej
     assert.equal(spool.files.size, 0);
   }
 });
+
+for (const spoolMode of [false, true]) {
+  test('Telegram disk pipeline reads one batch ahead and honours write backpressure, OPFS=' + spoolMode, async () => {
+    const batch = 1024 * 1024, size = 3 * batch + 19;
+    const started = Promise.withResolvers(), release = Promise.withResolvers();
+    const positions = [];
+    let reads = 0;
+    const writer = {
+      async write({ position }) {
+        positions.push(position);
+        if (!position) { started.resolve(); await release.promise; }
+      },
+      async close() {},
+    };
+    const spool = testSpool(size, writer.write);
+    const download = loadDownloader(async (_url, req) => {
+      if (req.method === 'HEAD') {
+        const head = telegramHead(size);
+        head.headers.set('X-KVault-Chunk-Size', String(size));
+        return head;
+      }
+      const body = new ReadableStream({
+        ...(spoolMode ? { type: 'bytes' } : {}),
+        pull(controller) {
+          const n = Math.min(batch, size - reads * batch);
+          controller.enqueue(new Uint8Array(n).fill(++reads));
+          if (n < batch) controller.close();
+        },
+      }, { highWaterMark: 0 });
+      return new Response(body, { status: 206, headers: { 'Content-Range': `bytes 0-${size - 1}/${size}` } });
+    }, spool.globals);
+    const job = download('https://vault.test/file/sample', spoolMode ? { maxBlobBytes: 4 } : { writable: writer });
+    await started.promise;
+    await new Promise(setImmediate);
+    const stalled = { reads, positions: positions.slice() };
+    release.resolve();
+    await job.promise;
+    assert.deepEqual(stalled, { reads: 2, positions: [0] });
+    assert.deepEqual(positions, [0, batch, 2 * batch, 3 * batch]);
+    if (spoolMode) {
+      const bytes = new Uint8Array(await spool.getSaved());
+      assert.ok(bytes.every((value, i) => value === Math.floor(i / batch) + 1));
+    }
+  });
+}
+
+test('Telegram disk pipeline cancels an idle reader immediately on write failure', { timeout: 3000 }, async () => {
+  const batch = 1024 * 1024, size = 3 * batch;
+  let reads = 0, cancelled = 0, aborted = 0, requests = 0;
+  const download = loadDownloader(async (_url, req) => {
+    if (req.method === 'HEAD') {
+      const head = telegramHead(size);
+      head.headers.set('X-KVault-Chunk-Size', String(size));
+      return head;
+    }
+    requests++;
+    const body = new ReadableStream({
+      pull(controller) { if (++reads === 1) controller.enqueue(new Uint8Array(batch)); },
+      cancel() { cancelled++; },
+    }, { highWaterMark: 0 });
+    return new Response(body, { status: 206, headers: { 'Content-Range': `bytes 0-${size - 1}/${size}` } });
+  });
+  const job = download('/file/sample', { writable: {
+    async write() { await new Promise(setImmediate); throw new DOMException('full', 'QuotaExceededError'); },
+    async abort() { aborted++; },
+  } });
+  try { await assert.rejects(job.promise, /存储不足/); } finally { job.cancel(); }
+  assert.deepEqual({ reads, cancelled, aborted, requests }, { reads: 2, cancelled: 1, aborted: 1, requests: 1 });
+});
+
+test('pausing during a pending write resumes at the committed offset, discarding read-ahead', async () => {
+  const batch = 1024 * 1024, size = 3 * batch;
+  const seen = [], writes = [], gate = Promise.withResolvers(), writing = Promise.withResolvers();
+  const download = loadDownloader(async (_url, req) => {
+    if (req.method === 'HEAD') {
+      const head = telegramHead(size);
+      head.headers.set('X-KVault-Chunk-Size', String(size));
+      head.headers.set('ETag', '"disk-v1"');
+      return head;
+    }
+    const start = Number(req.headers.Range.match(/\d+/)[0]);
+    seen.push(start);
+    return new Response(new Uint8Array(size - start).fill(seen.length), { status: 206, headers: {
+      'Content-Range': `bytes ${start}-${size - 1}/${size}`, ETag: '"disk-v1"',
+    } });
+  });
+  const job = download('/file/sample', { writable: {
+    async write({ position, data }) {
+      writes.push([position, new Uint8Array(await data.arrayBuffer())[0]]);
+      if (!position) { writing.resolve(); await gate.promise; }
+    },
+    async close() {},
+  } });
+  await writing.promise;
+  job.pause();
+  job.resume();
+  await new Promise(setImmediate);
+  assert.deepEqual(seen, [0]);
+  gate.resolve();
+  await job.promise;
+  assert.deepEqual(seen, [0, batch]);
+  assert.deepEqual(writes, [[0, 1], [batch, 2], [2 * batch, 2]]);
+});
+
+for (const mode of ['success', 'unsupported', 'failed-write', 'cancel', 'storage-moved']) {
+  test('dedicated OPFS writer transfers bounded batches and releases its lock: ' + mode, async () => {
+    const batch = 1024 * 1024, size = 3 * batch + 19, spool = testSpool(size);
+    const source = Uint8Array.from({ length: size }, (_, i) => (i >>> 9) + i);
+    const events = [];
+    let terminated = 0;
+    const file = {
+      write(bytes, { at }) {
+        assert.ok(bytes.byteLength <= batch);
+        // Simulate a partial write. A zero-length result must fail closed.
+        if (mode === 'failed-write') return 0;
+        const n = Math.min(bytes.byteLength, batch / 2);
+        spool.data.set(bytes.subarray(0, n), at);
+        return n;
+      },
+      truncate(length) { assert.equal(length, size); },
+      getSize() { return size; },
+      flush() { events.push('flush'); },
+      close() { events.push('unlocked'); },
+    };
+    const handle = { async createSyncAccessHandle() {
+      if (mode === 'unsupported') throw new Error('not supported');
+      return file;
+    } };
+    const writing = Promise.withResolvers();
+    spool.globals.Worker = class {
+      constructor(url) {
+        assert.equal(url, '/assets/js/telegram-spool-worker.js');
+        this.scope = { Uint8Array, ArrayBuffer, postMessage: (message, transfer) => {
+          const data = structuredClone(message, { transfer });
+          queueMicrotask(() => this.onmessage?.({ data }));
+        } };
+        vm.runInNewContext(readFileSync(new URL('..' + url, import.meta.url), 'utf8'), this.scope);
+      }
+      postMessage(message, transfer) {
+        events.push(message.type);
+        const data = message.type === 'open' ? { ...message, handle } : structuredClone(message, { transfer });
+        if (message.type === 'write') {
+          assert.equal(transfer[0].byteLength, 0);
+          writing.resolve();
+        }
+        queueMicrotask(() => this.scope.onmessage({ data }));
+      }
+      terminate() { terminated++; }
+    };
+    const requests = [];
+    const download = loadDownloader(async (_url, req) => {
+      requests.push(req.method);
+      if (mode === 'storage-moved' && requests.length > 1) {
+        if (req.method === 'HEAD') return new Response(null, { headers: {
+          'X-KVault-Storage': 'r2', 'Content-Length': String(size),
+        } });
+        if (requests.length === 2) return new Response(null, { status: 412, headers: {
+          'X-KVault-Download-Error': 'version-changed',
+        } });
+        return new Response(source);
+      }
+      if (req.method === 'HEAD') {
+        const head = telegramHead(size);
+        head.headers.set('X-KVault-Chunk-Size', String(size));
+        return head;
+      }
+      return new Response(spoolTestStream(source, true), { status: 206, headers: {
+        'Content-Range': `bytes 0-${size - 1}/${size}`,
+      } });
+    }, spool.globals);
+    const job = download('/file/sample', { maxBlobBytes: 4 });
+    if (mode === 'cancel') {
+      await Promise.race([writing.promise, job.promise]);
+      job.cancel();
+      await assert.rejects(job.promise, /__CANCELLED__/);
+      assert.equal(spool.getSaved(), undefined);
+    } else if (mode === 'storage-moved') {
+      const result = await job.promise;
+      assert.equal(result.reason, 'storage-moved');
+      assert.equal(result.fallbackNative, true);
+      assert.deepEqual(requests, ['HEAD', 'GET', 'HEAD']);
+      assert.deepEqual(events, ['open', 'abort', 'unlocked']);
+      assert.equal(spool.getSaved(), undefined);
+    } else if (mode === 'failed-write') {
+      await assert.rejects(job.promise, /无法写入/);
+      assert.equal(spool.getSaved(), undefined);
+    } else {
+      await job.promise;
+      assert.deepEqual(new Uint8Array(await spool.getSaved()), source);
+    }
+    assert.equal(terminated, 1);
+    assert.equal(spool.files.size, 0);
+    assert.equal(spool.writes.length, mode === 'unsupported' ? 4 : 0);
+    if (mode === 'success') assert.deepEqual(events, [
+      'open', 'write', 'write', 'write', 'write', 'truncate', 'close', 'flush', 'unlocked',
+    ]);
+    if (mode !== 'unsupported') assert.equal(events.at(-1), 'unlocked');
+  });
+}
 
 test('cancelling an OPFS transfer releases its pending byte reader and removes the spool', async () => {
   const spool = testSpool();
@@ -435,10 +635,12 @@ for (const status of [200, 429]) {
       env: { TG_BOT_TOKEN: '12345:TEST' }, request: new Request('https://vault.test/file/start', { method, headers }),
       waitUntil(p) { jobs.push(p); },
     }, 'start', { metadata: { telegramChunked: true, fileSize: 4, telegramChunks: [{ i: 0, size: 4, fileId: 'cold' }] } });
-    const head = await request('HEAD', { 'X-KVault-Download-Start': '1' });
-    assert.equal(head.status, 200);
+    // Start both L2 reads before the HEAD lookup reaches getFile.
+    const head = request('HEAD', { 'X-KVault-Download-Start': '1' });
     const first = request('GET', { Range: 'bytes=0-3' });
+    assert.equal((await head).status, 200);
     await new Promise(setImmediate);
+    assert.equal(matches, 2);
     path.resolve();
     await Promise.all(jobs);
     edge.resolve(null);
@@ -449,6 +651,33 @@ for (const status of [200, 429]) {
     assert.deepEqual(lookups, ['cold']);
   });
 }
+
+test('Telegram startup joins the active getFile without another edge lookup', async t => {
+  clearTgFilePathMemoryCache();
+  const old = Object.getOwnPropertyDescriptor(globalThis, 'caches');
+  t.after(() => {
+    clearTgFilePathMemoryCache();
+    if (old) Object.defineProperty(globalThis, 'caches', old);
+    else delete globalThis.caches;
+  });
+  let reads = 0, writes = 0;
+  Object.defineProperty(globalThis, 'caches', { configurable: true, value: { default: {
+    async match() { reads++; return null; },
+    async put() { writes++; },
+  } } });
+  const gate = Promise.withResolvers(), started = Promise.withResolvers(), jobs = [];
+  const api = t.mock.method(globalThis, 'fetch', () => { started.resolve(); return gate.promise; });
+  const get = prefetch => getTelegramFilePathCached({}, 'joining', {
+    request: new Request('https://vault.test/file/x'), waitUntil(p) { jobs.push(p); },
+  }, { useKv: false, prefetch });
+  const warming = get(true);
+  await started.promise;
+  const foreground = get(false);
+  gate.resolve(Response.json({ ok: true, result: { file_path: 'file.bin' } }));
+  assert.deepEqual(await Promise.all([warming, foreground]), ['file.bin', 'file.bin']);
+  await Promise.all(jobs);
+  assert.deepEqual([reads, api.mock.callCount(), writes], [1, 1, 1]);
+});
 
 test('Telegram startup retains foreground retries when a shared speculative lookup fails', async t => {
   clearTgFilePathMemoryCache();
@@ -528,6 +757,67 @@ for (const prefetch of [false, true]) {
     } finally { job.cancel(); }
   });
 }
+
+test('parallel Telegram lanes warm one future path each without speculative body requests', async t => {
+  clearTgFilePathMemoryCache();
+  t.after(clearTgFilePathMemoryCache);
+  const paths = [], bodies = [], hints = [], jobs = [];
+  const gate = Promise.withResolvers();
+  const metadata = { telegramChunked: true, fileSize: 28,
+    telegramChunks: Array.from({ length: 7 }, (_, i) => ({ i, size: 4, fileId: 'lane-' + i })),
+  };
+  t.mock.method(console, 'info', () => {});
+  t.mock.method(globalThis, 'fetch', async url => {
+    const address = new URL(url);
+    if (address.pathname.endsWith('/getFile')) {
+      const id = address.searchParams.get('file_id');
+      paths.push(id);
+      return Response.json({ ok: true, result: { file_path: id } });
+    }
+    const i = Number(address.pathname.split('-').at(-1));
+    bodies.push(i);
+    return new Response(new ReadableStream({ async start(controller) {
+      await gate.promise;
+      controller.enqueue(new Uint8Array(4).fill(i));
+      controller.close();
+    } }));
+  });
+  const download = loadDownloader((url, init) => {
+    const request = new Request(url, init);
+    if (request.method === 'GET') hints.push(request.headers.get('X-KVault-Path-Prefetch'));
+    return handleTelegramFile({
+      request, env: { TG_BOT_TOKEN: 'fixture', TG_DOWNLOAD_PATH_PREFETCH: '1' },
+      waitUntil(task) { jobs.push(task); },
+    }, 'sample', { metadata });
+  });
+  const job = download('https://vault.test/file/sample', { maxConcurrency: 3, autoSave: false });
+  await new Promise(setImmediate);
+  const before = { paths: paths.slice().sort(), bodies: bodies.slice() };
+  gate.resolve();
+  const { blob } = await job.promise;
+  await Promise.all(jobs);
+  assert.deepEqual(before, { paths: metadata.telegramChunks.slice(0, 6).map(c => c.fileId), bodies: [0, 1, 2] });
+  assert.deepEqual(hints, ['3', '3', '3', '3', null, null, null]);
+  assert.deepEqual(paths.sort(), metadata.telegramChunks.map(c => c.fileId));
+  assert.deepEqual([...new Uint8Array(await blob.arrayBuffer())], Array.from({ length: 28 }, (_, i) => i >> 2));
+});
+
+test('a Telegram 429 suppresses subsequent speculative getFile calls without denying other foreground paths', async t => {
+  clearTgFilePathMemoryCache();
+  t.after(clearTgFilePathMemoryCache);
+  const paths = [];
+  t.mock.method(globalThis, 'fetch', async url => {
+    paths.push(new URL(url).searchParams.get('file_id'));
+    return paths.length === 1 ? Response.json({ parameters: { retry_after: 15 } }, { status: 429 })
+      : Response.json({ ok: true, result: { file_path: 'valid.bin' } });
+  });
+  const resolve = (id, prefetch) => getTelegramFilePathCached({}, id, null, { useKv: false, prefetch });
+  assert.equal(await resolve('limited', true), null);
+  assert.equal(await resolve('next', true), null);
+  assert.equal(await resolve('limited', false), null);
+  assert.equal(await resolve('other', false), 'valid.bin');
+  assert.deepEqual(paths, ['limited', 'other']);
+});
 
 test('wide requests are rejected before Telegram and the suggested range remains downloadable', async t => {
   clearTgFilePathMemoryCache();
@@ -1697,6 +1987,71 @@ test('failed Telegram path persistence is best effort and is not remembered by a
   await Promise.all(jobs);
   assert.equal(puts,2);
   assert.equal(getFile.mock.callCount(),2);
+});
+
+test('ordinary Telegram files above the byte cache limit skip the impossible lookup', async t => {
+  clearTgFilePathMemoryCache();
+  const old = Object.getOwnPropertyDescriptor(globalThis, 'caches');
+  t.after(() => {
+    clearTgFilePathMemoryCache();
+    if (old) Object.defineProperty(globalThis, 'caches', old);
+    else delete globalThis.caches;
+  });
+  let matches = 0;
+  Object.defineProperty(globalThis, 'caches', { configurable: true, value: { default: {
+    async match() { matches++; return null; },
+  } } });
+  const key = 'telegram:medium.bin';
+  const metadata = { fileName: 'medium.bin', fileSize: 12 * 1024 * 1024, storageType: 'telegram', telegramFileId: 'medium' };
+  const env = { TG_BOT_TOKEN: 'fixture', img_url: {
+    async get(id) { return id === 'tgpath:medium' ? 'medium.bin' : null; },
+    async getWithMetadata() { return { value: '', metadata }; },
+  } };
+  t.mock.method(globalThis, 'fetch', async () => new Response('test', { status: 206, headers: {
+    'Content-Range': `bytes 0-3/${metadata.fileSize}`, 'Content-Length': '4',
+  } }));
+  const read = () => onRequest({ env, params: { path: key }, request: new Request('https://vault.test/file/' + key,
+    { headers: { Range: 'bytes=0-3' } }) });
+  const medium = await read();
+  assert.equal(await medium.text(), 'test');
+  assert.equal(matches, 0);
+  assert.equal(medium.headers.get('X-KVault-Byte-Cache'), 'BYPASS');
+  metadata.fileSize = 4;
+  assert.equal(await (await read()).text(), 'test');
+  assert.equal(matches, 1, 'small public files retain the existing byte cache');
+});
+
+test('ordinary Telegram stale paths refresh once despite stale KV reads and overlapping 404s', async t => {
+  clearTgFilePathMemoryCache();
+  t.after(clearTgFilePathMemoryCache);
+  let gets = 0, deletes = 0, lookups = 0, stale = 0;
+  const writes = [], jobs = [];
+  const evict = Promise.withResolvers();
+  const env = { img_url: {
+    async get() { gets++; return 'old.bin'; },
+    async delete() { deletes++; await evict.promise; },
+    async put(key, path) { writes.push([key, path]); },
+  } };
+  await getTelegramFilePathCached(env, 'stale-id');
+  t.mock.method(globalThis, 'fetch', async url => {
+    if (new URL(url).pathname.endsWith('/getFile')) {
+      lookups++;
+      return Response.json({ ok: true, result: { file_path: 'new.bin' } });
+    }
+    if (url.endsWith('/old.bin')) { stale++; return new Response(null, { status: 404 }); }
+    return new Response('ok');
+  });
+  const read = () => handleTelegramFile({ env, request: new Request('https://vault.test/file/stale-id'),
+    waitUntil(p) { jobs.push(p); } }, 'stale-id').then(res => res.text());
+  const first = read(), second = read();
+  await new Promise(setImmediate);
+  const refreshing = { lookups, deletes, writes: writes.length };
+  evict.resolve();
+  assert.deepEqual(await Promise.all([first, second]), ['ok', 'ok']);
+  await Promise.all(jobs);
+  assert.deepEqual(refreshing, { lookups: 1, deletes: 1, writes: 0 });
+  assert.deepEqual({ gets, stale, lookups }, { gets: 1, stale: 2, lookups: 1 });
+  assert.deepEqual(writes, [['tgpath:stale-id', 'new.bin']]);
 });
 
 test('ordinary Telegram files preserve Retry-After without refetching a valid path', async t => {

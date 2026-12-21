@@ -89,12 +89,13 @@ async function protectedDownload(t, kind) {
     await Promise.all(background);
     return response;
   }
-  return { request, origin, originBodies, chunks };
+  return { request, origin, originBodies, chunks, env };
 }
 
 for (const kind of ['single', 'bundle']) {
   test(`protected ${kind} Telegram startup only warms the authorized first path`, async t => {
-    const { request, origin, originBodies } = await protectedDownload(t, kind);
+    const { request, origin, originBodies, env } = await protectedDownload(t, kind);
+    env.TG_DOWNLOAD_PATH_PREFETCH = '1';
     const headers = { 'X-KVault-Download-Start': '1' };
     const probe = extra => request({ method: 'HEAD', headers, ...extra });
     assert.equal((await probe({ credential: null })).status, 401);
@@ -109,13 +110,23 @@ for (const kind of ['single', 'bundle']) {
     assert.equal(start.headers.get('ETag'), etag);
     assert.equal(origin.mock.callCount(), 1);
     assert.deepEqual(originBodies, []);
-    const range = { Range: 'bytes=0-3', 'If-Range': etag };
+    const range = { Range: 'bytes=0-3', 'If-Range': etag, 'X-KVault-Path-Prefetch': '2' };
     assert.equal((await request({ credential: null, headers: range })).status, 401);
     assert.equal(origin.mock.callCount(), 1);
-    const part = await request({ headers: range });
+    const part = await request({ headers: { ...range, 'Sec-Fetch-Site': 'cross-site' } });
     assert.equal(part.status, 206);
     assert.deepEqual(new Uint8Array(await part.arrayBuffer()), bytes.slice(0, 4));
     assert.equal(origin.mock.callCount(), 2);
+    t.mock.method(console, 'info', () => {});
+    const authorized = await request({ headers: range });
+    assert.deepEqual(new Uint8Array(await authorized.arrayBuffer()), bytes.slice(0, 4));
+    assert.equal(origin.mock.callCount(), 4, 'one body and a single new path');
+    assert.equal(originBodies.length, 2);
+    const next = { Range: 'bytes=8-11', 'If-Range': etag };
+    assert.equal((await request({ credential: null, headers: next })).status, 401);
+    assert.equal(origin.mock.callCount(), 4, 'a warmed path does not authorize a later Range');
+    assert.deepEqual(new Uint8Array(await (await request({ headers: next })).arrayBuffer()), bytes.slice(8));
+    assert.equal(origin.mock.callCount(), 5, 'the third part reuses its warmed path');
   });
 
   test(`protected ${kind} Telegram download authenticates HEAD and every bounded GET`, async t => {
