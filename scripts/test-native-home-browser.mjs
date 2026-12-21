@@ -1874,6 +1874,48 @@ test('browser: device theme switches immediately and survives reload',
   } finally {await browser.close();}
 });
 
+test('browser: download queue shows live speed and ETA only while receiving bytes',
+  {skip:!enabled,timeout:30_000},async()=>{
+  const browser=await createBrowser();
+  try {
+    const {page,errors}=await pageFixture(browser,{width:360,theme:'light'});
+    page.setDefaultTimeout(5000);
+    await page.goto(origin+'/?view=transfers');
+    await page.locator('[data-native-transfer-view] #ntx-tab-queue').waitFor();
+    await page.evaluate(()=>{
+      const scheduler=window.KVaultDownloadEngine.createScheduler({
+        prepareResumableDownload:async url=>({url,writable:null}),
+        downloadResumable:(_url,{onProgress})=>{
+          const sample={loaded:8*1024**2,total:32*1024**2,percent:25,speedBps:2*1024**2,etaSeconds:12};
+          window.reportDownload=patch=>onProgress({...sample,status:'downloading',...patch});
+          return {promise:new Promise(()=>{}),pause:()=>window.reportDownload({status:'paused'})};
+        },
+      });
+      scheduler.scheduleDownload({url:'/file/fixture.bin',fileName:'Courtyard (1).blend',telegram:true,
+        source:'admin',quiet:true,allowStart:()=>true,observeNativeAdmin:()=>true});
+    });
+    const card=page.getByRole('list',{name:'下载与其他传输'}).getByRole('listitem');
+    const bar=card.getByRole('progressbar');
+    await bar.waitFor();
+    await page.evaluate(()=>window.reportDownload({}));
+    await page.waitForFunction(()=>document.querySelector('.ntx-compact progress')?.value===25);
+    assert.match(await card.innerText(),/已下载 8.0 MiB \/ 32.0 MiB.*25%.*2.0 MiB\/s.*剩余约 12 秒/s);
+    for(const width of [320,390,1280]){
+      await page.setViewportSize({width,height:800});
+      assert.ok(await card.evaluate(el=>el.scrollWidth<=el.clientWidth && document.documentElement.scrollWidth<=innerWidth));
+    }
+    await card.getByRole('button',{name:'暂停'}).click();
+    await card.getByText('已暂停',{exact:true}).waitFor();
+    assert.doesNotMatch(await card.innerText(),/MiB\/s|剩余约/);
+    await page.evaluate(()=>window.reportDownload({total:0,loaded:9*1024**2}));
+    await card.getByText('已下载 9.0 MiB',{exact:true}).waitFor();
+    assert.equal(await bar.getAttribute('value'),null);
+    assert.match(await card.innerText(),/2.0 MiB\/s/);
+    assert.doesNotMatch(await card.innerText(),/剩余约|%/);
+    assert.deepEqual(errors,[]);
+  } finally {await browser.close();}
+});
+
 test('browser: URL queue shows the live filename and confirmed parts before completion',
   {skip:!enabled,timeout:30_000},async()=>{
   const browser=await createBrowser();

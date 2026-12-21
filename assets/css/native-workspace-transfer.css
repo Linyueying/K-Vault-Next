@@ -88,7 +88,7 @@ dialog.ntx .ntx-inner { padding:clamp(1rem,3vw,1.75rem) }
 .ntx-list .kv-transfer-card__icon { align-self:flex-start }
 .ntx-list .kv-transfer-card__status { flex:none; font-size:var(--fs-xs) }
 .ntx-url-task .ntx-line { flex-wrap:nowrap; align-items:flex-start }
-.ntx-url-progress { justify-content:space-between; color:var(--text-main) }
+.ntx-progress-amount { justify-content:space-between; color:var(--text-main) }
 .ntx-list a { color:var(--primary-dark) }
 html[data-theme=dark] .ntx-list a { color:var(--primary-light) }
 .ntx-url,.ntx-search,.ntx-url label { display:grid; gap:var(--sp-2) }
