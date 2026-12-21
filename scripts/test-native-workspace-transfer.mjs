@@ -122,18 +122,21 @@ test('lost direct reply, malformed success and cancelling an in-flight direct re
 
 test('queued cancellation stops automatic dispatch; explicit retry still uses its original destination',async()=>{
   const f=rig();
-  await f.tx.drop([new File(['first'],'1'),new File(['second'],'2')],'here');
-  await wait(()=>f.xhrs.length===1);const second=f.tx.state.tasks.find(r=>r.name==='2');await f.tx.cancel(second);
-  f.xhrs[0].reply([{src:'/file/a'}]);await f.tx.idle();assert.equal(f.xhrs.length,1);assert.equal(second.status,'cancelled');
-  f.ws.route={section:'files',path:'somewhere-else'};assert.equal(f.tx.retry(second),true);
-  await wait(()=>f.xhrs.length===2);assert.equal(f.xhrs[1].body.get('folderPath'),'here');f.xhrs[1].reply([{src:'/file/b'}]);await f.tx.idle();
-  assert.equal(f.receipts.length,2);
+  await f.tx.drop(['1','2','3'].map(name=>new File(['x'],name)),'here');
+  await wait(()=>f.xhrs.length===2);
+  const third=f.tx.state.tasks[2];assert.equal(third.status,'queued');await f.tx.cancel(third);
+  f.xhrs[0].reply([{src:'/file/a'}]);f.xhrs[1].reply([{src:'/file/b'}]);await f.tx.idle();
+  assert.equal(f.xhrs.length,2);assert.equal(third.status,'cancelled');
+  f.ws.route={section:'files',path:'somewhere-else'};assert.equal(f.tx.retry(third),true);
+  await wait(()=>f.xhrs.length===3);assert.equal(f.xhrs[2].body.get('folderPath'),'here');f.xhrs[2].reply([{src:'/file/c'}]);await f.tx.idle();
+  assert.equal(f.receipts.length,3);
 });
 
-test('parallel preference gives only admins two shared slots for local uploads and URL transfers',async()=>{
-  for(const [role,value,slots] of [['admin','1',2],['admin','0',1],['guest','1',1],['open','1',1]]){
+test('only admins get two shared slots for files and URLs regardless of legacy preferences',async()=>{
+  for(const [role,existing,slots] of [['admin',{},2],['admin',{parallelUpload:'0'},2],['admin',{parallelUpload:'1'},2],
+    ['guest',{parallelUpload:'1'},1],['open',{parallelUpload:'1'},1]]){
     const gate=Promise.withResolvers();
-    const f=rig({role,existing:{parallelUpload:value},async handle(path,body){
+    const f=rig({role,existing,async handle(path,body){
       if(body.action==='probe')return Response.json({ok:true,rangeChunked:false});
       await gate.promise;
       return new Response(JSON.stringify({type:'result',status:200,data:[{src:'/file/from-url',size:1}]})+'\n',
@@ -153,6 +156,7 @@ test('parallel preference gives only admins two shared slots for local uploads a
     f.xhrs[1].reply([{src:'/file/c',size:1}]);
     await f.tx.idle();
     assert.deepEqual(state(),['done','done','done']);
+    assert.equal(f.reads.includes('parallelUpload'),false);
   }
 });
 
@@ -289,10 +293,9 @@ test('directory drop sends each file to its own path and only creates empty leav
   const plain=new File(['a'],'plain.txt'),nested=new File(['a'],'nested.txt');
   const dirs=new Map([[nested,'Photos/2026']]);
   await f.tx.drop([plain,nested],'here',{folders:dirs,empty:['Photos/Empty','Photos/Empty']});
-  await wait(()=>f.xhrs.length===1);
+  await wait(()=>f.xhrs.length===2);
   assert.equal(f.xhrs[0].body.get('folderPath'),'here');
   f.xhrs[0].reply([{src:'/file/plain',fileName:'plain.txt'}]);
-  await wait(()=>f.xhrs.length===2);
   assert.equal(f.xhrs[1].body.get('folderPath'),'here/Photos/2026');
   f.xhrs[1].reply([{src:'/file/nested',fileName:'nested.txt'}]);
   await f.tx.idle();
@@ -424,19 +427,19 @@ test('queue confirmation is scoped to the current user, surface and original ver
 
 test('clearing a mixed queue leaves pending, unknown, paused and retryable cancellations untouched',async()=>{
   const f=rig();
-  await f.tx.drop(['done','unknown','running','paused','cancelled','queued'].map(name=>new File(['x'],name)),'');
-  await wait(()=>f.xhrs.length===1);f.xhrs[0].reply([{src:'/file/one'}]);
-  await wait(()=>f.xhrs.length===2);f.xhrs[1].onerror();await wait(()=>f.xhrs.length===3);
-  const [ok,uncertain,running,paused,cancelled,queued]=f.tx.state.tasks;
+  await f.tx.drop(['done','unknown','running','paused','cancelled','running2','queued'].map(name=>new File(['x'],name)),'');
+  await wait(()=>f.xhrs.length===2);
+  const [ok,uncertain,running,paused,cancelled,running2,queued]=f.tx.state.tasks;
   assert.equal(f.tx.pause(paused),true);assert.equal(await f.tx.cancel(cancelled),true);
+  f.xhrs[0].reply([{src:'/file/one'}]);f.xhrs[1].onerror();await wait(()=>f.xhrs.length===4);
   const ids=f.tx.clearableIds(),saved=new Map(f.prefs);
   assert.equal(ids.length,1);assert.equal(f.tx.clearCompleted([...ids,...f.tx.state.tasks.map(r=>r.id)],1),1);
-  assert.deepEqual(f.tx.state.tasks,[uncertain,running,paused,cancelled,queued]);
-  assert.deepEqual(f.tx.state.tasks.map(r=>r.status),['unknown','running','paused','cancelled','queued']);
+  assert.deepEqual(f.tx.state.tasks,[uncertain,running,paused,cancelled,running2,queued]);
+  assert.deepEqual(f.tx.state.tasks.map(r=>r.status),['unknown','running','paused','cancelled','running','queued']);
   assert.equal(cancelled.retryable,true);assert.equal(ok.status,'done');assert.deepEqual(f.prefs,saved);
-  assert.equal(f.xhrs.length,3);f.xhrs[2].reply([{src:'/file/two'}]);
-  await wait(()=>f.xhrs.length===4);f.xhrs[3].reply([{src:'/file/three'}]);await f.tx.idle();
-  assert.equal(f.tx.clearCompleted(ids,1),0);assert.equal(f.tx.clearableIds().length,2);
+  assert.equal(f.xhrs.length,4);f.xhrs[2].reply([{src:'/file/two'}]);f.xhrs[3].reply([{src:'/file/three'}]);
+  await wait(()=>f.xhrs.length===5);f.xhrs[4].reply([{src:'/file/four'}]);await f.tx.idle();
+  assert.equal(f.tx.clearCompleted(ids,1),0);assert.equal(f.tx.clearableIds().length,3);
   f.tx.dispose();
 });
 
@@ -660,10 +663,9 @@ test('upload capsules summarize bursts without private data and retire on cover 
   f.ws.feedback=(...args)=>messages.push(args);
   const file=()=>new File(['x'],'private.txt');
   await f.tx.drop([file(),file()],'private');
-  await wait(()=>f.xhrs.length===1);
+  await wait(()=>f.xhrs.length===2);
   t.mock.timers.enable({apis:['setTimeout']});
   f.xhrs[0].reply([{src:'/file/secret-a',size:1}]);
-  await wait(()=>f.xhrs.length===2);
   f.xhrs[1].reply([{src:'/file/secret-b',size:1}]);
   await f.tx.idle();
   assert.deepEqual(messages,[]);

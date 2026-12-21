@@ -39,6 +39,6 @@
 ## 文件与传输的维护边界
 
 - `files.mjs` 组合视图、路由和局部操作；列表查询与分页留在 `files2-controller.mjs`，上传回执合并留在 `files3-receipts.mjs`，行级动效留在 `files-motion.mjs`。编号表示迁移批次，并不表示模块已废弃。
-- `transfer-state.mjs` 持有当前会话、队列和回执。文件超限与 URL 预检共用备用节点选择逻辑。预检缓存仅在会话代次、主节点、备用节点、来源、文件名和来源页均匹配时复用，不写入历史。
+- `transfer-state.mjs` 持有当前会话、队列和回执。每个标签页内，管理员的本地上传和 URL 转存合计最多同时运行 2 项，访客和开放模式逐项处理。单文件分片和各节点的请求并发仍由上传引擎控制。文件超限与 URL 预检共用备用节点选择逻辑。预检缓存仅在会话代次、主节点、备用节点、来源、文件名和来源页均匹配时复用，不写入历史。
 - `transfer-url.mjs` 负责链接校验、预检请求体和单任务协议适配。它仍调用 `index-url-transfer.js` 的 Range 分片、恢复与回执逻辑；保留协议并不意味着挂载旧上传台。移除历史模块前须核对[旧书签、在途任务与测试专用样本](native-workspace-host-retirement.md)。
 - 调整这些边界时，同时检查 `scripts/test-native-workspace-transfer.mjs` 与 `scripts/test-native-home-browser.mjs` 的真实入口用例；只通过旧页面样本测试不能证明当前工作台可用。
