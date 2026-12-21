@@ -45,6 +45,7 @@
  * @property {number} bytes
  * @property {number} totalBytes
  * @property {number} percent - At most 99 until a validated publication receipt.
+ * @property {number} speedBps - File bytes per second, zero before sampling or during processing.
  * @property {boolean} bodySent
  * @property {"uploading" | "processing" | "success"} phase
  * @property {string} text
@@ -2049,18 +2050,24 @@
         binding.assertAllowed?.();
       };
 
+      let speedBps = 0, sampleAt = null, sampleBytes = 0;
+      const resetSpeed = () => {
+        speedBps = sampleBytes = 0;
+        sampleAt = null;
+      };
       const notify = (done = false) => {
         if (!done && !isActive()) return;
         const bytes = Math.min(file.size, Math.max(0, Number(task.uploadedBytes) || 0));
+        const processing = task.directBodySent || task.status === "processing" || (file.size > 0 && bytes === file.size);
         // A progress listener is not part of the upload's commit path.
         try {
           onProgress?.({
             bytes: done ? file.size : bytes,
             totalBytes: file.size,
             percent: done ? 100 : computeProgressPercent(bytes, file.size),
+            speedBps: done || processing ? 0 : speedBps,
             bodySent: task.directBodySent === true,
-            phase: done ? "success"
-              : (task.directBodySent || task.status === "processing" || (file.size > 0 && bytes === file.size) ? "processing" : "uploading"),
+            phase: done ? "success" : processing ? "processing" : "uploading",
             text: done ? "已上传" : task.statusText,
           });
         } catch {}
@@ -2099,6 +2106,11 @@
 
       const sendXhr = (url, body, onXhrProgress, timeoutMs, contentType, sha256, ticket, headers) => {
         let bodySent = false;
+        // Sum actual sends across parallel parts. Checkpoints can include earlier
+        // sessions and must never contribute to the current speed sample.
+        const direct = url === endpoint("direct");
+        let lastLoaded = 0;
+        if (!direct) sampleAt ??= Date.now();
         const sample = metrics?.request(task, url, body?.size ?? file.size);
         assertActive();
         const request = xhrJson(url, {
@@ -2110,6 +2122,17 @@
           headers: { ...headers, "Content-Type": contentType, "X-Upload-Permit": ticket, "X-Chunk-SHA256": sha256 },
           onProgress: (loaded, total) => {
             if (total > 0 && loaded >= total) bodySent = true;
+            if (!direct && loaded > lastLoaded) {
+              const now = Date.now();
+              sampleAt ??= now;
+              sampleBytes += loaded - lastLoaded;
+              lastLoaded = loaded;
+              if (now - sampleAt >= 400) {
+                speedBps = sampleBytes * 1000 / (now - sampleAt);
+                sampleAt = now;
+                sampleBytes = 0;
+              }
+            }
             onXhrProgress?.(loaded, total);
           },
           onSent: () => {
@@ -2122,7 +2145,7 @@
           },
           onOpen: xhr => {
             assertActive();
-            if (url === endpoint("direct")) { task.directStarted = true; onDispatch?.("direct"); }
+            if (direct) { task.directStarted = true; onDispatch?.("direct"); }
             activeXhrs.add(xhr);
           },
           onSettled: xhr => {
@@ -2258,7 +2281,8 @@
               notify();
             }
           },
-          onProgress: bytes => {
+          onProgress: (bytes, speed) => {
+            if (speed !== undefined) speedBps = speed;
             if (bytes !== task.uploadedBytes) {
               task.uploadedBytes = bytes;
               notify();
@@ -2270,7 +2294,13 @@
               notify();
             }
           },
+          onBeforeParts: resetSpeed,
+          onClearSpeed: () => {
+            resetSpeed();
+            notify();
+          },
           onResetProgress: () => {
+            resetSpeed();
             if (task.uploadedBytes !== 0) {
               task.uploadedBytes = 0;
               notify();
