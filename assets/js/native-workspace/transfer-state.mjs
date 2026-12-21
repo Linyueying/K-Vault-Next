@@ -92,7 +92,7 @@ export function createWorkspaceTransfers(workspace, hooks = {}) {
   // File, controller, checkpoints and URL credentials are keyed by private row ID.
   const internals = new Map(), accepted = new WeakMap();
   const state = reactive({open:false, tab:'queue', path:'', entry:null,records:[], historyDownloadBusy:false,nodes:[], selected:'', loading:false, message:'', tasks:[], history:[], observed:[],
-    overflow:true, shareEnabled:false, slug:'', password:'', ttl:0, urlText:'', urlName:'', referer:'', probing:false, probeLabel:'', parallel:false});
+    overflow:true, shareEnabled:false, slug:'', password:'', ttl:0, urlText:'', urlName:'', referer:'', probing:false, probeLabel:''});
   let probeJob=null, preview=null, entrySeq=0,sourceRecord=null,originalPick=null;
   let sectionHost=false,guestIntent=null;
   let current = null, dead = false, pick = null, pickRequest = null, serial = 0, marker = '';
@@ -133,7 +133,6 @@ export function createWorkspaceTransfers(workspace, hooks = {}) {
       fetcher:(target,init) => request(owner,target,init),
       ...(role !== 'admin' && {publicNodes:() => publicUploadNodes(workspace.auth.session,role)})});
     state.overflow = readPrefs(readStorage(),'overflowFallback','1') !== '0';
-    state.parallel = role === 'admin' && readPrefs(readStorage(),'parallelUpload','0') === '1';
   }
   async function request(owner, target, init = {}) {
     check(owner);
@@ -293,7 +292,7 @@ export function createWorkspaceTransfers(workspace, hooks = {}) {
     if(!mayStart())return false;
     if(key==='storageMode'&&!state.nodes.some(n=>n.id===state.selected))return false;
     if(current.role!=='admin' && key!=='storageMode')return false;
-    const value=key==='storageMode'?state.selected:key==='parallelUpload'?(state.parallel?'1':'0'):key==='overflowFallback'?(state.overflow?'1':'0'):null;
+    const value=key==='storageMode'?state.selected:key==='overflowFallback'?(state.overflow?'1':'0'):null;
     return value!==null && !!win.KVaultDevicePrefs?.set(key,value);
   }
 
@@ -453,7 +452,7 @@ export function createWorkspaceTransfers(workspace, hooks = {}) {
     return row;
   }
   const pump = engine.createTaskScheduler(active => {
-    if (!mayStart() || active.size >= (state.parallel && current.role === 'admin' ? 2 : 1)) return null;
+    if (!mayStart() || active.size >= (current.role === 'admin' ? 2 : 1)) return null;
     return state.tasks.find(t => t.status==='queued' && !active.has(t));
   }, run);
   function recordFile(row,d,status,unknown){
@@ -851,13 +850,12 @@ export function createWorkspaceTransfers(workspace, hooks = {}) {
   function preference(e){
     if(!mayStart())return;
     const k=e.type==='storage'?e.key:e.detail?.key;
-    if(!['parallelUpload','overflowFallback','storageMode'].includes(k))return;
+    if(!['overflowFallback','storageMode'].includes(k))return;
     const val=readPrefs(readStorage(),k);
     if(k==='storageMode'&&current.populated){
       const allowed=state.nodes.some(n=>n.id===val);
       state.selected=val&&allowed?val:val&&current.role==='admin'?'':state.nodes[0]?.id||'';cancelProbe();
-    }else if(k==='parallelUpload')state.parallel=current.role==='admin'&&val==='1';
-    else if(k==='overflowFallback'){state.overflow=val!=='0';cancelProbe();}
+    }else if(k==='overflowFallback'){state.overflow=val!=='0';cancelProbe();}
   }
   win.addEventListener?.('storage',preference);win.addEventListener?.('kvault:device-preference',preference);
   function dispose() {stopWatching?.();win.removeEventListener?.('storage',preference);win.removeEventListener?.('kvault:device-preference',preference);dead=true;reset();pick=null;}

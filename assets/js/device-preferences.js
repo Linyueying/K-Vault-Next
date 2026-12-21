@@ -1,7 +1,7 @@
 // @ts-check
 /** Browser-local, non-secret upload defaults. Never read or write site settings here. */
 (function () {
-  /** @typedef {'storageMode'|'parallelUpload'|'overflowFallback'|'liveEngine'} Key */
+  /** @typedef {'storageMode'|'overflowFallback'|'liveEngine'} Key */
   const nodes = ['telegram','r2','s3','discord','huggingface','github'];
   /** @param {Key} key @returns {string|null} The original localStorage encoding. */
   function get(key) { try { return localStorage.getItem(key); } catch { return null; } }

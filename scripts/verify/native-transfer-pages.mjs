@@ -40,7 +40,7 @@ await withNavigationFixture(repo,fixture=>fixture.withPages(async env=>{
   assert.ok(setup.ok());
   const page=await env.adminContext.newPage(), errors=[],requests=[],inits=[];
   await page.setViewportSize({width:360,height:800});
-  await page.addInitScript(()=>{localStorage.setItem('storageMode','r2');localStorage.setItem('parallelUpload','0');});
+  await page.addInitScript(()=>{localStorage.setItem('storageMode','r2');});
   page.on('pageerror',e=>errors.push(e.message));
   page.on('request',r=>{if(r.method()==='POST' && path(r).startsWith(upload)){requests.push(path(r));if(path(r)===upload+'init')inits.push(r.postDataJSON());}});
   const gates=[];

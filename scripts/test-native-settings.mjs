@@ -195,7 +195,7 @@ test('real Vue render + shared device preference engine allow guest local edits 
     assert.equal(local.some(n=>n.attrs.id==='ns-parallelUpload'||n.attrs.id==='ns-overflowFallback'),false);
     ws.auth.status='admin';await Vue.nextTick();
     const switches=flatten(root).filter(n=>['ns-parallelUpload','ns-overflowFallback'].includes(n.attrs.id));
-    assert.equal(switches.length,2);
+    assert.deepEqual(switches.map(n=>n.attrs.id),['ns-overflowFallback']);
     ws.auth.status='guest';
     for(const toggle of switches)toggle.attrs.onChange({target:{checked:true}});
     await Vue.nextTick();

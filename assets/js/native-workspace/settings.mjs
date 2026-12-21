@@ -15,7 +15,6 @@ const groupMarks = {
   maintenance:'M2 12h5l3-8 4 16 3-8h5',
 };
 const LOCAL = [
-  ['parallelUpload','并行传输','仅对管理员生效。开启后，当前浏览器标签页最多同时处理 2 项任务（本地文件上传和 URL 转存合计）。关闭时逐项传输。不改变单个文件的分片方式。'],
   ['overflowFallback','文件过大时改用备用节点','仅管理员可用。文件超过所选节点的单文件大小上限时，尝试改用能容纳该文件的备用节点。不会因空间不足或网络故障切换。'],
   ['liveEngine','界面动效','关闭可减少界面动效；同时尊重系统的减少动态效果设置。'],
 ];
@@ -44,7 +43,7 @@ export const SettingsView={
     const refreshLocal=()=>{
       local.theme=theme()?.getTheme?.() || 'light';
       local.storageMode=prefs()?.get('storageMode') || '';
-      for(const [k] of LOCAL) if(canEditLocal(k)) local[k]=k==='parallelUpload' ? prefs()?.get(k)==='1' : prefs()?.get(k)!=='0';
+      for(const [k] of LOCAL) if(canEditLocal(k)) local[k]=prefs()?.get(k)!=='0';
     };
     // A top-layer choice must not survive navigation or the foreground admission cover.
     const closeChoices=()=>{for(const el of area.value?.querySelectorAll?.('.kv-choice-panel')||[])if(el.matches(':popover-open'))el.hidePopover();};
