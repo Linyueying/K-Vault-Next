@@ -2305,19 +2305,24 @@
         publish("update", { status: "running", detail: "正在下载", onPause: job.pause, onResume: job.resume, onCancel: job.cancel });
       },
       progress: function (p) {
+        var receiving = p.status === "downloading" && (!p.total || p.loaded < p.total);
         var patch = {
           bytes: p.loaded, total: p.total || null,
           progress: p.total > 0 ? Math.min(99, p.percent) : null,
+          speedBps: receiving ? Math.round(p.speedBps) : null,
+          etaSeconds: receiving && p.total > 0 ? p.etaSeconds : null,
           status: p.status === "paused" ? "paused" : "running",
           detail: p.status === "paused" ? "已暂停，已完成的分片会保留"
             : p.status === "retrying" ? "正在重试"
+            : p.status === "offline" ? "网络已断开，等待恢复"
+            : p.status === "preparing" ? "正在准备下载"
             : p.status === "cooldown" ? "限流等待 " + (p.cooldownSec || 1) + " 秒"
             : p.status === "saving" || p.status === "done" ? "正在确认保存结果" : "正在下载",
         };
         if (p.status === "saving" || p.status === "done") {
           patch.onPause = patch.onResume = null;
           if (!p.canCancel) patch.onCancel = null;
-        } else if (p.status === "downloading" && p.speedBps > 0) {
+        } else if (!nativeHost && p.status === "downloading" && p.speedBps > 0) {
           try {
             var rate = scope.KVault?.formatBytes?.(p.speedBps);
             if (rate) patch.detail += " · " + rate + "/s";

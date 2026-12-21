@@ -110,8 +110,11 @@ test('authorized peers see a fixed allowlist of summaries; guests and legacy/opa
   localOnly.finish({ status: 'done' }); assert.equal(b.values.size, 0, 'auth does not backfill pre-auth tasks');
   const h = source.center.begin({ kind: 'download', name: 'private/subfolder/报告.txt', detail: '仅在源页面可见', onCancel() {},
     url: 'https://unit.invalid/?signature=fixture', sharePassword: 'fixture-secret', headers: { authorization: 'fixture' } });
-  h.update({ total: 200, bytes: 100 }); b.advance(1100);
+  h.update({ total: 200, bytes: 100, speedBps: 20, etaSeconds: 5 }); b.advance(1100);
+  const sample = source.center.list().find(row => row.id === h.id);
+  assert.deepEqual([sample.speedBps, sample.etaSeconds], [20, 5]);
   const r = peer.center.list()[0]; assert.equal(r.name, '报告.txt'); assert.equal(r.progress, 50);
+  assert.equal(r.speedBps, undefined); assert.equal(r.etaSeconds, undefined);
   assert.equal(r.detail, ''); assert.equal(r.local, false); assert.equal(r.canCancel, false);
   assert.equal(await peer.center.cancel(h.id), false); assert.equal(guest.reads, 0); assert.equal(guest.center.list().length, 0);
   const raw = b.values.get(prefix + h.id);
