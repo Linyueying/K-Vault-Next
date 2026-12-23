@@ -273,7 +273,7 @@ export const FilesView = {
       document.addEventListener('pointerdown',outside,true);
       cleanup(()=>document.removeEventListener('pointerdown',outside,true));
     });
-    const transfer = shallowRef(null), selecting = ref(false), filterOpen = ref(false);
+    const selecting = ref(false), filterOpen = ref(false);
     const selectButton=ref(null), finishButton=ref(null);
     const startSelection=()=>{
       menu.close();selecting.value=true;
@@ -334,10 +334,15 @@ export const FilesView = {
       await reload(keep);
       if(epoch===workspace.auth.epoch&&version===tools.fence.version&&io.current()&&state.listReady&&!state.listError)visibleProtection.value=version;
     }
-    let downloadJob = null, batchDownload = null;
+    let downloadJob = null, batchDownload = null, downloadToast = null;
+    function dismissDownloadToast() {
+      downloadToast?.dismiss();
+      downloadToast = null;
+    }
     const endDownload = () => {
       const job = downloadJob, queued = batchDownload;
-      downloadJob = batchDownload = null; transfer.value = null;
+      downloadJob = batchDownload = null;
+      dismissDownloadToast();
       queued?.stop(); job?.cancel?.();
     };
     const specialties=useFileSpecialties(workspace,{
@@ -489,6 +494,24 @@ export const FilesView = {
     const change = (patch) => { if (active()) workspace.navigate('files',patch); };
     const openFolder = (path) => { treeOpen.value=false; if (isFolderPath(path)) change(directoryLink(path)); };
     const notify = (message,type,options=undefined) => kv?.showToast?.(message,type,options);
+    function showDownloadToast(name, batch=false) {
+      dismissDownloadToast();
+      if (previewCovered() || !active()) return;
+      notify((batch ? '准备批量下载…' : '准备下载…') + ' ' + name, 'info', {
+        duration:12000, actionLabel:'取消下载', action:endDownload,
+        onProgressReady:controls => { downloadToast = controls; },
+      });
+    }
+    const downloadStatus = {
+      preparing:'准备下载…', cooldown:'等待限流冷却…', retrying:'正在重试…', offline:'等待网络恢复…',
+      paused:'已暂停', saving:'正在保存…', done:'正在确认保存结果…',
+    };
+    function updateDownloadToast(name, p) {
+      if (!downloadToast) return;
+      const status = downloadStatus[p.status] ||
+        '正在下载 ' + kv.formatBytes(p.loaded) + (p.total > 0 ? ' / ' + kv.formatBytes(p.total) : '');
+      downloadToast.update(status + ' · ' + name);
+    }
     function reportDownload(result, batch=false) {
       const outcomes=result?.kind==='batch'?result.outcomes:[result];
       if(!outcomes?.length)return;
@@ -502,19 +525,17 @@ export const FilesView = {
     const download = (row) => {
       if (!mayRead(row)) return;
       if (typeof kv?.scheduleDownload !== 'function') return notify('下载引擎未就绪，请稍后重试。','error');
-      if (transfer.value || batchDownload) return notify('已有文件正在下载。','info');
+      if (downloadJob || batchDownload) return notify('已有文件正在下载。','info');
       const job = {cancel:null}, epoch = workspace.auth.epoch, name = displayName(row);
       const sameUser = () => workspace.auth.status === 'admin' && workspace.auth.epoch === epoch;
       let noticed=false;
       return kv.scheduleDownload({url:new URL(fileHref(row),location.origin).href,fileName:name,file:row,source:'admin',
         allowStart:()=>sameUser()&&!previewCovered(),observeNativeAdmin:workspace.transfers?.observeDownload,
         notify:(msg,type,options) => { if (sameUser()) { noticed=true;notify(msg,type,options?.action ? {...options,action:() => { if (sameUser()) options.action(); }} : options); } },
-        onPrepare:() => { if (sameUser()) { downloadJob = job; transfer.value = {name,info:'准备下载…'}; } },
-        onJob:handle => { if (!sameUser()) handle.cancel(); else job.cancel = handle.cancel; },
-        onProgress:p => { if (sameUser() && downloadJob === job) transfer.value = {name,info:
-          p.status === 'cooldown' ? '等待限流冷却…' : p.status === 'retrying' ? '正在重试…' : p.status === 'saving' ? '正在保存…' :
-            kv.formatBytes(p.loaded) + (p.total > 0 ? ' / ' + kv.formatBytes(p.total) : '')}; },
-        onSettled:() => { if (downloadJob === job) { downloadJob = null; transfer.value = null; } },
+        onPrepare:() => { if (sameUser()) { downloadJob = job; showDownloadToast(name); } },
+        onJob:handle => { if (!sameUser() || downloadJob !== job) handle.cancel(); else job.cancel = handle.cancel; },
+        onProgress:p => { if (sameUser() && downloadJob === job) updateDownloadToast(name,p); },
+        onSettled:() => { if (downloadJob === job) { downloadJob = null; dismissDownloadToast(); } },
       })?.then(result=>{if(sameUser()&&!noticed)reportDownload(result);return result;});
     };
     const preview = (row,event) => {
@@ -545,7 +566,7 @@ export const FilesView = {
       return ok;
     }
     function downloadFiles(rows) {
-      if (!rows.length || !rows.every(io.mayOpen) || previewCovered() || transfer.value || batchDownload) return false;
+      if (!rows.length || !rows.every(io.mayOpen) || previewCovered() || downloadJob || batchDownload) return false;
       if (typeof kv?.scheduleDownload!=='function') return notify('下载引擎未就绪，请稍后重试。','error');
       const epoch=workspace.auth.epoch, handles=new Set();
       let stopped=false;
@@ -555,12 +576,13 @@ export const FilesView = {
       return kv.scheduleDownload(rows.map(row=>{
         let job;
         return {url:new URL(fileHref(row),location.origin).href,fileName:displayName(row),file:row,source:'admin',allowStart,observeNativeAdmin:workspace.transfers?.observeDownload,
-          onPrepare:()=>{if(allowStart())transfer.value={name:displayName(row),info:'准备批量下载…'};},
+          onPrepare:()=>{if(batchDownload===action&&allowStart())showDownloadToast(displayName(row),rows.length>1);},
+          onProgress:p=>{if(batchDownload===action&&allowStart())updateDownloadToast(displayName(row),p);},
           onJob:handle=>{if(!allowStart())handle.cancel();else{job=handle;handles.add(handle);}},
-          onSettled:()=>{if(job)handles.delete(job);},
+          onSettled:()=>{if(job)handles.delete(job);if(batchDownload===action)dismissDownloadToast();},
           notify:(message,type,options)=>{if(allowStart()){if(type==='success'||type==='info')noticed=true;notify(message,type,options?.action?{...options,action:()=>{if(allowStart())options.action();}}:options);}},
         };
-      })).then(result=>{if(allowStart()&&!noticed)reportDownload(result,rows.length>1);return result;}).finally(()=>{if(batchDownload===action){batchDownload=null;transfer.value=null;}});
+      })).then(result=>{if(allowStart()&&!noticed)reportDownload(result,rows.length>1);return result;}).finally(()=>{if(batchDownload===action){batchDownload=null;dismissDownloadToast();}});
     }
     const button = (label,action,other={}) => h('button',{type:'button',onClick:action,...other},label);
     const glyphs={
@@ -913,7 +935,6 @@ export const FilesView = {
               () => all.slice(0,cap.value).map(item => 'metadata' in item ? fileRow(item) : folderRow(item)))
           ]))
         ]),
-        transfer.value && note('下载 '+transfer.value.name+'：'+transfer.value.info,downloadJob?.cancel || batchDownload ? endDownload : null,'取消下载'),
         state.paging && note('正在加载更多…'),
         !pending && !recycling() && state.listReady && !state.listError && !all.length && !state.busy && !folderMissing &&
           (state.after ? note('本批无匹配项，还有记录待查。') : (!needsTree || (!state.folderBusy && !state.folderError)) && empty(route.value.favorite ? '没有匹配的收藏' : q || category || route.value.storage ? '没有匹配的文件' : '目录为空',q||category||route.value.storage||route.value.favorite)),

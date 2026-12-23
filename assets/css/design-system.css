@@ -620,6 +620,13 @@ html[data-theme="dark"] .toast-stack {
 .toast.error i { color: var(--c-danger); }
 .toast.warn i { color: var(--c-warn); }
 .toast__text { min-width: 0; overflow-wrap: anywhere; }
+.toast__text--progress {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  font-variant-numeric: tabular-nums;
+}
 .toast__action {
   flex: none;
   padding: 5px 12px;

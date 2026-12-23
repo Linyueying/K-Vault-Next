@@ -144,7 +144,9 @@
   }
 
   /** @param {string} message @param {string} [type]
-   * @param {{action?:()=>void,actionLabel?:string,duration?:number,dialog?:HTMLDialogElement}} [opts]
+   * @param {{action?:()=>void,actionLabel?:string,duration?:number,dialog?:HTMLDialogElement,
+   * onProgressReady?:(controls:{update:(message:string)=>void,dismiss:()=>void})=>void}} [opts]
+   * Progress updates reuse the capsule without restarting its timer or entry animation.
    * @returns {boolean} False only if a native modal cannot present a capsule. */
   function showToast(message, type, opts) {
     var options = opts || {};
@@ -183,7 +185,8 @@
     icon.setAttribute("aria-hidden", "true");
     var label = document.createElement("span");
     label.className = "toast__text";
-    label.textContent = text;
+    var content = document.createTextNode(text);
+    label.appendChild(content);
     capsule.append(icon, label);
 
     var timer;
@@ -227,6 +230,16 @@
     if (modal) modal.addEventListener("close", remove, { once: true });
     toastRemovers.add(remove);
     timer = setTimeout(dismiss, options.duration || toastDuration(text));
+    if (options.onProgressReady) {
+      label.classList.add("toast__text--progress");
+      options.onProgressReady({
+        update: function (message) {
+          // Mutate the existing text so the additions-only live region stays quiet.
+          if (row.isConnected && !row.inert && content.data !== message) content.data = message;
+        },
+        dismiss: dismiss,
+      });
+    }
     return true;
   }
 

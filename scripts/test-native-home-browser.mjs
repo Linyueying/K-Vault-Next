@@ -540,6 +540,51 @@ test('browser: running and queued uploads finish while hidden, without a session
   } finally {await browser.close();}
 });
 
+test('browser: file download updates one mobile capsule and removes it on cancel or completion',
+  {skip:!enabled,timeout:30_000},async()=>{
+  const browser=await createBrowser();
+  try {
+    const {page,errors}=await pageFixture(browser,{width:320,theme:'light'});
+    page.setDefaultTimeout(4000);
+    const name='下载演示文档'.repeat(12)+'.pptx';
+    await page.route('**/api/manage/list?*',r=>r.fulfill({json:{success:true,keys:[{
+      name:'fixture.pptx',metadata:{fileName:name,folderPath:'',storageType:'telegram',TimeStamp:1234,fileSize:8192}
+    }],after:null}}));
+    await page.goto(origin+'/?view=files');
+    const more=page.locator('.nf-entry .nf-more');
+    await more.waitFor();
+    await page.evaluate(()=>{
+      window.KVault.scheduleDownload=window.KVaultDownloadEngine.createScheduler({
+        prepareResumableDownload:url=>new Promise(resolve=>{window.startDownload=()=>resolve({url,writable:null});}),
+        downloadResumable:(_url,{onProgress})=>{
+          const {promise,resolve,reject}=Promise.withResolvers();
+          window.finishDownload=()=>resolve({size:8192});
+          window.progress=loaded=>onProgress({loaded,total:8192,status:'downloading'});
+          return {promise,cancel:()=>reject(new DOMException('Cancelled','AbortError'))};
+        },
+      }).scheduleDownload;
+    });
+    const capsule=page.locator('.toast-stack .toast').filter({hasText:name});
+    for(const cancel of [true,false]){
+      await more.click();
+      await page.getByRole('dialog').getByRole('button',{name:'下载',exact:true}).click();
+      await capsule.getByText(/准备下载/).waitFor();
+      assert.equal(await page.locator('.nf-note').filter({hasText:name}).count(),0);
+      await page.evaluate(()=>window.startDownload());
+      await page.evaluate(()=>{window.progress(1024);window.progress(4096);});
+      assert.equal(await capsule.count(),1);
+      assert.match(await capsule.innerText(),/4 KB \/ 8 KB/);
+      assert.ok(await capsule.evaluate(el=>el.getBoundingClientRect().right<=innerWidth &&
+        el.getBoundingClientRect().left>=0 && el.offsetHeight<90 && parseFloat(getComputedStyle(el).borderRadius)>=el.offsetHeight/2));
+      if(cancel)await capsule.getByRole('button',{name:/取消/}).click();
+      else await page.evaluate(()=>window.finishDownload());
+      await capsule.waitFor({state:'detached'});
+    }
+    await page.locator('.toast.success').filter({hasText:'下载完成'}).waitFor();
+    assert.deepEqual(errors,[]);
+  } finally {await browser.close();}
+});
+
 test('browser: batch download reaches the browser without a session check while hidden',
   {skip:!enabled,timeout:30_000},async()=>{
   const browser=await createBrowser();
