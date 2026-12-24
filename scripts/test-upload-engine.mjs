@@ -114,6 +114,52 @@ test('an already-aborted signal never consumes a slot', async () => {
   assert.equal(ran, true, '预取消不得占用名额');
 });
 
+test('Telegram permits stay exclusive and queued parts cannot be overtaken by direct bodies', async () => {
+  const { withTelegramSlot } = UploadEngine.createFileUploader();
+  const signal = new AbortController().signal, events = [];
+  const direct = {direct:true, overlap:true};
+  const reply = Promise.withResolvers(), part = Promise.withResolvers();
+  const first = withTelegramSlot(signal, sent => {
+    events.push('body');
+    sent();
+    return reply.promise;
+  }, direct);
+  const chunk = withTelegramSlot(signal, () => { events.push('prepare'); return part.promise; });
+  const last = withTelegramSlot(signal, async () => events.push('next'), direct);
+  await Promise.resolve();
+  assert.deepEqual(events, ['body']);
+  reply.resolve();
+  await first;
+  assert.deepEqual(events, ['body','prepare']);
+  part.resolve();
+  await Promise.all([chunk,last]);
+  assert.deepEqual(events, ['body','prepare','next']);
+});
+
+test('Telegram respects the longest outstanding FloodWait and resumes serially', async t => {
+  t.mock.timers.enable({apis:['Date','setTimeout'],now:1000});
+  const { withTelegramSlot } = UploadEngine.createFileUploader();
+  const signal = new AbortController().signal, events = [], direct = {direct:true, overlap:true};
+  const limit = ms => withTelegramSlot(signal, async sent => {
+    sent();
+    throw Object.assign(new Error('limited'), {status:429, retryAfterMs:ms});
+  }, direct);
+  await Promise.all([assert.rejects(limit(2000),/limited/),assert.rejects(limit(1000),/limited/)]);
+  const reply = Promise.withResolvers();
+  const first = withTelegramSlot(signal, sent => { events.push('first'); sent(); return reply.promise; }, direct);
+  const second = withTelegramSlot(signal, async () => events.push('second'), direct);
+  const flush = () => new Promise(resolve => setImmediate(resolve));
+  t.mock.timers.tick(1000);
+  await flush();
+  assert.deepEqual(events, []);
+  t.mock.timers.tick(1000);
+  await flush();
+  assert.deepEqual(events, ['first']);
+  reply.resolve();
+  await Promise.all([first,second]);
+  assert.deepEqual(events, ['first','second']);
+});
+
 test('exact geometry, confirmed and provisional bytes, and no fake completion at the file tail', async () => {
   assert.throws(() => UploadEngine.createPlan({size:11,partSize:4,totalParts:2}), /分片配置/);
   assert.equal(UploadEngine.scaleProgress(130,140,112),104);

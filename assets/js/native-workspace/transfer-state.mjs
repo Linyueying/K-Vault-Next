@@ -451,9 +451,15 @@ export function createWorkspaceTransfers(workspace, hooks = {}) {
     state.tasks.push(row); current?.observer?.bind(row);
     return row;
   }
+  // A second unfinished Telegram session disables first/next permit handoff
+  // for both files. Leave it queued, but let unrelated work use the other slot.
   const pump = engine.createTaskScheduler(active => {
     if (!mayStart() || active.size >= (current.role === 'admin' ? 2 : 1)) return null;
-    return state.tasks.find(t => t.status==='queued' && !active.has(t));
+    const node=state.nodes.find(n=>n.id==='telegram');
+    const telegramParts=row=>node && row.kind==='file' && row.storage==='telegram' &&
+      engine.usesChunkedUpload(row.total,node,internals.get(row.id)?.original?.uploadId);
+    const sendingParts=[...active].some(t=>telegramParts(t) && internals.get(t.id)?.dispatch!=='complete');
+    return state.tasks.find(t => t.status==='queued' && !active.has(t) && !(sendingParts && telegramParts(t)));
   }, run);
   function recordFile(row,d,status,unknown){
     if(!owns(d.owner)||d.owner.role!=='admin'||row.kind!=='file'||!d.file || !records())return false;
@@ -516,6 +522,9 @@ export function createWorkspaceTransfers(workspace, hooks = {}) {
             // Fence an existing retry BEFORE sending, or refuse it when storage is unavailable.
             if(owner.role==='admin'&&d.original&&!recordFile(row,d,'failed',true))throw Error('无法保存原任务的防重发标记。');
             if(!d.original)recordFile(row,d,'failed',true);
+            // The server cursor has advanced past the final part. Overlap
+            // publication with the next file, keeping this task's slot and lock.
+            if(kind==='complete' && row.storage==='telegram')void pump();
           },
           onSession:(id,clear,info) => { d.uploadId=id;d.clear=clear;if(info){d.fileId=info.fileId;d.chunkSize=info.chunkSize;} },
           onProgress:p => { if (!owns(owner) || row.status!=='running' || p.phase==='success') return;
