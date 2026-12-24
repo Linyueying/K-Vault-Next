@@ -66,11 +66,7 @@ import { MAX_TOTAL_CHUNKS } from './chunk-limits.js';
 
 /**
  * listUploadedParts 的返回项；size 只有 > 0 时才带（老 KV 记录可能没有）。
- * @typedef {object} PartReceipt
- * @property {number} partNumber
- * @property {string} etag
- * @property {number} [size]
- * @property {string} [sha256]
+ * @typedef {import('./core-contracts.js').PartProof<string> & {etag: string, size?: number}} PartReceipt
  */
 
 /**
@@ -290,7 +286,7 @@ export function encodeTelegramPartRef(fileId, messageId = null) {
 /**
  * 解码 Telegram 虚拟分片句柄 → { fileId, msgId } | null。
  * @param {unknown} etag
- * @returns {{fileId: string, msgId?: string | number} | null}
+ * @returns {{fileId: string, msgId?: unknown} | null} Only the file locator is validated for legacy rows.
  */
 export function decodeTelegramPartRef(etag) {
   const raw = String(etag || '');

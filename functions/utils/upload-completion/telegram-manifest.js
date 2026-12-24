@@ -1,3 +1,4 @@
+// @ts-check
 import { findCommittedTelegramUpload, readTelegramUploadOutcome, telegramUploadFileKey, writeTelegramUploadOutcome } from '../telegram-upload-state.js';
 import { listTelegramReceipts, pendingTelegramSendResponse } from '../telegram-permit.js';
 import { buildTelegramDirectLink, shouldWriteTelegramMetadata } from '../telegram.js';
@@ -7,8 +8,19 @@ import { isSampledUpload } from '../upload-integrity.js';
 import { cleanupCommittedTelegramTask } from './cleanup.js';
 import { buildCompletionResponse, contentChangedResponse, jsonResponse, replyToCompletionReceipt, verifyPartReceipts } from './contract.js';
 
+/** @typedef {import('../core-contracts.js').TelegramManifestPart} TelegramManifestPart */
+/** @typedef {import('../core-contracts.js').TelegramManifestMetadata} TelegramManifestMetadata */
+/** @typedef {import('./contract.js').CompletionFile & {ownerId: string, fileId?: string, chunkSize?: number, totalChunks?: number, folderPath?: string, telegramMessageId?: unknown}} TelegramTask */
+/** @typedef {{replyToMessageId?: unknown, directLink: string, fileId: string, messageId?: unknown, fileName: string, fileSize: number|string}} ManifestNotice */
+/** @typedef {import('./contract.js').PreparedPublication<TelegramManifestMetadata> & {telegramNoticePayload: ManifestNotice}} PreparedManifest */
+
 // Called under the route's Telegram guard, retained through publication and
 // cleanup. Virtual uploads build a manifest only; no provider byte reads.
+/**
+ * @param {import('./cleanup.js').CompletionCleanupContext & {env: import('../telegram-permit.js').TelegramReceiptBindings, request: Request}} context
+ * @param {import('./contract.js').PreparationJob<TelegramTask>} job
+ * @returns {Promise<Response|PreparedManifest>}
+ */
 export async function prepareTelegramManifest(context, job) {
   const { uploadId, ownerId, taskData, totalChunks, fileSizeNum, expectedChecksums, completionSha256 } = job;
   const { env, request } = context;
@@ -56,6 +68,7 @@ export async function prepareTelegramManifest(context, job) {
   const firstChunk = telegramChunks[0];
   taskData.telegramMessageId = firstChunk.msgId || taskData.telegramMessageId;
 
+  /** @type {TelegramManifestMetadata} */
   const extraMetadata = {
     telegramChunked: true, telegramChunkSize: nominalChunkSize, telegramChunks,
     telegramFileId: firstChunk.fileId,
@@ -78,6 +91,13 @@ export async function prepareTelegramManifest(context, job) {
   return { metadataKey: responseFileKey, responseFileKey, extraMetadata, telegramNoticePayload };
 }
 
+/**
+ * @param {readonly Pick<import('../chunk-state.js').PartReceipt, 'partNumber'|'etag'|'size'>[]} parts
+ * @param {number|undefined} chunkSize
+ * @param {number} totalChunks
+ * @param {number} fileSizeNum
+ * @returns {Response|{telegramChunks: TelegramManifestPart[], nominalChunkSize: number}}
+ */
 export function buildTelegramManifest(parts, chunkSize, totalChunks, fileSizeNum) {
   const byNumber = new Map(parts.map((part) => [part.partNumber, part]));
   const missingChunks = [];
@@ -99,8 +119,8 @@ export function buildTelegramManifest(parts, chunkSize, totalChunks, fileSizeNum
 
   for (let i = 1; i <= totalChunks; i += 1) {
     const part = byNumber.get(i);
-    const ref = decodeTelegramPartRef(part.etag);
-    if (!ref || !ref.fileId) {
+    const ref = decodeTelegramPartRef(part?.etag);
+    if (!part || !ref || !ref.fileId) {
       return jsonResponse(
         { error: `Telegram 分片 ${i} 凭据无效`, code: 'TG_PART_INVALID' },
         400
@@ -113,7 +133,7 @@ export function buildTelegramManifest(parts, chunkSize, totalChunks, fileSizeNum
         ? nominalChunkSize
         : fileSizeNum - nominalChunkSize * (totalChunks - 1);
     const actualSize =
-      Number.isInteger(part.size) && part.size > 0 ? part.size : expectedSize;
+      typeof part.size === 'number' && Number.isInteger(part.size) && part.size > 0 ? part.size : expectedSize;
 
     if (
       !Number.isInteger(actualSize) ||
@@ -151,6 +171,12 @@ export function buildTelegramManifest(parts, chunkSize, totalChunks, fileSizeNum
   return { telegramChunks, nominalChunkSize };
 }
 
+/**
+ * @param {TelegramTask} task
+ * @param {import('./contract.js').CompletionResponse} body
+ * @param {string|null} completionSha256
+ * @returns {import('./contract.js').CompletionReceipt & {phase: 'done', ownerId: string, storageMode: 'telegram', folderPath: string, chunkSize?: number, body: import('./contract.js').CompletionResponse}}
+ */
 export function telegramDoneOutcome(task, body, completionSha256) {
   return {
     phase: 'done',

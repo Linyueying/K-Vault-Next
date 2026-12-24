@@ -50,4 +50,49 @@
  * @typedef {{success: false, error: {code: Code, message: string} & Record<string, unknown>}} ApiErrorBody
  */
 
+/** A lowercase 64-hex string, after validation; raw stored strings are not proofs.
+ * @typedef {string & {readonly __kvSha256: unique symbol}} Sha256Hex
+ */
+
+/**
+ * A stored checksum concerns one one-based part. D1 can return SQL NULL; an
+ * older KV receipt can omit the checksum. Neither proves a successful send.
+ * @template {string|null} [Digest=string|null]
+ * @typedef {{partNumber: number, sha256?: Digest}} PartProof
+ */
+
+/**
+ * Telegram parts use the same one-based receipt coordinates, but etag is an
+ * encoded message locator, not an R2/S3 ETag. D1 size is NOT NULL (old rows
+ * can be zero); the SQL checksum column is nullable.
+ * @typedef {PartProof & {etag: string, size: number, sha256: string|null}} TelegramPartReceipt
+ */
+
+/**
+ * Normalized size, file locator and zero-based position written to a virtual
+ * file. The legacy locator decoder only validates fileId, not message IDs.
+ * @typedef {{i: number, fileId: string, size: number, msgId?: unknown}} TelegramManifestPart
+ */
+
+/** @typedef {{r2Key: string}} R2FileLocator */
+/** @typedef {{s3Key: string, s3VersionId?: string}} S3FileLocator */
+/**
+ * @typedef {{telegramChunked: true, telegramChunkSize: number, telegramChunks: TelegramManifestPart[],
+ *   telegramFileId: string, telegramMessageId?: unknown, signedLink: false}} TelegramManifestMetadata
+ */
+
+/**
+ * Fields read from the heterogeneous persistent file record. Missing or
+ * legacy metadata is not itself evidence of a verified part, or a locator.
+ * @typedef {Partial<R2FileLocator & S3FileLocator> & {
+ *   completionSha256?: string|null, telegramFileId?: string, telegramChunked?: boolean,
+ *   telegramChunkSize?: number, telegramChunks?: unknown, telegramMessageId?: unknown
+ * }} TransferFileFields
+ */
+
+/** @typedef {'S3_PART_INVALID'|'S3_PART_RETRY'|'CHUNK_BYTES_MISMATCH'|'S3_COMPLETE_CONFLICT'|
+ * 'S3_SHARE_PUBLISH_PENDING'|'CHUNK_SHA256_REQUIRED'|Extract<UploadRecoveryErrorCode,'S3_COMPLETE_RETRY'>} NativeS3ErrorCode */
+
+/** @typedef {{code: Extract<UploadRecoveryErrorCode, 'CHUNKS_INCOMPLETE'>, error: string, missingChunks: number[], retryable: true}} MissingPartError */
+
 export {};

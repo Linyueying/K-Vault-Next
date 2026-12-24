@@ -1,3 +1,4 @@
+// @ts-check
 import { abortUnmergedR2, findR2Publication, isFencedR2Id, matchesR2TaskObject, unavailableR2Publication } from '../r2-publication.js';
 import { chunkTaskExpiration, deletePartStates, listUploadedParts } from '../chunk-state.js';
 import { classifyR2Error, retryR2Op } from '../r2-retry.js';
@@ -10,19 +11,39 @@ import { removePendingMultipart } from './cleanup.js';
 const R2_HEAD_MAX_RETRIES = 3;
 const R2_HEAD_RETRY_BASE_DELAY_MS = 300;
 
+/** @typedef {import('../core-contracts.js').R2FileLocator} R2FileLocator */
+/** @typedef {import('../r2-publication.js').R2ObjectHead} R2ObjectHead */
+/** @typedef {import('../chunk-state.js').PartReceipt} PartReceipt */
+/** @typedef {Pick<PartReceipt, 'partNumber'|'etag'>} NativePart */
+/** @typedef {import('./contract.js').PreparedPublication<R2FileLocator> & {storedMetadata: import('../metadata-d1.js').FileMetadata|null|undefined, r2Completed: true}} PreparedR2 */
+/** @typedef {Omit<import('../r2-publication.js').R2PublicationTask, 'r2Multipart'> & {
+ *   r2Multipart?: {key: string, uploadId: string}, uploadedParts?: PartReceipt[], completionPhase?: string
+ * }} R2Task */
+/** @typedef {R2Task & {r2Multipart: {key: string, uploadId: string}}} LocatedTask */
+/** @typedef {import('./contract.js').PreparationJob<R2Task>} R2Job */
+/** @typedef {NonNullable<ReturnType<typeof chunkTaskExpiration>>} TaskExpiry */
+/** @typedef {{head: (key: string) => Promise<R2ObjectHead|null>,
+ *   resumeMultipartUpload: (key: string, id: string) => {complete: (parts: NativePart[]) => Promise<R2ObjectHead|void>, abort: () => Promise<void>},
+ *   get: (key: string, options: {range: {offset: number, length: number}, onlyIf?: {etagMatches: string}}) => Promise<{body?: ReadableStream<Uint8Array>, arrayBuffer(): Promise<ArrayBuffer>}|null>
+ * }} CompletionBucket */
+/** @typedef {{R2_BUCKET?: CompletionBucket, DB?: unknown, img_url: import('./cleanup.js').CompletionCleanupKv & {put: (key: string, value: string, expiry: TaskExpiry) => Promise<unknown>}}} R2Bindings */
+
 // A known object_ready phase never completes the multipart again. Keep the
 // rollback descriptor visible to the route as soon as an object is recognized.
+/**
+ * @param {R2Bindings} env
+ * @param {R2Job} job
+ * @param {{parts?: unknown}|null} body Untrusted client suggestions never override persisted proofs.
+ * @param {{file: {type: 'r2', key: string}|null, metadataKey: string|null}} rollback
+ * @returns {Promise<Response|PreparedR2>}
+ */
 export async function prepareR2Publication(env, job, body, rollback) {
   const { uploadId, taskData, totalChunks, expectedChecksums, completionSha256 } = job;
   if (isFencedR2Id(uploadId) && isD1Enabled(env)) return unavailableR2Publication();
   if (!env.R2_BUCKET) {
     return jsonResponse({ error: 'R2 未配置，无法完成上传' }, 500);
   }
-  if (
-    !taskData.r2Multipart ||
-    !taskData.r2Multipart.key ||
-    !taskData.r2Multipart.uploadId
-  ) {
+  if (!hasMultipartLocator(taskData)) {
     return jsonResponse(
       { error: 'R2 multipart 任务信息不完整，无法完成合并' },
       500
@@ -85,6 +106,11 @@ export async function prepareR2Publication(env, job, body, rollback) {
     responseFileKey: metadataKey, metadataKey, extraMetadata: { r2Key: taskData.r2Multipart.key },
     storedMetadata, r2Completed: true,
   };
+}
+
+/** @param {R2Task} task @returns {task is LocatedTask} */
+function hasMultipartLocator(task) {
+  return Boolean(task.r2Multipart && task.r2Multipart.key && task.r2Multipart.uploadId);
 }
 
 // Fill a short client list from persisted receipts before validating its shape.
@@ -291,6 +317,13 @@ async function verifyR2Head(env, taskData, expectedChecksums, completionPhase, v
   return headObj;
 }
 
+/**
+ * @param {CompletionBucket} bucket
+ * @param {LocatedTask & {chunkSize: number, fileSize: number}} task
+ * @param {string[]} expected
+ * @param {string|undefined} etag
+ * @returns {Promise<boolean>}
+ */
 async function verifyRecoveredR2Object(bucket, task, expected, etag) {
   // R2 may complete a request whose response was lost. A size-only HEAD
   // cannot identify which candidate won; verify the object only on this path.
@@ -302,7 +335,7 @@ async function verifyRecoveredR2Object(bucket, task, expected, etag) {
       ...(etag ? { onlyIf: { etagMatches: etag } } : {}),
     });
     if (!part?.body) return false;
-    const actual = typeof crypto.DigestStream === 'function'
+    const actual = typeof (/** @type {Crypto & {DigestStream?: unknown}} */ (crypto)).DigestStream === 'function'
       ? await chunkStreamSha256(part.body)
       : await chunkSha256(await part.arrayBuffer());
     if (actual !== expected[i]) return false;

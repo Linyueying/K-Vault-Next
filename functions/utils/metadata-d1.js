@@ -74,8 +74,6 @@ import { inferFileType } from './file-type.js';
  * @property {string} [ListType]
  * @property {string} [Label]
  * @property {boolean} [liked]
- * @property {string} [r2Key]
- * @property {string} [s3Key]
  * @property {string} [hfPath]
  * @property {string} [webdavPath]
  * @property {string} [githubStorageKey]
@@ -91,7 +89,7 @@ import { inferFileType } from './file-type.js';
  * @property {string|null} [shareDescription]
  * @property {number} [trashedAt]
  */
-/** @typedef {KnownFileMetadata & Record<string, unknown>} FileMetadata */
+/** @typedef {KnownFileMetadata & import('./core-contracts.js').TransferFileFields & Record<string, unknown>} FileMetadata */
 
 /**
  * @typedef {object} FileLocation

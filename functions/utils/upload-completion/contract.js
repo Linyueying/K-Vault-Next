@@ -9,11 +9,25 @@ import {
 } from '../chunk-limits.js';
 
 /** @typedef {import('../metadata-d1.js').FileMetadata} FileMetadata */
-/** @typedef {{partNumber: number, sha256?: string|null}} CompletionPartReceipt */
+/** @typedef {import('../core-contracts.js').PartProof} CompletionPartReceipt */
 /** @typedef {{fileId?: string, completionSha256?: string|null, body?: unknown}} CompletionReceipt */
 /** @typedef {{fileName: string, fileSize: number|string}} CompletionFile */
 /** @typedef {{success: true, src: string, fileName: string, fileSize: number|string} & Partial<NonNullable<ReturnType<typeof buildShareSummary>>>} CompletionResponse */
 /** @typedef {{ok: true, status?: never, code?: never, message?: never} | {ok: false, status: number, code: string, message: string}} CompletionTargetValidation */
+
+/**
+ * Actual provider preparation result, before registration and the durable
+ * completion receipt. A Response is terminal (failure, conflict or replay).
+ * @template {object} Extra
+ * @typedef {{metadataKey: string, responseFileKey: string, extraMetadata: Extra}} PreparedPublication
+ */
+/**
+ * Coordinates validated by complete.js. Branches consume only their own
+ * task shape; null checksums are allowed on older non-sampled uploads.
+ * @template {object} Task
+ * @typedef {{uploadId: string, ownerId: string, taskData: Task, totalChunks: number,
+ *   fileSizeNum: number, expectedChecksums: string[]|null, completionSha256: string|null}} PreparationJob
+ */
 
 /**
  * @param {unknown} body JSON-serializable control payload or a persisted receipt body.
@@ -32,12 +46,12 @@ export function jsonResponse(body, status = 200) {
  * @returns {Response} Retryable 409 without publishing the file.
  */
 export function integrityRepairResponse(missingChunks) {
-  return jsonResponse({
+  return jsonResponse(/** @satisfies {import('../core-contracts.js').MissingPartError} */ ({
     error: '部分分片的 SHA-256 回执缺失或不匹配',
     code: 'CHUNKS_INCOMPLETE',
     missingChunks,
     retryable: true,
-  }, 409);
+  }), 409);
 }
 
 /**
