@@ -137,8 +137,7 @@
 .native-settings [data-settings-group=services] .ns-group-mark { --mark:#8255d1 }
 .native-settings [data-settings-group=site] .ns-group-mark { --mark:#df7a1d }
 .native-settings [data-settings-group=maintenance] .ns-group-mark { --mark:#65768e }
-.native-settings :is(.ns-back,.ns-btn) { border-radius:var(--r-md); padding-inline:var(--sp-3) }
-.native-settings .ns-back { background:var(--nv-soft) }
+.native-settings .ns-btn { border-radius:var(--r-md); padding-inline:var(--sp-3) }
 .native-settings .ns-row { min-height:3.75rem }
 .native-settings .ns-scope,.nshare .ns-badge,.ntx-page-title small { background:var(--nv-soft); border-radius:var(--r-pill); padding:.2rem .55rem }
 .native-settings .ns-scope { flex:none; font-size:var(--fs-xs); color:var(--nv-accent) }

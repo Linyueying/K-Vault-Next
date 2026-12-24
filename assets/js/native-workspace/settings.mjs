@@ -76,8 +76,9 @@ export const SettingsView={
       onClick:e=>{ if(e.defaultPrevented||e.button!==0||e.ctrlKey||e.metaKey||e.shiftKey||e.altKey)return;
         e.preventDefault();ws.navigate('settings',{group:id}); },
     },children);
-    const head=(label,back=false)=>h('header',{class:'ns-head'},[title(label),
-      back?link('','‹ 全部设置',{class:'ns-back',title:'返回全部设置'}):null,slots.default?.()]);
+    const head=(label,back=false)=>h('header',{class:'ns-head'},[
+      back?link('','‹ 全部设置',{class:'ns-back',title:'返回全部设置'}):null,
+      h('div',{class:'ns-head-row'},[title(label),slots.default?.()])]);
     const chevron=()=>h('svg',{class:'ns-chevron',viewBox:'0 0 24 24','aria-hidden':'true',focusable:'false'},
       [h('path',{d:'m9 18 6-6-6-6'})]);
     const hint=(s)=>h('p',{class:'ns-hint'},s);
@@ -169,12 +170,12 @@ export const SettingsView={
         copied.value?.key===k?h('p',{role:'status',class:'kv-feedback'},copied.value.message):null]);
     }
     function card(g,key,rec) {
-      const [label,desc,fields]=cardOf(key),c=rec.cards[key];
+      const [label,,fields]=cardOf(key),c=rec.cards[key];
       if(!c) return h('div',{key,class:'ns-card'},[h('h3',label),hint('此部署未返回完整配置，无法在这里编辑。')]);
       const busy=key==='storage' || !rec.meta.kv || ['saving','checking','uncertain'].includes(c.status),dirty=changes(c);
       const review=c.status==='review';
       return h('section',{key,class:'ns-block','data-settings-card':key},[
-        h('div',{class:'ns-section-lead'},[h('h3',label),hint(desc)]),
+        h('div',{class:'ns-section-lead'},[h('h3',label)]),
         h('div',{class:'ns-card ns-options','data-smoothed-surface':''},[
         ['mcp','webdav'].includes(key)&&c.base.enabled?accessLinks(key):null,
         key==='show'&&['journal','gallery','filmstrip'].includes(c.draft.style)?h('a',{class:'ns-btn',href:'/show?preview_style='+c.draft.style,target:'_blank',rel:'noopener noreferrer'},'在公开页预览样式'):null,

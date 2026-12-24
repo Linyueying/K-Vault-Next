@@ -9,8 +9,9 @@ html[data-theme=dark] .native-settings {
   --ns-accent:var(--primary-light);
 }
 .native-settings *, .native-settings *::before, .native-settings *::after {box-sizing:border-box}
-.native-settings .ns-head {display:flex;align-items:center;justify-content:space-between;gap:.65rem;padding:0 1rem .4rem;min-height:2.25rem}
-.native-settings .ns-title,.native-settings .ns-section-lead h3 {margin:0;font-size:.85rem;line-height:1.4;font-weight:550;letter-spacing:0;color:var(--ns-muted)}
+.native-settings .ns-head {display:flex;flex-direction:column;align-items:flex-start;gap:var(--sp-1);padding:0 1rem .4rem}
+.native-settings .ns-head-row {display:flex;align-items:center;justify-content:space-between;gap:.65rem;width:100%}
+.native-settings .ns-title,.native-settings .ns-section-lead h3 {margin:0;font-size:var(--fs-sm);line-height:1.4;font-weight:550;letter-spacing:0;color:var(--ns-muted)}
 .native-settings .ns-title:focus {outline:none}
 .native-settings .ns-hint,.native-settings .ns-note {margin:.25rem 0 .65rem;line-height:1.5;font-size:.8rem;color:var(--ns-muted);overflow-wrap:anywhere}
 .native-settings .ns-pane>.ns-hint,.native-settings .ns-pane>.ns-note {margin:.6rem 1rem}
@@ -36,8 +37,8 @@ html[data-theme=dark] .native-settings :is(.ns-groups,.ns-card,.ns-bindings){box
 .native-settings .ns-group-text small,.native-settings .ns-row-title small {display:block;margin-top:3px}
 .native-settings small,.native-settings .ns-scope {color:var(--ns-muted);font-size:.78rem;line-height:1.45}
 .native-settings .ns-chevron {width:16px;height:16px;flex:none;fill:none;stroke:var(--ns-muted);stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;opacity:.75}
-.native-settings .ns-back,.native-settings .ns-btn {display:inline-flex;align-items:center;justify-content:center;min-height:44px;text-align:center;text-decoration:none;cursor:pointer;font:inherit;line-height:1.35}
-.native-settings .ns-back {padding:0 .6rem;color:var(--ns-accent);font-size:.8rem;font-weight:550;border-radius:8px}
+.native-settings .ns-btn {display:inline-flex;align-items:center;justify-content:center;min-height:44px;text-align:center;text-decoration:none;cursor:pointer;font:inherit;line-height:1.35}
+.native-settings .ns-back {display:inline-flex;align-items:center;padding:.2rem 0;color:var(--ns-accent);font-size:.85rem;font-weight:550;text-decoration:none}
 .native-settings .ns-btn {border:1px solid var(--ns-line);border-radius:10px;background:transparent;color:var(--text-main);padding:.45rem .8rem;font-size:.86rem;font-weight:500}
 .native-settings .ns-btn.ns-primary {border-color:transparent;background:var(--ns-tint);color:var(--ns-accent)}
 .native-settings :is(button,input,select,textarea):disabled {opacity:.55;cursor:not-allowed}

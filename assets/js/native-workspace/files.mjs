@@ -2,7 +2,7 @@
 import {useFilesMotion} from './files-motion.mjs';
 import {useFileCommandMenu} from './file-command-menu.mjs';
 import {createBookmarkLocator} from './files4-locate.mjs';
-import {handoffPublication,handoffPublications,publicationFromRow} from './settings-advanced-model.mjs';
+import {handoffPublication,publicationFromRow} from './settings-advanced-model.mjs';
 import {handoffCheck,validCheckTarget} from './settings-consistency.mjs';
 import {useFileOrganizer} from './files4-organize.mjs';
 import {useFileSpecialties} from './files4-specialty-view.mjs';
@@ -294,12 +294,6 @@ export const FilesView = {
       if(set.has(row.name))set.delete(row.name);else if(set.size<100)set.set(row.name,row);else {kv?.showToast?.('单个合集最多 100 个文件。','info');return;}
       selected.value=set;
     };
-    // A review must name every selected item. Never truncate, silently replace stale rows, or publish a subset.
-    const publicationSelection=()=>{
-      const n=selected.value.size;if(n<1||n>24||workspace.auth.status!=='admin'||workspace.auth.checking||workspace.auth.covered)return null;
-      const rows=[...selected.value.values()];return rows.every(r=>io.mayOpen(r)&&publicationFromRow(r))?rows:null;
-    };
-    const reviewSelected=()=>{const rows=publicationSelection();if(rows)handoffPublications(workspace,rows,io.mayOpen);};
     const singlePreview=shallowRef([]),trashSources=new WeakMap();
     const focusSelection=()=>(selecting.value?finishButton.value:selectButton.value)?.focus({preventScroll:true});
     // Presentation only: the existing serialized writer still owns confirmation,
@@ -916,7 +910,7 @@ export const FilesView = {
             ])])]):null),
         ]),
         h('div',{class:'nf3-entry nf-context-actions',role:'group','aria-label':'文件工具'},[selected.value.size>1&&button(`分享所选（${selected.value.size}）`,e=>tools.shareSelected(e)),
-          selected.value.size>0&&button(`核对公开所选（${selected.value.size}）`,reviewSelected,{disabled:!publicationSelection(),title:'选择 1 至 24 个可公开的当前图片或视频；进入设置后仍需逐步核对。'})]),
+]),
         dialogView(tools.render()),dialogView(organizer.render()),
         specialties.toolbar(selecting.value,menu,clearBatch),dialogView(specialties.render()),
         located.phase==='loading' && note('正在查找文件…'),

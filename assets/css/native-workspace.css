@@ -44,7 +44,7 @@ html[data-theme="dark"] .nv-body { --nv-accent:var(--primary-light) }
 .nv-top-action:disabled { opacity:.65 }
 .nv-count { position:absolute; top:-.25rem; right:-.2rem; border-radius:var(--r-pill); padding:0 .3rem; min-width:1rem; background:var(--nv-accent); color:var(--bg-body); font-size:.65rem }
 .nv-account { position:relative;grid-column:5;grid-row:1 }
-.nv-account summary { list-style:none;background:var(--nv-soft);color:var(--nv-accent);border-radius:50% }
+.nv-account summary { list-style:none;background:var(--nv-soft);color:var(--nv-accent);border-radius:50%;width:var(--h-ctrl);height:var(--h-ctrl) }
 .nv-account summary::-webkit-details-marker { display:none }
 .nv-account-menu { position:absolute; top:calc(100% + .55rem); right:0; z-index:20; min-width:9rem; display:grid; gap:.15rem; padding:.4rem; border:1px solid var(--nv-line); border-radius:var(--r-md); background:var(--nv-panel);box-shadow:var(--shadow-soft) }
 .nv-extensions {display:grid;border-block:1px solid var(--nv-line);padding:.25rem 0}.nv-extensions a {display:flex;align-items:center;justify-content:space-between;gap:.5rem}

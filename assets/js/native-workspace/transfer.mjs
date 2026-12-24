@@ -467,6 +467,7 @@ function transferSurface(inline){return {
             </details>
             <p v-if="!s.tasks.length && !s.observed.length" class="ntx-empty nv-empty"><svg class="nv-empty-mark" aria-hidden="true"><use href="#nv-transfer"/></svg>队列为空。开始传输后，进度会显示在这里。</p>
             <ol ref="taskList" v-show="s.tasks.length" class="ntx-list kv-reorder" aria-label="本次传输"><li v-for="{r,card,badge,meta,foot} in cards" :key="r.id" class="kv-transfer-card ntx-card">
+              <span class="nf-icon ntx-card__icon" :data-family="family(r)" aria-hidden="true"><i :class="icon(r)"></i></span>
               <div class="kv-transfer-card__body" :class="{'ntx-url-task':r.kind==='url'}">
               <div class="ntx-line ntx-card__head"><strong class="kv-transfer-card__name" :title="card.name">{{card.name}}</strong><span class="kv-transfer-card__status" :class="'kv-transfer-card__status--'+tone(r.status)">{{badge}}</span></div>
               <p class="kv-transfer-card__meta ntx-card__meta">{{meta}}</p>
@@ -506,14 +507,6 @@ function transferSurface(inline){return {
                   <button class="btn btn--ghost btn--sm" v-if="r[k]" type="button" @click="tx.observedAction(r,a)">{{n}}</button></template></div></div>
               </li></ol><button class="btn btn--sm" v-if="s.observed.length>limit" type="button" @click="limit+=pageSize">显示更多任务</button>
             </details>
-            <details v-if="isAdmin" class="ntx-options ntx-group" @toggle="$event.target.open && tx.refreshRecords()"><summary>恢复或核对旧上传</summary>
-              <p v-if="!s.records.length" class="ntx-hint">此浏览器没有需要处理的旧上传。</p>
-              <ol v-else class="ntx-list ntx-compact nf-file-rows" aria-label="待核对的旧上传"><li v-for="r in s.records.slice(0,limit)" :key="r.id">
-                <span class="nf-icon" :data-family="family(r)" aria-hidden="true"><i :class="icon(r)"></i></span>
-                <div class="kv-transfer-card__body"><strong class="kv-transfer-card__name">{{r.name}}</strong>
-                  <p class="kv-transfer-card__meta"><span>{{r.mode}} · {{bytes(r.size)}}</span><span :class="r.outcomeUnknown?'kv-transfer-card__status--warn':'kv-transfer-card__status--error'">{{r.outcomeUnknown?'结果待核对':'失败'}}</span></p></div>
-                <button class="text-btn" type="button" @click="tx.reviewRecord(r.id)">{{r.canRecover?'核对并选择原文件':'核对原记录'}}</button></li></ol>
-              <button class="btn btn--sm" v-if="s.records.length>limit" type="button" @click="limit+=pageSize">显示更多任务</button></details>
           </template>
           <div v-else-if="s.tab==='url'" class="ntx-actions ntx-url-actions"><button class="btn btn--sm" type="button" @click="pasteUrls">粘贴链接</button><button class="btn btn--sm" type="button" :disabled="s.probing || !s.urlText.trim()" @click="tx.probe()">{{s.probing?'预检中…':'预检链接'}}</button>
             <button class="btn btn--primary" type="submit" form="ntx-url-form" :disabled="s.path===null || !s.urlText.trim()">加入转存队列</button></div>
