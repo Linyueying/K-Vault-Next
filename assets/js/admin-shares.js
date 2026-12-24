@@ -1,5 +1,7 @@
 /* 后台文件、合集和目录分享。脚本由 admin.js 按原先顺序装入同一 Vue 应用。 */
-window.KVaultAdminShares = {
+{
+const published = {};
+published.KVaultAdminShares = {
   formState() { return {
     /* 合集分享：把选中文件聚合成一个分享链接 */
     bundleVisible: false,
@@ -637,3 +639,7 @@ window.KVaultAdminShares = {
     },
   },
 };
+window.KVaultAdminShares = published.KVaultAdminShares;
+// TypeScript imports the real fragment through the Node test entry; the browser uses its existing binding.
+if (typeof module === "object" && module?.exports) module.exports = published.KVaultAdminShares;
+}

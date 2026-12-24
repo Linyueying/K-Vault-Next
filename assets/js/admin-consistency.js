@@ -108,7 +108,7 @@ function waitGlobalPage(signal) {
   });
 }
 
-window.KVaultConsistency = {
+const fragment = {
   // Used at an actual session boundary even if no inspector is currently mounted.
   forgetGlobalCheckpoint() { try { sessionStorage.removeItem(GLOBAL_CHECKPOINT_KEY); } catch { /* storage may be disabled */ } },
   /** @returns {{globalCheckProgress:GlobalConsistencyProgress|null, globalCheckState:string, globalCheckSaved:boolean, globalCheckReasons:Record<string,number>, globalCheckReason:string, globalCheckTelegram:boolean, globalProblemFiles:ConsistencyProblemFile[], globalProblemIndex:Map<string,number>, globalProblemPage:number, globalProblemReloaded:boolean, globalReviewFiles:ConsistencyProblemFile[], globalReviewIndex:Map<string,number>, globalReviewPage:number, globalReviewReloaded:boolean}} */
@@ -530,4 +530,7 @@ window.KVaultConsistency = {
     },
   },
 };
+window.KVaultConsistency = fragment;
+// TypeScript imports the real fragment through the Node test entry; the browser uses its existing binding.
+if (typeof module === "object" && module?.exports) module.exports = fragment;
 })();

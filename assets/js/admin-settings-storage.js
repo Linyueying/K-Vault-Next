@@ -1,5 +1,6 @@
 /* 管理后台：存储、上传与 Show 的状态和操作。data 工厂为每个应用实例创建独立表单。 */
-window.KVaultAdminStorage = {
+{
+const fragment = {
   ...window.KVaultConsistency,
   showLibraryData() { return {
     showEntries: [], showNext: null, showLoading: false, showBusy: false,
@@ -775,3 +776,7 @@ window.KVaultAdminStorage = {
     }
   },
 };
+window.KVaultAdminStorage = fragment;
+// TypeScript imports the real fragment through the Node test entry; the browser uses its existing binding.
+if (typeof module === "object" && module?.exports) module.exports = fragment;
+}

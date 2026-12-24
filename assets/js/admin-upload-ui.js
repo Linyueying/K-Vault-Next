@@ -48,7 +48,7 @@
     return { files, skipped };
   }
 
-  scope.KVaultAdminUpload = {
+  const fragment = {
     data() {
       return { adminUpload: blankUpload() };
     },
@@ -539,4 +539,7 @@
       scope.removeEventListener('dragend', this.resetAdminUploadDrag);
     },
   };
+scope.KVaultAdminUpload = fragment;
+// TypeScript imports the real fragment through the Node test entry; the browser uses its existing binding.
+if (typeof module === "object" && module?.exports) module.exports = fragment;
 })(window);

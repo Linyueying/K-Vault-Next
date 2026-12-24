@@ -30,7 +30,7 @@ function recordFolderStep(from, to) {
   } catch { /* In-app navigation still works without the History API. */ }
 }
 
-window.KVaultAdminFiles = {
+const fragment = {
   folderNodeComponent: window.KVaultAdminFolderNode,
   stageState() { return {
     /* 视图切换锁高：true 时 .view-stage 带 min-height（值由 --stage-lock-h
@@ -2582,4 +2582,7 @@ window.KVaultAdminFiles = {
     },
   },
 };
+window.KVaultAdminFiles = fragment;
+// TypeScript imports the real fragment through the Node test entry; the browser uses its existing binding.
+if (typeof module === "object" && module?.exports) module.exports = fragment;
 })();
