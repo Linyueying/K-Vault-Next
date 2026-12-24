@@ -512,6 +512,169 @@ test('bulk selections show queued downloads; removing one queued file never requ
   assert.deepEqual(center.events.filter(e => e.type === 'begin').map(e => e.name), ['first', 'second', 'third']);
 });
 
+test('Telegram batches reuse one authenticated HEAD in a free lane without starting the next body', async () => {
+  const center = downloadHistory();
+  const gates = Array.from({ length: 3 }, () => Promise.withResolvers());
+  const page = testPage({ path: '/admin/files', center, respond: async req => {
+    if (req.method === 'GET' && req.url.pathname === '/file/first') {
+      const index = ['bytes=0-1', 'bytes=2-5', 'bytes=6-8'].indexOf(req.headers.Range);
+      await gates[index].promise;
+    }
+    return telegramResponse(req);
+  } });
+  const names = ['first', 'sample.bin', 'last'];
+  const transfer = page.run(names.map(name => ({
+    url: name === 'sample.bin' ? fileUrl() : '/file/' + name,
+    fileName: name, file: { metadata: { storageType: 'telegram', telegramChunked: true } }, source: 'admin',
+  })));
+  await new Promise(setImmediate);
+  assert.deepEqual(page.calls.map(c => c.method), ['HEAD', 'GET', 'GET', 'GET'], 'all three lanes in use');
+  gates[2].resolve();
+  await new Promise(setImmediate);
+  try {
+    assert.equal(page.calls.length, 5, 'one free lane prepares only the adjacent file');
+    const head = page.calls.at(-1);
+    assert.equal(head.method, 'HEAD');
+    assert.equal(head.headers['X-KVault-Download-Start'], '1');
+    assert.equal(head.credentials, 'include');
+    assert.equal(head.cache, 'no-store');
+    assert.equal(assertAuth(head.url).searchParams.get('downloadSource'), 'admin');
+    assert.deepEqual(center.rows.map(r => r.status), ['running', 'queued', 'queued']);
+    assert.equal(page.anchors.length, 0);
+  } finally {
+    gates.forEach(g => g.resolve());
+  }
+  const result = await transfer;
+  assert.deepEqual(Array.from(result.outcomes, r => r.kind), ['saved', 'saved', 'saved']);
+  assert.deepEqual(page.anchors.map(a => a.download), names);
+  for (const name of names) {
+    const calls = page.calls.filter(c => c.url.pathname === '/file/' + name);
+    assert.deepEqual(calls.map(c => c.method), ['HEAD', 'GET', 'GET', 'GET']);
+    assert.ok(calls.every(c => c.url.href === calls[0].url.href));
+  }
+});
+
+test('a queued removal or active cancellation aborts an in-flight Telegram batch HEAD, never a later GET', async () => {
+  for (const removeQueued of [true, false]) {
+    const center = downloadHistory(), gate = Promise.withResolvers();
+    const page = testPage({ path: '/admin/files', center, respond: async req => {
+      if (req.url.pathname === '/file/next') {
+        await new Promise((_, reject) => req.signal.addEventListener('abort', () => reject(req.signal.reason)));
+      }
+      if (req.method === 'GET' && req.headers.Range !== 'bytes=6-8') await gate.promise;
+      return telegramResponse(req);
+    } });
+    const transfer = page.run(['first', 'next'].map(name => ({ url: '/file/' + name, telegram: true, fileName: name })));
+    await new Promise(setImmediate);
+    const head = page.calls.find(c => c.url.pathname === '/file/next');
+    assert.equal(head?.method, 'HEAD');
+    center.rows[removeQueued ? 1 : 0].onCancel();
+    gate.resolve();
+    assert.equal(head.signal.aborted, true);
+    const result = await transfer;
+    assert.deepEqual(Array.from(result.outcomes, r => r.kind), removeQueued ? ['saved', 'cancelled'] : ['cancelled']);
+    assert.equal(result.notStarted, removeQueued ? 0 : 1);
+    assert.equal(page.calls.filter(c => c.url.pathname === '/file/next').length, 1);
+    assert.equal(page.anchors.length, removeQueued ? 1 : 0);
+  }
+});
+
+test('ordinary Telegram batch probes respect start guards and propagate early permission failures only to their file', async () => {
+  for (const mode of ['denied', 'guarded', 'revoked', 'single-lane', 'other-backend']) {
+    let allowed = mode !== 'guarded';
+    const gate = Promise.withResolvers();
+    const page = testPage({ respond: async req => {
+      if (req.url.pathname === '/file/next') return new Response(null, { status: 403 });
+      const body = req.method === 'HEAD' ? null : new ReadableStream({
+        async start(controller) {
+          await gate.promise;
+          controller.enqueue(Uint8Array.of(1, 2));
+          controller.close();
+        },
+      });
+      return new Response(body, { headers: { ETag: etag, 'Content-Length': '2' } });
+    } });
+    const file = { storageMode: 'telegram', size: 2 };
+    const transfer = page.run([
+      { url: '/file/first', file, maxConcurrency: mode === 'single-lane' ? 1 : 3 },
+      { url: '/file/next', file: mode === 'other-backend' ? { storageType: 'r2' } : file,
+        allowStart: () => allowed },
+    ]);
+    await new Promise(setImmediate);
+    const early = page.calls.map(c => c.method);
+    if (mode === 'revoked') allowed = false;
+    gate.resolve();
+    const result = await transfer;
+    assert.deepEqual(early, ['denied', 'revoked'].includes(mode) ? ['HEAD', 'GET', 'HEAD'] : ['HEAD', 'GET'], mode);
+    assert.equal(result.outcomes[0].kind, 'saved');
+    const next = result.outcomes[1];
+    if (!allowed) assert.equal(next.kind, 'cancelled');
+    else if (mode === 'other-backend') assert.equal(next.kind, 'handed-off');
+    else {
+      assert.equal(next.kind, 'failed');
+      assert.equal(next.error.status, 403);
+      assert.equal(page.calls.length, 3);
+      assert.equal(page.anchors.length, 1);
+    }
+  }
+});
+
+// Leave a third lane available from the outset, even for instant mock bodies.
+function twoPartTelegramResponse(req) {
+  const response = telegramResponse(req);
+  if (req.method === 'HEAD') response.headers.set('X-KVault-Chunk-Lengths', '6,3');
+  return response;
+}
+
+test('a Telegram batch rechecks a storage move before handoff and can pause during an inherited HEAD', async () => {
+  for (const mode of ['moved', 'paused']) {
+    const center = downloadHistory();
+    let early;
+    const page = testPage({ path: '/admin/files', center, respond: req => {
+      if (req.url.pathname === '/file/next' && !early) {
+        early = req;
+        if (mode === 'paused') return new Promise((_, reject) =>
+          req.signal.addEventListener('abort', () => reject(req.signal.reason)));
+        return new Response(null, { headers: { ETag: etag, 'X-KVault-Storage': 'r2', 'Content-Length': '9' } });
+      }
+      return twoPartTelegramResponse(req);
+    } });
+    const transfer = page.run(['first', 'next'].map(name => ({ url: '/file/' + name, telegram: true })));
+    if (mode === 'paused') {
+      await new Promise(setImmediate);
+      assert.deepEqual(center.rows.map(r => r.status), ['done', 'running']);
+      center.rows[1].onPause();
+      assert.equal(early.signal.aborted, true);
+      center.rows[1].onResume();
+    }
+    const result = await transfer;
+    assert.deepEqual(Array.from(result.outcomes, r => r.kind), ['saved', 'saved']);
+    assert.deepEqual(page.calls.filter(c => c.url.pathname === '/file/next').map(c => c.method),
+      ['HEAD', 'HEAD', 'GET', 'GET']);
+    assert.ok(page.anchors.every(a => page.objects.has(a.href)), 'no direct handoff from a queued probe');
+  }
+});
+
+test('an early 429 installs the shared cooldown without retrying in the queue', async () => {
+  const center = downloadHistory();
+  let statusAtLimit;
+  const page = testPage({ path: '/admin/files', center, respond: req => {
+    if (req.url.pathname !== '/file/next') return twoPartTelegramResponse(req);
+    statusAtLimit = center.rows[1].status;
+    return new Response(null, { status: 429, headers: { 'Retry-After': '60' } });
+  } });
+  const transfer = page.run(['first', 'next', 'last'].map(name => ({ url: '/file/' + name, telegram: true })));
+  await new Promise(setImmediate);
+  assert.deepEqual(center.rows.map(r => r.status), ['done', 'running', 'queued']);
+  assert.match(center.rows[1].detail, /限流等待/);
+  assert.equal(statusAtLimit, 'queued');
+  center.rows[1].onCancel();
+  const result = await transfer;
+  assert.equal(result.notStarted, 1);
+  assert.deepEqual(page.calls.filter(c => c.url.pathname !== '/file/first').map(c => c.method), ['HEAD']);
+  assert.equal(page.anchors.length, 1);
+});
+
 test('when a batch stops for a save location, untouched rows do not stay queued or claim completion', async () => {
   const center = downloadHistory();
   const page = testPage({ path: '/admin/files', center, respond: oversizedTelegramProbe });
