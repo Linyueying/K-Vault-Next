@@ -1,3 +1,6 @@
+// @ts-check
+/// <reference lib="es2024.arraybuffer" />
+/// <reference path="../../types/remote-upload-error.d.ts" />
 import { emitOperationalEvent } from './operational-events.js';
 import { MAX_REDIRECTS, validateRedirectLocation, validateRemoteUrl } from "./ssrf-guard.js";
 import { normalizeRangeValidator, parseContentRange } from './range-upload-source.js';
@@ -9,6 +12,11 @@ const MAX_RESUME_ATTEMPTS = 2;
 const MAX_BUFFER_RESERVATION_RATIO = 16;
 
 export class RemoteUploadError extends Error {
+  /**
+   * @param {number} status
+   * @param {string} message
+   * @param {import('../../types/remote-upload-error').RemoteUploadErrorDetails | null} [extra]
+   */
   constructor(status, message, extra = null) {
     super(message);
     this.status = status;

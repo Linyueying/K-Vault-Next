@@ -1,3 +1,4 @@
+// @ts-check
 // Bounded Telegram manifest reads, first-slice negotiation, zero-copy delivery and cancellation.
 import { parseByteLength } from '../download-length.js';
 import { buildTelegramFileUrl, readTelegramManifest } from '../telegram.js';
@@ -315,6 +316,8 @@ export async function handleChunkedTelegramFile(context, fileId, record, env) {
   }
 
   // 只挑选与目标字节区间重叠的最小分片集合
+  /** @type {{fileId:string,chunkIndex:number,chunkSize:number,sliceStart:number,sliceEnd:number,sliceLen:number,
+   *   budget?:{used:number,pathRefreshed:boolean,rangeUnsupported:boolean,take():boolean}}[]} */
   const plan = [];
   let maxRangeEnd = null;
   for (const chunk of chunks) {

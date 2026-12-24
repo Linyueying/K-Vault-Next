@@ -1,3 +1,4 @@
+// @ts-check
 ﻿import { base64RequestBody } from './upload-byte-stream.js';
 import { GITHUB_CONTENTS_UPLOAD_LIMIT } from './chunk-limits.js';
 
@@ -100,6 +101,10 @@ async function getContentsMetadata(config, pathInRepo) {
   return response.json();
 }
 
+/**
+ * @param {ReturnType<typeof getGitHubConfig>} config
+ * @param {{arrayBuffer:ArrayBuffer,storageKey:string,fileName:string,contentType?:string}} file Contents API does not send contentType.
+ */
 async function uploadViaContents(config, { arrayBuffer, storageKey, fileName }) {
   if (arrayBuffer.byteLength > GITHUB_CONTENTS_UPLOAD_LIMIT) {
     throw new Error('GitHub Contents mode is limited to 20MB.');

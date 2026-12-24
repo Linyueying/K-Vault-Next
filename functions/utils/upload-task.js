@@ -7,7 +7,12 @@ import { isS3NativeId, s3NativeTaskKey } from './s3-native-upload.js';
  * generic KV backends. The concrete shape varies by backend; callers read
  * the fields they need.
  *
- * @typedef {Record<string, unknown> | null} UploadTask
+ * @typedef {import('./staged-upload-session.js').StagedTask & Record<string, unknown> & {
+ *   uploadProtocol?: number, fileType?: string, chunkSize?: number, chunkBackend?: string,
+ *   status?: string, remoteSourceId?: string|null, telegramChatId?: string, telegramMessageId?: string|number,
+ *   r2Multipart?: {key:string,uploadId:string}|null, s3Multipart?: import('./s3-native-upload.js').S3NativeTask['s3Multipart']|null
+ * }} StoredUploadTask
+ * @typedef {StoredUploadTask | null} UploadTask
  */
 
 /**

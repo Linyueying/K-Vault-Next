@@ -1,3 +1,4 @@
+// @ts-check
 // Resolve Telegram file IDs to upstream paths, with per-isolate, edge and KV cache lifetimes.
 import { buildTelegramBotApiUrl } from '../telegram.js';
 import { background } from './context.js';
@@ -14,6 +15,7 @@ export function telegramDownloadBudgetError(subrequestLimit = false) {
   };
 }
 
+/** @param {unknown} value Seconds or a HTTP-date from Retry-After. */
 export function parseTelegramDownloadRetryAfter(value) {
   const seconds = Number(value);
   if (seconds > 0 && Number.isFinite(seconds)) return Math.ceil(seconds);

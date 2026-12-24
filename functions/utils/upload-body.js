@@ -1,4 +1,5 @@
 // @ts-check
+/// <reference path="../../types/worker-transfer-platform.d.ts" />
 import { MAX_IN_MEMORY_ASSEMBLY } from './chunk-limits.js';
 
 // Includes multipart framing and all non-file fields.
@@ -7,9 +8,7 @@ export class UploadBodyTooLarge extends Error {}
 
 /**
  * workerd 的 BYOB reader 提供 readAtLeast，TS 5.9 的 DOM lib 未声明。
- * @typedef {ReadableStreamBYOBReader & {
- *   readAtLeast?: (minBytes: number, view: Uint8Array) => Promise<ReadableStreamReadResult<Uint8Array>>
- * }} ByobReaderWithReadAtLeast
+ * @typedef {ReadableStreamBYOBReader} ByobReaderWithReadAtLeast
  */
 
 // Count bytes on the one stream consumed by the native multipart parser.
@@ -67,7 +66,7 @@ function nativeExactReader(body) {
 /**
  * @param {ByobReaderWithReadAtLeast} reader
  * @param {number} size
- * @returns {Promise<ArrayBufferLike | null>}
+ * @returns {Promise<ArrayBuffer | null>}
  */
 async function readNativeExactBytes(reader, size) {
   try {
@@ -89,7 +88,7 @@ async function readNativeExactBytes(reader, size) {
  * @param {ReadableStream<Uint8Array> | null} body
  * @param {number} size
  * @param {{ preferNativeExact?: boolean }} [options]
- * @returns {Promise<ArrayBufferLike | null>}
+ * @returns {Promise<ArrayBuffer | null>}
  */
 export async function readExactUploadBytes(body, size, { preferNativeExact = false } = {}) {
   if (!body) return null;
