@@ -1,47 +1,47 @@
 // @ts-check
+/**
+ * 信封 KDF 参数（写进信封，非敏感）。
+ * @typedef {{name: 'PBKDF2', hash: 'SHA-256', iterations: number, salt: string}} VaultKdfParams
+ */
+
+/**
+ * 信封加密参数。
+ * @typedef {{name: 'AES-GCM', iv: string, tagLength: 128}} VaultEncParams
+ */
+
+/**
+ * v2 信封的同步上下文（purpose 为 sync 时 revision > 0，local/backup 时 revision 为 0）。
+ * @typedef {{purpose: 'sync'|'backup'|'local', id: string, generation: number, revision: number, parent: string}} VaultEnvelopeContext
+ */
+
+/**
+ * Vault 信封：v1 本地信封可带 meta（条目计数），v2 同步信封带 context；
+ * ct 为 Base64 密文。调用方只传 validate 校验通过的信封给 digest / aad。
+ * @typedef {{
+ *   v: 1|2,
+ *   kdf: VaultKdfParams,
+ *   enc: VaultEncParams,
+ *   ct: string,
+ *   context?: VaultEnvelopeContext,
+ *   meta?: {itemCount: number, folderCount: number, deletedCount: number, updatedAt: number}
+ * }} VaultEnvelopeData
+ */
+
+/**
+ * 对外暴露的信封门面（vault-core.js / vault-sync.js 使用）。
+ * @typedef {{
+ *   validate: (envelope: unknown) => boolean,
+ *   digest: (envelope: VaultEnvelopeData) => Promise<string>,
+ *   tombstoneDigest: (revision: number) => Promise<string>,
+ *   MIN_ITERATIONS: number,
+ *   MAX_ITERATIONS: number,
+ *   MAX_BYTES: number,
+ *   aad: (envelope: Pick<VaultEnvelopeData, 'v'|'kdf'|'enc'|'context'>) => Uint8Array<ArrayBuffer>
+ * }} VaultEnvelopeApi
+ */
+
 (function (global) {
   "use strict";
-
-  /**
-   * 信封 KDF 参数（写进信封，非敏感）。
-   * @typedef {{name: 'PBKDF2', hash: 'SHA-256', iterations: number, salt: string}} VaultKdfParams
-   */
-
-  /**
-   * 信封加密参数。
-   * @typedef {{name: 'AES-GCM', iv: string, tagLength: 128}} VaultEncParams
-   */
-
-  /**
-   * v2 信封的同步上下文（purpose 为 sync 时 revision > 0，local/backup 时 revision 为 0）。
-   * @typedef {{purpose: 'sync'|'backup'|'local', id: string, generation: number, revision: number, parent: string}} VaultEnvelopeContext
-   */
-
-  /**
-   * Vault 信封：v1 本地信封可带 meta（条目计数），v2 同步信封带 context；
-   * ct 为 Base64 密文。调用方只传 validate 校验通过的信封给 digest / aad。
-   * @typedef {{
-   *   v: 1|2,
-   *   kdf: VaultKdfParams,
-   *   enc: VaultEncParams,
-   *   ct: string,
-   *   context?: VaultEnvelopeContext,
-   *   meta?: {itemCount: number, folderCount: number, deletedCount: number, updatedAt: number}
-   * }} VaultEnvelopeData
-   */
-
-  /**
-   * 对外暴露的信封门面（vault-core.js / vault-sync.js 使用）。
-   * @typedef {{
-   *   validate: (envelope: any) => boolean,
-   *   digest: (envelope: VaultEnvelopeData) => Promise<string>,
-   *   tombstoneDigest: (revision: number) => Promise<string>,
-   *   MIN_ITERATIONS: number,
-   *   MAX_ITERATIONS: number,
-   *   MAX_BYTES: number,
-   *   aad: (envelope: VaultEnvelopeData) => Uint8Array<ArrayBuffer>
-   * }} VaultEnvelopeApi
-   */
 
   const MIN_ITERATIONS = 600000;
   const MAX_ITERATIONS = 2000000;
@@ -85,7 +85,7 @@
   // The ordered JSON array fixes field boundaries independently of property order.
   /**
    * 信封头：字段按固定顺序排成的 JSON 数组（与属性顺序无关）。
-   * @param {VaultEnvelopeData} envelope - 已校验的信封（v2 必须带 context）
+   * @param {Pick<VaultEnvelopeData, 'v'|'kdf'|'enc'|'context'>} envelope - 加密时 ct 尚不存在；头部只读取这些字段（v2 需要 context）。
    * @returns {(string|number)[]}
    */
   function header(envelope) {

@@ -1,28 +1,28 @@
 // @ts-check
+/**
+ * 数据视图的选项（preview-page.js 的 textDataOptions 传入；createPage 返回一个元素，fields 为 [标签, 值] 对）。
+ * @typedef {{
+ *   truncated: boolean,
+ *   sizeLabel: string,
+ *   createPage: (title: string, detail: string, fields: Array<[string, string]>) => HTMLElement
+ * }} DataViewOptions
+ */
+
+/**
+ * 对外暴露的文本预览接口（preview-page.js 按名取用）。
+ * @typedef {{
+ *   createCueView: (text: string, extension: string) => HTMLDivElement|null,
+ *   createPlainView: (text: string) => HTMLPreElement,
+ *   createMarkdownView: (text: string) => HTMLDivElement,
+ *   createJsonView: (text: string, options: DataViewOptions) => HTMLElement,
+ *   createTableView: (text: string, extension: string, options: DataViewOptions) => HTMLElement|null,
+ *   tryFormatJson: (text: string) => string
+ * }} PreviewTextApi
+ */
+
 // Build detached, read-only views from text. The page owns requests, access, budgets and the viewer lifecycle.
 (function (global) {
   "use strict";
-
-  /**
-   * 数据视图的选项（preview-page.js 的 textDataOptions 传入；createPage 返回一个元素，fields 为 [标签, 值] 对）。
-   * @typedef {{
-   *   truncated: boolean,
-   *   sizeLabel: string,
-   *   createPage: (title: string, detail: string, fields: Array<[string, string]>) => HTMLElement
-   * }} DataViewOptions
-   */
-
-  /**
-   * 对外暴露的文本预览接口（preview-page.js 按名取用）。
-   * @typedef {{
-   *   createCueView: (text: string, extension: string) => HTMLDivElement|null,
-   *   createPlainView: (text: string) => HTMLPreElement,
-   *   createMarkdownView: (text: string) => HTMLDivElement,
-   *   createJsonView: (text: string, options: DataViewOptions) => HTMLElement,
-   *   createTableView: (text: string, extension: string, options: DataViewOptions) => HTMLElement|null,
-   *   tryFormatJson: (text: string) => string
-   * }} PreviewTextApi
-   */
 
   /**
    * 纯文本视图（pre 包裹原文）。

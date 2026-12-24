@@ -1,33 +1,46 @@
 // @ts-check
+/**
+ * 上传统计的任务对象（upload-engine / index.js 传入；本模块只读下列字段）。
+ * @typedef {{
+ *   metricsQueuedAt?: number, size?: number, totalBytes?: number,
+ *   targetMode?: string, storage?: string, requestedStorage?: string
+ * }} UploadMetricsTask
+ */
+
+/**
+ * 一次上传尝试累计的统计（WeakMap 中按任务对象保存）。
+ * @typedef {{
+ *   source: string, started: number, resumed?: boolean,
+ *   phases: Record<string, number>, requests: Set<string>,
+ *   confirmedBytes: number, sentBytes: number, retriedBytes: number,
+ *   lastSentAt?: number
+ * }} UploadAttemptMetrics
+ */
+
+/**
+ * 单次请求的进度追踪器（request() 返回）。
+ * @typedef {{
+ *   progress: (bytes: number) => void,
+ *   sent: () => void,
+ *   finish: () => void
+ * }} UploadRequestTracker
+ */
+
+/**
+ * 对外暴露的上传统计门面（upload-engine / index.js 使用）。
+ * @typedef {{
+ *   start: (task: UploadMetricsTask, source: string) => UploadAttemptMetrics,
+ *   add: (task: UploadMetricsTask, field: string, value?: number) => void,
+ *   measure: <T>(task: UploadMetricsTask, field: string, run: () => T) => Promise<Awaited<T>>,
+ *   request: (task: UploadMetricsTask, key: string, expectedBytes: number) => UploadRequestTracker|null,
+ *   confirmed: (task: UploadMetricsTask, bytes: number) => void,
+ *   markResumed: (task: UploadMetricsTask) => void,
+ *   finish: (task: UploadMetricsTask, outcome: string) => void
+ * }} KVaultUploadMetricsApi
+ */
+
 (function () {
   "use strict";
-
-  /**
-   * 上传统计的任务对象（upload-engine / index.js 传入；本模块只读下列字段）。
-   * @typedef {{
-   *   metricsQueuedAt?: number, size?: number, totalBytes?: number,
-   *   targetMode?: string, storage?: string, requestedStorage?: string
-   * }} UploadMetricsTask
-   */
-
-  /**
-   * 一次上传尝试累计的统计（WeakMap 中按任务对象保存）。
-   * @typedef {{
-   *   source: string, started: number, resumed?: boolean,
-   *   phases: Record<string, number>, requests: Set<string>,
-   *   confirmedBytes: number, sentBytes: number, retriedBytes: number,
-   *   lastSentAt?: number
-   * }} UploadAttemptMetrics
-   */
-
-  /**
-   * 单次请求的进度追踪器（request() 返回）。
-   * @typedef {{
-   *   progress: (bytes: number) => void,
-   *   sent: () => void,
-   *   finish: () => void
-   * }} UploadRequestTracker
-   */
 
   const attempts = new WeakMap();
   const clock = () => performance.now();
@@ -72,8 +85,9 @@
    * 计时执行一段步骤，把耗时累进指定阶段；无统计时直接执行。
    * @param {UploadMetricsTask} task - 上传任务
    * @param {string} field - 阶段名
-   * @param {() => any} run - 被计时的步骤
-   * @returns {Promise<any>} run 的返回值
+   * @template T
+   * @param {() => T} run - 被计时的步骤
+   * @returns {Promise<Awaited<T>>} run 的返回值
    */
   async function measure(task, field, run) {
     const metrics = attempts.get(task);
@@ -185,17 +199,5 @@
     }).catch(() => {});
   }
 
-  /**
-   * 对外暴露的上传统计门面（upload-engine / index.js 使用）。
-   * @typedef {{
-   *   start: (task: UploadMetricsTask, source: string) => UploadAttemptMetrics,
-   *   add: (task: UploadMetricsTask, field: string, value?: number) => void,
-   *   measure: (task: UploadMetricsTask, field: string, run: () => any) => Promise<any>,
-   *   request: (task: UploadMetricsTask, key: string, expectedBytes: number) => UploadRequestTracker|null,
-   *   confirmed: (task: UploadMetricsTask, bytes: number) => void,
-   *   markResumed: (task: UploadMetricsTask) => void,
-   *   finish: (task: UploadMetricsTask, outcome: string) => void
-   * }} KVaultUploadMetricsApi
-   */
   (/** @type {Window & {KVaultUploadMetrics?: KVaultUploadMetricsApi}} */ (window)).KVaultUploadMetrics = { start, add, measure, request, confirmed, markResumed, finish };
 })();

@@ -1,25 +1,25 @@
 // @ts-check
+/**
+ * readTextPrefix 的返回：文件开头的解码文本、是否被截断、已知总字节数
+ *（total 为 null 表示响应未给出可信总长）。
+ * @typedef {{text: string, truncated: boolean, total: number|null}} TextPrefixResult
+ */
+
+/**
+ * 对外暴露的文本预览读取门面（preview-page.js 使用）。
+ * @typedef {{
+ *   INITIAL_BYTES: number,
+ *   EXPANDED_BYTES: number,
+ *   readFragment: (response: Response, limit: number) => Promise<Blob>,
+ *   readTextPrefix: (response: Response, limit: number) => Promise<TextPrefixResult>
+ * }} KVaultPreviewReadApi
+ */
+
 (function (global) {
   "use strict";
 
   const INITIAL_BYTES = 128 * 1024;
   const EXPANDED_BYTES = 512 * 1024;
-
-  /**
-   * readTextPrefix 的返回：文件开头的解码文本、是否被截断、已知总字节数
-   *（total 为 null 表示响应未给出可信总长）。
-   * @typedef {{text: string, truncated: boolean, total: number|null}} TextPrefixResult
-   */
-
-  /**
-   * 对外暴露的文本预览读取门面（preview-page.js 使用）。
-   * @typedef {{
-   *   INITIAL_BYTES: number,
-   *   EXPANDED_BYTES: number,
-   *   readFragment: (response: Response, limit: number) => Promise<Blob>,
-   *   readTextPrefix: (response: Response, limit: number) => Promise<TextPrefixResult>
-   * }} KVaultPreviewReadApi
-   */
 
   /**
    * 读响应体开头的文本（最多 limit 字节），附带是否截断与已知总长。
