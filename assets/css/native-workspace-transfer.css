@@ -131,8 +131,8 @@ html[data-perf=low] .ntx :is(.kv-transfer-drop,.kv-segment__item,.ui-switch span
 }
 
 /* Compact two-line transfer card: name+badge / meta / thin progress / foot+actions. */
-.ntx .ntx-list>.ntx-card { display:flex; align-items:flex-start; gap:10px; padding:11px 12px; border-radius:14px }
-.ntx .ntx-card__icon { width:34px; height:34px; margin-top:1px; border-radius:9px; font-size:1.25rem }
+.ntx .ntx-list>.ntx-card { display:flex; align-items:flex-start; gap:var(--sp-2); padding:11px 12px; border-radius:14px }
+.ntx .ntx-card__icon { width:var(--h-ctrl); height:var(--h-ctrl); border-radius:var(--r-sm) }
 .ntx .ntx-card .kv-transfer-card__body { gap:3px }
 .ntx .ntx-card__head { flex-wrap:nowrap; min-width:0 }
 .ntx .ntx-card .kv-transfer-card__name { flex:1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; overflow-wrap:normal }
@@ -147,3 +147,7 @@ html[data-perf=low] .ntx :is(.kv-transfer-drop,.kv-segment__item,.ui-switch span
 html[data-theme=dark] .ntx .ntx-card__action { color:var(--primary-light) }
 .ntx .ntx-card__action:disabled { color:var(--text-muted); cursor:default }
 @media (hover:hover) { .ntx .ntx-card__action:hover:not(:disabled) { text-decoration:underline } }
+
+.ntx .ntx-history-card { align-items:center }
+.ntx .ntx-history-card .ntx-check { flex:none; display:flex; align-items:center }
+.ntx .ntx-history-actions { justify-content:flex-start; margin-top:2px; flex-wrap:wrap }

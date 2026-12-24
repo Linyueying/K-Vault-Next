@@ -83,7 +83,6 @@ export const TransferHistory={
   },
   template:`<section class="ntx-history" aria-labelledby="ntx-history-title">
     <h2 id="ntx-history-title" class="ntx-section-title">上传记录</h2>
-    <p class="ntx-hint">只显示此身份在本浏览器收到的回执，不是云端文件清单。</p>
     <p v-if="!s.history.length" class="ntx-empty">还没有本机上传记录。</p>
     <template v-else><label class="ntx-search">查找历史<input v-model="query" type="search" placeholder="文件名或链接"></label>
     <details class="ntx-options ntx-group"><summary>筛选、排序与链接格式</summary>
@@ -99,14 +98,14 @@ export const TransferHistory={
         <button class="btn btn--sm" type="button" :disabled="s.historyDownloadBusy || !checked.some(r=>r.link===r.url)" @click="tx.downloadHistory(checked.map(r=>r.identity),workspace.auth.epoch)">下载所选普通文件</button>
         <button class="btn btn--sm" type="button" @click="review(checked)">移除所选本机记录</button>
       </template></div>
-    <ol v-if="list.length" ref="historyList" class="ntx-list kv-reorder"><li v-for="r in list.slice(0,count)" :key="r.identity" class="kv-transfer-card">
+    <ol v-if="list.length" ref="historyList" class="ntx-list kv-reorder"><li v-for="r in list.slice(0,count)" :key="r.identity" class="kv-transfer-card ntx-card ntx-history-card">
       <label class="ntx-check"><input type="checkbox" :checked="selected.has(r.identity)" @change="toggle(r)" :aria-label="'选择 '+r.name"></label>
-      <span class="kv-transfer-card__icon" aria-hidden="true"><i :class="icon(r)"></i></span>
-      <div class="kv-transfer-card__body"><div class="ntx-line"><span class="kv-transfer-card__name"><a v-if="r.link" :href="r.link" target="_blank" rel="noopener noreferrer">{{r.name}}</a><span v-else>{{r.name}} · 分享链接待核对</span></span><small>{{bytes(r.size)}}</small></div>
-      <p class="kv-transfer-card__meta">{{r.folderPath || '根目录'}} · {{r.storageMode}} <template v-if="r.uploadTime"> · {{new Date(r.uploadTime).toLocaleDateString()}}</template></p>
-      <div class="ntx-row-actions"><button class="btn btn--ghost btn--sm" v-if="r.link===r.url" :disabled="s.historyDownloadBusy" type="button" @click="tx.downloadHistory([r.identity],workspace.auth.epoch)">下载</button><button class="btn btn--ghost btn--sm" v-if="r.link" type="button" @click="copy([r])">复制链接</button>
-      <button class="btn btn--ghost btn--sm" v-if="workspace.auth.status==='admin'" type="button" @click="tx.close();workspace.navigate('files',{path:r.folderPath,scope:'folder',q:'',category:''})">查看云端目录</button>
-      <button class="btn btn--ghost btn--sm" type="button" @click="review([r])">移除本机记录</button></div></div></li></ol>
+      <span class="nf-icon ntx-card__icon" aria-hidden="true"><i :class="icon(r)"></i></span>
+      <div class="kv-transfer-card__body"><div class="ntx-line ntx-card__head"><span class="kv-transfer-card__name"><a v-if="r.link" :href="r.link" target="_blank" rel="noopener noreferrer">{{r.name}}</a><span v-else>{{r.name}} · 分享链接待核对</span></span></div>
+      <p class="kv-transfer-card__meta ntx-card__meta">{{bytes(r.size)}} · {{r.folderPath || '根目录'}} · {{r.storageMode}}<template v-if="r.uploadTime"> · {{new Date(r.uploadTime).toLocaleDateString()}}</template></p>
+      <div class="ntx-card__actions ntx-history-actions"><button class="ntx-card__action" v-if="r.link===r.url" :disabled="s.historyDownloadBusy" type="button" @click="tx.downloadHistory([r.identity],workspace.auth.epoch)">下载</button><button class="ntx-card__action" v-if="r.link" type="button" @click="copy([r])">复制链接</button>
+      <button class="ntx-card__action" v-if="workspace.auth.status==='admin'" type="button" @click="tx.close();workspace.navigate('files',{path:r.folderPath,scope:'folder',q:'',category:''})">查看云端目录</button>
+      <button class="ntx-card__action" type="button" @click="review([r])">移除本机记录</button></div></div></li></ol>
     <button class="btn btn--sm" v-if="list.length>count" type="button" @click="count+=60">显示更多</button>
     <details class="ntx-options ntx-group"><summary>维护本机记录</summary><div class="ntx-actions"><button class="btn btn--sm" type="button" v-if="checking" @click="stop">停止核对（{{progress}}）</button>
     <button class="btn btn--sm" v-else type="button" :disabled="!list.length" @click="scanLinks">检查匹配的失效链接</button><button class="btn btn--sm" type="button" @click="review(s.history)">清空本机历史…</button></div></details>
