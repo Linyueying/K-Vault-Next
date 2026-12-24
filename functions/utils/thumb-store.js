@@ -299,7 +299,26 @@ async function readD1Thumb(env, fileKey) {
 
   const blob = row?.thumb;
   if (!blob) return null;
-  const buffer = blob instanceof ArrayBuffer ? blob : (blob.buffer ?? blob);
+  // The D1 binding serializes a SQLite BLOB as an array of byte values.
+  // Reject malformed values rather than coercing them into a different image.
+  let buffer;
+  if (Array.isArray(blob)) {
+    if (!blob.length || blob.length > THUMB_MAX_BYTES) return null;
+    const bytes = new Uint8Array(blob.length);
+    for (let i = 0; i < blob.length; i++) {
+      const byte = blob[i];
+      if (!Number.isInteger(byte) || byte < 0 || byte > 255) return null;
+      bytes[i] = byte;
+    }
+    buffer = bytes.buffer;
+  } else if (blob instanceof ArrayBuffer) {
+    buffer = blob;
+  } else if (ArrayBuffer.isView(blob) && blob.buffer instanceof ArrayBuffer) {
+    buffer = blob.byteOffset === 0 && blob.byteLength === blob.buffer.byteLength
+      ? blob.buffer : blob.buffer.slice(blob.byteOffset, blob.byteOffset + blob.byteLength);
+  } else {
+    return null;
+  }
   return {
     body: buffer,
     contentType: row?.content_type || 'image/webp',

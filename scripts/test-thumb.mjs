@@ -17,6 +17,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import { makeMigratedEnv } from './test-utils.mjs';
 
 import {
   putThumb,
@@ -280,6 +281,51 @@ console.log('\n[10] 后台保存校验：未绑定的后端必须被拒');
   check('受保护的缓冲缩略图不发送字节，匿名请求退回原文件鉴权', guard.status === 'fulfilled' &&
     guard.value.status === 302 && guard.value.body === null &&
     guard.value.headers.get('Location') === 'https://vault.example/file/' + key + '?dl=1', String(guard.reason || ''));
+}
+
+// D1 serializes BLOBs as number arrays, unlike node:sqlite's typed-array result.
+// Keep the real migrated schema and route; only emulate that binding conversion.
+{
+  const { DB, _db } = makeMigratedEnv();
+  const key = 'r2:d1-thumb-wire.png', kv = makeKv();
+  let invalidWireBlob;
+  const env = { img_url: kv, DB: { ...DB, prepare(sql) {
+    const stmt = DB.prepare(sql);
+    if (!sql.includes(`SELECT thumb, content_type FROM ${THUMB_D1_TABLE}`)) return stmt;
+    return { bind(...args) {
+      const bound = stmt.bind(...args);
+      return { async first() {
+        const row = await bound.first();
+        return row && { ...row, thumb: invalidWireBlob ?? Array.from(row.thumb) };
+      } };
+    } };
+  } } };
+  try {
+    await saveRuntimeConfig(env, 'thumb', { backend: 'd1' });
+    await kv.put(key, '', { metadata: { fileName: 'fixture.png' } });
+    const expected = Uint8Array.of(0, 82, 73, 70, 70, 128, 255);
+    const written = await putThumb(env, key, expected, { contentType: 'image/webp' });
+    eq('D1 字节回归使用实际写入路径', written.backend, 'd1');
+    const req = method => serveThumb({ env, params: { path: key },
+      request: new Request('https://vault.example/thumb/' + key + '?thumbOnly=1', { method }) });
+    const get = await req('GET'), head = await req('HEAD');
+    check('D1 GET 返回原始二进制而非逗号文本', get.status === 200 &&
+      Buffer.from(await get.arrayBuffer()).equals(Buffer.from(expected)));
+    check('D1 GET 使用存储的 MIME 和精确长度', get.headers.get('Content-Type') === 'image/webp' &&
+      get.headers.get('Content-Length') === String(expected.length));
+    check('D1 HEAD 无响应体，长度与 ETag 与 GET 一致', head.status === 200 && head.body === null &&
+      head.headers.get('Content-Length') === String(expected.length) && head.headers.get('ETag') === get.headers.get('ETag'));
+    // Local D1 adapters can supply a view into a larger backing buffer.
+    invalidWireBlob = Uint8Array.of(42, 6, 7, 43).subarray(1, 3);
+    const view = await req('GET');
+    check('D1 有偏移的字节视图不发送前后相邻数据', view.headers.get('Content-Length') === '2' &&
+      Buffer.from(await view.arrayBuffer()).equals(Buffer.from([6, 7])));
+    for (const invalid of [[0, 256], [1.5], ['42'], Array(1), 'not a BLOB']) {
+      invalidWireBlob = invalid;
+      const miss = await req('GET');
+      check('D1 畸形 BLOB 不作为缩略图发出', miss.status === 404 && miss.body === null);
+    }
+  } finally { _db.close(); }
 }
 
 /* ------------------------------------------------------------------ [11] */
