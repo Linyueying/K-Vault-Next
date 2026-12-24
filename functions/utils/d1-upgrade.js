@@ -230,10 +230,7 @@ async function importFile(env, entry, metadata, state) {
   const insert = async value => changedCount(await prepareFileRecord(env, id, entry.key, value, {
     insertOnly: true, initialTrash: date(metadata.trashedAt) || null,
   }).run());
-  let inserted = await insert(record);
-  if (!inserted && (record.contentSha || record.sha256)) {
-    inserted = await insert({ ...record, contentSha: null, sha256: null });
-  }
+  const inserted = await insert(record);
   if (inserted) state.imported += 1;
   else {
     const row = await env.DB.prepare('SELECT * FROM files WHERE id = ?').bind(id).first();

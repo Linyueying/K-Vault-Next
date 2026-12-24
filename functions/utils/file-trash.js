@@ -238,11 +238,7 @@ async function restoreIndexedFile(db, row) {
     ...(originalFolder ? [[null, alternate]] : []),
   ];
   const restore = db.prepare(
-    `UPDATE files SET trashed_at = NULL, folder_path = ?, file_name = ?,
-       content_sha = CASE WHEN EXISTS (
-         SELECT 1 FROM files AS active WHERE active.content_sha = files.content_sha
-           AND active.trashed_at IS NULL AND active.id <> files.id
-       ) THEN NULL ELSE content_sha END
+    `UPDATE files SET trashed_at = NULL, folder_path = ?, file_name = ?
      WHERE id = ? AND trashed_at = ? AND is_folder = 0 AND trash_group IS NULL AND purge_started = 0
        AND NOT EXISTS (
          SELECT 1 FROM files AS active WHERE active.trashed_at IS NULL AND (
@@ -340,10 +336,6 @@ async function restoreFolder(db, folder) {
        file_name = CASE WHEN is_folder = 1 THEN ? || substr(folder_path, length(?) + 1) ELSE file_name END,
        id = CASE WHEN is_folder = 1 THEN 'folder:' || ? || substr(folder_path, length(?) + 1) ELSE id END,
        kv_key = CASE WHEN is_folder = 1 THEN 'folder:' || ? || substr(folder_path, length(?) + 1) ELSE kv_key END,
-       content_sha = CASE WHEN content_sha IS NOT NULL AND EXISTS (
-         SELECT 1 FROM files AS active WHERE active.content_sha = files.content_sha
-           AND active.trashed_at IS NULL AND active.id <> files.id
-       ) THEN NULL ELSE content_sha END,
        trash_group = NULL, trashed_at = NULL
      WHERE trash_group = ? AND EXISTS (
        SELECT 1 FROM folder_trash WHERE id = ? AND restore_path = ?

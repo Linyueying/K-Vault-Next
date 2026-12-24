@@ -3,7 +3,7 @@
  *
  * 背景：原实现每次带 `deduplicate=true` 的上传都要**写一次 + 读一次** KV，
  * 而 KV 免费写额度只有 **1000 次/天** —— 全站最窄的一份额度，却被一个
- * 本质上是"缓存"的索引占着。D1 侧本来就有 `idx_files_content_sha` 唯一索引，
+ * 本质上是"缓存"的索引占着。D1 侧有 content_sha 查询索引，
  * 文件记录随上传落库时去重信息已就位，**不需要任何额外写入**。
  *
  * 本套件锁住三件事：
@@ -26,6 +26,10 @@
 import { findByContentSha, putFileRecord } from '../functions/utils/metadata-d1.js';
 import { findDuplicate, recordDuplicate, DEDUP_KEY_PREFIX } from '../functions/utils/dedup-index.js';
 import { makeMigratedEnv } from './test-utils.mjs';
+import { ensureSchema } from '../functions/utils/schema.js';
+import { DatabaseSync } from 'node:sqlite';
+import { migrationFiles, wrapAsD1 } from './test-utils.mjs';
+import { readFileSync } from 'node:fs';
 
 let pass = 0, fail = 0;
 const check = (label, cond, detail = '') => {
@@ -217,13 +221,59 @@ console.log('[4] D1 未绑定 → 完整回落 KV');
   const hit = await findDuplicate(env, 'sha-legacy', { ttlSeconds: TTL });
   check('D1 未绑定 → 回落 KV 并命中', hit?.kvKey === 'r2:legacy.png');
   check('D1 未绑定 → 字段完整', hit?.size === 42 && hit?.mime === 'image/png');
-  check('D1 未绑定 → 确实读了 KV', kv._stats.get === 1);
+  check('D1 未绑定 → 权威态探测和 KV 既有索引各读一次', kv._stats.get === 2);
 
   const kvFail = makeKv({}, { failGet: true });
   check('KV 读失败 → 返回 null 而非抛异常',
     (await findDuplicate({ img_url: kvFail }, 'sha-legacy', {})) === null);
 
   check('两条路都不可用 → null', (await findDuplicate({}, 'sha-legacy', {})) === null);
+}
+
+// Upgrade a real 0040 schema with existing records; exercise actual migration runner.
+console.log('[5] 0040 → 0041: active nonunique lookup 🔍');
+{
+  const db = new DatabaseSync(':memory:');
+  db.exec('CREATE TABLE schema_migrations (version TEXT PRIMARY KEY, applied_at INTEGER)');
+  for (const file of migrationFiles().filter(file => file.split('/').at(-1) < '0041_')) {
+    db.exec(readFileSync(file, 'utf8'));
+    db.prepare('INSERT INTO schema_migrations VALUES (?,?)').run(file.split('/').at(-1).replace('.sql',''), Date.now());
+  }
+  const ts = Date.now();
+  db.prepare("INSERT INTO files (id,kv_key,storage,file_name,uploaded_at,content_sha) VALUES ('old','r2:old','r2','old',?,'shared')").run(ts);
+  let oldRejected = false;
+  try { db.prepare("INSERT INTO files (id,storage,file_name,uploaded_at,content_sha) VALUES ('other','r2','other',?,'shared')").run(ts); }
+  catch (error) { oldRejected = /UNIQUE constraint failed/.test(error.message); }
+  check('0040 活跃指纹唯一限制真实存在', oldRejected);
+  const env = { _db: db, DB: wrapAsD1(db) };
+  const migration = await ensureSchema(env);
+  check('运行时 0041 迁移成功', migration.ok && migration.applied.includes('0041_file_content_lookup'));
+  check('旧活动文件未改动', db.prepare("SELECT content_sha FROM files WHERE id='old'").get().content_sha === 'shared');
+  for (const [id, folder, uploadedAt, trash] of [
+    ['recent', 'other', ts + 30, null], ['same-b', 'target', ts + 10, null],
+    ['same-a', 'target', ts + 10, null], ['trashed', 'target', ts + 60, ts + 90],
+    ['expired', 'outdated', ts - 100 * DAY, null],
+  ]) db.prepare('INSERT INTO files (id,kv_key,storage,file_name,folder_path,uploaded_at,content_sha,trashed_at) VALUES (?,?,?,?,?,?,?,?)')
+    .run(id, 'r2:' + id, 'r2', id, folder, uploadedAt, 'shared', trash);
+  check('普通查重按最新有效文件选取', (await findDuplicate(env, 'shared', { ttlSeconds: TTL }))?.kvKey === 'r2:recent');
+  check('文件夹范围下推，时间相同时按 id 升序，排除回收站', (await findDuplicate(env, 'shared', { folderPath: 'target' }))?.kvKey === 'r2:same-a');
+  check('根目录范围只匹配根中记录', (await findDuplicate(env, 'shared', { folderPath: '' }))?.kvKey === 'r2:old');
+  check('TTL 超期不复用', (await findDuplicate(env, 'shared', { folderPath: 'outdated', ttlSeconds: TTL })) === null);
+  db.prepare("UPDATE files SET trashed_at = ? WHERE id='same-a'").run(ts + 100);
+  check('回收目标后可复用其他有效副本', (await findDuplicate(env, 'shared', { folderPath: 'target' }))?.kvKey === 'r2:same-b');
+  check('权威 D1 不复用陈旧 KV 回执', (await findDuplicate({ ...env, KVAULT_REQUIRE_D1:'1', img_url:makeKv({
+    [DEDUP_KEY_PREFIX + 'missing']: { publicId:'r2:gone' },
+  }) }, 'missing')) === null);
+  check('重复指纹没削弱文件 id 身份约束', (() => {
+    try { db.prepare("INSERT INTO files(id,storage,file_name,uploaded_at) VALUES ('old','r2','bad',?)").run(ts); return false; }
+    catch { return true; }
+  })());
+  db.prepare("UPDATE files SET share_slug='unique-slug' WHERE id='recent'").run();
+  check('重复指纹没削弱短链身份约束', (() => {
+    try { db.prepare("UPDATE files SET share_slug='unique-slug' WHERE id='same-b'").run(); return false; }
+    catch { return true; }
+  })());
+  db.close();
 }
 
 console.log(`\n===== ${pass} 通过 / ${fail} 失败 =====`);

@@ -27,16 +27,22 @@ import { applyShareOptions, buildShareSummary, hasShareOptions } from './share-o
  * @param {any} env - Pages environment (needs the `img_url` KV binding and `DB`)
  * @param {string} key - Storage key of the file
  * @param {FileMetadata} metadata - File metadata to store
+ * @param {{requireRegistered?: boolean}} [options] - Require actual D1 or KV registration
  * @returns {Promise<void>}
  */
-export async function persistUploadMetadata(env, key, metadata) {
+export async function persistUploadMetadata(env, key, metadata, { requireRegistered = false } = {}) {
   recordStorageNode(env, metadata);
+  let writtenToKv = false;
   if (metadata.storageType === 'telegram') {
-    if (!await isD1Required(env)) await env.img_url.put(key, '', { metadata });
+    if (!await isD1Required(env)) {
+      await env.img_url.put(key, '', { metadata });
+      writtenToKv = true;
+    }
   } else {
-    await putKvFileMetadata(env, key, metadata);
+    writtenToKv = await putKvFileMetadata(env, key, metadata);
   }
-  await putRecordIndex(env, key, { metadata });
+  const result = await putRecordIndex(env, key, { metadata });
+  if (requireRegistered && !writtenToKv && !result?.ok) throw new Error('文件元数据未登记。');
 }
 
 // URL imports historically respect the KV mirror switch even for Telegram.
@@ -46,17 +52,20 @@ export async function persistUploadMetadata(env, key, metadata) {
  * @param {any} env - Pages environment (needs the `img_url` KV binding)
  * @param {string} key - Storage key of the file
  * @param {FileMetadata} metadata - File metadata to store
+ * @param {{requireRegistered?: boolean}} [options]
  * @returns {Promise<void>}
  */
-export async function persistMirrorMetadata(env, key, metadata) {
+export async function persistMirrorMetadata(env, key, metadata, { requireRegistered = false } = {}) {
   recordStorageNode(env, metadata);
+  let writtenToKv;
   if (metadata.telegramChunked) {
     const { telegramChunks, ...index } = metadata;
-    await putKvFileMetadata(env, key, index, JSON.stringify(metadata));
+    writtenToKv = await putKvFileMetadata(env, key, index, JSON.stringify(metadata));
   } else {
-    await putKvFileMetadata(env, key, metadata);
+    writtenToKv = await putKvFileMetadata(env, key, metadata);
   }
-  await putRecordIndex(env, key, { metadata });
+  const result = await putRecordIndex(env, key, { metadata });
+  if (requireRegistered && !writtenToKv && !result?.ok) throw new Error('文件元数据未登记。');
 }
 
 // Register protection with the file on its first write. The storage key here is

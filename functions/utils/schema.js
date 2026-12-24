@@ -968,6 +968,15 @@ const M0040_SHOW_SOURCE_LIFECYCLE = [
     END`,
 ];
 
+// Content is a lookup hint, not a file identity or an upload reservation.
+// Same-content logical files are valid; continue to enforce id and share slug uniqueness.
+const M0041_FILE_CONTENT_LOOKUP = [
+  `CREATE INDEX IF NOT EXISTS idx_files_content_lookup ON files(content_sha, uploaded_at DESC, id)
+    WHERE content_sha IS NOT NULL AND trashed_at IS NULL AND is_folder = 0`,
+  `DROP INDEX IF EXISTS idx_files_active_content_sha`,
+  `DROP INDEX IF EXISTS idx_files_content_sha`,
+];
+
 export const MIGRATIONS = [
   { id: '0001_files', statements: M0001_FILES },
   {
@@ -1069,6 +1078,7 @@ export const MIGRATIONS = [
     statements: M0039_SHOW_SOURCE,
   },
   { id: '0040_show_source_lifecycle', atomic: true, statements: M0040_SHOW_SOURCE_LIFECYCLE },
+  { id: '0041_file_content_lookup', atomic: true, statements: M0041_FILE_CONTENT_LOOKUP },
 ];
 
 // ============================================================================

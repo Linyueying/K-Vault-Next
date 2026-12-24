@@ -20,8 +20,8 @@ import { inferFileType } from './file-type.js';
  *    时：查询类返回 null（调用方回落到 KV），写入类静默 no-op。
  *    这让代码可以先合进仓库、跑在纯 KV 环境上而零影响；绑上 D1 后自动生效。
  *
- * 3. **去重靠约束**：`INSERT ... ON CONFLICT(content_sha) DO NOTHING`，
- *    由 SQLite 唯一索引保证，无竞态窗口。
+ * 3. **内容查重不约束文件身份**：活跃文件的 content_sha 索引提供候选，
+ *    仅显式查重使用；并发请求可能分别写入，任务幂等由请求键另行保证。
  *
  * 4. **不参与鉴权**：本模块只做数据读写，block/whitelist/密码判断仍在调用方。
  *
@@ -420,7 +420,7 @@ export async function putFileRecord(env, id, kvKey, metadata, options = {}) {
 
     return { ok: true };
   } catch (error) {
-    // 唯一索引冲突（同 slug / 同 sha 被别的记录占用）等，交由调用方决定是否致命
+    // 唯一索引冲突（如 slug 被别的记录占用）等，交由调用方决定是否致命
     return { ok: false, error: error?.message || 'd1-write-failed' };
   }
 }
@@ -575,7 +575,7 @@ export async function findFileOwnerBySlug(env, slug) {
 /**
  * @param {any} env - Pages 运行时绑定
  * @param {string} sha
- * @param {{ttlSeconds?: string|number}} [options]
+ * @param {{ttlSeconds?: string|number, folderPath?: string}} [options]
  * @returns {Promise<D1FileLookup|null>}
  */
 export async function findByContentSha(env, sha, options = {}) {
@@ -583,14 +583,18 @@ export async function findByContentSha(env, sha, options = {}) {
   if (!isD1Enabled(env) || !sha) return null;
 
   const ttlMs = Number(options.ttlSeconds) > 0 ? Number(options.ttlSeconds) * 1000 : 0;
-  /** @type {(string|number)[]} */
+  /** @type {(string|number|null)[]} */
   const params = [String(sha)];
-  let sql = 'SELECT * FROM files WHERE content_sha = ? AND trashed_at IS NULL';
+  let sql = 'SELECT * FROM files WHERE content_sha = ? AND trashed_at IS NULL AND is_folder = 0';
+  if (options.folderPath !== undefined) {
+    sql += ' AND folder_path IS ?';
+    params.push(options.folderPath || null);
+  }
   if (ttlMs > 0) {
     sql += ' AND uploaded_at > ?';
     params.push(Date.now() - ttlMs);
   }
-  sql += ' LIMIT 1';
+  sql += ' ORDER BY uploaded_at DESC, id ASC LIMIT 1';
 
   try {
     const row = await env.DB.prepare(sql).bind(...params).first();

@@ -11,6 +11,7 @@ import { findDuplicate, recordDuplicate } from '../../utils/dedup-index.js';
 import { isD1Enabled } from '../../utils/metadata-d1.js';
 import { shouldWriteKvLegacy } from '../../utils/runtime-config.js';
 import { findShareSlugOwner } from '../../utils/share-options.js';
+import { persistUploadMetadata } from '../../utils/upload-record.js';
 import {
   begin as beginIdempotency,
   complete as completeIdempotency,
@@ -189,7 +190,7 @@ export async function applyApiUploadMetadata(env, key, originalMetadata, options
   //
   // 为什么必须在这里写：D1 的 `files.content_sha` 列取自
   // `metadata.contentSha || metadata.sha256`（见 metadata-d1.js 的
-  // metadataToColumns），而 `content_sha` 上那条唯一索引正是去重查询的
+  // metadataToColumns），而 `content_sha` 上的查询索引正是去重查询的
   // 依据。此前 SHA-256 只在「预检分支」里算了一次、用完即弃，从未写回元
   // 数据 —— 于是**首次上传的 D1 行 content_sha 恒为 NULL**，第二次传同
   // 一份内容时查不到任何记录，去重永远不会命中（`--dedupe` 形同虚设）。
@@ -391,7 +392,7 @@ export async function onRequestPost(context) {
   // 上传）也远不如小文件场景明显。
   let contentSha256 = '';
   let s3Body;
-  // The content index is unique. A file with new share settings needs an independent record.
+  // A file with new share settings needs an independent record, never a dedup hit.
   if (!hasShareSettings && file.size > 0 && file.size <= DEDUP_MAX_INLINE_BYTES && env?.img_url) {
     try {
       const bytes = await file.arrayBuffer();
@@ -434,7 +435,7 @@ export async function onRequestPost(context) {
     // 去重预检：只有显式要求时才查（查重本身很便宜，但语义上该由调用方决定）。
     if (deduplicate && contentSha256) {
       try {
-        // D1 优先（content_sha 唯一索引 + 90 天窗口），未命中回落 KV 的存量键。
+        // D1 优先（content_sha 查询索引 + 90 天窗口）；兼容模式可回落 KV。
         // 命中后统一成 `existing` 的原形状，下面拼响应的代码无需改动。
         const hit = await findDuplicate(env, contentSha256, {
           ttlSeconds: DEDUP_TTL_SECONDS,
@@ -491,22 +492,27 @@ export async function onRequestPost(context) {
     const uploadResponse = await uploadInternal(context, {
       parsedForm: formData,
       s3Fingerprint: storage === 's3' && contentSha256 ? { file, sha256: contentSha256, body: s3Body } : undefined,
-      writeMetadata: hasShareSettings ? async (targetEnv, key, originalMetadata) => {
+      writeMetadata: async (targetEnv, key, originalMetadata) => {
         try {
-          const metadata = await applyApiUploadMetadata(targetEnv, key, originalMetadata, shareOptions);
+          // Register the original file identity and content fingerprint together.
+          // Do not look up or rewrite the newly published record afterwards.
+          const metadata = hasShareSettings
+            ? await applyApiUploadMetadata(targetEnv, key, originalMetadata, shareOptions)
+            : { ...originalMetadata, ...(contentSha256 ? { contentSha: contentSha256 } : {}) };
+          if (!hasShareSettings) await persistUploadMetadata(targetEnv, key, metadata, { requireRegistered: true });
           storedRecord = { key, record: { metadata } };
         } catch (error) {
           metadataError = error;
           throw error;
         }
-      } : undefined,
+      },
     });
     if (metadataError) {
       if (typeof metadataError === 'object' && 'message' in metadataError &&
           typeof metadataError.message === 'string' && metadataError.message.includes('已被占用')) {
         return apiError('SLUG_CONFLICT', '自定义短链标识已被占用。', 409);
       }
-      return apiError('UPLOAD_METADATA_FAILED', '写入上传分享设置失败。', 500);
+      return apiError('UPLOAD_METADATA_FAILED', hasShareSettings ? '写入上传分享设置失败。' : '写入上传元数据失败。', 500);
     }
 
     let uploadPayload = null;
@@ -551,20 +557,7 @@ export async function onRequestPost(context) {
     const lookup = storedRecord ?? (skipTelegramMetadata
       ? null
       : await findRecordByFileId(env, publicId));
-    let metadata = lookup?.record?.metadata || {};
-    if (!storedRecord && lookup?.key && contentSha256) {
-      try {
-        metadata = await applyApiUploadMetadata(env, lookup.key, lookup.record.metadata, {
-          contentSha: contentSha256,
-        });
-      } catch (error) {
-        const message = error?.message || '写入上传元数据失败。';
-        if (message.includes('已被占用')) {
-          return apiError('SLUG_CONFLICT', message, 409);
-        }
-        return apiError('UPLOAD_METADATA_FAILED', message, 500);
-      }
-    }
+    const metadata = lookup?.record?.metadata || {};
 
     const canonicalId = lookup?.key || publicId;
     const fileName = metadata.fileName || file.name || signedTelegram?.fileName || canonicalId;

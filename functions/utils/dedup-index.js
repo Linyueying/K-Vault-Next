@@ -9,8 +9,8 @@
  * **写一次 + 读一次** KV。而 KV 的免费写额度是 **1000 次/天** —— 全站最窄的
  * 一份额度。去重索引本质上是个缓存，却占着最贵的资源。
  *
- * D1 侧已经有现成的索引：`files.content_sha` 上建了唯一索引
- * （`idx_files_content_sha`），文件记录本来就要写 D1，去重信息随之落库，
+ * D1 侧使用 `files.content_sha` 的活跃文件查询索引；
+ * 同一指纹允许多个独立文件记录，查重信息随登记落库，
  * **不需要额外任何一次写**。
  *
  * ## TTL 语义怎么保住
@@ -31,6 +31,7 @@
 import { findByContentSha, isD1Enabled } from './metadata-d1.js';
 import { getRecordWithKey } from './file-record.js';
 import { normalizeFolderPath } from './file-list.js';
+import { isD1Required } from './d1-authority.js';
 
 /** KV 去重索引键前缀（D1 可用时不再写入，仅为兜底保留）。 */
 export const DEDUP_KEY_PREFIX = 'sha_dup:';
@@ -38,7 +39,7 @@ export const DEDUP_KEY_PREFIX = 'sha_dup:';
 /**
  * 按内容 SHA 查重。
  *
- * D1 优先，未命中回落 KV。两条路统一成同一形状返回，调用方无需分支。
+ * D1 优先；仅兼容模式未命中时回落 KV。两条路返回统一形状。
  *
  * @param {any} env
  * @param {string} sha - 内容 SHA-256 十六进制
@@ -61,7 +62,7 @@ export async function findDuplicate(env, sha, options = {}) {
   const { folderPath } = options;
 
   // ---------- 路径 A：D1 ----------
-  const hit = await findByContentSha(env, sha, { ttlSeconds });
+  const hit = await findByContentSha(env, sha, { ttlSeconds, folderPath });
   if (hit?.record?.metadata &&
       (folderPath === undefined || normalizeFolderPath(hit.record.metadata.folderPath) === folderPath)) {
     const m = hit.record.metadata;
@@ -82,6 +83,8 @@ export async function findDuplicate(env, sha, options = {}) {
   // 两个用途：D1 未绑定（回滚态），以及迁移前写入的存量 `sha_dup:` 键。
   if (!env?.img_url) return null;
   try {
+    // An authoritative D1 miss must not be replaced by a stale legacy receipt.
+    if (await isD1Required(env)) return null;
     const raw = await env.img_url.get(`${DEDUP_KEY_PREFIX}${sha}`, { type: 'json' });
     if (!raw || typeof raw !== 'object') return null;
     const kvKey = String(raw.publicId || raw.directId || '');
