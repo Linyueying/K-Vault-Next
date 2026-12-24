@@ -383,7 +383,26 @@ export function parseOriginsFromString(raw) {
     .filter(Boolean);
 }
 
-/** 分片暂存后端归一化：非 r2/kv 一律回落 auto（有 R2 就用 R2） */
+/**
+ * These are config groups, not provider IDs or upload task states. A legacy
+ * metadata-write switch cannot select a storage adapter.
+ * @typedef {{chunkBackend: 'kv'|'r2'|'auto'}} UploadConfig
+ * @typedef {{telegramLiveEnabled: boolean}} DownloadConfig
+ * @typedef {{writeKvLegacy: boolean}} StorageConfig
+ * @typedef {{upload: UploadConfig, download: DownloadConfig, storage: StorageConfig}} TransferConfigs
+ * @typedef {{CHUNK_BACKEND?: unknown, KV_LEGACY_WRITE?: unknown, img_url?: {get?: (key: string, options: {type: 'json'}) => Promise<unknown>}}} ConfigReadEnv
+ */
+/**
+ * @template {object} T
+ * @typedef {{key: string, cache?: boolean, fromEnv: (env: ConfigReadEnv) => T,
+ *   normalize: (raw: Partial<Record<keyof T, unknown>>, base: T) => T}} TransferConfigGroup
+ */
+
+/**
+ * 分片暂存后端归一化：非 r2/kv 一律回落 auto（有 R2 就用 R2）。
+ * @param {unknown} raw
+ * @returns {UploadConfig['chunkBackend']}
+ */
 function normalizeChunkBackend(raw) {
   const mode = String(raw ?? '').trim().toLowerCase();
   return mode === 'kv' || mode === 'r2' ? mode : 'auto';
@@ -402,6 +421,9 @@ const GUEST_ENV_MAP = {
  * 环境变量只有字符串，KV 里却可能是真布尔。历史上 guest.enabled 用的是
  * `String(v) === 'true'`（即只认字面量 'true'），这里保持同样的严格度：
  * 不把 '1' / 'yes' 当 true，避免出现「写了 1 以为开了其实没开」。
+ * @param {unknown} value
+ * @param {boolean} fallback
+ * @returns {boolean}
  */
 function toBool(value, fallback) {
   if (typeof value === 'boolean') return value;
@@ -439,28 +461,28 @@ const GROUPS = {
         : base.allowedOrigins
     })
   },
-  upload: {
+  upload: /** @satisfies {TransferConfigGroup<UploadConfig>} */ ({
     key: 'config:upload',
     fromEnv: (env) => ({ chunkBackend: normalizeChunkBackend(env?.CHUNK_BACKEND) }),
     normalize: (raw, base) => ({
       chunkBackend: normalizeChunkBackend(raw?.chunkBackend ?? base?.chunkBackend)
     })
-  },
-  download: {
+  }),
+  download: /** @satisfies {TransferConfigGroup<DownloadConfig>} */ ({
     key: 'config:download',
     // 仅在决定是否提供/启动新实验任务时读取；不要用进程内旧值放行新任务。
     cache: false,
     fromEnv: () => ({ telegramLiveEnabled: false }),
     normalize: (raw) => ({ telegramLiveEnabled: raw?.telegramLiveEnabled === true })
-  },
-  storage: {
+  }),
+  storage: /** @satisfies {TransferConfigGroup<StorageConfig>} */ ({
     key: STORAGE_CONFIG_KEY,
     // 环境变量基线：缺省即 true（保持双写），只有显式写 'false' 才停写。
     fromEnv: (env) => ({
       writeKvLegacy: toBool(env?.KV_LEGACY_WRITE, true)
     }),
     normalize: (raw, base) => normalizeStorageConfig(raw, base)
-  },
+  }),
   branding: {
     key: BRANDING_CONFIG_KEY,
     // 环境变量基线：缺省即 K-Vault-NEXT。SITE_NAME 是站点对外显示名
@@ -654,6 +676,9 @@ export function readGuestConfigFromEnv(env) {
  * `writeKvLegacy` 未传入时**保持 base 原值**（与 updateFileMetadataFields
  * 的「只改显式传入的字段」同源），这样后台只提交 `{storage:{writeKvLegacy}}`
  * 一个字段时不会顺手把未来新增的字段抹掉。
+ * @param {{writeKvLegacy?: unknown}|null|undefined} raw
+ * @param {StorageConfig|null} [fallback]
+ * @returns {StorageConfig}
  */
 export function normalizeStorageConfig(raw, fallback) {
   const base = fallback || { writeKvLegacy: true };
@@ -685,7 +710,10 @@ export function normalizeBrandingConfig(raw, fallback) {
   };
 }
 
-/** 从环境变量读取存储策略（部署期设定的基线，缺省 true） */
+/** 从环境变量读取存储策略（部署期设定的基线，缺省 true）
+ * @param {ConfigReadEnv} env
+ * @returns {StorageConfig}
+ */
 export function readStorageConfigFromEnv(env) {
   return GROUPS.storage.fromEnv(env);
 }
@@ -975,9 +1003,22 @@ export async function getAirdropConfig(env) {
 }
 
 /**
+ * @template {keyof TransferConfigs} G
+ * @overload
+ * @param {ConfigReadEnv} env
+ * @param {G} group
+ * @returns {Promise<TransferConfigs[G] & {source: 'kv'|'env'}>}
+ */
+/**
+ * @overload
+ * @param {object} env
+ * @param {string} group
+ * @returns {Promise<object>}
+ */
+/**
  * 读取任意配置组：KV 覆盖 > 环境变量基线。
  *
- * @param {object} env - Pages 环境（需要 img_url KV 绑定）
+ * @param {ConfigReadEnv} env - Pages 环境（需要 img_url KV 绑定）
  * @param {string} group - 分组名（见 CONFIG_GROUPS）
  * @returns {Promise<object>} 配置值并附带 `source: 'kv' | 'env'`
  */
@@ -1117,12 +1158,16 @@ export async function getCorsConfigResolved(env) {
   return getRuntimeConfig(env, 'cors');
 }
 
-/** 分片上传暂存后端（含 source 标记） */
+/** 分片上传暂存后端（含 source 标记）
+ * @param {ConfigReadEnv} env
+ * @returns {Promise<UploadConfig & {source: 'kv'|'env'}>} */
 export async function getUploadConfigResolved(env) {
   return getRuntimeConfig(env, 'upload');
 }
 
-/** 存储回滚模式配置（含 source 标记） */
+/** 存储回滚模式配置（含 source 标记）
+ * @param {ConfigReadEnv} env
+ * @returns {Promise<StorageConfig & {source: 'kv'|'env'}>} */
 export async function getStorageConfigResolved(env) {
   return getRuntimeConfig(env, 'storage');
 }
@@ -1149,7 +1194,7 @@ export async function getShowConfigResolved(env) {
  * 多写一次 KV 只是浪费额度，而错误地停写会让文件记录只剩 D1 一份，
  * 属于「宁可保守」的取舍。
  *
- * @param {object} env
+ * @param {ConfigReadEnv} env
  * @returns {Promise<boolean>}
  */
 export async function shouldWriteKvLegacy(env) {
@@ -1174,7 +1219,7 @@ export async function shouldWriteKvLegacy(env) {
  * 希望一次性决定写不写；把「异步回源」和「同步判定」拆成两个函数，
  * 调用方就能显式表达自己的取舍（常见做法是 `?? await ...`）。
  *
- * @param {object} env
+ * @param {ConfigReadEnv} env
  * @returns {boolean|null}
  */
 export function shouldWriteKvLegacySync(env) {
