@@ -92,7 +92,7 @@ export function matchesOwner(object,row) {
   return object?.customMetadata?.entry===row.id && Number(object.size)===row.bytes && (!row.r2_etag || object.etag===row.r2_etag);
 }
 /**
- * @param {ReadableStream<Uint8Array>} body
+ * @param {ReadableStream<Uint8Array<ArrayBuffer>>} body
  * @returns {ByobReaderWithReadAtLeast | null}
  */
 function nativeExactReader(body) {
@@ -111,7 +111,7 @@ const WRONG_LENGTH='实际字节数与声明不一致。', TOO_LARGE='请求超�
  * @param {boolean} [exact]
  * @param {number} [timeoutMs]
  * @param {{ preferNativeExact?: boolean }} [options]
- * @returns {Promise<Uint8Array>}
+ * @returns {Promise<Uint8Array<ArrayBuffer>>} Both readers return a view over the locally allocated, transferable destination.
  */
 export async function boundedBody(request,limit,exact=false,timeoutMs=45000,{preferNativeExact=false}={}) {
   const body=request.body;
@@ -131,7 +131,7 @@ export async function boundedBody(request,limit,exact=false,timeoutMs=45000,{pre
     }
     for (;;) {
       // native 分支已提前返回，到这里 reader 一定是默认 reader。
-      const {done,value}=await Promise.race([/** @type {ReadableStreamDefaultReader<Uint8Array>} */ (reader).read(),stopped]);
+      const {done,value}=await Promise.race([/** @type {ReadableStreamDefaultReader<Uint8Array<ArrayBuffer>>} */ (reader).read(),stopped]);
       if (done) break;
       if (value.byteLength>limit-received) fail(413,TOO_LARGE);
       dst.set(value,received); received+=value.byteLength;

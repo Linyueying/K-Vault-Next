@@ -1,3 +1,4 @@
+// @ts-check
 import { CollectError, LIVE, NOW, TARGET, boundedBody, fail, hex, json, matchesOwner, random, reserveSubmission, statement, submissionHeaders } from './collect-shared.js';
 export { errorResponse } from './collect-shared.js';
 import { multipartRequest, cleanupMultipart, collectTelegramManifest, telegramCleanupRecords, stopTelegramIntake, attestTelegramCleanup, MAX_FILE_BYTES, MAX_LINK_BYTES } from './collect-multipart.js';
@@ -7,6 +8,21 @@ import { requireOperationalD1, readD1Authority } from './d1-authority.js';
 import { changedCount } from './d1-result.js';
 import { invalidateFileList } from './file-list.js';
 import { inferFileType } from './file-type.js';
+
+/** @typedef {import('./collect-shared.js').StoredObject} CollectObject */
+/** @typedef {{
+ *   head: (key:string) => Promise<(CollectObject & {body?:never})|null>,
+ *   get: (key:string) => Promise<(CollectObject & {body:ReadableStream<Uint8Array<ArrayBuffer>>})|null>,
+ *   put: (key:string, bytes:Uint8Array, options: {onlyIf:{etagDoesNotMatch:string},customMetadata:Record<string,string>,
+ *     httpMetadata?:{contentType:string,contentDisposition:string}}) => Promise<CollectObject|null>,
+ *   delete: (key:string) => Promise<unknown>
+ * }} CollectObjectBucket */
+/** @typedef {import('./d1-authority.js').D1AuthorityEnv & import('./file-delivery/telegram.js').TelegramReadEnv
+ *   & {R2_BUCKET?:CollectObjectBucket, DB?:{batch:(statements:unknown[])=>Promise<import('./d1-result.js').D1ChangeResult[]>}}} CollectBindings */
+/** @typedef {{env:CollectBindings, request:Request, data?:{manageAuth?:{authenticated?:boolean}}}} CollectContext */
+/** @typedef {import('./collect-multipart.js').MultipartLink & {title:string,expires_at:number}} PublicLink */
+/** The admin read uses a narrower projection than the multipart entry lookup.
+ * @typedef {import('./collect-multipart.js').CollectSource & import('./collect-shared.js').CollectEntryRow & {name:string,object_key:string}} ReceivedEntry */
 
 export const MAX_BYTES = 4 * 1024 * 1024;
 const CLEAN_AFTER = 60 * 60 * 1000;
@@ -19,14 +35,17 @@ const HISTORY_CLEARED = 2;
 let inFlight=0;
 
 function invalidLink() { fail(404,'链接不可用。'); }
+/** @param {unknown} value @param {number} min @param {number} max @returns {number} */
 function num(value,min,max) {
-  if (!Number.isSafeInteger(value) || value<min || value>max) fail(400,'限额或有效期无效。');
-  return value;
+  if (!Number.isSafeInteger(value) || /** @type {number} */ (value)<min || /** @type {number} */ (value)>max) fail(400,'限额或有效期无效。');
+  return /** @type {number} */ (value);
 }
+/** @param {unknown} value @returns {string} */
 function id(value) {
   if (typeof value!=='string' || !/^[a-f0-9]{32}$/.test(value)) fail(400,'编号无效。');
   return value;
 }
+/** @param {CollectBindings} env @returns {Promise<void>} */
 export async function requireCollect(env) {
   if (!env.DB?.batch || !env.img_url?.get) fail(503,'收件需要已接管的 D1 与 KV。');
   await requireOperationalD1(env);
@@ -37,6 +56,7 @@ export async function requireCollect(env) {
 }
 // D1 owns the bucket identity. A missing marker is never re-created once
 // activated. Do not accidentally accept or clean data in a replacement bucket.
+/** @param {CollectBindings} env @param {boolean} [initialize] @returns {Promise<CollectObjectBucket>} */
 async function boundBucket(env, initialize=false) {
   const bucket=env.R2_BUCKET;
   if (!bucket?.head || !bucket?.put || !bucket?.delete || !bucket?.get) fail(503,'需要绑定私有 R2。');
@@ -64,11 +84,13 @@ async function boundBucket(env, initialize=false) {
   if (!row?.ready || row.bucket_nonce!==nonce) fail(503,'绑定的桶与收件存储身份不符。');
   return bucket;
 }
+/** @param {Request} req @param {boolean} required */
 export function sameOrigin(req, required) {
   const origin=req.headers.get('Origin');
   if ((origin!==null || required) && origin!==new URL(req.url).origin) fail(403,'请求来源无效。');
   if (req.headers.get('Sec-Fetch-Site')==='cross-site') fail(403,'请求来源无效。');
 }
+/** @param {Request} request @returns {Promise<Record<string,unknown>>} The body is an object, not yet a validated action. */
 export async function adminBody(request) {
   sameOrigin(request,true);
   if (request.headers.get('Content-Type')?.split(';')[0]!=='application/json') fail(415,'需要 JSON。');
@@ -76,6 +98,7 @@ export async function adminBody(request) {
   try { const data=JSON.parse(new TextDecoder().decode(bytes)); if (data && typeof data==='object' && !Array.isArray(data)) return data; } catch {}
   fail(400,'无效的 JSON。');
 }
+/** @param {Request} request @returns {Promise<PublicLink>} */
 async function publicLink(env,request) {
   const match=/^Collect ([0-9a-f]{64})$/.exec(request.headers.get('Authorization')||'');
   if (!match) invalidLink();
@@ -85,6 +108,7 @@ async function publicLink(env,request) {
   return link;
 }
 function accepted() { return json({received:true},201); }
+/** @param {string} link @param {string} key @param {string} name @param {number} size @returns {Promise<Response|null>} */
 async function replay(env,link,key,name,size) {
   const row=await statement(env,'SELECT state,name,bytes FROM collect_entries WHERE link_id=? AND retry_key=?',link,key).first();
   if (!row) return null;
@@ -92,6 +116,7 @@ async function replay(env,link,key,name,size) {
   if (['received','accepted','rejected'].includes(row.state)) return accepted();
   fail(409,'此次提交仍在处理或需要重新选择文件。');
 }
+/** @param {Pick<CollectContext,'env'|'request'>} context @returns {Promise<Response>} */
 export async function visitorRequest({env,request}) {
   if (!['GET','POST'].includes(request.method)) fail(405,'不支持此操作。');
   sameOrigin(request,false);
@@ -180,6 +205,7 @@ async function preferredStorage(env) {
   const row=await statement(env,'SELECT backend FROM collect_preferences WHERE singleton=1').first();
   return row?.backend==='r2'?'r2':'telegram';
 }
+/** @param {Request} request @param {Record<string,unknown>} b @returns {Promise<Response>} */
 async function createLink(env,request,b) {
   const title=typeof b.title==='string'?b.title.trim():'';
   if (!title || title.length>80 || /[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/u.test(title)) fail(400,'标题应为 1 至 80 个字符。');
@@ -188,7 +214,7 @@ async function createLink(env,request,b) {
       (folder && folder.split('/').some(s=>!s || s==='.' || s==='..' || s!==s.trim()))) fail(400,'请选择有效的目标目录。');
   const days=num(b.days,1,30), files=num(b.maxFiles,1,500), max=num(b.maxFileBytes,1,MAX_FILE_BYTES), total=num(b.maxTotalBytes,max,MAX_LINK_BYTES);
   const backend=b.storage??await preferredStorage(env);
-  if(!['r2','telegram'].includes(backend))fail(400,'请选择收件存储类型。');
+  if(!/** @type {readonly unknown[]} */ (['r2','telegram']).includes(backend))fail(400,'请选择收件存储类型。');
   const identity=backend==='telegram'?collectTelegramConfig(env):null;
   if(backend==='r2')await boundBucket(env,true);
   else {
@@ -202,9 +228,11 @@ async function createLink(env,request,b) {
   if (!changedCount(result)) fail(409,'目标目录不存在，或缺少目录标记。请先在文件管理中创建目录。');
   return json({id:link,url:new URL('/collect.html#'+token,request.url).href},201);
 }
+/** @param {string} entry @returns {Promise<ReceivedEntry|null>} */
 function receivedEntry(env,entry) {
   return statement(env,"SELECT e.id,e.name,e.bytes,e.object_key,e.r2_etag,l.backend,l.telegram_bot_id,l.telegram_chat_id FROM collect_entries e JOIN collect_links l ON l.id=e.link_id WHERE e.id=? AND e.state='received'",entry).first();
 }
+/** @param {ReceivedEntry} row */
 async function checkStoredEntry(env,row) {
   if(row.backend==='telegram'){
     const metadata=await collectTelegramManifest(env,row);
@@ -216,6 +244,7 @@ async function checkStoredEntry(env,row) {
   if(!matchesOwner(await bucket.head(row.object_key),row))fail(503,'原始文件缺失或身份不符，不会接收到目录。');
   return null;
 }
+/** @param {Response} response @param {string} name @returns {Response} */
 function attachment(response,name) {
   const headers=new Headers(response.headers);
   headers.set('Content-Type','application/octet-stream');
@@ -227,6 +256,7 @@ function attachment(response,name) {
   headers.delete('Access-Control-Allow-Credentials');
   return new Response(response.body,{status:response.status,headers});
 }
+/** @param {CollectContext} context @param {string} entry @returns {Promise<Response>} */
 async function downloadEntry(context,entry) {
   const {env,request}=context,row=await receivedEntry(env,entry);
   if(!row)fail(404,'收件不可用。');
@@ -244,6 +274,7 @@ async function downloadEntry(context,entry) {
   if(!matchesOwner(object,row))fail(503,'收件内容不可用。');
   return attachment(new Response(request.method==='HEAD'?null:object.body,{headers:{'Content-Length':String(row.bytes)}}),row.name);
 }
+/** @param {string} entry @returns {Promise<Response>} */
 async function acceptEntry(env,entry) {
   const row=await receivedEntry(env,entry);
   if (!row) fail(409,'收件不存在或已处理。');
@@ -266,6 +297,7 @@ async function acceptEntry(env,entry) {
   invalidateFileList();
   return json({ok:true});
 }
+/** @param {CollectContext} context @returns {Promise<Response>} */
 export async function managerRequest(context) {
   const {env,request,data}=context;
   // The Pages /api/manage middleware authenticates; a raw route invocation, v1
@@ -284,7 +316,7 @@ export async function managerRequest(context) {
   const b=await adminBody(request);
   if (b.action==='create') return createLink(env,request,b);
   if(b.action==='set-default-storage'){
-    if(!['telegram','r2'].includes(b.storage))fail(400,'收件存储无效。');
+    if(!/** @type {readonly unknown[]} */ (['telegram','r2']).includes(b.storage))fail(400,'收件存储无效。');
     await statement(env,'INSERT INTO collect_preferences(singleton,backend) VALUES(1,?) ON CONFLICT(singleton) DO UPDATE SET backend=excluded.backend',b.storage).run();
     return json({ok:true,defaultStorage:b.storage});
   }
