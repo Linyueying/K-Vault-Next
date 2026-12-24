@@ -156,12 +156,9 @@ export async function applyEntityTag(context, response) {
       statusText: response.statusText,
       headers,
     });
-  } catch (error) {
-    if (error && (typeof error === 'object' || typeof error === 'function') && 'message' in error) {
-      console.warn('Failed to attach ETag:', error?.message || error);
-    } else {
-      console.warn('Failed to attach ETag.');
-    }
+  } catch (caught) {
+    const error = /** @type {{message?: unknown} | null | undefined} */ (caught);
+    console.warn('Failed to attach ETag:', error?.message || error);
     return response;
   }
 }

@@ -249,13 +249,10 @@ export function applyDownloadDisposition(context, response) {
       statusText: response.statusText,
       headers,
     });
-  } catch (error) {
+  } catch (caught) {
     // 头改写属于锦上添花：失败时退回原响应，不要让下载整个挂掉
-    if (error && (typeof error === 'object' || typeof error === 'function') && 'message' in error) {
-      console.warn('Failed to apply download disposition:', error?.message || error);
-    } else {
-      console.warn('Failed to apply download disposition.');
-    }
+    const error = /** @type {{message?: unknown} | null | undefined} */ (caught);
+    console.warn('Failed to apply download disposition:', error?.message || error);
     return response;
   }
 }
