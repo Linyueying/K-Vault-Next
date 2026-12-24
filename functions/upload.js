@@ -1,3 +1,4 @@
+// @ts-check
 import { serveWorkspacePage } from "./utils/workspace-page.js";
 import { MAX_UPLOAD_FORM_BYTES, readUploadForm, UploadBodyTooLarge } from './utils/upload-body.js';
 import { sendTelegramFileStreaming } from './utils/telegram-transfer.js';
@@ -44,9 +45,12 @@ const DIRECT_UPLOAD_MAX_BYTES = MAX_IN_MEMORY_ASSEMBLY;
 export const onRequestGet = serveWorkspacePage;
 export const onRequestHead = serveWorkspacePage;
 
+/** @type {(context:Parameters<typeof handleDirectUpload>[0], options?:DirectUploadOptions) => Promise<Response>} */
 export const onRequestPost = observeUploadRequest('direct', handleDirectUpload);
 
-async function handleDirectUpload(context, timing, {
+/** @typedef {{parsedForm?:FormData, s3Fingerprint?:{file:File,sha256:string,body?:ArrayBuffer},
+ *   adminOnly?:boolean, writeMetadata?:typeof persistUploadMetadata}} DirectUploadOptions */
+async function handleDirectUpload(context, timing, /** @type {DirectUploadOptions} */ {
   parsedForm,
   s3Fingerprint,
   adminOnly = false,
@@ -131,6 +135,7 @@ async function handleDirectUpload(context, timing, {
     if (rawR2 && request.headers.has('X-Telegram-File')) return errorResponse('直传文件描述冲突', 400);
     const descriptor = !parsedForm && request.headers.get(rawR2 ? 'X-R2-File' : 'X-Telegram-File');
     let rawFile;
+    /** @type {FormData|URLSearchParams} */
     let formData = parsedForm;
     if (rawR2 || descriptor) {
       if (!request.body || declaredLength <= 0 || !Number.isSafeInteger(declaredLength) ||
@@ -239,7 +244,7 @@ async function handleDirectUpload(context, timing, {
       const hashedBody = fingerprint?.body;
       const body = storageMode === 'webdav' && uploadFile instanceof Blob ? uploadFile
         : hashedBody instanceof ArrayBuffer && hashedBody.byteLength === uploadFile.size ? hashedBody
-        : await uploadFile.arrayBuffer();
+        : await /** @type {File} */ (uploadFile).arrayBuffer(); // Raw descriptors above are forced to R2 or Telegram, never a buffered provider.
       const item = await saveBufferedUpload(env, storageMode, body, {
         fileName, extension: fileExtension, contentType: uploadFile.type, folderPath,
         sha256: fingerprint?.sha256,

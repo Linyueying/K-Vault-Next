@@ -277,7 +277,7 @@ async function postTelegramMessage(payload, env) {
 /**
  * @param {{chatId?: string|number,replyToMessageId?: string|number,directLink?: string,fileId?: string,
  *   messageId?: string|number,fileName?: string,fileSize?: number,text?: string}} notice
- * @param {Parameters<typeof buildTelegramBotApiUrl>[0]} env
+ * @param {Record<string,unknown>} env
  */
 export async function sendTelegramUploadNotice(
   {

@@ -1,6 +1,7 @@
+// @ts-check
 import { readExactUploadBytes } from '../../utils/upload-body.js';
 import { sessionError } from '../../utils/staged-upload-session.js';
-import { getOwnerId, readUploadTask, computeExpectedChunkSize } from '../../utils/upload-task.js';
+import { hasR2MultipartHandle, getOwnerId, readUploadTask, computeExpectedChunkSize } from '../../utils/upload-task.js';
 import { isS3NativeId, isS3NativeTask, sendNativeS3Part } from '../../utils/s3-native-upload.js';
 import { chunkSha256, isChunkSha256, isSampledUpload } from '../../utils/upload-integrity.js';
 import { observeUploadRequest } from '../../utils/upload-metrics.js';
@@ -149,12 +150,13 @@ async function handleUploadRequest(context, timing) {
     }
     if (isS3NativeTask(taskData)) return await sendNativeS3Part(context, taskData, chunkIndex, chunkSize, sha256, timing);
     const nativeR2 = taskData.storageMode === 'r2';
-    if (nativeR2 && (!env.R2_BUCKET || !taskData.r2Multipart?.key || !taskData.r2Multipart.uploadId)) {
+    const r2Task = nativeR2 && env.R2_BUCKET && hasR2MultipartHandle(taskData) ? taskData : null;
+    if (nativeR2 && !r2Task) {
       return jsonResponse({ error: 'R2 multipart 任务信息不完整' }, 500);
     }
     if (nativeR2 && typeof FixedLengthStream === 'function') {
       if (!request.body?.pipeTo) return jsonResponse({ error: '分片正文不可流式读取', code: 'CHUNK_STREAM_UNAVAILABLE' }, 400);
-      return await uploadR2Part(env, taskData, { uploadId, chunkIndex, size: chunkSize, sha256, body: request.body, signal: request.signal, timing });
+      return await uploadR2Part(env, r2Task, { uploadId, chunkIndex, size: chunkSize, sha256, body: request.body, signal: request.signal, timing });
     }
     if (chunkBackend === 'kv' && chunkSize > MAX_KV_CHUNK_SIZE) {
       return jsonResponse({ error: '分片超过 KV 暂存上限，请配置 R2 或减小分片', code: 'KV_CHUNK_TOO_LARGE' }, 413);
@@ -168,7 +170,7 @@ async function handleUploadRequest(context, timing) {
       return jsonResponse({ error: '分片 SHA-256 校验失败', code: 'CHUNK_SHA256_MISMATCH' }, 400);
     }
     if (nativeR2) {
-      return await uploadR2Part(env, taskData, { uploadId, chunkIndex, size: chunkSize, sha256, body: chunkArrayBuffer, signal: request.signal, timing });
+      return await uploadR2Part(env, r2Task, { uploadId, chunkIndex, size: chunkSize, sha256, body: chunkArrayBuffer, signal: request.signal, timing });
     }
 
     // 写入分片数据

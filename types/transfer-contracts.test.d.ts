@@ -35,3 +35,14 @@ import type { R2PartProblem, NativeS3Problem, NativeS3ErrorCode, TelegramSendPro
 type S3Vocabulary = Check<Same<NativeS3Problem[0], NativeS3ErrorCode>>;
 type TruncatedSourceIs502 = Check<Same<Extract<R2PartProblem, [number, 'RANGE_TRUNCATED', string]>[0], 502>>;
 type NonRetryableUnknownSend = Check<Same<Extract<TelegramSendProblem, {code: 'TG_RESULT_UNKNOWN'}>['retryable'], false>>;
+
+// The observed direct entry point is also called internally from v1. Its
+// pre-parsed multipart input is explicit, never an additional HTTP field.
+type DirectEntry = typeof import('../functions/upload.js').onRequestPost;
+type DirectOpts = NonNullable<Parameters<DirectEntry>[1]>;
+type DirectMultipart = Check<Same<DirectOpts['parsedForm'], FormData | undefined>>;
+type ExactUploadBytes = Check<Same<
+  Awaited<ReturnType<typeof import('../functions/utils/upload-body.js').readExactUploadBytes>>, ArrayBuffer | null
+>>;
+type CheckedStaged = Exclude<Awaited<ReturnType<typeof import('../functions/utils/upload-completion/staged.js').prepareStagedPublication>>, Response>;
+type StagedBackend = Check<Same<CheckedStaged['staging']['chunkBackend'], string>>;

@@ -1,3 +1,4 @@
+// @ts-check
 import { collectTelegramEnv } from '../utils/collect-telegram-storage.js';
 import { withDownloadLength } from '../utils/download-length.js';
 import { getRuntimeConfig } from '../utils/runtime-config.js';
@@ -62,6 +63,13 @@ export {
 } from '../utils/file-delivery/telegram-origin.js';
 
 /** Serve file data or its browser download page. */
+/** Preserve the historical length comparison on untrusted JSON without treating
+ * a malformed value as a validated Telegram part list. @param {unknown} manifest */
+function exceedsTelegramRangeSpan(manifest) {
+  if (typeof manifest === 'string') return manifest.length > TG_DOWNLOAD_MAX_CHUNKS;
+  return manifest !== null && typeof manifest === 'object' && 'length' in manifest &&
+    Number(manifest.length) > TG_DOWNLOAD_MAX_CHUNKS;
+}
 export async function onRequest(context) {
   const startedAt = Date.now();
 
@@ -187,7 +195,7 @@ async function handleRequest(context) {
 
     const fullTelegramDownload = request.method === 'GET' && !request.headers.has('Range') &&
       record?.metadata?.telegramChunked === true &&
-      record.metadata.telegramChunks?.length > TG_DOWNLOAD_MAX_CHUNKS &&
+      exceedsTelegramRangeSpan(record.metadata.telegramChunks) &&
       inferStorageType(fileId, record.metadata) === 'telegram';
     const downloadPage = fullTelegramDownload && isBrowserFileNavigation(request);
 

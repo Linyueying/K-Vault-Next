@@ -1,3 +1,4 @@
+// @ts-check
 import { cancelStagedSession, isStagedSessionId, sessionError } from '../../utils/staged-upload-session.js';
 import { getOwnerId, normalizeUploadId, readUploadTask, isTelegramSessionId } from '../../utils/upload-task.js';
 import { abortNativeS3, isS3NativeId, isS3NativeTask, s3NativeTaskKey } from '../../utils/s3-native-upload.js';
@@ -47,6 +48,7 @@ import {
 } from '../../utils/telegram-upload-state.js';
 
 // 与 init.js 保持一致（私有辅助函数，未导出，这里自包含复制）
+/** @param {unknown} body @param {number} [status] @returns {Response} */
 function jsonResponse(body, status = 200) {
   return new Response(JSON.stringify(body), {
     status,

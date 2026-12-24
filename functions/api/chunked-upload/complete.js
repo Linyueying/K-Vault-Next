@@ -1,3 +1,4 @@
+// @ts-check
 import { STORAGE_MODES as VALID_STORAGE_TYPES } from '../../utils/storage-capabilities.js';
 import { checkAuthentication } from '../../utils/auth.js';
 import { MAX_TOTAL_CHUNKS } from '../../utils/chunk-limits.js';
@@ -179,7 +180,7 @@ async function handleUploadRequest(context) {
       if (!releaseTelegramTask) {
         return jsonResponse({ error: '任务正在处理，请重试', code: 'TG_TASK_BUSY', retryable: true }, 503);
       }
-      prepared = await prepareTelegramManifest(context, job);
+      prepared = await prepareTelegramManifest(context, { ...job, taskData });
     } else {
       prepared = await prepareStagedPublication(context, job);
     }
