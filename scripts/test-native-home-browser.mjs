@@ -1949,7 +1949,7 @@ test('browser: file upload queue shows sent bytes, speed and ETA before the rece
     await (await choosing).setFiles({name:fileName,mimeType:'application/octet-stream',buffer:Buffer.alloc(size)});
     const card=page.locator('.kv-transfer-card').filter({hasText:fileName});
     await card.getByText(/剩余约/).waitFor();
-    assert.match(await card.innerText(),/已发送 16\.0 KiB \/ 64\.0 KiB.*25%.*KiB\/s.*剩余约/s);
+    assert.match(await card.innerText(),/25%.*已发送 16\.0 KiB \/ 64\.0 KiB.*KiB\/s.*剩余约/s);
     for(const width of [320,390,1280]){
       await page.setViewportSize({width,height:800});
       assert.ok(await card.evaluate(el=>el.scrollWidth<=el.clientWidth && document.documentElement.scrollWidth<=innerWidth));
