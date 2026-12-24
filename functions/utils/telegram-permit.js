@@ -6,7 +6,8 @@ import { isChunkSha256 } from './upload-integrity.js';
 export const TELEGRAM_SEND_SPACING_MS = 3200;
 const RESERVATION_MS = 15000;
 // Distinct from a local SHA-256 and the empty string used by URL transfers.
-const FIRST_DIGEST_PENDING = 'init';
+const DIGEST_PENDING = 'init';
+const PIPELINE_PREFIX = 'next:';
 // Local chunk XHRs time out after five minutes, including any buffered ingress.
 const LOCAL_INGRESS_DEADLINE_MS = 300000;
 const SENDING_LEASE_MS = 270000;
@@ -58,7 +59,7 @@ export async function offerFirstTelegramPermit(db, task, attemptId) {
     ON CONFLICT(chat_id) DO UPDATE SET upload_id=excluded.upload_id,chunk_index=0,
       attempt=excluded.attempt,ticket=excluded.ticket,sha256=excluded.sha256,sending=0,until_ms=excluded.until_ms
     WHERE telegram_channel_permits.next_start_ms<=? AND telegram_channel_permits.until_ms<=?`)
-    .bind(attemptId, ticket, FIRST_DIGEST_PENDING, expires, task.uploadId, task.ownerId, task.telegramChatId,
+    .bind(attemptId, ticket, DIGEST_PENDING, expires, task.uploadId, task.ownerId, task.telegramChatId,
       sendKey(task.uploadId), task.telegramChatId, task.uploadId, now, now, now).run();
   if (result.success !== false && result.meta?.changes === 1) return { ticket, expiresAt: expires };
 }
@@ -202,7 +203,7 @@ export async function prepareTelegramPart(env, owner, input) {
         )
       )`).bind(chunkIndex, attemptId, crypto.randomUUID(), sha256,
         now + RESERVATION_MS, uploadId, chunkIndex, sendKey(uploadId), now, now, now,
-        FIRST_DIGEST_PENDING, Number(allowReleaseSending), abortedChunkIndex, abortedAttemptId),
+        DIGEST_PENDING, Number(allowReleaseSending), abortedChunkIndex, abortedAttemptId),
     db.prepare(`SELECT p.*,COALESCE(c.until_ms,0) AS cooldown FROM
       (SELECT ? AS chat) target LEFT JOIN telegram_channel_permits p ON p.chat_id=target.chat
       LEFT JOIN telegram_upload_cooldowns c ON c.chat_id=target.chat`).bind(chat),
@@ -218,12 +219,58 @@ export async function prepareTelegramPart(env, owner, input) {
     return Response.json({ state: 'send', ticket: slot.ticket, validForMs: slot.until_ms - at });
   }
   const canReclaim = slot.upload_id === uploadId && (
-    (!slot.sending && (slot.attempt !== attemptId || slot.chunk_index !== chunkIndex || slot.sha256 === FIRST_DIGEST_PENDING)) ||
+    (!slot.sending && (slot.attempt !== attemptId || slot.chunk_index !== chunkIndex || slot.sha256 === DIGEST_PENDING)) ||
     (allowReleaseSending && Boolean(slot.sending) && slot.chunk_index === abortedChunkIndex && slot.attempt === abortedAttemptId)
   );
   const blockedUntil = Math.max(slot.cooldown, slot.next_start_ms, ownTicket || canReclaim ? 0 : Math.min(slot.until_ms, at + 5000));
   const retryAt = blockedUntil > at ? blockedUntil : at + 500;
   return Response.json({ state: 'wait', retryAt, retryAfterMs: retryAt - at, reason: slot.cooldown > at ? 'cooldown' : 'channel' });
+}
+
+/**
+ * Resolve only the immediate predecessor's handoff. This never reserves a
+ * channel or reads the request body. consumePermit still has to win the write.
+ * @param {any} db D1 binding
+ * @param {any} task Authenticated local upload
+ * @param {number} index Zero-based part index
+ * @param {string} sha256 Digest of this part
+ * @param {string|null} attemptId Browser run that requested the handoff
+ * @param {AbortSignal} signal Request cancellation
+ * @returns {Promise<string|null>}
+ */
+export async function waitForTelegramHandoff(db, task, index, sha256, attemptId, signal) {
+  if (task.remoteSourceId || index < 1 || !isAttemptId(attemptId) || !isChunkSha256(sha256)) return null;
+  const lookup = db.prepare(`SELECT p.chunk_index,p.sending,p.ticket,p.sha256,p.until_ms,p.next_start_ms
+    FROM telegram_upload_sessions s JOIN telegram_channel_permits p ON p.chat_id=s.chat_id AND p.upload_id=s.upload_id
+    WHERE s.upload_id=? AND s.owner_id=? AND s.chat_id=? AND s.remote=0 AND ${openSession}
+      AND p.attempt=? AND p.chunk_index=s.next_index AND p.chunk_index IN (?,?)
+      AND NOT EXISTS (SELECT 1 FROM telegram_upload_cooldowns c WHERE c.chat_id=s.chat_id AND c.until_ms>?)`);
+  const deadline = Date.now() + 12000;
+  for (let poll = 0; poll < 12 && !signal.aborted; poll++) {
+    const slot = await lookup.bind(task.uploadId, task.ownerId, task.telegramChatId,
+      attemptId, index - 1, index, Date.now()).first();
+    const now = Date.now();
+    if (!slot || !slot.until_ms || (slot.sending && slot.until_ms <= now) || signal.aborted || now >= deadline) return null;
+    const ready = slot.chunk_index === index;
+    if (ready && (slot.sending || !slot.ticket.startsWith(PIPELINE_PREFIX) ||
+        (slot.sha256 !== sha256 && slot.sha256 !== DIGEST_PENDING))) return null;
+    // Don't keep polling during a known spacing interval. Leave enough time
+    // for a final read near the boundary, then let consume recheck the lease.
+    const remaining = slot.next_start_ms - now;
+    const delay = ready ? remaining : Math.max(remaining - 150, Math.min(1000, 80 * 2 ** poll));
+    if (delay > deadline - now) return null;
+    if (delay > 0) await new Promise(resolve => {
+      const done = () => {
+        clearTimeout(timer);
+        signal.removeEventListener('abort', done);
+        resolve();
+      };
+      const timer = setTimeout(done, delay);
+      signal.addEventListener('abort', done, { once: true });
+    });
+    if (ready) return signal.aborted ? null : slot.ticket;
+  }
+  return null;
 }
 
 // A proxy can finish receiving the local Blob before the Worker sees its headers.
@@ -246,9 +293,9 @@ export async function consumePermit(db, task, index, ticket, sha256, attemptId, 
   const { uploadId, telegramChatId: chat, ownerId } = task;
   if (!task.remoteSourceId && (!localToken || !isChunkSha256(sha256))) return null;
   const lateAttempt = !task.remoteSourceId && isAttemptId(attemptId) ? attemptId : null;
-  // Init overlaps the first digest. Only its matching local attempt may bind
-  // that digest, atomically with consumption. Regular tickets stay hash-bound.
-  const firstAttempt = index === 0 ? lateAttempt : null;
+  // Init and an opted-in handoff can precede the digest. Only their matching
+  // local attempt can bind it. Regular tickets always stay hash-bound.
+  const bindingAttempt = index === 0 || ticket.startsWith(PIPELINE_PREFIX) ? lateAttempt : null;
   const now = Date.now();
   // Local ingress starts with the reservation. Recover its issue time from the
   // old lease before replacing it, including for a ticket carried by a receipt.
@@ -267,7 +314,7 @@ export async function consumePermit(db, task, index, ticket, sha256, attemptId, 
     RETURNING ticket, next_start_ms AS nextStartAt`)
     .bind(localToken ?? ticket, now + SENDING_LEASE_MS, sha256,
       Number(Boolean(task.remoteSourceId)), now, now, RESERVATION_MS, TELEGRAM_SEND_SPACING_MS,
-      chat, uploadId, index, ticket, now, sha256, FIRST_DIGEST_PENDING, firstAttempt,
+      chat, uploadId, index, ticket, now, sha256, DIGEST_PENDING, bindingAttempt,
       now, lateAttempt, now - (LOCAL_INGRESS_DEADLINE_MS - RESERVATION_MS),
       uploadId, chat, ownerId, index, chat, now);
   // Range must validate its origin response before installing a send guard.
@@ -297,7 +344,7 @@ export function releaseUploadPermit(db, uploadId) {
     .bind(uploadId);
 }
 
-async function writeReceipt(db, task, index, ticket, receipt, nextSha, uploadedAt, pacedStartAt) {
+async function writeReceipt(db, task, index, ticket, receipt, nextSha, uploadedAt, pacedStartAt, pipeline) {
   const { uploadId, telegramChatId: chat } = task;
   // D1 batch is transactional. A fenced INSERT produces zero rows; the cursor can
   // advance only for the exact Telegram message inserted by this operation.
@@ -320,9 +367,9 @@ async function writeReceipt(db, task, index, ticket, receipt, nextSha, uploadedA
   let nextTicket;
   const expires = now + RESERVATION_MS;
   const canOffer = index + 1 < task.totalChunks &&
-    (task.remoteSourceId ? nextSha === '' : isChunkSha256(nextSha));
+    (task.remoteSourceId ? nextSha === '' : isChunkSha256(nextSha) || (pipeline && nextSha === null));
   if (canOffer) {
-    nextTicket = crypto.randomUUID();
+    nextTicket = (pipeline ? PIPELINE_PREFIX : '') + crypto.randomUUID();
     statements.push(db.prepare(`UPDATE telegram_channel_permits
       SET chunk_index=?,ticket=?,sha256=?,sending=0,until_ms=?
       WHERE chat_id=? AND ticket=? AND sending=1 AND until_ms>? AND next_start_ms<=?
@@ -330,7 +377,7 @@ async function writeReceipt(db, task, index, ticket, receipt, nextSha, uploadedA
       AND EXISTS (SELECT 1 FROM upload_parts WHERE upload_id=? AND chunk_index=? AND etag=?)
       AND ${noOtherActiveUpload}
       AND NOT EXISTS (SELECT 1 FROM telegram_upload_cooldowns WHERE chat_id=? AND until_ms>?)`)
-      .bind(index + 1, nextTicket, nextSha, expires, chat, ticket, now, Math.max(now, pacedStartAt), uploadId, index + 1,
+      .bind(index + 1, nextTicket, nextSha ?? DIGEST_PENDING, expires, chat, ticket, now, Math.max(now, pacedStartAt), uploadId, index + 1,
         uploadId, index, receipt.etag, chat, uploadId, chat, now));
   }
   // Cursor and receipt become authoritative atomically. A fenced/zero-row
@@ -371,12 +418,13 @@ async function hasCommittedTelegramReceipt(db, task, index, receipt) {
  * @param {{etag:string, size:number, sha256:string|null}} receipt Verified part
  * @param {string|null} nextSha Next digest, empty for Range, or null
  * @param {number} [pacedStartAt] Earliest send time from consumePermit for opted-in local uploads
+ * @param {boolean} [pipeline] Permit the same local attempt to wait for this handoff
  * @returns {Promise<{saved:boolean, nextPermit?:{chunkIndex:number, ticket:string, validForMs:number, waitMs?:number}}>}
  */
-export async function commitReceipt(db, task, index, ticket, receipt, nextSha, pacedStartAt = 0) {
+export async function commitReceipt(db, task, index, ticket, receipt, nextSha, pacedStartAt = 0, pipeline = false) {
   const uploadedAt = Date.now();
   for (let attempt = 0; attempt < 2; attempt++) {
-    const result = await writeReceipt(db, task, index, ticket, receipt, nextSha, uploadedAt, pacedStartAt).catch(() => null);
+    const result = await writeReceipt(db, task, index, ticket, receipt, nextSha, uploadedAt, pacedStartAt, pipeline).catch(() => null);
     if (result?.saved) return result;
     if (await hasCommittedTelegramReceipt(db, task, index, receipt).catch(() => false)) return { saved: true };
     // A completed batch with zero inserts was fenced. Only an ambiguous D1

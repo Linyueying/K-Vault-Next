@@ -240,6 +240,39 @@ test('Telegram starts the next multipart file after the last part receipt while 
   assert.ok(!f.calls.some(c=>c.path.endsWith('/prepare')));
 });
 
+test('Telegram workspace overlaps one local part with the previous receipt and waits for all three',async()=>{
+  const M=1024**2;
+  const f=rig({options:[{ ...telegramNode, directThreshold:M }],handle(path,body){
+    if(path.endsWith('/init'))return Response.json({uploadId:'a'.repeat(32),storageMode:'telegram',resumed:false,
+      telegramPipeline:true,chunkSize:M,totalChunks:3});
+    if(path.endsWith('/prepare'))return Response.json({state:'send',ticket:'first',validForMs:15000});
+    assert.ok(path.endsWith('/complete'));
+    assert.deepEqual(body.parts.map(p=>p.partNumber),[1,2,3]);
+    return Response.json({src:'/file/local'});
+  }});
+  await f.tx.drop([new File([new Uint8Array(3*M)],'parts.bin')],'');
+  const sent=i=>f.xhrs[i].upload.onload({lengthComputable:true,loaded:M,total:M});
+  const confirm=i=>f.xhrs[i].reply({success:true,partNumber:i+1,etag:'part-'+i,
+    chunkIndex:i,size:M,sha256:f.xhrs[i].headers.get('X-Chunk-SHA256')});
+  await wait(()=>f.xhrs.length===1);
+  sent(0);
+  await wait(()=>f.xhrs.length===2);
+  sent(1);
+  assert.equal(f.xhrs[1].headers.get('X-Telegram-Pipeline'),'1');
+  assert.equal(f.xhrs[1].headers.has('X-Upload-Permit'),false);
+  confirm(0);
+  await wait(()=>f.xhrs.length===3);
+  sent(2);
+  confirm(2);
+  await delay(0);
+  assert.equal(f.calls.some(c=>c.path.endsWith('/complete')),false);
+  assert.deepEqual(f.receipts,[]);
+  confirm(1);
+  await f.tx.idle();
+  assert.equal(f.calls.filter(c=>c.path.endsWith('/prepare')).length,1);
+  assert.equal(f.receipts.length,1);
+});
+
 test('actual range upload reuses server part receipts, completion, and authorized requests only',async()=>{
   const M=1024**2,size=8*M+3,id='a'.repeat(32), indexes=[];
   const f=rig({handle(path,body){

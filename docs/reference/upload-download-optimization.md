@@ -70,7 +70,7 @@ uploading → object_ready → （写元数据）→ done
 
 `POST /api/chunked-upload/init` 接收 JSON（`uploadProtocol: 2`）；客户端以响应中的 `uploadId`、`chunkSize`、`totalChunks` 为准。网页分片需要可识别的站点用户（会话 Cookie 或站点 Basic），不是 REST v1 的 Bearer Token。管理端走 `/api/manage/upload/{operation}`，写请求还检查同源 `Origin`。
 
-- **本地片**：`POST /api/chunked-upload/chunk?uploadId=<id>&chunkIndex=<n>`。索引从 0 开始，正文是该片本身，通常为 `application/octet-stream`；浏览器发送定长 Blob，由运行时生成准确的 `Content-Length`。每个非末片等于计划片宽，末片等于剩余字节数。携带采样指纹的本地任务还要传 `X-Chunk-SHA256`。Telegram 需要 `init`、`prepare` 或上一片回执返回的有效许可。
+- **本地片**：`POST /api/chunked-upload/chunk?uploadId=<id>&chunkIndex=<n>`。索引从 0 开始，正文是该片本身，通常为 `application/octet-stream`；浏览器发送定长 Blob，由运行时生成准确的 `Content-Length`。每个非末片等于计划片宽，末片等于剩余字节数。携带采样指纹的本地任务还要传 `X-Chunk-SHA256`。Telegram 转发需要有效许可，提前到达的相邻分片可在服务端[等待上一片交接许可](#本地分片提前发送)。
 - **不接受 FormData 分片**：坐标只放在表单里会返回 400；坐标、任务、归属校验通过后，若正文是 multipart 则返回 415。缺失/非法长度为 400 `CHUNK_LENGTH_MISSING`，与任务不符为 400 `CHUNK_SIZE_MISMATCH`。不猜测旧任务片宽。兼容既有存储记录不等于兼容旧请求格式。
 - **URL Range 片**：`POST /api/chunked-upload/url-chunk` 接收 JSON；由服务端按绑定的 URL、版本和范围取片。不能用本地正文填入该会话（409 `URL_CHUNK_REQUIRED`）。恢复 R2 时，只有有效片号、ETag 和适用的长度/校验记录才可跳过。
 - **完成**：`POST /api/chunked-upload/complete` 接收 JSON；完整的有序 `partChecksums` 与采样任务对应，R2 还使用有序 `{partNumber, etag}` 回执（片号从 1 开始）。网络进度 100% 不等于文件已发布，以完成响应里的 `src` 为准。遇到带有 `missingChunks` 的 `CHUNKS_INCOMPLETE` 只修复所列缺片，不重建整项。
@@ -123,7 +123,7 @@ uploading → object_ready → （写元数据）→ done
 
 浏览器仅在服务端确认相同片宽后复用摘要，预读失败时重算。许可最长有效 15 秒，浏览器从发起 `init` 开始保守计时并预留 1 秒。
 许可缺失或临近过期时走 `prepare`，页面在后台时等到回到前台再申请。同一任务可立即替换尚未消费的首片预留。
-断点恢复和 URL 转存不参与初始化预读。未拿到许可不能发送文件字节。首片之后沿用两片前瞻。
+断点恢复和 URL 转存不参与初始化预读。未拿到许可时服务端不会向 Telegram 发送文件字节。首片之后沿用两片前瞻。
 
 本地上传在下一片摘要就绪时用 `X-Telegram-Next-Part` 携带该摘要，并用 `X-Telegram-Paced-Permit: 1` 表明支持等待。
 只有同频道无其他未完成的上传且没有冷却时，服务端才能在写入当前回执的事务中预留下一片许可。
@@ -133,6 +133,14 @@ uploading → object_ready → （写元数据）→ done
 许可缺失、失效或无法核对时仍走 `prepare`。`nextPrepareWaitMs` 仅是提示，不能授权发送。
 旧客户端和 URL 转存不会收到需要等待的许可。旧服务端忽略新增请求头，无需迁移数据。
 
+#### 本地分片提前发送
+
+本地 Telegram 多片任务在新建或恢复时可收到 `telegramPipeline: true`。前台浏览器带上 `X-Telegram-Pipeline: 1`，在 `xhr.upload.onload` 触发且下一片摘要就绪后，立即向 Pages 发下一片。最多两条请求在途，浏览器每次只发一片正文。仅有 100% 进度事件不会提前发片。若回执先到，沿用原来的 `nextPermit` 或 `prepare` 流程。
+
+提前到达的请求携带相同的 `X-Telegram-Upload-Attempt` 和自己的 `X-Chunk-SHA256`，省略 `X-Upload-Permit`。Pages 最多用 12 秒、12 次 D1 查询等待同一任务、同一尝试的上一片交接许可。等待期间保留入站流背压，不在 JS 中缓存整个分片。许可仍由上一片回执事务创建。上一片未能预读下一片摘要时，消费许可的条件写会像首片一样绑定摘要。消费时仍核对会话、片号、许可、频道间隔和冷却，成功登记发送后才向 Telegram 转发。
+
+两片的回执可以乱序到达浏览器，断点按顺序推进。暂停会中止两个请求。许可缺失或竞争失败时，浏览器先核对上一片，再按原流程申请许可。本轮出错后回到逐片发送，结果未知时保留原会话供核对。URL 转存和未声明支持的服务端沿用原协议。升级和回退可一并切换前端和 Functions，无需迁移 D1 或修改 Bot 配置。
+
 #### Telegram 分片结果待核对
 
 本地文件和 URL Range 转存都会在发起 `sendDocument` 之前，在现有 D1 表中为「原上传 ID + 当前分片」登记一次发送。
@@ -140,7 +148,7 @@ uploading → object_ready → （写元数据）→ done
 每次请求生成独立的服务端令牌，只有成功消费许可的请求能用它登记发送。事务确认丢失时不发送，只按本次令牌清理。
 URL Range 转存维持先消费许可、再校验源站响应、最后登记发送的顺序。
 
-本地 `chunk` 成功路径从 4 次 D1 往返降至 3 次，分别用于读取任务、消费许可并登记发送、提交回执。
+已携带许可的本地 `chunk` 成功路径需要 3 次 D1 往返，分别用于读取任务、消费许可并登记发送、提交回执。提前发送需要额外查询交接许可。
 这不包括鉴权、初始化和单独的 `prepare` 请求。SQL 写入次数不变，实际耗时还取决于网络、频道间隔和存储响应。
 
 正文传输中断时，服务端会中止上游请求。正文已写完或 Telegram 已返回错误状态时，即使浏览器断线，服务端也会在运行时允许的剩余时间内继续读取回执或限流信息（回包最多等 45 秒，传输总计最多 240 秒）。若保存回执前已检测到断线，就不预留下一片许可。恢复时用原上传 ID 查询已保存的回执。
