@@ -339,33 +339,83 @@
 
   function createRequestSemaphore(limit) {
     if (!Number.isInteger(limit) || limit < 1) throw new RangeError("并发上限无效");
-    let available = limit;
-    const waiting = [];
+    const gate = createRequestGate(active => active.size < limit);
+    return (signal, request) => gate(signal, () => request());
+  }
 
-    return async function withSlot(signal, request) {
+  // FIFO, including when a waiting request needs exclusive access. Reserve
+  // synchronously before waking a waiter so another caller cannot jump ahead.
+  function createRequestGate(canStart) {
+    const active = new Set();
+    const waiting = [];
+    function pump() {
+      while (waiting.length && canStart(active, waiting[0].entry)) waiting.shift().grant();
+    }
+
+    return async function withSlot(signal, request, entry = {}) {
       signal?.throwIfAborted();
-      if (available > 0) available--;
+      if (!waiting.length && canStart(active, entry)) active.add(entry);
       else await new Promise((resolve, reject) => {
-        const grant = () => {
+        const waiter = { entry, grant() {
           signal?.removeEventListener("abort", cancel);
+          active.add(entry);
           resolve();
-        };
+        } };
         const cancel = () => {
-          const index = waiting.indexOf(grant);
+          const index = waiting.indexOf(waiter);
           if (index >= 0) waiting.splice(index, 1);
           reject(signal.reason || transportError("abort"));
+          pump();
         };
-        waiting.push(grant);
+        waiting.push(waiter);
         signal?.addEventListener("abort", cancel, { once: true });
       });
       try {
         signal?.throwIfAborted();
-        return await request();
+        return await request(entry, pump);
       } finally {
-        const next = waiting.shift();
-        if (next) next();
-        else available++;
+        active.delete(entry);
+        pump();
       }
+    };
+  }
+
+  // Only a direct upload can overlap another direct upload's reply. A part
+  // (including URL Range) owns the channel through prepare and confirmation.
+  function createTelegramUploadWindow(dateNow) {
+    let cooldownUntil = 0, serialUntil = 0;
+    const gate = createRequestGate((active, next) => {
+      if (!active.size) return true;
+      const [previous] = active;
+      return active.size === 1 && next.overlap && previous.sent && dateNow() >= serialUntil;
+    });
+    /**
+     * @template T
+     * @param {AbortSignal} signal
+     * @param {(bodySent?: () => void) => Promise<T>} request Notify only on XHR upload.load.
+     * @param {{direct?: boolean, overlap?: boolean, onWait?: (seconds: number) => void}} [options]
+     * @returns {Promise<T>}
+     */
+    return function withTelegramSlot(signal, request, { direct = false, overlap = false, onWait } = {}) {
+      return gate(signal, async (entry, pump) => {
+        const wait = cooldownUntil - dateNow();
+        if (direct && wait > 0) {
+          if (wait > 300000) throw uploadResponseError(429, { code: "TG_RATE_LIMITED", retryable: true }, "Telegram 长时间频控", wait);
+          await sleepWithSignal(wait, signal, onWait, dateNow);
+          signal?.throwIfAborted();
+        }
+        try {
+          return await request(entry.overlap ? () => { entry.sent = true; pump(); } : undefined);
+        } catch (error) {
+          // Record the refusal before releasing the slot. A second in-flight
+          // reply must never shorten a FloodWait or immediately open two slots.
+          if (isRateLimitError(error)) {
+            cooldownUntil = Math.max(cooldownUntil, dateNow() + (error.retryAfterMs || 5000));
+            serialUntil = cooldownUntil + 60000;
+          }
+          throw error;
+        }
+      }, { overlap: direct && overlap });
     };
   }
 
@@ -757,6 +807,19 @@
     return { ...base, ...(remote || {}) };
   }
 
+  /**
+   * Keep queue admission, checkpoint setup and the actual transport in sync.
+   * An existing session still takes precedence if the threshold has changed.
+   * @param {number} size File size in bytes
+   * @param {{supportsChunkUpload: boolean, directThreshold: number}} limit
+   * @param {string | null} [uploadId] Pinned session, if any
+   * @param {number} [directThreshold] Optional per-task threshold in bytes
+   * @returns {boolean}
+   */
+  function usesChunkedUpload(size, limit, uploadId, directThreshold) {
+    return Boolean(uploadId || (limit.supportsChunkUpload && size > (directThreshold || limit.directThreshold || 20 * MB)));
+  }
+
   async function hashFileBlob(blob, cryptoApi = scope.crypto) {
     const hash = await cryptoApi.subtle.digest("SHA-256", await blob.arrayBuffer());
     return Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, "0")).join("");
@@ -1038,7 +1101,7 @@
       ? options.r2UploadWindow
       : createR2UploadWindow(perfNow);
     const withR2RequestSlot = options.withR2RequestSlot || r2UploadWindow?.withSlot || createRequestSemaphore(2);
-    const withTelegramSlot = options.withTelegramSlot || createRequestSemaphore(1);
+    const withTelegramSlot = options.withTelegramSlot || createTelegramUploadWindow(dateNow);
     const telegramLink = createTelegramLinkTracker(dateNow);
     const queuePartHash = createPartHasher();
 
@@ -1098,11 +1161,10 @@
       let transferStarted, rawR2Dispatched = false;
       const maxAttempts = 3;
       const data = await retry(() => {
-        let lastTime = dateNow();
-        let lastLoaded = 0;
         ctx.onStatus?.("上传中", "");
         return ctx.withSlot(mode, () => {
           transferStarted = dateNow();
+          let lastTime = transferStarted, lastLoaded = 0;
           rawR2Dispatched = mode === "r2" && !!descriptor;
           return ctx.sendXhr(
             ctx.endpoint("direct"),
@@ -1128,7 +1190,7 @@
             undefined,
             descriptor ? { [mode === "r2" ? "X-R2-File" : "X-Telegram-File"]: descriptor } : undefined,
           );
-        }, item.size, false);
+        }, item.size, false, "direct");
       }, {
         maxAttempts,
         assertActive: ctx.assertActive,
@@ -1817,8 +1879,7 @@
 
     async function uploadFile(ctx) {
       const limit = ctx.limit || getUploadLimit(ctx.mode);
-      const threshold = ctx.directThreshold || limit.directThreshold || 20 * MB;
-      if (ctx.item.uploadId || (ctx.item.file.size > threshold && limit.supportsChunkUpload)) {
+      if (usesChunkedUpload(ctx.item.file.size, limit, ctx.item.uploadId, ctx.directThreshold)) {
         return chunkedUpload(ctx);
       }
       return directUpload(ctx);
@@ -1983,7 +2044,6 @@
       const endpoint = action => binding.publicNodes
         ? origin + (action === "direct" ? "/upload" : "/api/chunked-upload/" + action)
         : origin + ADMIN_UPLOAD_PATH + action;
-      const resumeStore = await adminResumeStore(node.id, folderPath);
       const oversize = file.size > node.maxBytes;
       // Optional native handoff. A bookmark never overrides the named File,
       // owner, provider, path or SHA. Never discover a *different* checkpoint.
@@ -1999,6 +2059,15 @@
           original={fileId:r.fileId,uploadId:r.uploadId,chunkSize:r.chunkSize};
         }
       }
+      if(receiptOnly&&!original)throw unknownCompletion();
+      const known = retryOriginal ? original : oversize ? await findNativeResume(file, folderPath) : null;
+      if(oversize && retryOriginal && !matchesNativeS3Resume({mode:storage,fileName:file.name,size:file.size,uploadId:known?.uploadId},file,known?.fileId))throw new Error("原记录不满足原生 S3 核对条件");
+      if (oversize && !known) throw new Error("文件大小超出此存储节点的允许范围");
+      // Direct uploads never touch a checkpoint. Hashing a folder for each
+      // file would needlessly delay and potentially reorder queued sends.
+      const resumeStore = usesChunkedUpload(file.size, node, known?.uploadId)
+        ? await adminResumeStore(node.id, folderPath) : null;
+      signal?.throwIfAborted();
       // The legacy document stored checkpoints in a different namespace. Only
       // consult it for the explicitly pinned original sampled session; a same-
       // name/file collision in another folder is never admission to that upload.
@@ -2009,11 +2078,6 @@
         const saved=legacyStore.read(id);
         return saved?.uploadId===original.uploadId && saved.mode===node.id && saved.fileName===file.name && saved.size===file.size ? saved : null;
       };
-      if(receiptOnly&&!original)throw unknownCompletion();
-      const known = retryOriginal ? original : oversize ? await findNativeResume(file, folderPath) : null;
-      if(oversize && retryOriginal && !matchesNativeS3Resume({mode:storage,fileName:file.name,size:file.size,uploadId:known?.uploadId},file,known?.fileId))throw new Error("原记录不满足原生 S3 核对条件");
-      signal?.throwIfAborted();
-      if (oversize && !known) throw new Error("文件大小超出此存储节点的允许范围");
 
       const activeXhrs = new Set();
       const abortControllers = new Set();
@@ -2086,16 +2150,33 @@
       };
       signal?.addEventListener("abort", stop, { once: true });
 
-      const withSlot = async (mode, send, bytes = file.size, adaptiveR2 = false) => {
+      let telegramBodySent;
+      const withSlot = async (mode, send, bytes = file.size, adaptiveR2 = false, kind = "chunk") => {
         const slot = mode === "telegram" ? uploader.withTelegramSlot : mode === "r2" ? uploader.withR2RequestSlot : null;
         if (!slot) return send();
         const ctrl = new AbortController();
         abortControllers.add(ctrl);
         try {
-          return await slot(ctrl.signal, acknowledge => {
+          const dispatch = acknowledge => {
             assertActive();
             return send(ctrl.signal, acknowledge);
-          }, bytes, adaptiveR2);
+          };
+          if (mode === "telegram") {
+            if (kind !== "direct" || binding.publicNodes) return await slot(ctrl.signal, dispatch);
+            return await slot(ctrl.signal, bodySent => {
+              telegramBodySent = bodySent;
+              return dispatch();
+            }, {
+              direct: true,
+              // A second custom slug must see the first file's publication.
+              overlap: !shareOptions?.slug && !shareOptions?.shareSlug,
+              onWait(seconds) {
+                task.statusText = seconds ? "等待频道可用 (" + seconds + "s)" : "上传中";
+                notify();
+              },
+            });
+          }
+          return await slot(ctrl.signal, dispatch, bytes, adaptiveR2);
         } catch (error) {
           if (ctrl.signal.aborted) throw new Error("__ABORTED__");
           throw error;
@@ -2138,6 +2219,7 @@
           onSent: () => {
             sample?.sent();
             bodySent = true;
+            if (direct) telegramBodySent?.();
             if (task.directStarted && !task.directBodySent) {
               task.directBodySent = true;
               notify();
@@ -2321,7 +2403,9 @@
           },
           onComplete: result => {
             if (!result?.src) throw new Error("存储回执无效");
-            if(!original || !resumeStore.read(task.fileId) || resumeStore.read(task.fileId)?.uploadId===original.uploadId)resumeStore.clear(task.fileId);
+            if (resumeStore && (!original || !resumeStore.read(task.fileId) || resumeStore.read(task.fileId)?.uploadId === original.uploadId)) {
+              resumeStore.clear(task.fileId);
+            }
             if(legacyStore && legacyStore.read(task.fileId)?.uploadId===original.uploadId)legacyStore.clear(task.fileId);
             task.uploadId = null;
             task.chunkSize = 0;
@@ -2403,6 +2487,7 @@
     computeRetryDelay,
     estimateTimeout,
     getUploadLimit,
+    usesChunkedUpload,
     hashFileBlob,
     computeFileId,
     createPartHasher,

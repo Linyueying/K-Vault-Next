@@ -160,6 +160,86 @@ test('only admins get two shared slots for files and URLs regardless of legacy p
   }
 });
 
+const telegramNode={id:'telegram',label:'Telegram',maxBytes:2*1024**3,directThreshold:20*1024**2,
+  supportsChunkUpload:true,streamDirect:true};
+
+test('Telegram direct files overlap only the reply, keep independent receipts and never replay a lost response',async t=>{
+  const digest=t.mock.method(crypto.subtle,'digest');
+  const f=rig({options:[telegramNode]});
+  await f.tx.drop(['a','b','c'].map(name=>new File(['x'],name)),'photos');
+  await wait(()=>f.xhrs.length===1);
+  const [first]=f.xhrs;
+  assert.equal(digest.mock.callCount(),0,'direct files need no checkpoint namespace');
+  assert.equal(first.body.name,'a');
+  const sent={lengthComputable:true,loaded:1,total:1};
+  first.upload.onprogress(sent);
+  await Promise.resolve();
+  assert.equal(f.xhrs.length,1,'progress alone must not admit the next body');
+  first.upload.onload(sent);
+  await wait(()=>f.xhrs.length===2,'second file before the first receipt');
+  const second=f.xhrs[1];
+  second.upload.onload(sent);
+  assert.equal(f.xhrs.length,2);
+  assert.equal(f.tx.state.tasks[2].status,'queued');
+  assert.deepEqual(f.receipts,[]);
+  second.reply([{src:'/file/second'}]);
+  await wait(()=>f.xhrs.length===3);
+  first.onerror();
+  f.xhrs[2].reply([{src:'/file/last'}]);
+  await f.tx.idle();
+  assert.equal(f.xhrs.length,3);
+  assert.deepEqual(f.receipts.map(r=>[r.name,r.folderPath]),[[second.body.name,'photos'],['c','photos']]);
+  const unknown=f.tx.state.tasks.find(t=>t.name===first.body.name);
+  assert.equal(unknown.status,'unknown');
+  assert.equal(f.tx.retry(unknown),false);
+});
+
+test('Telegram FloodWait holds unsent direct files and lets the user cancel during the wait',async()=>{
+  const f=rig({options:[telegramNode]});
+  await f.tx.drop(['a','b'].map(name=>new File(['x'],name)),'');
+  await wait(()=>f.xhrs.length===1);
+  f.xhrs[0].reply({code:'TG_RATE_LIMITED',retryAfter:30,retryable:true},429);
+  await wait(()=>f.tx.state.tasks.some(t=>t.status==='failed'));
+  const waiting=f.tx.state.tasks.find(t=>t.status==='running');
+  await wait(()=>waiting.detail.includes('频道') || f.xhrs.length>1);
+  assert.equal(f.xhrs.length,1);
+  assert.equal(await f.tx.cancel(waiting),true);
+  await f.tx.idle();
+  assert.equal(waiting.status,'cancelled');
+  assert.equal(f.xhrs.length,1);
+});
+
+test('Telegram starts the next multipart file after the last part receipt while complete is pending',async()=>{
+  const M=1024**2,gate=Promise.withResolvers(),inits=[];
+  const f=rig({options:[{...telegramNode,directThreshold:M}],async handle(path,body){
+    if(path.endsWith('/init')){
+      inits.push(body.fileName);
+      return Response.json({uploadId:inits.length.toString().repeat(32),storageMode:'telegram',resumed:false,
+        chunkSize:body.chunkSize,totalChunks:1,firstPermit:{chunkIndex:0,ticket:'first-'+inits.length,validForMs:15000}});
+    }
+    assert.ok(path.endsWith('/complete'));
+    if(body.uploadId.startsWith('1'))await gate.promise;
+    return Response.json({src:'/file/'+body.uploadId});
+  }});
+  await f.tx.drop(['a','b'].map(name=>new File([new Uint8Array(M+1)],name)),'');
+  await wait(()=>f.xhrs.length===1);
+  assert.equal(f.tx.state.tasks[1].status,'queued');
+  assert.deepEqual(inits,['a']);
+  const confirm=(xhr,n)=>{
+    assert.equal(xhr.headers.get('X-Upload-Permit'),'first-'+n);
+    xhr.reply({success:true,partNumber:1,etag:'part',sha256:xhr.headers.get('X-Chunk-SHA256')});
+  };
+  confirm(f.xhrs[0],1);
+  await wait(()=>f.xhrs.length===2);
+  assert.deepEqual(inits,['a','b']);
+  assert.deepEqual(f.receipts,[]);
+  confirm(f.xhrs[1],2);
+  gate.resolve();
+  await f.tx.idle();
+  assert.equal(f.receipts.length,2);
+  assert.ok(!f.calls.some(c=>c.path.endsWith('/prepare')));
+});
+
 test('actual range upload reuses server part receipts, completion, and authorized requests only',async()=>{
   const M=1024**2,size=8*M+3,id='a'.repeat(32), indexes=[];
   const f=rig({handle(path,body){
