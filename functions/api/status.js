@@ -1,3 +1,4 @@
+// @ts-check
 import { sweepTelegramUploads } from '../utils/telegram-upload-state.js';
 import { envValue } from '../utils/env-config.js';
 import { createS3Client } from '../utils/s3client.js';
@@ -13,6 +14,22 @@ import { getConfiguredUploadBackends, getUploadLimits, publicLimit } from '../ut
 
 export { getConfiguredUploadBackends, getUploadLimits };
 
+/** @typedef {import('../utils/core-contracts.js').StorageBackend} StorageBackend */
+/** @typedef {import('../utils/core-contracts.js').StoredFileBackend} StoredFileBackend */
+/** @typedef {'direct'|'mounted'} StorageLayer */
+/** Provider diagnostics are appended only past the admin check.
+ * @typedef {{connected:boolean, enabled:boolean, configured:boolean, layer:StorageLayer,
+ *   message?:string, hasData?:boolean, botName?:string, botUsername?:string, apiBase?:string,
+ *   mode?:string, status?:number, detail?:string}} BackendStatus */
+/** @typedef {import('../utils/huggingface.js').HfConnectionResult} HfResult */
+/** The success branch of the provider result contains no error.
+ * @typedef {(Extract<HfResult,{connected:true}> & {error?:never}) | Extract<HfResult,{connected:false}>} HfProbe */
+/** @typedef {Record<string,unknown> & import('../utils/auth-sessions.js').AuthEnv & import('../utils/s3-native-plan.js').S3Env & {
+ *   img_url?: {list:(options:{limit:number})=>Promise<{keys:unknown[]}>},
+ *   R2_BUCKET?: {list:(options:{limit:number})=>Promise<{objects:unknown[]}>}
+ * }} StatusEnv */
+
+/** @param {StorageBackend} type @param {string} label @param {StorageLayer} [layer] */
 function storageCapability(type, label, layer = 'direct') {
   return {
     type,
@@ -22,6 +39,7 @@ function storageCapability(type, label, layer = 'direct') {
   };
 }
 
+/** @param {{request:Request, env:StatusEnv, waitUntil?:(pending:Promise<unknown>)=>void}} context @returns {Promise<Response>} */
 export async function onRequestGet(context) {
   const { env } = context;
 
@@ -72,6 +90,7 @@ export async function onRequestGet(context) {
   // `enabled` mirrors `configured` here so index.html's isEnabled() check
   // (connected || configured || enabled, with enabled !== false) still resolves
   // for anonymous visitors without running any network probe.
+  /** @param {StoredFileBackend} key @param {StorageLayer} [layer] @returns {BackendStatus} */
   const configuredItem = (key, layer = 'direct') => ({
     connected: false,
     enabled: Boolean(configuredMap[key]),
@@ -290,7 +309,7 @@ export async function onRequestGet(context) {
     status.huggingface.configured = true;
     checks.push(
       checkHuggingFaceConnection(env)
-        .then((result) => {
+        .then(/** @param {HfProbe} result */ (result) => {
           status.huggingface = {
             connected: Boolean(result?.connected),
             enabled: Boolean(result?.connected),
@@ -380,6 +399,7 @@ export async function onRequestGet(context) {
   return jsonResponse(status);
 }
 
+/** @param {unknown} body @param {number} [status] */
 function jsonResponse(body, status = 200) {
   return new Response(JSON.stringify(body), {
     status,
