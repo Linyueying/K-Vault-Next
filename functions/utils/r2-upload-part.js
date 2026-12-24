@@ -29,10 +29,8 @@ import { recordUploadedPart } from './chunk-state.js';
  */
 
 /**
- * @param {number} status - HTTP status of the failure response
- * @param {string} code - Machine-readable error code
- * @param {string} error - Human-readable error message
- * @returns {Response}
+ * 502 is retryable for a remote range truncation, but only 503 emits Retry-After.
+ * @type {(...args: import('./core-contracts.js').R2PartProblem) => Response}
  */
 function failure(status, code, error) {
   const retryable = status === 503 || status === 502;

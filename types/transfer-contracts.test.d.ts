@@ -28,3 +28,10 @@ type NoEmptyS3Result = Check<{} extends Awaited<ReturnType<typeof finalizeNative
 type UnverifiedDigest = Check<string extends Sha256Hex ? false : true>;
 type LegacyManifestReceipt = Check<{partNumber: number, etag: string} extends Parameters<typeof buildTelegramManifest>[0][number] ? true : false>;
 type DurableTelegramRow = Check<Same<Awaited<ReturnType<typeof listTelegramReceipts>>[number]['partNumber'], number>>;
+
+// The encoded status/code pair differs by provider. A recoverable S3 issue
+// cannot accidentally become R2_UPLOAD_EXPIRED; a lost TG send cannot retry.
+import type { R2PartProblem, NativeS3Problem, NativeS3ErrorCode, TelegramSendProblem } from '../functions/utils/core-contracts.js';
+type S3Vocabulary = Check<Same<NativeS3Problem[0], NativeS3ErrorCode>>;
+type TruncatedSourceIs502 = Check<Same<Extract<R2PartProblem, [number, 'RANGE_TRUNCATED', string]>[0], 502>>;
+type NonRetryableUnknownSend = Check<Same<Extract<TelegramSendProblem, {code: 'TG_RESULT_UNKNOWN'}>['retryable'], false>>;

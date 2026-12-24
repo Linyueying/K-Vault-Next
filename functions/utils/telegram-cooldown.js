@@ -151,7 +151,7 @@ function normalizeRetryAfter(value) {
  * 从 Bot API 响应里取 retry_after 秒数：优先 body 的 parameters.retry_after，
  * 其次 Retry-After 头（数字秒或 HTTP 日期），都没有取默认 5 秒。
  * @param {Response} response
- * @param {any} body - 已解析的响应 JSON（可为空）
+ * @param {{parameters?: {retry_after?: unknown}|null}|null|undefined} body - Telegram error envelope (often absent)
  * @returns {number}
  */
 export function telegramRetryAfter(response, body) {
@@ -223,13 +223,13 @@ export async function recordTelegramCooldown(env, chatId, retryAfterSec) {
  */
 export function telegramRateLimitResponse(retryAfterSec, shared = false) {
   const retryAfter = normalizeRetryAfter(retryAfterSec);
-  return Response.json({
+  return Response.json(/** @satisfies {import('./core-contracts.js').TelegramSendProblem} */ ({
     error: `Telegram 触发频控限流，将在 ${retryAfter} 秒后重试`,
     code: 'TG_RATE_LIMITED',
     retryable: true,
     retryAfter,
     ...(shared ? { cooldownSource: 'shared' } : {}),
-  }, { status: 429, headers: { 'Retry-After': String(retryAfter) } });
+  }), { status: 429, headers: { 'Retry-After': String(retryAfter) } });
 }
 
 /**

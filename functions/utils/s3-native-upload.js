@@ -72,10 +72,7 @@ const folderSafe = folder => !folder || safeNativeS3Path(folder, 900);
 /** @typedef {{key: string, versionId: string|null, recovered?: true, response?: never} |
  * {response: Response, key?: never, versionId?: never, recovered?: never}} S3Finalization */
 /**
- * @param {import('./core-contracts.js').NativeS3ErrorCode} code
- * @param {number} status
- * @param {string} message
- * @returns {Response}
+ * @type {(...args: import('./core-contracts.js').NativeS3Problem) => Response}
  */
 const protocolError = (code, status, message) => Response.json({ code, retryable: status === 503, error: message }, {
   status, ...(status === 503 ? { headers: { 'Retry-After': '1' } } : {}),
