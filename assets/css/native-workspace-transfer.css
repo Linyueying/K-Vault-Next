@@ -131,7 +131,8 @@ html[data-perf=low] .ntx :is(.kv-transfer-drop,.kv-segment__item,.ui-switch span
 }
 
 /* Compact two-line transfer card: name+badge / meta / thin progress / foot+actions. */
-.ntx .ntx-list>.ntx-card { padding:11px 12px; border-radius:14px }
+.ntx .ntx-list>.ntx-card { display:flex; align-items:flex-start; gap:10px; padding:11px 12px; border-radius:14px }
+.ntx .ntx-card__icon { width:34px; height:34px; margin-top:1px; border-radius:9px; font-size:1.25rem }
 .ntx .ntx-card .kv-transfer-card__body { gap:3px }
 .ntx .ntx-card__head { flex-wrap:nowrap; min-width:0 }
 .ntx .ntx-card .kv-transfer-card__name { flex:1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; overflow-wrap:normal }

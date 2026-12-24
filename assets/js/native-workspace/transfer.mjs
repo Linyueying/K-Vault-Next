@@ -467,6 +467,7 @@ function transferSurface(inline){return {
             </details>
             <p v-if="!s.tasks.length && !s.observed.length" class="ntx-empty nv-empty"><svg class="nv-empty-mark" aria-hidden="true"><use href="#nv-transfer"/></svg>队列为空。开始传输后，进度会显示在这里。</p>
             <ol ref="taskList" v-show="s.tasks.length" class="ntx-list kv-reorder" aria-label="本次传输"><li v-for="{r,card,badge,meta,foot} in cards" :key="r.id" class="kv-transfer-card ntx-card">
+              <span class="nf-icon ntx-card__icon" :data-family="family(r)" aria-hidden="true"><i :class="icon(r)"></i></span>
               <div class="kv-transfer-card__body" :class="{'ntx-url-task':r.kind==='url'}">
               <div class="ntx-line ntx-card__head"><strong class="kv-transfer-card__name" :title="card.name">{{card.name}}</strong><span class="kv-transfer-card__status" :class="'kv-transfer-card__status--'+tone(r.status)">{{badge}}</span></div>
               <p class="kv-transfer-card__meta ntx-card__meta">{{meta}}</p>
