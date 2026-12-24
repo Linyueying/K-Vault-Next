@@ -1,5 +1,8 @@
+// @ts-check
 // Explicitly opened administrative reports. Project display fields only; never retain connection errors or room credentials.
+/** @param {unknown} v @returns {number|null} Finite non-negative counters only. */
 const count=v=>typeof v==='number' && Number.isFinite(v) && v>=0?v:null;
+/** @param {unknown} v @param {number} max @returns {string} */
 const safeText=(v,max)=>typeof v==='string'?v.slice(0,max):'';
 const opsLabels={read:'读取',write:'写入',delete:'删除',list:'列举',classA:'A 类操作',classB:'B 类操作',rowsRead:'读取行',rowsWritten:'写入行'};
 // Known business tables only: arbitrary SQL/error/provider text is not a display label.
@@ -32,7 +35,8 @@ function source(label,data,allowedOps,kind,plan) {
 }
 const CONNECTIONS={telegram:'Telegram',kv:'KV',r2:'Cloudflare R2',s3:'S3',discord:'Discord',huggingface:'Hugging Face',github:'GitHub',webdav:'WebDAV 存储'};
 /** Keep fixed labels and triage states only; upstream messages can contain private provider identifiers.
- * @param {any} d @returns {{label:string,state:string}[]} */
+ * @param {{capabilities?:unknown} & Partial<Record<keyof typeof CONNECTIONS,{configured?:boolean,connected?:boolean}>>} d
+ * @returns {Array<{label:string,state:'unverified'|'connected'|'failed'|'unconfigured'}>} */
 export function connectionReport(d){
   if(!Array.isArray(d?.capabilities))throw Error('INVALID');
   return Object.entries(CONNECTIONS).map(([id,label])=>{

@@ -1,3 +1,4 @@
+// @ts-check
 import {watchPanel} from './panel-motion.mjs';
 import {PANELS,SCOPE,TOKEN_STORAGES,availableDatabaseActions,DB_SERIES_LIMIT,databaseSeriesKind,createAdvancedSettings,tokenForm} from './settings-advanced-model.mjs';
 
@@ -13,6 +14,7 @@ export const AdvancedSettings={
   setup(props,{emit}) {
     const {h,reactive,ref,watch,onMounted,onBeforeUnmount}=globalThis.Vue;
     const ws=props.workspace;
+    // Only a visible panel can act; the existing listener receives the confirmed group and response.
     const hub=createAdvancedSettings(ws,props.group,{reactive,visible:()=>!document.hidden,onSettingsChanged:(key,view)=>emit('settings-changed',key,view)});
     const s=hub.s,form=ref(tokenForm()),explicitTokenForm=ref(false),editing=ref(''),label=ref(''),show=ref(false),listLimit=ref(40);
     const work=ref(null),locatorInput=ref(null),publishForm=reactive({title:'',tag:''});

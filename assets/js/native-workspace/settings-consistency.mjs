@@ -1,3 +1,4 @@
+// @ts-check
 // No automatic scans: selecting a target in Files only passes it in memory to this component.
 const pending=new WeakMap();
 const validValue=v=>typeof v==='string' && v && v===v.trim() && !/[\x00-\x1f\x7f\uFFFD]/u.test(v) && new TextEncoder().encode(v).length<=1024;
@@ -20,7 +21,7 @@ export function takeCheck(ws) {
   return held && held.epoch===ws.auth.epoch && ws.auth.status==='admin' && ws.route.section==='settings' && ws.route.group==='maintenance' ? held.target:null;
 }
 
-export function createNativeChecks(ws,{engine=globalThis.KVaultConsistency,reactive=x=>x,visible=()=>true}={}){
+export function createNativeChecks(ws,{engine=globalThis.KVaultConsistency,reactive=x=>x,visible=/** @returns {boolean} */ ()=>true}={}){
   const epoch=ws.auth.epoch;let dead=false,cooldown=0;
   const active=()=>!dead && ws.auth.status==='admin' && !ws.auth.checking && ws.auth.epoch===epoch &&
     ws.route.section==='settings' && ws.route.group==='maintenance' && visible();
