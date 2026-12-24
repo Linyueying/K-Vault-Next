@@ -52,8 +52,8 @@ import { inferFileType } from './file-type.js';
  * @property {string|null} share_password_hash
  * @property {number|null} share_expires_at
  * @property {number} share_max_downloads
- * @property {string|null} share_title
- * @property {string|null} share_description
+ * @property {string|null} [share_title] - SELECT * from a pre-0006 table omits this column.
+ * @property {string|null} [share_description] - Added by migration 0007.
  * @property {number|null} [trashed_at] - Display-only projections need not select this column.
  */
 
@@ -193,6 +193,17 @@ export function rowToRecord(row) {
 }
 
 /**
+ * Bound columns for a contemporary files write. Unlike an old SELECT *
+ * or sparse KV metadata, the writer explicitly binds both share fields,
+ * nullable locators and the content hash. IDs and trash state are bound
+ * separately by prepareFileRecord, never inferred by this conversion.
+ * @typedef {Omit<D1FileRow, 'id'|'kv_key'|'trashed_at'|'share_title'|'share_description'|'liked'> & {
+ *   is_folder: 0|1, liked: 0|1, file_type: import('./file-type.js').FileType,
+ *   content_sha: string|null, share_title: string|null, share_description: string|null
+ * }} FileWriteColumns
+ */
+
+/**
  * 从 metadata 对象反推 D1 列值。
  *
  * storage_key 的取值有两条路：
@@ -203,6 +214,7 @@ export function rowToRecord(row) {
  *
  * @param {FileMetadata} metadata
  * @param {string} [kvKey] - 实际 KV key，用于兜底推导存储键
+ * @returns {FileWriteColumns}
  */
 export function metadataToColumns(metadata = {}, kvKey = '') {
   const folderMarker = metadata.folderMarker === true
@@ -231,6 +243,7 @@ export function metadataToColumns(metadata = {}, kvKey = '') {
 
   // discord 类附加字段打包进 storage_extra
   let storageExtra = null;
+  /** @type {Record<string, unknown>} */
   const extra = {};
   for (const k of [
     'discordChannelId', 'discordMessageId', 'discordAttachmentId',

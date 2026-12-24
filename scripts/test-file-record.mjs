@@ -100,6 +100,12 @@ console.log('\n[场景7] metadata 无 r2Key，从 kvKey 兜底推导');
   await registerFileRecord(env, 'r2:fallback.png', { fileName: 'fallback.png', storageType: 'r2', TimeStamp: 4000 });
   const r = await getRecordWithKey(env, 'r2:fallback.png');
   check('storage_key 从 kvKey 推导成功', r.record?.metadata?.r2Key === 'fallback.png');
+  const stored = await DB.prepare('SELECT file_size, content_sha, share_title, share_description FROM files WHERE id=?')
+    .bind('fallback.png').first();
+  check('旧元数据缺大小、摘要和分享文案：写入 0 / NULL，读出不伪造文案',
+    stored?.file_size === 0 && stored.content_sha === null && stored.share_title === null &&
+    stored.share_description === null && r.record.metadata.fileSize === 0 &&
+    !Object.hasOwn(r.record.metadata, 'shareTitle') && !Object.hasOwn(r.record.metadata, 'shareDescription'));
 }
 
 console.log(`\n===== 结果: ${pass} 通过 / ${fail} 失败 =====`);

@@ -93,7 +93,7 @@ export async function onRequest(context) {
 }
 
 /**
- * @param {any} status - schemaStatus 的返回（schema.js 未标注解）
+ * @param {import('../../utils/schema.js').SchemaStatus} status - 只读探测结果
  * @returns {string}
  */
 function verdictFor(status) {
