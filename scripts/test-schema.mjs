@@ -358,6 +358,20 @@ async function main() {
       JSON.stringify(c.body.migrations));
     check('[11c] verdict 为已就绪', c.body.verdict.includes('已就绪'), c.body.verdict);
 
+    // A readable empty table is zero. A failed count/PRAGMA is unknown,
+    // not zero or a proven absent column; exercise the read-only HTTP path.
+    const partialRead = { DB: { prepare(sql) {
+      if (sql === 'PRAGMA table_info(files)' || sql === 'SELECT COUNT(*) AS n FROM files') {
+        throw new Error('fixture read unavailable');
+      }
+      return fresh.DB.prepare(sql);
+    } } };
+    const sampled = (await call(partialRead)).body.d1;
+    check('[11c] 列探测失败是 null，不是确认缺列的 false',
+      sampled.healthy === false && sampled.tables.files === true && sampled.columns['files.is_folder'] === null);
+    check('[11c] 计数不可读是 null；实际空表仍是 0',
+      sampled.counts.files === null && sampled.counts.upload_parts === 0);
+
     // 11d 方法限制
     const d = await call({}, '', 'POST');
     check('[11d] 非 GET 返回 405', d.status === 405);

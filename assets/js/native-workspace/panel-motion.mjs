@@ -1,7 +1,14 @@
+// @ts-check
 // Local changes only. A route outside this section reads as null, so admission,
 // initial render and the first render after a section change never animate twice.
 // Vue stops the watcher with its view. The controlled panel stays mounted; never
 // defer a read, recreate a picker, replay focus or wait for an outgoing panel.
+/** @template T
+ * @param {(source:()=>T, changed:(next:T, previous:T, cleanup:(effect:()=>void)=>void)=>void, options:{flush:'post'})=>unknown} watch
+ * @param {()=>T} key Current local panel; a null value means no active view.
+ * @param {string} selector
+ * @returns {void}
+ */
 export function watchPanel(watch, key, selector) {
   let alternate = false;
   watch(key, (next, previous, cleanup) => {
@@ -11,6 +18,7 @@ export function watchPanel(watch, key, selector) {
         globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
     alternate = !alternate;
     const name = alternate ? 'paneItemIn' : 'riseInSm';
+    /** @param {AnimationEvent} [event] Also invoked without an event on watcher cleanup. */
     const clear = event => {
       if (event && (event.target !== el || event.animationName !== name)) return;
       el.removeAttribute('data-nv-panel-enter');

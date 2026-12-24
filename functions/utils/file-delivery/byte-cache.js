@@ -1,3 +1,4 @@
+// @ts-check
 // Public byte cache only. The route must validate the current record and share before lookup.
 import { BYTE_CACHE_MAX_BYTES, BYTE_CACHE_TTL_SECONDS, buildByteCacheKey } from '../byte-cache.js';
 import { isNotModifiedSince, matchesIfRange, notModifiedResponse, parseETagList } from './conditions.js';
@@ -184,7 +185,8 @@ export async function storeByteCache(context, response) {
     chunks.length = 0;
   };
 
-  const tap = new TransformStream({
+  // Workers implements the transformer cancellation hook beyond this DOM lib.
+  const tap = new TransformStream(/** @type {Transformer<Uint8Array<ArrayBuffer>, Uint8Array<ArrayBuffer>> & {cancel():void}} */ ({
     transform(chunk, controller) {
       controller.enqueue(chunk);
       if (overflow) return;
@@ -237,7 +239,7 @@ export async function storeByteCache(context, response) {
       overflow = true;
       releaseAccounting();
     },
-  });
+  }));
 
   return new Response(response.body.pipeThrough(tap), {
     status: response.status,

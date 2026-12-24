@@ -1,4 +1,5 @@
-import { getOwnerId, readUploadTask, computeExpectedChunkSize } from '../../utils/upload-task.js';
+// @ts-check
+import { hasR2MultipartHandle, getOwnerId, readUploadTask, computeExpectedChunkSize } from '../../utils/upload-task.js';
 /**
  * Range-chunked remote URL transfer for one chunk of an initialized upload task.
  * POST /api/chunked-upload/url-chunk
@@ -165,7 +166,7 @@ async function handleUploadRequest(context, timing) {
     if (existing?.etag && existing.partNumber === partNumber && existing.size === expectedSize) {
       return jsonResponse({ success: true, chunkIndex, partNumber, size: expectedSize, etag: existing.etag, reused: true });
     }
-    if (!taskData.r2Multipart.key || !taskData.r2Multipart.uploadId) {
+    if (!hasR2MultipartHandle(taskData)) {
       return jsonResponse({ error: 'R2 multipart 任务信息不完整' }, 500);
     }
     const remote = await fetchSource(request.signal);

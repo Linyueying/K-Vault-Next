@@ -1,3 +1,4 @@
+// @ts-check
 import { STORAGE_MODES } from '../../utils/storage-capabilities.js';
 import { readUploadForm, UploadBodyTooLarge } from '../../utils/upload-body.js';
 import { onRequestPost as uploadInternal } from '../../upload.js';
@@ -353,7 +354,7 @@ export async function onRequestPost(context) {
     folderPath,
     request,
   });
-  if (!policyCheck.ok) {
+  if (policyCheck.ok === false) {
     return apiError(policyCheck.code, policyCheck.message, policyCheck.status);
   }
 
@@ -483,7 +484,9 @@ export async function onRequestPost(context) {
 
     formData.set('storageMode', storage);
     formData.set('folderPath', folderPath);
+    /** @type {{ key:string, record:{metadata:Awaited<ReturnType<typeof applyApiUploadMetadata>>} }|undefined} */
     let storedRecord;
+    /** @type {unknown} */
     let metadataError;
     const uploadResponse = await uploadInternal(context, {
       parsedForm: formData,
@@ -499,7 +502,8 @@ export async function onRequestPost(context) {
       } : undefined,
     });
     if (metadataError) {
-      if (metadataError.message?.includes('已被占用')) {
+      if (typeof metadataError === 'object' && 'message' in metadataError &&
+          typeof metadataError.message === 'string' && metadataError.message.includes('已被占用')) {
         return apiError('SLUG_CONFLICT', '自定义短链标识已被占用。', 409);
       }
       return apiError('UPLOAD_METADATA_FAILED', '写入上传分享设置失败。', 500);

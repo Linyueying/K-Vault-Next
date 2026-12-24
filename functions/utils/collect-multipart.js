@@ -1,9 +1,27 @@
+// @ts-check
 import {
   LIVE, NOW, boundedBody, fail, json, matchesOwner, random, reserveSubmission,
   statement, submissionHeaders, submissionKey,
 } from './collect-shared.js';
 import { changedCount } from './d1-result.js';
 import { COLLECT_TG_PART_BYTES, checkIntakePrivacy, collectPartName, collectTelegramEnv, deleteCollectMessages, sendCollectPart } from './collect-telegram-storage.js';
+
+// Provider scope and parts remain tied to their own intake link; old R2 links have no Telegram identity.
+/** @typedef {{backend:string, telegram_bot_id:string|null, telegram_chat_id:string|null}} CollectSource */
+/** @typedef {CollectSource & {id:string,max_file_bytes:number}} MultipartLink */
+/** Constructed only after checking part order, exact lengths, provider receipts and channel identity.
+ * @typedef {{fileName:string, fileSize:number, storageType:'telegram', mime:'application/octet-stream', telegramChunked:true,
+ *   telegramChunkSize:number, telegramChunks:{i:number,size:number,fileId:string,msgId:number}[],
+ *   telegramFileId:string, telegramMessageId:number, telegramChatId:string,
+ *   collectTelegram:{botId:string,chatId:string}}} CollectTelegramManifest */
+/** SQL LEFT JOIN can yield null operation fields for non-multipart entries.
+ * @typedef {CollectSource & import('./collect-shared.js').CollectEntryRow & {
+ *   name:string, object_key:string, state:string, upload_id:string|null, op_token:string|null,
+ *   lease_until:number|null, init_attempts:number|null, complete_attempts:number|null}} MultipartEntry */
+/** A rejected/unknown send has no locator; an orphan may identify a message but never a file.
+ * @typedef {import('./collect-telegram-storage.js').CollectPartResult} PartOutcome */
+/** @typedef {Extract<PartOutcome,{kind:'receipt'}> | (Extract<PartOutcome,{kind:'orphan'}> & {fileId?:never})
+ *   | (Exclude<PartOutcome,{kind:'receipt'|'orphan'}> & {messageId?:never,fileId?:never})} RecordedPart */
 
 export const PART_BYTES = 8 * 1024 * 1024;
 export const MAX_FILE_BYTES = 2 * 1024 * 1024 * 1024;
@@ -22,15 +40,20 @@ function paused() { fail(409,'此操作仍在处理、上传已关闭，或需�
 function bucketOps(bucket) {
   if (!bucket.createMultipartUpload || !bucket.resumeMultipartUpload) fail(503,'R2 暂不支持分片上传。');
 }
+/** @param {Pick<CollectSource,'backend'>} entry */
 function partBytesFor(entry) { return entry.backend==='telegram'?COLLECT_TG_PART_BYTES:PART_BYTES; }
+/** @param {Pick<CollectSource,'telegram_bot_id'|'telegram_chat_id'>} row */
 function providerIdentity(row) { return {botId:row.telegram_bot_id,chatId:row.telegram_chat_id}; }
 function receivedPartsPredicate() { return "(etag IS NOT NULL OR telegram_status='receipt')"; }
+/** @param {Pick<MultipartLink,'id'>} link @param {string} key @returns {Promise<MultipartEntry|null>} */
 function entryFor(env,link,key) {
   return statement(env,
     'SELECT e.*,l.backend,l.telegram_bot_id,l.telegram_chat_id,m.upload_id,m.op_token,m.lease_until,m.init_attempts,m.complete_attempts FROM collect_entries e JOIN collect_links l ON l.id=e.link_id LEFT JOIN collect_multipart m ON m.entry_id=e.id WHERE e.link_id=? AND e.retry_key=?',
     link.id,key).first();
 }
+/** @param {MultipartEntry} entry @returns {Promise<Response>} */
 async function summary(env,entry) {
+  /** @type {{results:Array<{number:number,etag:string|null,telegram_status:string|null}>}} */
   const parts=await statement(env,'SELECT number,etag,telegram_status FROM collect_multipart_parts WHERE entry_id=? ORDER BY number',entry.id).all();
   // Resume confirmed parts, but do not duplicate an uncertain provider write.
   if(parts.results.some(p=>['unknown','orphan'].includes(p.telegram_status)))
@@ -38,6 +61,7 @@ async function summary(env,entry) {
   const partBytes=partBytesFor(entry);
   return json({partBytes,totalParts:Math.ceil(entry.bytes/partBytes),uploadedParts:parts.results.filter(p=>p.etag||p.telegram_status==='receipt').map(p=>p.number),received:false});
 }
+/** @param {MultipartEntry} entry @param {string} token @param {'init_attempts'|'complete_attempts'} attemptName @param {string} state */
 function operationClaim(env,entry,token,attemptName,state) {
   // The interpolated column is selected only by this module.
   return statement(env,
@@ -109,6 +133,7 @@ async function digest(bytes) {
   const raw=new Uint8Array(await crypto.subtle.digest('SHA-256',bytes));
   return Array.from(raw,b=>b.toString(16).padStart(2,'0')).join('');
 }
+/** @param {number} seconds @returns {Response} */
 function tgCooldown(seconds) {
   const response=json({error:'Telegram 暂时限流，稍后会继续同一分片。'},429);
   response.headers.set('Retry-After',String(seconds));
@@ -123,6 +148,7 @@ async function telegramPart(env,scoped,entry,number,attempt,bytes) {
     " WHERE entry_id=? AND number=? AND attempt=? AND (telegram_status IS NULL OR telegram_status='retry') AND EXISTS(SELECT 1 FROM collect_entries e WHERE e.id=entry_id AND e.state='mp_open' AND "+LIVE_ENTRY+")",
     entry.id,number,attempt).run();
   if(!changedCount(started))paused();
+  /** @type {RecordedPart} */
   const result=await sendCollectPart(scoped,entry.id,number,bytes);
   const status={receipt:'receipt',rate:'retry',rejected:'retry',orphan:'orphan',unknown:'unknown'}[result.kind];
   const recorded=await statement(env,"UPDATE collect_multipart_parts SET telegram_status=?, telegram_message_id=?, telegram_file_id=? WHERE entry_id=? AND number=? AND attempt=? AND telegram_status='sending'",
@@ -152,7 +178,10 @@ async function drainTelegram(env,scoped,id) {
   const left=await statement(env,"SELECT 1 AS pending FROM collect_multipart_parts WHERE entry_id=? AND telegram_status IN ('receipt','orphan','unknown','sending') LIMIT 1",id).first();
   return !left;
 }
+/** @param {Pick<MultipartEntry,'id'|'bytes'|'name'|'telegram_bot_id'|'telegram_chat_id'>} entry
+ * @returns {Promise<CollectTelegramManifest>} */
 export async function collectTelegramManifest(env,entry) {
+  /** @type {{results:Array<{number:number,bytes:number,telegram_message_id:number|null,telegram_file_id:string|null}>}} */
   const rows=await statement(env,"SELECT number,bytes,telegram_message_id,telegram_file_id FROM collect_multipart_parts WHERE entry_id=? AND telegram_status='receipt' ORDER BY number",entry.id).all();
   const chunks=rows.results.map((r,i)=>({i,size:r.bytes,fileId:r.telegram_file_id,msgId:r.telegram_message_id}));
   if(chunks.length!==Math.ceil(entry.bytes/COLLECT_TG_PART_BYTES)||
@@ -164,10 +193,12 @@ export async function collectTelegramManifest(env,entry) {
     telegramChunked:true,telegramChunkSize:COLLECT_TG_PART_BYTES,telegramChunks:chunks,
     telegramFileId:chunks[0].fileId,telegramMessageId:chunks[0].msgId,telegramChatId:collectTelegram.chatId,collectTelegram};
 }
+/** @param {string} entry @returns {Promise<Array<{name:string,status:'receipt'|'orphan'|'unknown'|'sending'}>>} */
 export async function telegramCleanupRecords(env,entry) {
   const rows=await statement(env,"SELECT number,telegram_status FROM collect_multipart_parts WHERE entry_id=? AND telegram_status IN ('receipt','orphan','unknown','sending') ORDER BY number",entry).all();
   return rows.results.map(r=>({name:collectPartName(entry,r.number),status:r.telegram_status}));
 }
+/** @param {MultipartEntry} entry @param {Request} request @param {URL} url @returns {Promise<Response>} */
 async function part(env,storage,entry,request,url) {
   const isTG=entry.backend==='telegram',partBytes=partBytesFor(entry);
   if (entry.state!=='mp_open' || (!isTG && !entry.upload_id)) paused();
@@ -221,6 +252,7 @@ async function part(env,storage,entry,request,url) {
     }
   } finally { inflightBytes-=length; inflightParts--; if(isTG)inflightTelegram--; }
 }
+/** @param {MultipartEntry} entry @returns {Promise<Response>} */
 async function complete(env,storage,entry) {
   if (RECEIVED.has(entry.state)) return receipt();
   if ((entry.backend!=='telegram' && !entry.upload_id) || !['mp_open','mp_complete'].includes(entry.state)) paused();
@@ -323,6 +355,7 @@ export async function attestTelegramCleanup(env,entry) {
   if(!changedCount(claimed))fail(409,'收件状态已变化或仍在等待回执。未知回执至少等待五分钟后再核对。');
 }
 
+/** @param {MultipartLink} link @param {Request} request @param {URL} url @returns {Promise<Response>} */
 export async function multipartRequest(env,storage,link,request,url) {
   if(link.backend!=='telegram')bucketOps(storage);
   const action=url.searchParams.get('action');

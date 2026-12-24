@@ -1,3 +1,4 @@
+// @ts-check
 /**
  * API Token 的 D1 数据访问层（对应 migrations/0005_tokens_pastes_audit.sql）。
  *
@@ -43,7 +44,28 @@
 import { changedCount } from './d1-result.js';
 import { ensureSchema } from './schema.js';
 
-/** D1 是否可用（绑定名 DB）。 */
+/**
+ * SQLite projections, before api-token.js normalizes JSON scopes / policies.
+ * The stat side can be absent in the list query's LEFT JOIN.
+ * @typedef {{token_id: string, name: string, scopes: string|null, policies: string|null,
+ *   secret_hash: string, secret_salt: string, secret_suffix: string|null, enabled: number,
+ *   expires_at: number, created_at: number, rotated_at: number|null}} TokenRow
+ * @typedef {{request_count: number|null, last_used_at: number|null, last_success_at: number|null,
+ *   last_failure_at: number|null, last_operation: string|null, last_client: string|null,
+ *   last_touch_at: number|null}} TokenStatRow
+ * @typedef {{
+ *   bind: (...values:(string|number|null)[]) => TokenStatement,
+ *   first: <R=Record<string, unknown>>() => Promise<R|null>,
+ *   all: <R=Record<string, unknown>>() => Promise<{results?:R[]}>,
+ *   run: () => Promise<import('./d1-result.js').D1ChangeResult>
+ * }} TokenStatement
+ * @typedef {{DB?:{prepare:(sql:string)=>TokenStatement}}} TokenStorageEnv
+ * @typedef {{record: NonNullable<ReturnType<typeof rowToTokenRecord>>, stat: ReturnType<typeof rowToTokenStat>}} ListedToken
+ */
+
+/** D1 是否可用（绑定名 DB）。
+ * @param {TokenStorageEnv} env
+ */
 function isD1Enabled(env) {
   return Boolean(env && env.DB && typeof env.DB.prepare === 'function');
 }
@@ -55,7 +77,9 @@ function now() {
 // 受影响行数一律走 d1-result —— D1 把它放在 meta.changes，写成 res.changes
 // 会恒得 0，把「更新成功」误判成「没这行」（详见该模块头注释）。
 
-/** 解析 JSON 列，坏数据一律当空处理（不抛，避免一条脏行拖垮整个列表）。 */
+/** 解析 JSON 列，坏数据一律当空处理（不抛，避免一条脏行拖垮整个列表）。
+ * @param {unknown} raw @param {unknown} [fallback] @returns {unknown}
+ */
 function parseJsonColumn(raw, fallback = null) {
   if (raw == null || raw === '') return fallback;
   if (typeof raw === 'object') return raw;
@@ -74,7 +98,7 @@ function parseJsonColumn(raw, fallback = null) {
  * 与之配套的校验/归一化仍由 api-token.js 的 getRecordById 做 ——
  * 数据层不替业务层决定"什么算合法 scope"。
  *
- * @param {object} row
+ * @param {TokenRow|null} row
  */
 export function rowToTokenRecord(row) {
   if (!row) return null;
@@ -95,7 +119,7 @@ export function rowToTokenRecord(row) {
 
 /**
  * 行 → 遥测记录（对应 KV 版 token_stat:<id> 的载荷）。
- * @param {object} row
+ * @param {TokenStatRow|null} row
  */
 export function rowToTokenStat(row) {
   if (!row) return null;
@@ -113,15 +137,16 @@ export function rowToTokenStat(row) {
 /**
  * 按 ID 读取凭据。
  *
- * @param {any} env
+ * @param {TokenStorageEnv} env
  * @param {string} tokenId
- * @returns {Promise<object|null>} 记录；未命中返回 null
+ * @returns {Promise<ReturnType<typeof rowToTokenRecord>>} 记录；未命中返回 null
  */
 export async function getTokenRecord(env, tokenId) {
   await ensureSchema(env);
   if (!isD1Enabled(env) || !tokenId) return null;
 
   try {
+    /** @type {TokenRow|null} */
     const row = await env.DB.prepare(
       'SELECT * FROM api_tokens WHERE token_id = ? LIMIT 1'
     ).bind(String(tokenId)).first();
@@ -132,7 +157,9 @@ export async function getTokenRecord(env, tokenId) {
   }
 }
 
-/** 判断 token id 是否已被占用（生成唯一 ID 时用，只查主键）。 */
+/** 判断 token id 是否已被占用（生成唯一 ID 时用，只查主键）。
+ * @param {TokenStorageEnv} env @param {string} tokenId
+ */
 export async function tokenIdExists(env, tokenId) {
   await ensureSchema(env);
   if (!isD1Enabled(env) || !tokenId) return { exists: false, disabled: true };
@@ -154,6 +181,8 @@ export async function tokenIdExists(env, tokenId) {
  * 刻意用 INSERT 而非 upsert：token id 是刚生成的随机值，撞车应当报错而不是
  * 静默覆盖已有令牌 —— 静默覆盖会把别人的令牌换成新密钥，是安全事故。
  *
+ * @param {TokenStorageEnv} env
+ * @param {Partial<import('./api-token.js').ApiTokenRecord>} [record]
  * @returns {Promise<{ok: boolean, conflict?: boolean, disabled?: boolean, error?: string}>}
  */
 export async function insertTokenRecord(env, record = {}) {
@@ -197,9 +226,9 @@ export async function insertTokenRecord(env, record = {}) {
  * 这是与 KV 版整条覆盖的关键差异（见模块头注释）。未提及的列保持原值，
  * 因此「禁用令牌」与「轮换密钥」并发时不会互相回退。
  *
- * @param {any} env
+ * @param {TokenStorageEnv} env
  * @param {string} tokenId
- * @param {object} patch - 允许的键：name/scopes/policies/enabled/expiresAt/
+ * @param {Record<string, unknown>} [patch] - 允许的键：name/scopes/policies/enabled/expiresAt/
  *                         tokenHash/tokenSalt/tokenSuffix/rotatedAt
  * @returns {Promise<{ok: boolean, updated?: number, disabled?: boolean, error?: string}>}
  */
@@ -272,13 +301,15 @@ export async function updateTokenRecord(env, tokenId, patch = {}) {
  * 这里是一条 LEFT JOIN。用 LEFT JOIN 而非 INNER JOIN，是因为遥测行可能
  * 还不存在（令牌从未被使用过），此时凭据仍必须出现在列表里。
  *
- * @returns {Promise<{items: object[], disabled?: boolean}>}
+ * @param {TokenStorageEnv} env
+ * @returns {Promise<{items: ListedToken[], disabled?: boolean, error?: string}>}
  */
 export async function listTokenRecords(env) {
   await ensureSchema(env);
   if (!isD1Enabled(env)) return { items: [], disabled: true };
 
   try {
+    /** @type {{results?:(TokenRow & TokenStatRow)[]}} */
     const rows = await env.DB.prepare(
       `SELECT t.*,
               s.request_count, s.last_used_at, s.last_success_at, s.last_failure_at,
@@ -308,7 +339,8 @@ export async function listTokenRecords(env) {
  *
  * 用 `changes` 判断存在性，避免为了返回 404 与否再查一次。
  *
- * @returns {Promise<{ok: boolean, deleted: number, disabled?: boolean}>}
+ * @param {TokenStorageEnv} env @param {string} tokenId
+ * @returns {Promise<{ok: boolean, deleted: number, disabled?: boolean, error?: string}>}
  */
 export async function deleteTokenRecord(env, tokenId) {
   await ensureSchema(env);
@@ -335,13 +367,15 @@ export async function deleteTokenRecord(env, tokenId) {
 
 /**
  * 读取遥测。
- * @returns {Promise<object|null>}
+ * @param {TokenStorageEnv} env @param {string} tokenId
+ * @returns {Promise<ReturnType<typeof rowToTokenStat>>}
  */
 export async function getTokenStat(env, tokenId) {
   await ensureSchema(env);
   if (!isD1Enabled(env) || !tokenId) return null;
 
   try {
+    /** @type {TokenStatRow|null} */
     const row = await env.DB.prepare(
       'SELECT * FROM token_stats WHERE token_id = ? LIMIT 1'
     ).bind(String(tokenId)).first();
@@ -376,10 +410,10 @@ export async function getTokenStat(env, tokenId) {
  * 而非调用方传入的旧快照 —— 并发下不会丢计数（旧实现"读出来的 count + 1"
  * 在并发时会互相覆盖）。
  *
- * @param {any} env
+ * @param {TokenStorageEnv} env
  * @param {string} tokenId
- * @param {{now: number, minIntervalMs: number, success: boolean,
- *          operation?: string, client?: string}} entry
+ * @param {{now?: number, minIntervalMs?: number, success?: boolean,
+ *          operation?: string, client?: string}} [entry]
  * @returns {Promise<{ok: boolean, written: boolean, skipped?: boolean, disabled?: boolean, error?: string}>}
  */
 export async function touchTokenStat(env, tokenId, entry = {}) {

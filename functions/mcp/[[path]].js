@@ -1,3 +1,4 @@
+// @ts-check
 /**
  * MCP (Model Context Protocol) 端点入口 —— Streamable HTTP，无状态。
  *
@@ -41,6 +42,7 @@ import {
   SERVER_INSTRUCTIONS,
   isMcpEnabled,
   isNotificationMethod,
+  isOptionalRpcObject,
   jsonResponse,
   methodNotFound,
   negotiateProtocolVersion,
@@ -57,6 +59,7 @@ import {
  * 先看 Content-Length（免费），再在流式读取时累计字数兜底 ——
  * 后者防的是「声明小、实际大」的分块请求。超限返回 null 由调用方转 413。
  */
+/** @param {Request} request @param {number} limit */
 async function readBodyWithinLimit(request, limit) {
   const declared = Number(request.headers.get('Content-Length') || 0);
   if (Number.isFinite(declared) && declared > limit) return null;
@@ -91,9 +94,12 @@ async function readBodyWithinLimit(request, limit) {
 }
 
 /** 处理单条已校验的请求，返回 JSON-RPC 响应对象；通知类返回 null。 */
+/** @param {import('./handlers.js').McpContext} context @param {unknown} message
+ * @param {import('./handlers.js').McpEnv} env @param {Request} request
+ * @param {((promise: Promise<unknown>) => void)|null} waitUntil */
 async function handleSingle(context, message, env, request, waitUntil) {
   const envelope = validateRpcEnvelope(message);
-  if (!envelope.ok) {
+  if (envelope.ok === false) {
     return rpcError(envelope.id, envelope.code, envelope.message);
   }
 
@@ -155,20 +161,20 @@ async function handleSingle(context, message, env, request, waitUntil) {
       return rpcError(id, RPC_ERROR_CODES.INVALID_PARAMS, 'Invalid params: "name" must be a non-empty string.');
     }
     const args = params?.arguments;
-    if (args !== undefined && args !== null && (typeof args !== 'object' || Array.isArray(args))) {
+    if (!isOptionalRpcObject(args)) {
       return rpcError(id, RPC_ERROR_CODES.INVALID_PARAMS, 'Invalid params: "arguments" must be an object.');
     }
 
     const toolName = name.trim();
     const outcome = await dispatchTool(context, id, toolName, args || {});
 
-    if (outcome.notFound) {
+    if ('notFound' in outcome) {
       // 工具名不存在属于参数问题（调用方给的名字无效），不是「方法不存在」——
       // method 是 "tools/call"，工具名是它的参数。
       return rpcError(id, RPC_ERROR_CODES.INVALID_PARAMS, `Unknown tool: ${toolName}`);
     }
 
-    if (outcome.denied) {
+    if ('denied' in outcome) {
       // 拒绝分两种：scope 不足（凭据配错）与工具被管理员禁用（部署策略）。
       // 都按**业务错误**回（result.isError），不是 JSON-RPC 协议错误：
       // 协议上这次调用完全合法，只是不被允许，模型需要看到这个事实而不是被
@@ -227,6 +233,7 @@ function methodNotAllowed() {
   });
 }
 
+/** @param {import('./handlers.js').McpContext} context */
 export async function onRequest(context) {
   const { request, env } = context;
 
@@ -304,7 +311,7 @@ export async function onRequest(context) {
   }
 
   const parsed = parseRpcBody(raw);
-  if (!parsed.ok) {
+  if (parsed.ok === false) {
     // -32700 是协议错误 → HTTP 200 + error 信封（传输层与协议层状态分离）。
     return withCors(jsonResponse(rpcError(null, parsed.code, parsed.message)));
   }

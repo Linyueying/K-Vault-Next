@@ -1,3 +1,4 @@
+// @ts-check
 /**
  * GET /api/manage/usage
  * 查询 KV、R2 与 D1 的存储用量与操作次数，自动识别计划类型。
@@ -181,7 +182,7 @@ function getDateRange(plan, billingPeriod) {
     const start = new Date(billingPeriod.start).toISOString().slice(0, 10);
     const end = new Date(billingPeriod.end).toISOString().slice(0, 10);
     const startDate = new Date(start), endDate = new Date(end);
-    if ((endDate - startDate) > 31 * 86400000) startDate.setTime(endDate.getTime() - 31 * 86400000);
+    if ((endDate.getTime() - startDate.getTime()) > 31 * 86400000) startDate.setTime(endDate.getTime() - 31 * 86400000);
     return { start: startDate.toISOString().slice(0, 10), end: endDate.toISOString().slice(0, 10) };
   }
   const now = new Date();
@@ -334,6 +335,7 @@ async function fetchD1Local(env) {
     // size_after 拿不到不影响其余部分
   }
 
+  /** @type {{enabled:boolean, healthy:boolean, counts?:Partial<Record<string,number|null>>, tables?:Partial<Record<string,boolean>>, missing?:string[], error?:string|null}|null} */
   let status = null;
   try {
     status = await schemaStatus(env, { counts: true });

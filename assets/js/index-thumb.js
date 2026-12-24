@@ -1,54 +1,54 @@
 // @ts-check
+/**
+ * 上传任务的缩略图相关字段（index.js 的 uploadingFiles 项；getCleanFileUrl
+ * 读 url / path，见 index.js 的同名方法）。
+ * @typedef {{
+ *   uid: string, file?: File, preview?: string|null, previewDeferred?: boolean,
+ *   _thumbFallback?: boolean, _imgError?: boolean, url?: string, path?: string, name?: string
+ * }} UploadThumbItem
+ */
+
+/**
+ * 共享层里缩略图混入用到的接口（app-core.js）。
+ * @typedef {{
+ *   thumbUrl: (src: string) => string,
+ *   makeThumbnail: (file: File, opts?: {maxEdge?: number, quality?: number, minBytes?: number}) => Promise<{blob: Blob, type: string, width: number, height: number}|null>
+ * }} KVaultThumbApi
+ */
+
+/**
+ * 缩略图混入实例（Vue 运行时注入 this；各方法用 JSDoc 的 this 类型注解指明实例类型）。
+ * @typedef {{
+ *   getCleanFileUrl: (item: UploadThumbItem) => string,
+ *   uploadingFiles: UploadThumbItem[],
+ *   baseURL: string,
+ *   _thumbIO?: IntersectionObserver|null,
+ *   getThumbUrl: (item: UploadThumbItem) => string,
+ *   ensureThumbObserver: () => IntersectionObserver|null,
+ *   scanDeferredThumbs: () => void,
+ *   hydrateThumbs: (uids: string[]) => void,
+ *   releaseTaskThumb: (item: UploadThumbItem) => void,
+ *   submitThumbnail: (file: File, src: string) => Promise<void>,
+ *   handleThumbError: (e: Event, item: UploadThumbItem) => void,
+ *   $forceUpdate: () => void
+ * }} UploadThumbInstance
+ */
+
+/**
+ * 对外暴露的缩略图混入（index.js 的上传页混入使用）。
+ * @typedef {{
+ *   getThumbUrl: (item: UploadThumbItem) => string,
+ *   ensureThumbObserver: () => IntersectionObserver|null,
+ *   scanDeferredThumbs: () => void,
+ *   hydrateThumbs: (uids: string[]) => void,
+ *   releaseTaskThumb: (item: UploadThumbItem) => void,
+ *   submitThumbnail: (file: File, src: string) => Promise<void>,
+ *   handleThumbError: (e: Event, item: UploadThumbItem) => void
+ * }} UploadThumbMixin
+ */
+
 ;(function () {
   "use strict";
-
-  /**
-   * 上传任务的缩略图相关字段（index.js 的 uploadingFiles 项；getCleanFileUrl
-   * 读 url / path，见 index.js 的同名方法）。
-   * @typedef {{
-   *   uid: string, file?: File, preview?: string|null, previewDeferred?: boolean,
-   *   _thumbFallback?: boolean, _imgError?: boolean, url?: string, path?: string, name?: string
-   * }} UploadThumbItem
-   */
-
-  /**
-   * 共享层里缩略图混入用到的接口（app-core.js）。
-   * @typedef {{
-   *   thumbUrl: (src: string) => string,
-   *   makeThumbnail: (file: File, opts?: {maxEdge?: number, quality?: number, minBytes?: number}) => Promise<{blob: Blob, type: string, width: number, height: number}|null>
-   * }} KVaultThumbApi
-   */
-
-  /**
-   * 缩略图混入实例（Vue 运行时注入 this；各方法用 JSDoc 的 this 类型注解指明实例类型）。
-   * @typedef {{
-   *   getCleanFileUrl: (item: UploadThumbItem) => string,
-   *   uploadingFiles: UploadThumbItem[],
-   *   baseURL: string,
-   *   _thumbIO?: IntersectionObserver|null,
-   *   getThumbUrl: (item: UploadThumbItem) => string,
-   *   ensureThumbObserver: () => IntersectionObserver|null,
-   *   scanDeferredThumbs: () => void,
-   *   hydrateThumbs: (uids: string[]) => void,
-   *   releaseTaskThumb: (item: UploadThumbItem) => void,
-   *   submitThumbnail: (file: File, src: string) => Promise<void>,
-   *   handleThumbError: (e: Event, item: UploadThumbItem) => void,
-   *   $forceUpdate: () => void
-   * }} UploadThumbInstance
-   */
-
-  /**
-   * 对外暴露的缩略图混入（index.js 的上传页混入使用）。
-   * @typedef {{
-   *   getThumbUrl: (item: UploadThumbItem) => string,
-   *   ensureThumbObserver: () => IntersectionObserver|null,
-   *   scanDeferredThumbs: () => void,
-   *   hydrateThumbs: (uids: string[]) => void,
-   *   releaseTaskThumb: (item: UploadThumbItem) => void,
-   *   submitThumbnail: (file: File, src: string) => Promise<void>,
-   *   handleThumbError: (e: Event, item: UploadThumbItem) => void
-   * }} UploadThumbMixin
-   */
 
   // app-core.js 已先行加载并安装 window.KVault（upload.html 里 app-core.js
   // 的 defer 脚本在 index-thumb.js 之前执行，见各页 <script> 顺序）。

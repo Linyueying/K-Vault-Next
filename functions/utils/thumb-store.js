@@ -1,3 +1,4 @@
+// @ts-check
 /**
  * 缩略图附属对象存储（KV / D1 / R2 三选一）
  * ================================================================
@@ -41,6 +42,20 @@
 import { getThumbConfig, DEFAULT_THUMB_BACKEND } from './runtime-config.js';
 import { retryR2Op } from './r2-retry.js';
 
+/** @typedef {import('./runtime-config.js').ThumbBackend} ThumbBackend */
+/** Typed views may carry a size hint; standard binary buffers always have byteLength.
+ * @typedef {(ArrayBuffer | Uint8Array) & {readonly size?: number}} ThumbBytes */
+/** @typedef {{body: ReadableStream<Uint8Array<ArrayBuffer>> | ArrayBuffer, contentType: string, size: number, etag?: string|null}} Thumbnail */
+/** @typedef {{get: (key:string, options?: {type: 'json'}) => Promise<unknown>,
+ *   put: (key:string, bytes:ThumbBytes, options:{metadata:{contentType:string}}) => Promise<unknown>,
+ *   getWithMetadata: (key:string, options:{type:'arrayBuffer'}) => Promise<{value:ArrayBuffer|Uint8Array<ArrayBuffer>|null, metadata:{contentType?:string}|null}>,
+ *   delete: (key:string) => Promise<unknown>}} ThumbKV */
+/** @typedef {{put: (key:string, bytes:ThumbBytes, options:{httpMetadata:{contentType:string,cacheControl:string}}) => Promise<unknown>,
+ *   get: (key:string) => Promise<{body:ReadableStream<Uint8Array<ArrayBuffer>>, size:number, httpMetadata?:{contentType?:string}, httpEtag?:string, etag?:string}|null>,
+ *   delete: (key:string) => Promise<unknown>}} ThumbR2 */
+/** @typedef {{DB?: {prepare: (sql:string) => {bind: (...values:unknown[]) => {run: () => Promise<unknown>, first: () => Promise<unknown>}}},
+ *   img_url?:ThumbKV, R2_BUCKET?:ThumbR2}} ThumbEnv */
+
 /** KV 附属键前缀 */
 export const THUMB_KV_PREFIX = 'thumb:';
 /** R2 附属对象前缀 */
@@ -55,12 +70,14 @@ export const THUMB_D1_TABLE = 'file_thumbs';
  */
 export const THUMB_MAX_BYTES = 512 * 1024;
 
-/** 生成 KV 附属键 */
+/** 生成 KV 附属键
+ * @param {string} fileKey */
 export function thumbKvKey(fileKey) {
   return `${THUMB_KV_PREFIX}${String(fileKey || '')}`;
 }
 
-/** 生成 R2 附属对象键 */
+/** 生成 R2 附属对象键
+ * @param {string} fileKey */
 export function thumbR2Key(fileKey) {
   return `${THUMB_R2_PREFIX}${String(fileKey || '')}`;
 }
@@ -85,14 +102,18 @@ export function parseFileKey(params) {
   return String(fileId || '').replace(/^\/+/, '');
 }
 
+/** @typedef {{img_url?:{put?:unknown,get?:unknown}, DB?:{prepare?:unknown}, R2_BUCKET?:{put?:unknown,get?:unknown}}} ThumbBindingAvailability */
+/** @param {ThumbBindingAvailability} env */
 function hasKv(env) {
   return Boolean(env?.img_url?.put && env?.img_url?.get);
 }
 
+/** @param {ThumbBindingAvailability} env */
 function hasD1(env) {
   return Boolean(env?.DB && typeof env.DB.prepare === 'function');
 }
 
+/** @param {ThumbBindingAvailability} env */
 function hasR2(env) {
   return Boolean(env?.R2_BUCKET?.put && env?.R2_BUCKET?.get);
 }
@@ -103,10 +124,11 @@ function hasR2(env) {
  * 后台据此只渲染「配得上的」选项；thumb-store 内部也用它做判断，
  * 保证「后台能选」与「运行时能用」永远是同一份依据。
  *
- * @param {any} env
- * @returns {Array<'kv' | 'd1' | 'r2'>}
+ * @param {ThumbBindingAvailability} env
+ * @returns {ThumbBackend[]}
  */
 export function availableThumbBackends(env) {
+  /** @type {ThumbBackend[]} */
   const list = [];
   if (hasKv(env)) list.push('kv');
   if (hasD1(env)) list.push('d1');
@@ -121,13 +143,16 @@ export function availableThumbBackends(env) {
  * 换一个地方写 —— 静默换后端会让「我在后台明明选了 R2」的预期落空，而且
  * 写进 KV 的那一份还会悄悄吃掉稀缺的写额度。
  *
- * @returns {'kv' | 'd1' | 'r2' | null}
+ * @param {ThumbEnv} env
+ * @param {unknown} configured
+ * @returns {ThumbBackend | null}
  */
 function pickWriteBackend(env, configured) {
   const available = availableThumbBackends(env);
   if (!available.length) return null;
   const want = String(configured || DEFAULT_THUMB_BACKEND).toLowerCase();
-  return available.includes(want) ? want : null;
+  // includes validates the normalized key against the actual bound backends.
+  return /** @type {readonly string[]} */ (available).includes(want) ? /** @type {ThumbBackend} */ (want) : null;
 }
 
 /**
@@ -136,11 +161,11 @@ function pickWriteBackend(env, configured) {
  * **永不抛出**：调用方（上传路径）不应因为缩略图失败而失败，
  * 所有异常都收敛成 `{ ok: false, reason }`。
  *
- * @param {any} env
+ * @param {ThumbEnv} env
  * @param {string} fileKey - 原文件的 kvKey（如 `r2:xxx.png`）
- * @param {ArrayBuffer | Uint8Array} bytes - 缩略图字节
+ * @param {ThumbBytes} bytes - 缩略图字节
  * @param {{contentType?: string}} [options]
- * @returns {Promise<{ok: boolean, backend?: string, reason?: string}>}
+ * @returns {Promise<{ok: true, backend: ThumbBackend, reason?: never} | {ok: false, reason: 'invalid'|'empty'|'too-large'|'disabled'|'no-backend'|'error', backend?: never}>}
  */
 export async function putThumb(env, fileKey, bytes, options = {}) {
   if (!fileKey || !bytes) return { ok: false, reason: 'invalid' };
@@ -169,9 +194,9 @@ export async function putThumb(env, fileKey, bytes, options = {}) {
 /**
  * 读取缩略图。
  *
- * @param {any} env
+ * @param {ThumbEnv} env
  * @param {string} fileKey
- * @returns {Promise<null | {body: ReadableStream | ArrayBuffer, contentType: string, size: number}>}
+ * @returns {Promise<Thumbnail|null>}
  */
 export async function getThumb(env, fileKey) {
   if (!fileKey) return null;
@@ -190,7 +215,7 @@ export async function getThumb(env, fileKey) {
     // 多后端时无从推断，读配置定夺；配置的后端若已被解绑，回落到第一个可用项。
     const config = await getThumbConfig(env).catch(() => null);
     const want = String(config?.backend || DEFAULT_THUMB_BACKEND).toLowerCase();
-    backend = available.includes(want) ? want : available[0];
+    backend = /** @type {readonly string[]} */ (available).includes(want) ? /** @type {ThumbBackend} */ (want) : available[0];
   }
 
   return await readFrom(env, backend, fileKey);
@@ -200,6 +225,7 @@ export async function getThumb(env, fileKey) {
  * 删除缩略图（级联清理用）。
  *
  * 清理所有绑定中的副本。永久删除可以要求确认，以便失败后继续清理。
+ * @param {ThumbEnv} env @param {string} fileKey @param {{strict?:boolean}} [options]
  */
 export async function deleteThumb(env, fileKey, { strict = false } = {}) {
   if (!fileKey) return;
@@ -218,7 +244,9 @@ export async function deleteThumb(env, fileKey, { strict = false } = {}) {
  * 各后端的实际读写
  * ========================================================================== */
 
-/** 按后端写一份缩略图。异常向上抛，由 putThumb 统一收敛。 */
+/** 按后端写一份缩略图。异常向上抛，由 putThumb 统一收敛。
+ * @param {ThumbEnv} env @param {ThumbBackend} backend @param {string} fileKey
+ * @param {ThumbBytes} bytes @param {string} contentType */
 async function writeTo(env, backend, fileKey, bytes, contentType) {
   if (backend === 'r2') {
     await env.R2_BUCKET.put(thumbR2Key(fileKey), bytes, {
@@ -249,7 +277,8 @@ async function writeTo(env, backend, fileKey, bytes, contentType) {
   await env.img_url.put(thumbKvKey(fileKey), bytes, { metadata: { contentType } });
 }
 
-/** 从指定后端读一份缩略图，任何异常都吞掉（读不到 = 回退原图，不是错误）。 */
+/** 从指定后端读一份缩略图，任何异常都吞掉（读不到 = 回退原图，不是错误）。
+ * @param {ThumbEnv} env @param {ThumbBackend} backend @param {string} fileKey @returns {Promise<Thumbnail|null>} */
 async function readFrom(env, backend, fileKey) {
   try {
     if (backend === 'r2') {
@@ -272,7 +301,8 @@ async function readFrom(env, backend, fileKey) {
     const record = await env.img_url.getWithMetadata(thumbKvKey(fileKey), { type: 'arrayBuffer' });
     const value = record?.value;
     if (!value) return null;
-    const buffer = value instanceof ArrayBuffer ? value : (value.buffer ?? value);
+    // KV returns an ArrayBuffer; compatible typed-array bindings expose the same backing type.
+    const buffer = value instanceof ArrayBuffer ? value : /** @type {ArrayBuffer} */ (value.buffer ?? value);
     return {
       body: buffer,
       contentType: record?.metadata?.contentType || 'image/webp',
@@ -289,17 +319,37 @@ async function readFrom(env, backend, fileKey) {
  *
  * 只 SELECT 这两列（**绝不 `SELECT *`**）：thumb 是 BLOB，
  * 多带一列就是白白多传一份图片字节。
+ * @param {ThumbEnv} env @param {string} fileKey @returns {Promise<Thumbnail|null>}
  */
 async function readD1Thumb(env, fileKey) {
-  const row = await env.DB.prepare(
+  const row = /** @type {{thumb:unknown,content_type:string|null}|null} */ (await env.DB.prepare(
     `SELECT thumb, content_type FROM ${THUMB_D1_TABLE} WHERE id = ?`
   )
     .bind(fileKey)
-    .first();
+    .first());
 
   const blob = row?.thumb;
   if (!blob) return null;
-  const buffer = blob instanceof ArrayBuffer ? blob : (blob.buffer ?? blob);
+  // The D1 binding serializes a SQLite BLOB as an array of byte values.
+  // Reject malformed values rather than coercing them into a different image.
+  let buffer;
+  if (Array.isArray(blob)) {
+    if (!blob.length || blob.length > THUMB_MAX_BYTES) return null;
+    const bytes = new Uint8Array(blob.length);
+    for (let i = 0; i < blob.length; i++) {
+      const byte = blob[i];
+      if (!Number.isInteger(byte) || byte < 0 || byte > 255) return null;
+      bytes[i] = byte;
+    }
+    buffer = bytes.buffer;
+  } else if (blob instanceof ArrayBuffer) {
+    buffer = blob;
+  } else if (ArrayBuffer.isView(blob) && blob.buffer instanceof ArrayBuffer) {
+    buffer = blob.byteOffset === 0 && blob.byteLength === blob.buffer.byteLength
+      ? blob.buffer : blob.buffer.slice(blob.byteOffset, blob.byteOffset + blob.byteLength);
+  } else {
+    return null;
+  }
   return {
     body: buffer,
     contentType: row?.content_type || 'image/webp',

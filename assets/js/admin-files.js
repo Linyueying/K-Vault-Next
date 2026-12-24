@@ -1,3 +1,4 @@
+// @ts-check
 /* 后台文件与回收站。脚本由 admin.js 按原先顺序装入同一 Vue 应用。 */
 (function () {
 // DOM-only tickets: a cancelled animation from an older open cycle cannot close a reopened dialog.
@@ -30,7 +31,7 @@ function recordFolderStep(from, to) {
   } catch { /* In-app navigation still works without the History API. */ }
 }
 
-window.KVaultAdminFiles = {
+const fragment = {
   folderNodeComponent: window.KVaultAdminFolderNode,
   stageState() { return {
     /* 视图切换锁高：true 时 .view-stage 带 min-height（值由 --stage-lock-h
@@ -139,6 +140,7 @@ window.KVaultAdminFiles = {
     },
     searchAcrossFolders() { return Boolean(this.libraryCategory) || (Boolean(this.search.trim()) && this.searchScope === 'all'); },
     effectiveFileType() { return this.libraryCategory || this.fileType; },
+    /** @this {{filtered:ClassicListedFile[],sort:string,compareEntryNames:(a:string,b:string)=>number}} */
     sorted() {
       const entries = this.filtered.slice();
       const order = this.sort;
@@ -200,9 +202,11 @@ window.KVaultAdminFiles = {
         this.compareEntryNames(a.path, b.path));
     },
     /* 文件夹在前 + 文件在后，作为内容区的统一数据源 */
+    /** @this {{currentFolders:ClassicBrowserRow[],sorted:ClassicListedFile[]}} */
     currentEntries() {
       return this.currentFolders.concat(this.sorted);
     },
+    /** @this {{currentEntries:ClassicBrowserRow[],currentPage:number,pageSize:number}} */
     pageEntries() {
       return this.currentEntries.slice((this.currentPage - 1) * this.pageSize, this.currentPage * this.pageSize);
     },
@@ -228,7 +232,9 @@ window.KVaultAdminFiles = {
       return entries.length ? this.entryKey(entries[0]) : null;
     },
     entriesTotal() { return this.currentEntries.length; },
+    /** @this {{entriesTotal:number,pageSize:number}} */
     totalPages() { return Math.max(1, Math.ceil(this.entriesTotal / this.pageSize)); },
+    /** @this {{totalPages:number,currentPage:number}} */
     pageNumbers() {
       const tp = this.totalPages, cur = this.currentPage, out = [];
       let start = Math.max(1, cur - 2);
@@ -270,6 +276,7 @@ window.KVaultAdminFiles = {
     },
     /* 用扁平路径构建 <folder-node> 树；根节点不渲染。
        旧 KV 或迁移数据可能缺父目录，沿路径补齐中间层，确保子节点从根可达。 */
+    /** @this {{folderTreeNodes:Array<{path:string,fileCount:number}>}} */
     folderTreeRoot() {
       const root = { name: '', path: '', children: [] };
       const map = { '': root };
@@ -318,6 +325,7 @@ window.KVaultAdminFiles = {
     selectedTrashItems() {
       return this.trashItems.filter(item => this.trashChecked.includes(this.trashKey(item)));
     },
+    /** @this {{selectedCount:number,pageEntries:ClassicBrowserRow[]}} */
     offPageSelectionCount() {
       return this.selectedCount - this.pageEntries.filter(item => item.selected).length;
     },
@@ -325,6 +333,7 @@ window.KVaultAdminFiles = {
       return this.selectedFolders.length === 0 ? this.selectedFiles.length > 0
         : this.selectedFolders.length === 1 && this.selectedFiles.length === 0;
     },
+    /** @this {ClassicFileActionsView} */
     fileActionGroups() {
       const item = this.fileActionItem;
       const action = (id, label, icon, run, danger = false) => ({ id, label, icon, run, danger });
@@ -352,28 +361,30 @@ window.KVaultAdminFiles = {
         [action('trash', '移入回收站', 'fa-trash', () => this.deleteFolderAt(item.path), true)],
       ];
       if (item) {
+        // Trash wrappers and folders both returned above; this is a normalized list row.
+        const file = /** @type {ClassicListedFile} */ (item);
         const sharing = [
-          action('share', '分享', 'fa-share-nodes', () => this.openBundleShare([item])),
-          action('copy', '复制直链', 'fa-link', () => this.copy(item)),
+          action('share', '分享', 'fa-share-nodes', () => this.openBundleShare([file])),
+          action('copy', '复制直链', 'fa-link', () => this.copy(file)),
         ];
-        if (this.isShowMedia(item) && !this.showBusy) sharing.push(
-          action('show', '添加到 Show', 'fa-images', () => this.publishShow([item]))
+        if (this.isShowMedia(file) && !this.showBusy) sharing.push(
+          action('show', '添加到 Show', 'fa-images', () => this.publishShow([file]))
         );
         return [
           [
-            action('preview', '预览', 'fa-eye', trigger => this.openEntry(item, trigger)),
-            action('download', '下载', 'fa-download', () => this.downloadEntry(item)),
-            ...(item.id || item.metadata?.id ? [action('consistency', '检查一致性', 'fa-circle-check', () => this.openEntryConsistency(item))] : []),
+            action('preview', '预览', 'fa-eye', trigger => this.openEntry(file, trigger)),
+            action('download', '下载', 'fa-download', () => this.downloadEntry(file)),
+            ...(file.id || file.metadata?.id ? [action('consistency', '检查一致性', 'fa-circle-check', () => this.openEntryConsistency(file))] : []),
           ],
           sharing,
           [
-            action('rename', '重命名', 'fa-pen', () => this.editName(item)),
-            action('like', item.metadata.liked ? '取消收藏' : '收藏', 'fa-bookmark', () => this.toggleLike(item)),
-            action('move', '移动到…', 'fa-folder-tree', () => this.openMove(item)),
-            ...(!this.r2Move && ['telegram', 'kv'].includes(item.metadata.storageType || item.metadata.storage || this.storageType(item.name))
-              ? [action('move-r2', '移动到 R2', 'fa-cloud-arrow-up', () => this.moveToR2(item))] : []),
+            action('rename', '重命名', 'fa-pen', () => this.editName(file)),
+            action('like', file.metadata.liked ? '取消收藏' : '收藏', 'fa-bookmark', () => this.toggleLike(file)),
+            action('move', '移动到…', 'fa-folder-tree', () => this.openMove(file)),
+            ...(!this.r2Move && ['telegram', 'kv'].includes(file.metadata.storageType || file.metadata.storage || this.storageType(file.name))
+              ? [action('move-r2', '移动到 R2', 'fa-cloud-arrow-up', () => this.moveToR2(file))] : []),
           ],
-          [action('trash', '移入回收站', 'fa-trash', () => this.deleteFile(item), true)],
+          [action('trash', '移入回收站', 'fa-trash', () => this.deleteFile(file), true)],
         ];
       }
       if (!this.selectedCount) return [];
@@ -440,6 +451,7 @@ window.KVaultAdminFiles = {
       }
       return crumbs;
     },
+    /** @this {{moveSearch:string,moveTarget:string,moveFolderIndex:Map<string,Array<{path:string,name:string}>>,isInsideMoveSource:(path:string)=>boolean,compareEntryNames:(a:string,b:string)=>number}} */
     moveOptions() {
       const kw = this.moveSearch.trim().toLowerCase();
       return (this.moveFolderIndex.get(this.moveTarget) || [])
@@ -1151,7 +1163,7 @@ window.KVaultAdminFiles = {
           const params = new URLSearchParams(query);
           params.set('view','browser');
           if (after) params.set('after', after);
-          const result = await KVault.fetchJSON('/api/manage/list?' + params);
+          const result = await KVault.fetchJSON(`/api/manage/list?${params}`);
           if (sequence !== this._fileLoadSeq || query !== this.scopedFileQuery()) return;
           if (!Array.isArray(result?.keys) || result.success === false ||
               (result.after && (typeof result.after !== 'string' || result.after === after))) throw new Error('文件列表响应无效');
@@ -1193,7 +1205,7 @@ window.KVaultAdminFiles = {
       this.folderLoadError = '';
       try {
         const p = new URLSearchParams();
-        p.set('_t', Date.now());
+        p.set('_t', String(Date.now()));
         /* fresh=1：写操作成功后的静默校正专用。绕开后端 fstat: 快照直扫 KV ——
            快照键在 KV 最终一致/边缘缓存（最长 60s）下可能读到旧值，
            把刚删的目录刷回界面。读操作【不】走同步状态点：
@@ -2203,7 +2215,7 @@ window.KVaultAdminFiles = {
       this.trashLoading = true;
       this.trashError = '';
       try {
-        const data = await KVault.fetchJSON('/api/manage/trash?offset=' + offset);
+        const data = await KVault.fetchJSON(`/api/manage/trash?offset=${offset}`);
         if (!data?.success) throw new Error('无法读取回收站。');
         if (seq !== this._trashListSeq) return;
         this.trashItems = offset ? this.trashItems.concat(data.entries) : data.entries;
@@ -2275,6 +2287,7 @@ window.KVaultAdminFiles = {
             let data;
             let operation;
             if (action === 'trash' && item.kind === 'folder') operation = 'tree:' + crypto.randomUUID();
+            /** @type {{action:string,kind:string,id:string,trashedAt?:number,operation?:string}} */
             let body = { action, kind: item.kind || 'file', id: item.id, trashedAt: item.trashedAt, operation };
             let continuationRetries = 0;
             do {
@@ -2582,4 +2595,7 @@ window.KVaultAdminFiles = {
     },
   },
 };
+window.KVaultAdminFiles = fragment;
+// TypeScript imports the real fragment through the Node test entry; the browser uses its existing binding.
+if (typeof module === "object" && module?.exports) module.exports = fragment;
 })();

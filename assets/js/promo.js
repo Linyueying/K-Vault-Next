@@ -1,3 +1,5 @@
+// @ts-check
+/// <reference path="../../types/workspace-classic.d.ts" />
 // 宣传页独有的渐进增强；首屏视图继续由静态 HTML / CSS 提供。
 // 一个经典脚本，不额外引入首屏请求；所有组件状态都留在各自的闭包内。
 (function () {

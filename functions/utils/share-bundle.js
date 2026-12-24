@@ -1,3 +1,4 @@
+// @ts-check
 import { d1Unavailable, hasD1Binding, isD1Required } from './d1-authority.js';
 /**
  * 合集分享（bundle share）—— 把多个文件聚合成**一个**分享链接。
@@ -142,8 +143,8 @@ export function buildBundleSlug() {
  *
  * @param env - Pages 环境（需要 `img_url` KV 绑定）。
  * @param slug - 候选 slug。
- * @param options.excludeBundleSlug - 更新合集时传入自身 slug，避免自撞。
- * @returns `true` 表示可用。
+ * @param {{excludeBundleSlug?: string}} [options] - 更新合集时传入自身 slug，避免自撞。
+ * @returns {Promise<boolean>} `true` 表示可用。
  */
 export async function isBundleSlugAvailable(env, slug, options = {}) {
   const normalized = sanitizeBundleSlug(slug);
@@ -244,7 +245,7 @@ function timingSafeEqual(a, b) {
  *
  * @param env - Pages 环境。
  * @param slug - 合集 slug（会自动归一化）。
- * @returns 合集对象，或 `null`（不存在 / slug 非法 / KV 未配置）。
+ * @returns {Promise<import('./bundle-store.js').BundleRecord|null>} 合集对象，或 `null`（不存在 / slug 非法 / KV 未配置）。
  */
 export async function readBundle(env, slug) {
   const normalized = sanitizeBundleSlug(slug);
@@ -410,7 +411,7 @@ export async function deleteBundle(env, slug) {
  * @param env - Pages 环境。
  * @param folderPath - 目录路径（空串表示根目录）。
  * @param includeSubfolders - 是否包含子目录。
- * @returns 归一化后的文件条目数组（每条含 `name` 与 `metadata`）。
+ * @returns {Promise<import('./file-list.js').NormalizedFile[]>} 归一化后的文件条目数组（每条含 `name` 与 `metadata`）。
  */
 export async function listFolderMembersLive(env, folderPath, includeSubfolders = false) {
   if (!env?.img_url) return [];
@@ -614,8 +615,8 @@ export function parseBundleOptions(body = {}) {
  * 去重是必要的：前端多选列表可能因为分页/重渲染出现重复项，同一个文件在
  * 合集里出现两次会让访客看到重复条目，也会让计数统计失去意义。
  *
- * @param body - 请求体对象。
- * @returns 去重后的文件 ID 数组（保持首次出现顺序）。
+ * @param {{fileIds?:unknown}} [body] - 请求体对象。
+ * @returns {string[]} 去重后的文件 ID 数组（保持首次出现顺序）。
  */
 export function readBundleFileIds(body = {}) {
   const raw = Array.isArray(body?.fileIds) ? body.fileIds : [];

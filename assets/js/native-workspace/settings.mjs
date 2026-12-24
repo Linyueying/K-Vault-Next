@@ -1,3 +1,4 @@
+// @ts-check
 import {watchPanel} from './panel-motion.mjs';
 // Auth, history, the document, and the sole root app belong to the workspace.
 import {ConsistencySettings,takeCheck} from './settings-consistency.mjs';
@@ -37,7 +38,7 @@ export const SettingsView={
     const choice=globalThis.KVaultControls && resolveDirective('product-choice'),area=ref(null);
     const ws=props.workspace;
     watchPanel(watch,()=>ws.route.section==='settings'&&!ws.auth.covered?ws.route.group||'overview':null,'.native-settings .ns-pane');
-    const store=createSettingsStore(ws,reactive), local=reactive({}), note=ref(''),copied=ref(''), heading=ref(null),inspection=ref(null),publication=ref(null);
+    const store=createSettingsStore(ws,reactive), local=reactive(/** @type {{theme?:string,storageMode?:string,liveEngine?:boolean,overflowFallback?:boolean}} */ ({})), note=ref(''),copied=ref(/** @type {''|{key:string,message:string}|null} */ ('')), heading=ref(null),inspection=ref(null),publication=ref(null);
     const prefs=()=>globalThis.KVaultDevicePrefs, theme=()=>globalThis.ThemeManager;
     const canEditLocal=key=>ws.auth.status==='admin'||['theme','liveEngine','storageMode'].includes(key);
     const refreshLocal=()=>{
@@ -167,7 +168,7 @@ export const SettingsView={
           const message=ok?saved('地址已复制。'):'未能复制，可手动选取上方地址。';
           copied.value=message?{key:k,message}:null;
         }),h('a',{class:'ns-btn',href:go,target:'_blank',rel:'noopener noreferrer'},'打开接入说明')]),
-        copied.value?.key===k?h('p',{role:'status',class:'kv-feedback'},copied.value.message):null]);
+        copied.value&&copied.value.key===k?h('p',{role:'status',class:'kv-feedback'},copied.value.message):null]);
     }
     function card(g,key,rec) {
       const [label,,fields]=cardOf(key),c=rec.cards[key];

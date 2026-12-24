@@ -1,3 +1,5 @@
+// @ts-check
+/// <reference path="../../types/workspace-classic.d.ts" />
 ;(function () {
   "use strict";
 
@@ -164,9 +166,17 @@
   // private source/return URLs, destinations, raw errors or resume credentials here.
   const workbenchRows = new WeakMap();
   const settledUpload = new Set(["done", "failed", "cancelled", "unknown"]);
+  /** Sync failures may originate in fetch, storage, or a user-supplied tracker.
+   * @param {unknown} value */
+  function syncErrorMessage(value) {
+    return value && (typeof value === "object" || typeof value === "function") && "message" in value
+      ? value.message : undefined;
+  }
   function workbenchSnapshot(task, url) {
     const phase = url ? task.phase : task.status;
-    let status = "running", detail = url ? "URL 转存中" : "上传中";
+    /** @type {TransferPatch["status"]} */
+    let status = "running";
+    let detail = url ? "URL 转存中" : "上传中";
     if (task.cancelPending) detail = "正在确认取消结果";
     else if (task.outcomeUnknown) { status = "unknown"; detail = "请先核对目标目录，避免重复上传。"; }
     else if (phase === "success" || phase === "done") { status = "done"; detail = "文件已保存"; }
@@ -194,8 +204,10 @@
     // Only an explicit, simple user-entered URL filename may cross to the admin tab.
     const candidate = url ? row.customFileName : row.name;
     const name = typeof candidate === "string" && !/[\\/:?#&=]/.test(candidate) ? candidate : "";
+    // begin() starts active rows only and already normalizes non-active input to running.
+    const startStatus = initial.status === "queued" || initial.status === "paused" ? initial.status : "running";
     const handle = center.begin({ id: row.transferId || undefined, kind: "upload",
-      name: name || (url ? "URL 转存" : "上传文件"), ...initial });
+      name: name || (url ? "URL 转存" : "上传文件"), ...initial, status: startStatus });
     if (url) row.transferId = handle.id;
     const entry = { handle, stop: null };
     workbenchRows.set(row, entry);
@@ -234,7 +246,7 @@
     perfNow: () => performance.now(),
     dateNow: () => Date.now(),
     getMetrics: () => window.KVaultUploadMetrics,
-    fetch: (...args) => fetch(...args),
+    fetch: (input, init) => fetch(input, init),
     document: typeof document !== "undefined" ? document : undefined,
     crypto: typeof crypto !== "undefined" ? crypto : undefined,
     FormData: typeof FormData !== "undefined" ? FormData : undefined,
@@ -269,7 +281,11 @@
     workbenchSnapshot, settledUpload, trackWorkbenchUpload, finishWorkbenchUpload,
   });
   const { safeDecodeFileName, parseUrlFileName, ...urlTransferMethods } = urlTransferDomain.methods;
-  const uploadConsoleOptions = {
+  // Object(value) returns this exact options object. Its generic type binds the
+  // same Vue receiver for the unmounted options shared with the workspace shell.
+  /** @type {<O extends object>(options:O & ThisType<Omit<ClassicOptionsInstance<O>,keyof BrowserUploadHost> & BrowserUploadHost>)=>O} */
+  const defineUploadOptions = Object;
+  const uploadConsoleOptions = defineUploadOptions({
     props: {
       routeHref: { type: String, default: "" },
       workspaceRole: { type: String, default: "" },
@@ -436,7 +452,7 @@
         if (this.syncState === "synced") return "已在云端确认同步（点击查看说明）";
         if (this.syncState === "failed") {
           const err = this.syncDetail && this.syncDetail.lastError;
-          return `同步失败：${(err && err.message) || "网络异常"}（点击查看详情）`;
+          return `同步失败：${syncErrorMessage(err) || "网络异常"}（点击查看详情）`;
         }
         return "同步状态（点击查看说明）";
       },
@@ -809,7 +825,7 @@
           const err = this.syncDetail && this.syncDetail.lastError;
           const tries = (this.syncDetail && this.syncDetail.attempts) || 0;
           head = `上次同步失败，已自动重试 ${Math.max(tries - 1, 0)} 次仍失败：`
-            + `${(err && err.message) || "网络异常"}\n\n`;
+            + `${syncErrorMessage(err) || "网络异常"}\n\n`;
         } else if (this.syncState === "synced") {
           head = "已在云端 KV 确认到你的变更，当前内容与云端一致。\n\n";
         } else if (this.syncState === "syncing") {
@@ -871,17 +887,19 @@
         });
         const result = request.then(({ ok, status, data, text, retryAfter }) => {
           if (ok) return data || {};
-          if (status === 503 && !data?.code && !data?.error?.code) {
+          const body = data && typeof data === "object" ? data : null;
+          const nested = body && "error" in body ? body.error : null;
+          if (status === 503 && !(body && "code" in body && body.code) &&
+              !(nested && typeof nested === "object" && "code" in nested && nested.code)) {
             const edgeCode = /\b(?:1102|1019)\b/.exec(text)?.[0];
-            data = { ...data, code: edgeCode ? "EDGE_" + edgeCode : "HTTP_503_NO_CODE" };
+            data = { .../** @type {object} */ (Object(data)), code: edgeCode ? "EDGE_" + edgeCode : "HTTP_503_NO_CODE" };
           }
           throw this.uploadResponseError(status, data, "HTTP " + status, this.parseRetryAfterMs(retryAfter));
         }).catch(error => {
           if (bodySent) error.bodySent = true;
           throw error;
         });
-        result._xhr = request._xhr;
-        return result;
+        return Object.assign(result, { _xhr: request._xhr });
       },
       async withFileUploadSlot(mode, item, token, send, bytes = item.size, adaptiveR2 = false, pipeline) {
         const slot = mode === "telegram" ? withTelegramSlot : mode === "r2" ? withR2RequestSlot : null;
@@ -916,7 +934,8 @@
           item.abortControllers.add(controller);
         }
         try {
-          const fetchOpts = Object.assign({ credentials: "include" }, options);
+          /** @type {RequestInit} */
+          const fetchOpts = Object.assign(/** @type {RequestInit} */ ({ credentials: "include" }), options);
           if (controller && !fetchOpts.signal) fetchOpts.signal = controller.signal;
           return await UploadEngine.fetchJson(url, { request: fetchOpts, fetcher: fetch, timeoutMs });
         } catch (err) {
@@ -924,11 +943,10 @@
             if (!item || item.runToken !== token || item.want !== "run" || item.cancelRequested || this.schedulerDisposed) {
               throw new Error("__ABORTED__");
             }
-            const tErr = new Error("网络请求超时");
-            tErr.isTimeout = true;
+            const tErr = Object.assign(new Error("网络请求超时"), {isTimeout:true});
             throw tErr;
           }
-          if (err instanceof Error && !err.retryable) err.networkError = true;
+          if (err instanceof Error && !("retryable" in err && err.retryable)) Object.assign(err, {networkError:true});
           throw err;
         } finally {
           if (item && controller && item.abortControllers) {
@@ -1023,7 +1041,7 @@
         this.showDrawer = false;
         const trigger = this._drawerTrigger;
         this._drawerTrigger = null;
-        if (trigger?.isConnected) this.$nextTick(() => trigger.focus({ preventScroll: true }));
+        if (trigger?.isConnected) this.$nextTick(() => /** @type {HTMLElement} */ (trigger).focus({ preventScroll: true }));
       },
       switchDrawerTab(tab) {
         this.setDrawerTab(tab);
@@ -1490,8 +1508,8 @@
           oldPaths.forEach((p) => this.rememberFolderOp({ type: "delete", path: p }));
           newPaths.forEach((p) => this.rememberFolderOp({ type: "create", path: p }));
           if (this.syncVerifier) {
-            const expected = oldPaths.map((p) => ({ type: "delete", path: p }))
-              .concat(newPaths.map((p) => ({ type: "create", path: p })));
+            const expected = oldPaths.map((p) => /** @type {SyncExpectation} */ ({ type: "delete", path: p }))
+              .concat(newPaths.map((p) => /** @type {SyncExpectation} */ ({ type: "create", path: p })));
             this.syncVerifier.queueVerify(expected, "重命名目录");
           }
         } catch (err) {
@@ -2298,7 +2316,7 @@
           task,
           pacing,
           doc: typeof document !== "undefined" ? document : undefined,
-          fetcher: (...args) => fetch(...args),
+          fetcher: (input, init) => fetch(input, init),
           perfNow: () => performance.now(),
           dateNow: () => Date.now(),
           metrics: window.KVaultUploadMetrics,
@@ -2787,7 +2805,7 @@
           /* 只在「刚转为失败」的那一次提示，避免重试期间的中间态也弹 toast */
           if (state === "failed" && prev !== "failed") {
             const err = this.syncDetail.lastError;
-            const msg = (err && err.message) ? err.message : "网络异常";
+            const msg = syncErrorMessage(err) || "网络异常";
             this.showToast(`同步失败（已自动重试 2 次）：${msg}`, "error");
           }
         });
@@ -2870,7 +2888,8 @@
       this.finishNodeSettle();
 
       this.globalPasteHandler = (e) => {
-        if (!ownsInput() || e.defaultPrevented || e.target?.isContentEditable || ["INPUT", "TEXTAREA"].includes(e.target?.tagName)) return;
+        const target = /** @type {HTMLElement|null} */ (e.target);
+        if (!ownsInput() || e.defaultPrevented || target?.isContentEditable || ["INPUT", "TEXTAREA"].includes(target?.tagName)) return;
         const files = Array.from(e.clipboardData?.files || []);
         if (files.length) {
           e.preventDefault();
@@ -2932,7 +2951,7 @@
         window.removeEventListener("drop", this.globalDragGuard);
       }
     },
-  };
+  });
 
   window.KVaultUploadConsole = uploadConsoleOptions;
   if (typeof document !== "undefined" && document.querySelector?.("[data-upload-module-host]")) return;

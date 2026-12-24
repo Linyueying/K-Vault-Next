@@ -1,3 +1,4 @@
+// @ts-check
 import { ensureAuthSchema } from './schema.js';
 import { getSessionConfig, DEFAULT_SESSION_REMEMBER_HOURS } from './runtime-config.js';
 

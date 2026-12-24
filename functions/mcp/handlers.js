@@ -1,3 +1,4 @@
+// @ts-check
 /**
  * MCP 工具执行层 —— 把工具调用翻译成对现有 API v1 的内部调用。
  *
@@ -46,6 +47,18 @@ import { onRequest as v1Paste } from '../api/v1/paste.js';
 import { onRequest as v1Pastes } from '../api/v1/pastes.js';
 import { toolError, toolResult } from './protocol.js';
 
+/**
+ * The outer Pages request supplies bindings and the token snapshot; synthetic
+ * v1 requests must carry both through unchanged. Tool arguments remain untrusted.
+ * @typedef {import('../utils/d1-authority.js').D1AuthorityEnv & Record<string, unknown>} McpEnv
+ * @typedef {{request: Request, env: McpEnv, next: () => Promise<Response>,
+ *   waitUntil?: (promise: Promise<unknown>) => void,
+ *   data?: {apiToken?: import('../utils/api-token.js').ApiTokenRecord|null,
+ *           mcpConfig?: {disabledTools?: string[]}|null, mcpDisabledTools?: string[]}}} McpContext
+ * @typedef {Record<string, unknown>} ToolArguments
+ * @typedef {(context: McpContext, args: ToolArguments, id: string|number|null) => Promise<ReturnType<typeof toolResult>>} ToolHandler
+ */
+
 /** base64 解码：MCP 的 arguments 是 JSON，二进制只能走 base64。 */
 function decodeBase64(input) {
   const raw = String(input ?? '').trim();
@@ -71,6 +84,9 @@ function mimeFromDataUrl(input) {
  *
  * Authorization 头会透传：v1 的 handler 大多通过 context.data.apiToken 拿凭证，
  * 但保留原始头可以让任何直接读 header 的中间逻辑也正常工作（防御性冗余）。
+ * @param {McpContext} octx
+ * @param {string} pathname
+ * @param {{method?: string, body?: BodyInit|null, headers?: HeadersInit}} [options]
  */
 function synthRequest(octx, pathname, { method = 'GET', body = null, headers = {} } = {}) {
   const origin = new URL(octx.request.url).origin;
@@ -78,6 +94,7 @@ function synthRequest(octx, pathname, { method = 'GET', body = null, headers = {
   const merged = new Headers(headers);
   const auth = octx.request.headers.get('Authorization');
   if (auth) merged.set('Authorization', auth);
+  /** @type {RequestInit & {duplex?: 'half'}} */
   const init = { method, headers: merged };
   // GET / HEAD 不允许带 body，传了会直接抛 TypeError。
   if (body !== null && method !== 'GET' && method !== 'HEAD') {
@@ -96,6 +113,7 @@ function synthRequest(octx, pathname, { method = 'GET', body = null, headers = {
  * `data` 原样透传是关键：v1/upload.js 与 v1/import.js 会读
  * `context.data.apiToken` 做策略校验和幂等键归属，丢了它策略会静默失效
  * （token 变 null → 无策略 → 全部放行）。
+ * @param {McpContext} octx @param {Request} request @param {Record<string, string>} [params]
  */
 function baseCtx(octx, request, params = {}) {
   return {
@@ -142,6 +160,7 @@ const PREVIEW_BYTES = 4096;
  * 只为 get_file 保留可返回的预览；大文件仍消费到 EOF，不改变下游完成/缓存时机。
  * @param {Response} response
  * @returns {Promise<Uint8Array|null>} 完整的有界预览，超限、空体或已消费时为 null。
+ * @param {Response} response
  */
 async function readFilePreviewBytes(response) {
   if (!response.body || response.bodyUsed) return null;
@@ -230,12 +249,14 @@ async function normalizeResult(response, octx, id, { emphasizeDirectLink = false
  * 各工具实现
  * ========================================================================== */
 
+/** @param {McpContext} octx */
 async function runCapabilities(octx) {
   const request = synthRequest(octx, '/api/v1/capabilities', { method: 'GET' });
   const response = await v1Capabilities(baseCtx(octx, request));
   return normalizeResult(response, octx, '');
 }
 
+/** @param {McpContext} octx */
 async function runTokenInfo(octx) {
   const request = synthRequest(octx, '/api/v1/me', { method: 'GET' });
   const response = await v1Me(baseCtx(octx, request));
@@ -245,6 +266,7 @@ async function runTokenInfo(octx) {
 /**
  * 上传：v1/upload.js 强依赖 multipart/form-data，
  * 因此这里必须构造真正的 FormData（含 File 对象），而不是 JSON。
+ * @type {ToolHandler}
  */
 async function runUploadFile(octx, args) {
   const content = String(args.contentBase64 ?? '');
@@ -270,6 +292,7 @@ async function runUploadFile(octx, args) {
   form.append('file', new File([bytes], fileName, { type: mime }));
 
   // 可选项：只透传用户真正给了的，避免把 undefined 塞成字符串 "undefined"。
+  /** @type {[string, unknown][]} */
   const optionalFields = [
     ['storage', args.storage],
     ['folderPath', args.folderPath],
@@ -307,7 +330,9 @@ async function runUploadFile(octx, args) {
   return normalizeResult(response, octx, '', { emphasizeDirectLink: true });
 }
 
-/** URL 导入：v1/import.js 读 JSON body（且要求该 Content-Type）。 */
+/** URL 导入：v1/import.js 读 JSON body（且要求该 Content-Type）。
+ * @type {ToolHandler}
+ */
 async function runImportUrl(octx, args) {
   const url = String(args.url ?? '').trim();
   if (!url) {
@@ -335,7 +360,9 @@ async function runImportUrl(octx, args) {
   return normalizeResult(response, octx, '');
 }
 
-/** 列表：拼 query string，空值不落进 URL。 */
+/** 列表：拼 query string，空值不落进 URL。
+ * @type {ToolHandler}
+ */
 async function runListFiles(octx, args) {
   const qs = new URLSearchParams();
   const queryKeys = ['limit', 'cursor', 'storage', 'search', 'folderPath', 'listType'];
@@ -361,6 +388,7 @@ function fileRouteContext(octx, id, pathname, options) {
   return baseCtx(octx, request, { path: id, id });
 }
 
+/** @type {ToolHandler} */
 async function runGetFileInfo(octx, args) {
   const id = String(args.id ?? '').trim();
   if (!id) return toolError('VALIDATION_ERROR', 'Field "id" is required.');
@@ -369,6 +397,7 @@ async function runGetFileInfo(octx, args) {
   return normalizeResult(response, octx, id);
 }
 
+/** @type {ToolHandler} */
 async function runGetFile(octx, args) {
   const id = String(args.id ?? '').trim();
   if (!id) return toolError('VALIDATION_ERROR', 'Field "id" is required.');
@@ -380,6 +409,7 @@ async function runGetFile(octx, args) {
   return normalizeResult(response, octx, id, { fileDownload: true });
 }
 
+/** @type {ToolHandler} */
 async function runDeleteFile(octx, args) {
   const id = String(args.id ?? '').trim();
   if (!id) return toolError('VALIDATION_ERROR', 'Field "id" is required.');
@@ -395,6 +425,7 @@ async function runDeleteFile(octx, args) {
  * 我要改它」（`0`/空串 = 清除），因此把 `undefined` 也塞进 body 会被误读成
  * 「清除这项设置」—— 那会让一次「只想改有效期」的调用顺手把密码删掉。
  * 这正是下面逐个 `hasOwnProperty` 判断存在的原因，也是本函数最容易被改错之处。
+ * @type {ToolHandler}
  */
 async function runManageShare(octx, args) {
   const id = String(args.id ?? '').trim();
@@ -426,6 +457,7 @@ async function runManageShare(octx, args) {
   return normalizeResult(response, octx, id, { emphasizeDirectLink: true });
 }
 
+/** @type {ToolHandler} */
 async function runCreatePaste(octx, args) {
   const content = String(args.content ?? '');
   if (!content.trim()) {
@@ -453,6 +485,7 @@ async function runCreatePaste(octx, args) {
   return normalizeResult(response, octx, '');
 }
 
+/** @type {ToolHandler} */
 async function runListPastes(octx, args) {
   const qs = new URLSearchParams();
   for (const key of ['limit', 'cursor']) {

@@ -1,3 +1,4 @@
+// @ts-check
 import { browserFileQuery, listBrowserQuery } from '../../utils/browser-category.js';
 import { isD1Required } from '../../utils/d1-authority.js';
 ﻿import { d1FileToKey } from '../../utils/file-record.js';
@@ -60,6 +61,10 @@ function collectFolderPaths(files, folderMarkers = []) {
   return paths;
 }
 
+/**
+ * @param {string} pathValue
+ * @param {Set<string>} targetSet
+ */
 function includeParentPaths(pathValue, targetSet) {
   const parts = normalizeFolderPath(pathValue).split('/').filter(Boolean);
   for (let i = 1; i < parts.length; i += 1) {
@@ -300,6 +305,7 @@ export async function onRequest(context) {
 }
 
 /** 统一的 JSON 响应（no-store，后台数据不得被 CDN 缓存）。 */
+/** @param {unknown} payload */
 function jsonResponse(payload) {
   return new Response(JSON.stringify(payload), {
     headers: {

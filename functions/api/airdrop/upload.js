@@ -1,3 +1,4 @@
+// @ts-check
 /**
  * 隔空投送 —— 发端上传单个文件到中转节点
  * POST /api/airdrop/upload?code=XXXXXXXX&token=...&node=r2&final=0
@@ -37,6 +38,7 @@ import { normalizePathname } from '../../utils/path-normalize.js';
 
 const CLOSED_STATUSES = ['cancelled', 'expired', 'failed'];
 
+/** @param {import('../../utils/airdrop.js').AirdropContext} context @returns {Promise<Response>} */
 export async function onRequestPost(context) {
   const { request, env } = context;
   const params = new URL(request.url).searchParams;
@@ -186,11 +188,14 @@ export async function onRequestPost(context) {
   });
 }
 
-/** 本地选取：读 multipart 表单 */
+/** 本地选取：读 multipart 表单
+ * @param {Request} request @param {number} maxBytes
+ * @returns {Promise<{fileName:string,fileSize:number,fileType:string|null,body:File}>} */
 async function readLocalSource(request, maxBytes) {
   const form = await request.formData();
   const file = form.get('file');
   if (!file || typeof file === 'string') {
+    /** @type {Error & {code?:'NO_FILE'}} */
     const err = new Error('缺少文件字段。');
     err.code = 'NO_FILE';
     throw err;
@@ -211,10 +216,13 @@ async function readLocalSource(request, maxBytes) {
   };
 }
 
-/** 云端选取：从本站直链把文件拉回中转节点 */
+/** 云端选取：从本站直链把文件拉回中转节点
+ * @param {Request} request @param {number} maxBytes
+ * @returns {Promise<{fileName:string,fileSize:number,fileType:string|null,body:ReadableStream<Uint8Array<ArrayBuffer>>}>} */
 async function readCloudSource(request, env, maxBytes) {
   const body = await request.json();
   if (body?.source !== 'cloud') {
+    /** @type {Error & {code?:'BAD_SOURCE'}} */
     const err = new Error('不支持的来源类型。');
     err.code = 'BAD_SOURCE';
     throw err;
@@ -246,11 +254,13 @@ async function readCloudSource(request, env, maxBytes) {
 }
 
 function tooLargeError() {
+  /** @type {Error & {code?:'FILE_TOO_LARGE'}} */
   const err = new Error('文件超出中转节点上限。');
   err.code = 'FILE_TOO_LARGE';
   return err;
 }
 
+/** @param {import('../../utils/airdrop.js').AirdropNode} info */
 function tooLarge(info) {
   return jsonResponse({
     error: `文件超出中转节点上限：当前「${info.label}」单文件最大 ${Math.floor(info.maxBytes / 1024 / 1024)} MB。`,

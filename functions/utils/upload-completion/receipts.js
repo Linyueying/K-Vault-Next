@@ -1,3 +1,4 @@
+// @ts-check
 import { nativeS3SharePending, s3NativeTaskKey } from '../s3-native-upload.js';
 import { isTelegramUpload, writeTelegramUploadOutcome } from '../telegram-upload-state.js';
 import { sendTelegramUploadNotice } from '../telegram.js';
@@ -68,7 +69,7 @@ export async function finishPublishedCompletion(context, job, prepared, storedMe
   return jsonResponse(finalResponse);
 }
 
-async function notifyTelegramUpload(context, telegramNoticePayload) {
+async function notifyTelegramUpload(context, /** @type {Parameters<typeof sendTelegramUploadNotice>[0]} */ telegramNoticePayload) {
   const { env } = context;
   const noticeJob = sendTelegramUploadNotice(telegramNoticePayload, env)
     .then((noticeResult) => {
@@ -125,7 +126,10 @@ async function saveCompletionReceipt(env, job, finalResponse, staging) {
     ...((nativeS3 || isStagedSessionId(uploadId)) && taskData.shareOptions?.slug ? { requestedShareSlug: taskData.shareOptions.slug } : {}),
     expiresAt: Date.now() + snapshotTtl * 1000,
   };
-  const doneWrite = isStagedSessionId(uploadId) ? finishStagedSession(env, uploadId, snapshot) :
+  // Only sampled files enter the D1 staged namespace. The completion handler
+  // verified the nonempty checksum manifest before any provider publication.
+  const doneWrite = isStagedSessionId(uploadId) ? finishStagedSession(env, uploadId,
+    /** @type {typeof snapshot & {completionSha256:string}} */ (snapshot)) :
     env.img_url.put(`upload-done:${uploadId}`, JSON.stringify(snapshot), { expirationTtl: snapshotTtl });
   if (staging) {
     try { await doneWrite; } catch {

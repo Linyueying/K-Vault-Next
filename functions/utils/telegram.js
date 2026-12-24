@@ -1,3 +1,4 @@
+// @ts-check
 import { getTelegramCooldownRemainingSec, recordTelegramCooldown, telegramRetryAfter } from './telegram-cooldown.js';
 import { envValue } from './env-config.js';
 const DEFAULT_TELEGRAM_API_BASE = "https://api.telegram.org";
@@ -273,6 +274,11 @@ async function postTelegramMessage(payload, env) {
   return { ok: response.ok && data?.ok, status: response.status, data };
 }
 
+/**
+ * @param {{chatId?: string|number,replyToMessageId?: string|number,directLink?: string,fileId?: string,
+ *   messageId?: string|number,fileName?: string,fileSize?: number,text?: string}} notice
+ * @param {Record<string,unknown>} env
+ */
 export async function sendTelegramUploadNotice(
   {
     chatId,

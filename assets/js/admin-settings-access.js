@@ -1,5 +1,7 @@
+// @ts-check
 /* 接入与服务：WebDAV、MCP 与 API Token。设置读取和鉴权仍由主程序编排。 */
-window.KVaultAdminAccess = {
+{
+const fragment = {
   stepUpDefaults: { tokenStepUpRequired: false },
   tokenData() { return {
     /* ================= API Token 管理 ================= */
@@ -629,3 +631,7 @@ window.KVaultAdminAccess = {
     },
   },
 };
+window.KVaultAdminAccess = fragment;
+// TypeScript imports the real fragment through the Node test entry; the browser uses its existing binding.
+if (typeof module === "object" && module?.exports) module.exports = fragment;
+}

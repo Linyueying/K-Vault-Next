@@ -93,6 +93,26 @@
 /** @typedef {'S3_PART_INVALID'|'S3_PART_RETRY'|'CHUNK_BYTES_MISMATCH'|'S3_COMPLETE_CONFLICT'|
  * 'S3_SHARE_PUBLISH_PENDING'|'CHUNK_SHA256_REQUIRED'|Extract<UploadRecoveryErrorCode,'S3_COMPLETE_RETRY'>} NativeS3ErrorCode */
 
+/**
+ * The wire status and public code form one inseparable pair. A consumed S3
+ * UploadId can mean Complete already succeeded: it has no R2 "expired" case.
+ * @typedef {[status: 400, code: 'CHUNK_BYTES_MISMATCH'|'R2_PART_INVALID', message: string] |
+ * [status: 404, code: 'R2_UPLOAD_EXPIRED', message: string] |
+ * [status: 502, code: 'RANGE_TRUNCATED', message: string] |
+ * [status: 503, code: 'R2_PART_RETRY', message: string]} R2PartProblem
+ */
+/** @typedef {[code: 'CHUNK_BYTES_MISMATCH'|'S3_PART_INVALID'|'CHUNK_SHA256_REQUIRED', status: 400, message: string] |
+ * [code: 'S3_COMPLETE_CONFLICT'|'S3_SHARE_PUBLISH_PENDING', status: 409, message: string] |
+ * [code: 'S3_PART_RETRY'|'S3_COMPLETE_RETRY', status: 503, message: string]} NativeS3Problem
+ */
+/**
+ * Telegram reports an acknowledged flood wait in seconds. A pending send
+ * fence allows a recheck, not a new send; an unknown send forbids retry.
+ * @typedef {{code: 'TG_RATE_LIMITED', retryable: true, retryAfter: number, error: string, cooldownSource?: 'shared'} |
+ * {code: 'TG_TASK_BUSY', retryable: true, uploadId: string, chunkIndex: number, error: string} |
+ * {code: 'TG_RESULT_UNKNOWN', retryable: false, uploadId: string, chunkIndex: number, error: string, causeCode?: string}} TelegramSendProblem
+ */
+
 /** @typedef {{code: Extract<UploadRecoveryErrorCode, 'CHUNKS_INCOMPLETE'>, error: string, missingChunks: number[], retryable: true}} MissingPartError */
 
 /**

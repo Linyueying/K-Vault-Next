@@ -1,3 +1,4 @@
+// @ts-check
 /**
  * MCP 端点目录级中间件 —— 鉴权第一、二层。
  *
@@ -91,6 +92,7 @@ function clientTag(request) {
   return String(request.headers.get('User-Agent') || '').slice(0, 60) || 'unknown';
 }
 
+/** @param {import('./handlers.js').McpContext} context */
 export async function onRequest(context) {
   const { request, env } = context;
 
@@ -167,7 +169,7 @@ export async function onRequest(context) {
   // requiredScope 传 '@me'：本层只确认「凭证有效」，不涉及任何具体权限。
   const verifyResult = await verifyApiToken(tokenValue, env, '@me');
 
-  if (!verifyResult.ok) {
+  if (verifyResult.ok === false) {
     // 审计与遥测都不阻塞响应：用 waitUntil 异步落盘。
     context.waitUntil?.(
       writeAuditLog(env, {

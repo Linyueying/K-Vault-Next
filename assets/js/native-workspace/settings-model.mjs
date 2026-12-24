@@ -1,3 +1,4 @@
+// @ts-check
 // Each card owns one existing settings API group. Never copy an aggregate GET back into a POST.
 const bool = (key, label) => ({key, label, type:'bool'});
 const num = (key, label, min, max, step=1) => ({key, label, type:'number', min, max, step});
@@ -32,14 +33,14 @@ const cards = {
     bool('showShareButton','显示分享按钮'),bool('showTagFilter','显示标签筛选'),bool('showCaptions','显示作品说明'),bool('allowDownload','允许下载原图')]],
   storage: ['索引写入','这里显示已保存的策略。能否修改取决于 D1 迁移状态，请在本组的“数据库维护”检查并更改。', [bool('writeKvLegacy','同时写入旧 KV 索引')]],
 };
-export const GROUPS = [
+export const GROUPS = /** @satisfies {Array<[id:string, title:string, hint:string, keys:string[], advanced:string]>} */ ([
   ['device','本机偏好','外观、动效与上传默认值',[],''],
   ['storage','存储与传输','上传、缩略图与下载',['upload','thumb','download'],'查看用量与配额明细'],
   ['security','访问与安全','访客权限、投送与登录',['guest','airdrop','session','hotlink'],'管理通行密钥、使用记录与会话'],
   ['services','接入服务','WebDAV、MCP 与 API Token',['webdav','mcp'],'管理凭据、挂载目录与 API Token'],
   ['site','站点与展示','站点品牌、在线预览与影像展',['branding','office','show'],'管理影像展作品、恢复部署配置'],
   ['maintenance','系统维护','存储绑定、索引与维护',['storage'],'检查版本、升级数据库与核对数据一致性'],
-].map(([id,title,hint,keys,advanced])=>Object.freeze({id,title,hint,keys,advanced}));
+]).map(([id,title,hint,keys,advanced])=>Object.freeze({id,title,hint,keys,advanced}));
 export const groupOf = id => GROUPS.find(g=>g.id===id);
 export const cardOf = key => cards[key];
 const ENDPOINT='/api/manage/settings';

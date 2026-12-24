@@ -738,7 +738,7 @@ export async function getRecordWithKey(env, fileId, options = {}) {
  * 取文件夹统计（D1 版，直接给出 buildFolderNodes 所需的 folders 映射）。
  * @param {any} env
  * @param {{storage?: string}} [options] - 可选的存储类型筛选，下推到 SQL
- * @returns {Promise<{folders: object, disabled?: boolean}>}
+ * @returns {ReturnType<typeof folderFileCounts>}
  */
 export async function listFolderStats(env, options = {}) {
   if (!isD1Enabled(env)) return { folders: {}, disabled: true };
@@ -748,14 +748,17 @@ export async function listFolderStats(env, options = {}) {
 /**
  * 取文件夹标记列表（用于判断目录是否存在、是否有子目录）。
  * @param {any} env
- * @returns {Promise<{folders: Array, disabled?: boolean}>}
+ * @returns {ReturnType<typeof listFolderMarkers>}
  */
 export async function listMarkers(env) {
   if (!isD1Enabled(env)) return { folders: [], disabled: true };
   return listFolderMarkers(env);
 }
 
-/** 新建 / 更新文件夹标记。@returns D1 不可用时 `{ok:false, disabled:true}` */
+/**
+ * 新建 / 更新文件夹标记。
+ * @returns {Promise<Awaited<ReturnType<typeof upsertFolderMarker>> & {disabled?: boolean}>} D1 不可用时标为 disabled。
+ */
 export async function ensureFolderMarker(env, path) {
   if (!isD1Enabled(env) || !path) return { ok: false, disabled: true };
   return upsertFolderMarker(env, path);
@@ -770,7 +773,7 @@ export async function removeFolderMarkers(env, path, recursive = false) {
 
 /**
  * 移动 / 重命名目录树（文件 + 标记一并改写 folder_path）。
- * @returns D1 不可用时 `{disabled:true}`，调用方回落 KV 逐条改写
+ * @returns {Promise<Awaited<ReturnType<typeof moveFolderTree>> & {disabled?: boolean}>} D1 不可用时调用方回落 KV 逐条改写。
  */
 export async function moveFolder(env, sourcePath, targetPath) {
   if (!isD1Enabled(env) || !sourcePath || !targetPath) {

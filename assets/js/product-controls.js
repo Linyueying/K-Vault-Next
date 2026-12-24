@@ -1,22 +1,22 @@
 // @ts-check
+/**
+ * 已挂载的 select 增强实例（按 select 元素取；sync 刷新显示，destroy 拆掉增强并恢复原 select）。
+ * @typedef {{sync: () => void, destroy: () => void}} ChoiceInstance
+ */
+
+/**
+ * 对外暴露的产品控件接口（admin.js / index.js / vault-page.js 的 installVue 调用）。
+ * @typedef {{
+ *   installVue: (app: {directive:(name:string, hooks:object)=>unknown}) => void,
+ *   mountChoice: (select: HTMLSelectElement) => void,
+ *   syncChoice: (select: HTMLSelectElement) => void,
+ *   destroyChoice: (select: HTMLSelectElement) => void
+ * }} ProductControlsApi
+ */
+
 /* Product-only controls. The page owns the data and saves; this layer owns presentation and focus. */
 (() => {
   'use strict';
-
-  /**
-   * 已挂载的 select 增强实例（按 select 元素取；sync 刷新显示，destroy 拆掉增强并恢复原 select）。
-   * @typedef {{sync: () => void, destroy: () => void}} ChoiceInstance
-   */
-
-  /**
-   * 对外暴露的产品控件接口（admin.js / index.js / vault-page.js 的 installVue 调用）。
-   * @typedef {{
-   *   installVue: (app: any) => void,
-   *   mountChoice: (select: HTMLSelectElement) => void,
-   *   syncChoice: (select: HTMLSelectElement) => void,
-   *   destroyChoice: (select: HTMLSelectElement) => void
-   * }} ProductControlsApi
-   */
 
   /** @type {WeakMap<HTMLSelectElement, ChoiceInstance>} */
   const instances = new WeakMap();

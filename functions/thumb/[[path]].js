@@ -1,3 +1,4 @@
+// @ts-check
 /**
  * GET /thumb/<fileKey> —— 图片缩略图读取端点
  *
@@ -23,6 +24,9 @@ import { getRecordWithKey } from '../utils/file-record.js';
 import { getThumb, parseFileKey } from '../utils/thumb-store.js';
 import { checkAuthentication, isAuthRequired } from '../utils/auth.js';
 
+/** @typedef {{request: Request, env: import('../utils/thumb-store.js').ThumbEnv & import('../utils/auth-sessions.js').AuthEnv, params: {path?:string|string[]}, waitUntil?: (job: Promise<unknown>) => void}} ThumbContext */
+/** @typedef {import('../utils/file-record.js').FileMetadata} FileMetadata */
+/** @param {ThumbContext} context @returns {Promise<Response>} */
 export async function onRequest(context) {
   const method = String(context?.request?.method || 'GET').toUpperCase();
 
@@ -49,7 +53,7 @@ export async function onRequest(context) {
 }
 
 /**
- * @param {any} context - Pages 请求上下文
+ * @param {ThumbContext} context - Pages 请求上下文
  * @param {boolean} headOnly
  */
 async function handle(context, headOnly) {
@@ -69,17 +73,17 @@ async function handle(context, headOnly) {
     context.waitUntil(Promise.allSettled(background));
   }
   if (lookup?.unavailable) {
-    if (thumb?.body?.cancel) thumb.body.cancel().catch(() => {});
+    discardBody(thumb?.body);
     return new Response(null, { status: 503, headers: { 'Cache-Control': 'no-store' } });
   }
   if (lookup?.trashedAt) {
-    if (thumb?.body?.cancel) thumb.body.cancel().catch(() => {});
+    discardBody(thumb?.body);
     return new Response(null, { status: 404, headers: { 'Cache-Control': 'no-store' } });
   }
   if (!thumb) return fallbackToFile(request, key);
   const metadata = lookup?.record?.metadata;
   if (!metadata && isThumbnailOnly(request)) {
-    thumb.body?.cancel().catch(() => {});
+    discardBody(thumb.body);
     return thumbnailMissing();
   }
 
@@ -89,7 +93,7 @@ async function handle(context, headOnly) {
     // 只有受保护文件才付一次会话校验的代价；绝大多数文件走不到这里。
     const isAdmin = isAuthRequired(env) && (await isAdminRequest(context));
     if (!isAdmin) {
-      thumb.body?.cancel().catch(() => {});
+      discardBody(thumb.body);
       return fallbackToFile(request, key);
     }
   }
@@ -97,9 +101,7 @@ async function handle(context, headOnly) {
   const etag = buildThumbEtag(key, thumb, metadata);
   const ifNoneMatch = String(request.headers.get('If-None-Match') || '').trim();
   if (etag && ifNoneMatch && (ifNoneMatch === '*' || ifNoneMatch.includes(etag))) {
-    if (thumb.body && typeof thumb.body.cancel === 'function') {
-      thumb.body.cancel().catch(() => {});
-    }
+    discardBody(thumb.body);
     const headers304 = new Headers();
     headers304.set('ETag', etag);
     headers304.set('Access-Control-Allow-Origin', '*');
@@ -131,6 +133,16 @@ async function handle(context, headOnly) {
   return new Response(headOnly ? null : thumb.body, { status: 200, headers });
 }
 
+/** R2 returns a stream; a buffered KV/D1 thumbnail has nothing to cancel.
+ * @param {ReadableStream<Uint8Array> | ArrayBuffer | null | undefined} body
+ */
+function discardBody(body) {
+  if (body && 'cancel' in body && typeof body.cancel === 'function') {
+    body.cancel().catch(() => {});
+  }
+}
+
+/** @param {string} key @param {import('../utils/thumb-store.js').Thumbnail} thumb @param {FileMetadata|undefined} metadata */
 function buildThumbEtag(key, thumb, metadata) {
   if (thumb?.etag) return String(thumb.etag).startsWith('"') ? String(thumb.etag) : `"${thumb.etag}"`;
   const size = Number(thumb?.size) || 0;
@@ -144,7 +156,10 @@ function buildThumbEtag(key, thumb, metadata) {
   return `"th-${(hash >>> 0).toString(16)}-${size}"`;
 }
 
-/** 文件状态不可用时暂停缩略图读取。 */
+/** 文件状态不可用时暂停缩略图读取。
+ * @param {ThumbContext['env']} env @param {string} key @param {Promise<unknown>[]|null} [background]
+ * @returns {Promise<(import('../utils/file-record.js').FileLookup & {unavailable?: never}) | {unavailable:true, record?:never, trashedAt?:never}>}
+ */
 async function readMetadata(env, key, background = null) {
   try {
     return await getRecordWithKey(env, key, { background, fresh: true, strictIndex: true });
@@ -159,7 +174,7 @@ async function readMetadata(env, key, background = null) {
  *
  * 缩略图与文件使用相同的密码和有效期约束。
  *
- * @param {any} metadata
+ * @param {FileMetadata|undefined} metadata
  */
 function isShareGuarded(metadata) {
   if (!metadata || typeof metadata !== 'object') return false;
@@ -167,6 +182,7 @@ function isShareGuarded(metadata) {
   return false;
 }
 
+/** @param {ThumbContext} context */
 async function isAdminRequest(context) {
   try {
     const result = await checkAuthentication(context);
@@ -176,6 +192,7 @@ async function isAdminRequest(context) {
   }
 }
 
+/** @param {Request} request */
 function isThumbnailOnly(request) {
   return new URL(request.url).searchParams.get('thumbOnly') === '1';
 }
@@ -187,7 +204,7 @@ function thumbnailMissing() {
 /**
  * 回退到原文件直链，并**原样透传 query**（`password` / `dl` 等）。
  * /file/ 会用自己的鉴权与错误语义处理这次请求。
- */
+ * @param {Request} request @param {string} key */
 function fallbackToFile(request, key) {
   if (isThumbnailOnly(request)) return thumbnailMissing();
   const url = new URL(request.url);

@@ -1,3 +1,4 @@
+// @ts-check
 // Explicitly opened, short-lived administrative panels. No storage, logging, implicit mutations or retries.
 import {fileStorageIds} from './files2-controller.mjs';
 import {createDeploymentVersion} from '../admin-deployment-version.js';
@@ -167,7 +168,7 @@ const messages={VALID:'请检查输入与当前服务器状态。',READ:'无法�
   SAVE:'更改结果未确认。请重新读取核对，勿重复提交。'};
 /** Dependencies are the existing verified workspace fetch, existing passkey step-up and local vendored WebAuthn. */
 export function createAdvancedSettings(ws,group,{reactive=x=>x,passkey=()=>globalThis.KVaultPasskey,
-  webauthn=()=>globalThis.SimpleWebAuthnBrowser,visible=()=>true,waitBetween=waitForBatch,onSettingsChanged=()=>{}}={}) {
+  webauthn=()=>globalThis.SimpleWebAuthnBrowser,visible=/** @returns {boolean} */ ()=>true,waitBetween=waitForBatch,onSettingsChanged=/** @type {(group: 'webdav'|'storage', receipt: unknown) => void} */ (()=>{})}={}) {
   const originEpoch=ws.auth.epoch;
   const s=reactive({publishResults:[],publishing:false,series:null,locatorResult:'',panel:'',busy:false,loaded:false,data:null,review:'',message:'',issued:'',failed:false});
   let days=7,revision=0,transport=new AbortController(),pending=null,ownDialog=false,dead=false,viewSerial=0;
@@ -186,7 +187,7 @@ export function createAdvancedSettings(ws,group,{reactive=x=>x,passkey=()=>globa
       headers:{Accept:'application/json',...(body===undefined?{}:{'Content-Type':'application/json'}),...extra},
       ...(body===undefined?{}:{body:JSON.stringify(body)})});
     if(!current(rev))throw aborted();
-    if(!r.ok){const err=Error('HTTP');err.status=r.status;throw err;}
+    if(!r.ok){const err=/** @type {Error & {status?:number}} */ (Error('HTTP'));err.status=r.status;throw err;}
     const data=await r.json();if(!current(rev))throw aborted();return data;
   }
   function settledError(err,write) {
@@ -460,7 +461,7 @@ export function createAdvancedSettings(ws,group,{reactive=x=>x,passkey=()=>globa
       return {desc,run:async()=>{
         // No optimistic ETag is supported. Catch observable changes before the write; never retry a lost receipt.
         const fresh=(await readShow(rev,id===Number.MAX_SAFE_INTEGER?null:id+1)).rows.find(x=>x.id===id);
-        if(!fresh || fresh.kind!==r.kind || fresh.sourcePending!==r.sourcePending || fresh.customTitle!==r.customTitle || fresh.caption!==r.caption || fresh.tag!==r.tag){const e=Error('STALE');e.status=409;throw e;}
+        if(!fresh || fresh.kind!==r.kind || fresh.sourcePending!==r.sourcePending || fresh.customTitle!==r.customTitle || fresh.caption!==r.caption || fresh.tag!==r.tag){const e=/** @type {Error & {status?:number}} */ (Error('STALE'));e.status=409;throw e;}
         const action=patch&&r.sourcePending?'edit-pending':kind;
         const d=await json(rev,'/api/manage/show','POST',{action,id,...(patch||{})});
         if(d?.ok!==true || (patch && (d.title!==patch.title || d.caption!==patch.caption || d.tag!==patch.tag)))throw Error('NO_RECEIPT');

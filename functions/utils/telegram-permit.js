@@ -1,3 +1,4 @@
+// @ts-check
 import { ensureSchema } from './schema.js';
 import { envValue } from './env-config.js';
 import { isTelegramSessionId } from './upload-task.js';
@@ -64,11 +65,12 @@ export async function offerFirstTelegramPermit(db, task, attemptId) {
   if (result.success !== false && result.meta?.changes === 1) return { ticket, expiresAt: expires };
 }
 
+/** @param {string} uploadId @param {number} chunkIndex @param {string} [causeCode] @returns {Response} */
 export function telegramResultUnknown(uploadId, chunkIndex, causeCode) {
-  return Response.json({
+  return Response.json(/** @satisfies {import('./core-contracts.js').TelegramSendProblem} */ ({
     code: 'TG_RESULT_UNKNOWN', retryable: false, uploadId, chunkIndex, ...(causeCode ? { causeCode } : {}),
     error: `Telegram 分片结果待核对，请检查目标频道中的 ${uploadId}.part${chunkIndex}，不要自动重发。`,
-  }, { status: 409 });
+  }), { status: 409 });
 }
 
 // Owner-bound witness survives an expired/missing task so a resume by its old
@@ -90,8 +92,8 @@ export async function pendingTelegramSendResponse(db, uploadId, ownerId) {
   const pending = await readPendingTelegramSend(db, uploadId, ownerId);
   if (!pending) return null;
   if (pending.activeUntil > Date.now()) {
-    return Response.json({ code: 'TG_TASK_BUSY', retryable: true, uploadId, chunkIndex: pending.chunkIndex,
-      error: 'Telegram 仍在确认该分片，请稍后重查原任务。' }, { status: 503, headers: { 'Retry-After': '3' } });
+    return Response.json(/** @satisfies {import('./core-contracts.js').TelegramSendProblem} */ ({ code: 'TG_TASK_BUSY', retryable: true, uploadId, chunkIndex: pending.chunkIndex,
+      error: 'Telegram 仍在确认该分片，请稍后重查原任务。' }), { status: 503, headers: { 'Retry-After': '3' } });
   }
   return telegramResultUnknown(uploadId, pending.chunkIndex);
 }
@@ -438,7 +440,7 @@ export async function commitReceipt(db, task, index, ticket, receipt, nextSha, p
  * D1 is authoritative on this route. The query aliases one-based part_number;
  * no KV fallback or success inference from a pending ticket.
  * @typedef {import('./core-contracts.js').TelegramPartReceipt} TelegramPartReceipt
- * @typedef {{DB: {prepare: (sql: string) => {bind: (uploadId: string) => {all: () => Promise<{results: TelegramPartReceipt[]}>}}}} TelegramReceiptBindings
+ * @typedef {{DB: {prepare: (sql: string) => {bind: (uploadId: string) => {all: () => Promise<{results: TelegramPartReceipt[]}>}}}}} TelegramReceiptBindings
  */
 /**
  * @param {TelegramReceiptBindings} env

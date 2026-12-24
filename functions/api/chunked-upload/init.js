@@ -1,3 +1,4 @@
+// @ts-check
 import { matchesStagedShare, confirmedStagedChecksums, pendingStagedResponse, createStagedSession, findStagedSession, isStagedSessionId, sessionError, stagedDone, stagedSessionCohort } from '../../utils/staged-upload-session.js';
 import { unresolvedStagedWrite } from '../../utils/staged-upload-commit.js';
 import { normalizeFolderPath } from '../../utils/file-list.js';
@@ -696,7 +697,7 @@ async function handleUploadRequest(context) {
     // A missed offer (including a lost D1 acknowledgement) falls back to prepare.
     // Only opt in after the task and its cleanup journal are durable.
     const firstPermitRequest = isTelegramChunked && !remoteSourceId && !normalizedResumeId && body.firstAttemptId && !request.signal?.aborted
-      ? offerFirstTelegramPermit(env.DB, uploadTask, body.firstAttemptId).catch(() => undefined)
+      ? offerFirstTelegramPermit(env.DB, { uploadId, ownerId, telegramChatId: uploadTask.telegramChatId }, body.firstAttemptId).catch(() => undefined)
       : undefined;
     const [offer] = await Promise.all([firstPermitRequest, Promise.allSettled(sideEffects)]);
     if (env.R2_BUCKET && typeof context.waitUntil === 'function') {
@@ -777,6 +778,7 @@ export async function onRequestGet(context) {
         try { state = await readR2Completion(env, uploadId); } catch { return unavailableR2Publication(); }
         if (state) {
           if (state.ownerId !== ownerId) return jsonResponse({ error: '无权访问该上传任务' }, 403);
+          /** @type {import('../../utils/r2-publication.js').R2PublicationResult} */
           const result = isR2PublicationClaim(state) ? await reconcileR2Publication(env, uploadId, state) : { receipt: state };
           if (result.response) return result.response;
           return jsonResponse({ completed: true, result: result.receipt.body, completionSha256: result.receipt.completionSha256,
@@ -876,18 +878,7 @@ async function writeResumeMap(env, ownerId, fileId, uploadId, taskData) {
   await env.img_url.put(resumeMapKey(ownerId, fileId), uploadId, chunkTaskExpiration(taskData));
 }
 
-/**
- * 尝试复用一个尚未过期的上传任务。
- *
- * @returns {Response|null} 命中续传时返回响应，否则返回 null 让主流程新建任务。
- *
- * 判定顺序：
- *   1. 定位候选 uploadId（前端显式传入优先，其次 fileId 映射）
- *   2. 归属校验 —— 绝不允许 A 用户续传 B 用户的任务
- *   3. 参数一致性校验 —— 文件大小/名称/存储/分片数/目录任一不同就放弃复用。
- *      这一步是正确性的底线：旧分片是按旧参数切的，拼进新文件必然损坏。
- *   4. 查询服务端真实进度并返回
- */
+/** @returns {Promise<(import('../../utils/core-contracts.js').PartProof & {etag:string|null,size?:number})[]>} */
 async function readResumeParts(env, uploadId, task) {
   if (isS3NativeTask(task)) return listNativeS3ResumeParts(env, task);
   const parts = isTelegramUpload(task)
@@ -923,6 +914,18 @@ function unconfirmedS3Resume() {
     error: '原 S3 会话无法确认，请核对任务，不要重新上传。' }, 409);
 }
 
+/**
+ * 尝试复用一个尚未过期的上传任务。
+ *
+ * @returns {Promise<Response|null>} 命中续传时返回响应，否则返回 null 让主流程新建任务。
+ *
+ * 判定顺序：
+ *   1. 定位候选 uploadId（前端显式传入优先，其次 fileId 映射）
+ *   2. 归属校验 —— 绝不允许 A 用户续传 B 用户的任务
+ *   3. 参数一致性校验 —— 文件大小/名称/存储/分片数/目录任一不同就放弃复用。
+ *      这一步是正确性的底线：旧分片是按旧参数切的，拼进新文件必然损坏。
+ *   4. 查询服务端真实进度并返回
+ */
 async function tryResumeTask(env, ownerId, req) {
   if (!env?.img_url) return null;
 
@@ -960,6 +963,7 @@ async function tryResumeTask(env, ownerId, req) {
         r2State.requestedFileName !== req.fileName || r2State.folderPath !== (req.folderPath || '')) {
       return jsonResponse({ code: 'UPLOAD_RESULT_UNKNOWN', retryable: false, error: '文件与待核对的原任务不一致。' }, 409);
     }
+    /** @type {import('../../utils/r2-publication.js').R2PublicationResult} */
     const result = isR2PublicationClaim(r2State) ? await reconcileR2Publication(env, candidateId, r2State) : { receipt: r2State };
     if (result.response) return result.response;
     return jsonResponse({ success: true, completed: true, result: result.receipt.body,

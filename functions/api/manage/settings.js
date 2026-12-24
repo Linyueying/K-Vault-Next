@@ -1,3 +1,4 @@
+// @ts-check
 /**
  * 运行时设置读写 API
  *
@@ -511,11 +512,12 @@ function validateMcp(input) {
  * 与 normalizeThumbConfig 的宽严差异是有意的：归一化面向"可能被手改过的 KV"，
  * 校验面向"正在提交的请求"，后者理应更严。
  *
- * @param {unknown} input
- * @param {any} env - 用于判定该部署实际可用的后端
+ * @param {unknown} payload
+ * @param {Parameters<typeof availableThumbBackends>[0]} env - 用于判定该部署实际可用的后端
  */
-export function validateThumb(input, env) {
-    if (!input || typeof input !== 'object') return { error: 'thumb 必须是对象。' };
+export function validateThumb(payload, env) {
+    if (!payload || typeof payload !== 'object') return { error: 'thumb 必须是对象。' };
+    const input = /** @type {Partial<Record<'enabled'|'maxEdge'|'quality'|'backend', unknown>>} */ (payload);
 
     if (input.enabled !== undefined && typeof input.enabled !== 'boolean') {
         return { error: 'thumb.enabled 必须是布尔值（true / false）。' };
@@ -534,11 +536,11 @@ export function validateThumb(input, env) {
     }
     if (input.backend !== undefined) {
         const backend = String(input.backend).trim().toLowerCase();
-        if (!THUMB_BACKENDS.includes(backend)) {
+        if (!(/** @type {readonly string[]} */ (THUMB_BACKENDS)).includes(backend)) {
             return { error: `thumb.backend 必须是 ${THUMB_BACKENDS.join(' / ')} 之一。` };
         }
         const available = availableThumbBackends(env);
-        if (!available.includes(backend)) {
+        if (!(/** @type {readonly string[]} */ (available)).includes(backend)) {
             const names = { kv: 'KV', d1: 'D1', r2: 'R2' };
             const usable = available.map((item) => names[item] || item).join(' / ') || '（无）';
             return {
@@ -575,6 +577,7 @@ export function validateShow(input) {
         }
     }
 
+    /** @type {ReadonlyArray<readonly [string, number]>} */
     const textLimits = [
         ['title', 40],
         ['eyebrow', 40],

@@ -1,5 +1,7 @@
+// @ts-check
 import { MAX_REDIRECTS, validateRedirectLocation, validateRemoteUrl } from './ssrf-guard.js';
 
+/** @param {unknown} value @returns {string} Strong quoted validator, or an empty string. */
 export function normalizeRangeValidator(value) {
   const validator = typeof value === 'string' ? value.trim() : '';
   if (!validator || validator.length > 512) return '';
@@ -7,6 +9,7 @@ export function normalizeRangeValidator(value) {
   return '';
 }
 
+/** @param {unknown} url @param {unknown} validator @returns {Promise<string|null>} */
 export async function rangeUploadSourceId(url, validator) {
   if (typeof url !== 'string' || url.length > 8192) return null;
   let parsed;
@@ -28,6 +31,12 @@ const RANGE_IDLE_TIMEOUT_MS = 40_000;
 const RANGE_EOF_GRACE_MS = 1_500;
 
 export class RangeFetchError extends Error {
+  /**
+   * @param {number} status
+   * @param {string} message
+   * @param {'ABORTED'|'INVALID_REFERER'|'RANGE_EMPTY_BODY'|'RANGE_FETCH_FAILED'|'RANGE_NOT_SUPPORTED'|'RANGE_OVERFLOW'|'RANGE_READ_ERROR'|'RANGE_READ_TIMEOUT'|'RANGE_TIMEOUT'|'RANGE_TRUNCATED'|'RANGE_UPSTREAM_ERROR'|'REDIRECT_INVALID'|'SOURCE_CHANGED'|'SSRF_BLOCKED'|'TOO_MANY_REDIRECTS'} [code]
+   * @param {boolean} [retryable]
+   */
   constructor(status, message, code = 'RANGE_FETCH_FAILED', retryable = false) {
     super(message);
     this.status = status;
@@ -54,6 +63,7 @@ export function sanitizeReferer(raw) {
   return parsed.href;
 }
 
+/** @param {string|null|undefined} header @returns {{start:number,end:number,total:number|null}|null} */
 export function parseContentRange(header) {
   const match = String(header || '').trim().match(/^bytes\s+(\d+)-(\d+)\/(\d+|\*)$/i);
   if (!match) return null;

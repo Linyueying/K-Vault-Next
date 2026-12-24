@@ -1,3 +1,4 @@
+// @ts-check
 import { onRequestPost as directUpload } from '../../../upload.js';
 import { onRequestPost as urlUpload } from '../../upload-from-url.js';
 import { onRequestPost as init } from '../../chunked-upload/init.js';
@@ -7,6 +8,7 @@ import { onRequestPost as complete } from '../../chunked-upload/complete.js';
 import { onRequestPost as abort } from '../../chunked-upload/abort.js';
 import { getConfiguredUploadBackends, getUploadLimits } from '../../../utils/upload-capabilities.js';
 
+/** @type {ReadonlyArray<readonly ['telegram'|'r2'|'s3'|'discord'|'huggingface'|'webdav'|'github', string]>} */
 const nodes = [
   ['telegram', 'Telegram'], ['r2', 'R2'], ['s3', 'S3'],
   ['discord', 'Discord'], ['huggingface', 'Hugging Face'],
@@ -20,10 +22,12 @@ const operations = new Map([
   ['init', init], ['prepare', prepare], ['chunk', chunk], ['complete', complete], ['abort', abort],
 ]);
 
+/** @param {unknown} body @param {number} [status] */
 function json(body, status = 200) {
   return Response.json(body, { status, headers: { 'Cache-Control': 'no-store' } });
 }
 
+/** @param {{data?:{manageAuth?:{authenticated?:boolean}}}} context */
 function isAdmin(context) {
   // Server-side identity from /api/manage/_middleware.js, never a client flag.
   return context.data?.manageAuth?.authenticated === true;

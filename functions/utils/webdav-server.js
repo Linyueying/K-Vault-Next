@@ -1,3 +1,5 @@
+// @ts-check
+/// <reference path="../../types/worker-transfer-platform.d.ts" />
 import { collectTelegramEnv } from './collect-telegram-storage.js';
 import { deleteTelegramMessagesBatch, readTelegramManifest } from './telegram.js';
 /**
@@ -67,6 +69,19 @@ import {
   getTelegramUploadMethodAndField,
   pickTelegramFileId,
 } from './telegram.js';
+
+/** @typedef {'NOT_FOUND'|'ALREADY_EXISTS'|'FORBIDDEN'|'PRECONDITION_FAILED'|'PAYLOAD_TOO_LARGE'|'MOUNT_UNAVAILABLE'|'BAD_REQUEST'} DavErrorCode */
+/** @typedef {Error & {code?:DavErrorCode}} DavError */
+/** @typedef {import('./file-record.js').FileRecord} FileRecord */
+/** @typedef {import('./metadata-d1.js').FileLocation} FileLocation */
+/**
+ * @template {'folder'|'none'} Kind
+ * @typedef {{type:Kind,kvKey?:undefined,record?:undefined,id?:undefined,location?:undefined}} DavAbsentOrFolder
+ */
+/** @typedef {DavAbsentOrFolder<'folder'>|DavAbsentOrFolder<'none'>} DavNonFile */
+/** @typedef {{type:'file',kvKey:string,record:FileRecord} & ({id:string,location:FileLocation}|{id?:undefined,location?:undefined})} DavFile */
+/** @typedef {{type:'file',kvKey:string,record?:undefined,id?:undefined,location?:undefined}} DavDownloadLocator */
+/** @typedef {DavNonFile|DavFile} DavStat */
 
 const MB = 1024 * 1024;
 // Only optimize the measured COPY window; other sizes keep the original path.
@@ -139,6 +154,7 @@ export function normalizeDavPath(value, mountPrefix = '/dav') {
  * 把归一化路径拆成「目录 + 文件名」。
  *
  * @param {string} davPath - 形如 `a/b/c.txt`
+ * @param {boolean|string} [decoded] - A mount path also denotes already decoded segments.
  * @returns {{folderPath: string, name: string}} 根目录下为 `{folderPath:'', name:'c.txt'}`
  */
 export function splitDavPath(davPath, decoded = false) {
@@ -248,6 +264,7 @@ function encodeHrefPath(path) {
  * @param {number} [entry.mtime] - 毫秒时间戳
  * @param {string} [entry.mime]
  * @param {string} [entry.etag]
+ * @param {string} [entry.displayName]
  */
 function buildResponseNode(entry) {
   const href = escapeXml(encodeHrefPath(entry.href));
@@ -300,7 +317,7 @@ function buildResponseNode(entry) {
 /**
  * 组装完整的 `207 Multi-Status` 响应体。
  *
- * @param {Array<object>} entries - 见 {@link buildResponseNode}
+ * @param {Array<Parameters<typeof buildResponseNode>[0]>} entries - 见 {@link buildResponseNode}
  * @returns {string} XML 字符串
  */
 export function buildMultiStatus(entries) {
@@ -375,6 +392,20 @@ export async function listDavChildren(env, folderPath, scoped = false) {
   return { items };
 }
 
+/** @overload
+ * @param {object} env
+ * @param {string} davPath
+ * @param {boolean|string} [scoped]
+ * @param {{downloadLocator?:false}} [options]
+ * @returns {Promise<DavStat>}
+ */
+/** @overload
+ * @param {object} env
+ * @param {string} davPath
+ * @param {boolean|string} scoped
+ * @param {{downloadLocator?:boolean}} options
+ * @returns {Promise<DavStat|DavDownloadLocator>}
+ */
 /**
  * 判断某路径是文件还是目录，或不存在。
  *
@@ -382,13 +413,14 @@ export async function listDavChildren(env, folderPath, scoped = false) {
  * @param {string} davPath
  * @param {boolean|string} scoped
  * @param {{downloadLocator?: boolean}} options - 仅挂载 GET/HEAD 可省去整行元数据。
- * @returns {Promise<{type:'file'|'folder'|'none', record?:object, kvKey?:string}>}
+ * @returns {Promise<DavStat|DavDownloadLocator>} 只查询下载位置时不含 record；旧 KV 文件无 D1 id/location。
  */
 export async function statDavPath(env, davPath, scoped = false, { downloadLocator = false } = {}) {
   const normalized = scoped ? davPath : normalizeDavPath(davPath, '');
   if (!normalized) return { type: 'folder' };
 
   // 1) 先当文件查
+  /** @type {DavFile|undefined} */
   let legacy;
   if (!scoped) {
     const { record, kvKey } = await getRecordWithKey(env, normalized, { fresh: true });
@@ -510,7 +542,7 @@ async function putToTelegram(body, fileName, mime, env) {
 /**
  * 把文件写进 R2。
  *
- * @returns {Promise<{storageKey:string, extra:object}>}
+ * @returns {Promise<{storageKey:string, extra:{r2Key:string}}>}
  */
 async function putToR2(buffer, fileName, mime, env, copySize) {
   if (!env?.R2_BUCKET) throw new Error('R2 未配置（缺少 R2_BUCKET 绑定）。');
@@ -655,6 +687,7 @@ export async function davPutFile(env, davPath, request, backend, scoped = false)
   }
   if (fileSize > WEBDAV_MAX_FILE_SIZE) {
     const limitMb = Math.round(WEBDAV_MAX_FILE_SIZE / MB);
+    /** @type {DavError} */
     const err = new Error(`文件超过 WebDAV 单文件上限（${limitMb}MB）。`);
     err.code = 'PAYLOAD_TOO_LARGE';
     throw err;
@@ -665,6 +698,7 @@ export async function davPutFile(env, davPath, request, backend, scoped = false)
   // 是否覆盖已有文件（决定返回 201 还是 204）
   const existing = await statDavPath(env, normalized, scoped);
   if (scoped && existing.type === 'folder') {
+    /** @type {DavError} */
     const error = new Error('目标已是文件夹。');
     error.code = 'PRECONDITION_FAILED';
     throw error;
@@ -700,12 +734,14 @@ export async function davPutFile(env, davPath, request, backend, scoped = false)
 export async function davMakeCollection(env, davPath, scoped = false) {
   const normalized = scoped ? davPath : normalizeDavPath(davPath, '');
   if (!normalized) {
+    /** @type {DavError} */
     const err = new Error('根目录已存在。');
     err.code = 'ALREADY_EXISTS';
     throw err;
   }
   const stat = await statDavPath(env, normalized, scoped);
   if (stat.type !== 'none') {
+    /** @type {DavError} */
     const err = new Error('资源已存在。');
     err.code = 'ALREADY_EXISTS';
     throw err;
@@ -743,8 +779,10 @@ export async function davDeleteCollection(env, davPath, scoped = false, origin) 
   return result;
 }
 
+/** @param {{status:number, pending?:boolean, error?:string}} result */
 function assertDavTrashResult(result) {
   if (result.status === 200 && !result.pending) return;
+  /** @type {DavErrorCode} */
   const code = result.status === 404 ? 'NOT_FOUND' :
     result.status === 409 ? 'PRECONDITION_FAILED' : 'MOUNT_UNAVAILABLE';
   throw Object.assign(new Error(result.error || '无法完成回收操作，请重试。'), { code });
@@ -763,7 +801,14 @@ function idFromKvKey(kvKey) {
   return colon >= 0 ? key.slice(colon + 1) : key;
 }
 
-/** WebDAV DELETE removes the resource from its namespace via the recycle bin. */
+/**
+ * WebDAV DELETE removes the resource from its namespace via the recycle bin.
+ * @param env
+ * @param {string} davPath
+ * @param {string|false} scoped - A writable mount supplies its root path, not a flag.
+ * @param {string} origin
+ * @param {DavFile} [snapshot]
+ */
 export async function davDeleteFileByPath(env, davPath, scoped = false, origin, snapshot) {
   const stat = snapshot || await statDavPath(env, davPath, scoped);
   if (stat.type !== 'file') return false;
@@ -786,6 +831,7 @@ export async function davMovePath(env, sourcePath, destPath, overwrite = false, 
   const source = scoped ? sourcePath : normalizeDavPath(sourcePath, '');
   const dest = scoped ? destPath : normalizeDavPath(destPath, '');
   if (!source || !dest) {
+    /** @type {DavError} */
     const err = new Error('缺少源或目标路径。');
     err.code = 'BAD_REQUEST';
     throw err;
@@ -794,6 +840,7 @@ export async function davMovePath(env, sourcePath, destPath, overwrite = false, 
 
   const srcStat = await statDavPath(env, source, scoped);
   if (srcStat.type === 'none') {
+    /** @type {DavError} */
     const err = new Error('源路径不存在。');
     err.code = 'NOT_FOUND';
     throw err;
@@ -802,6 +849,7 @@ export async function davMovePath(env, sourcePath, destPath, overwrite = false, 
   const destStat = await statDavPath(env, dest, scoped);
   if (destStat.type !== 'none') {
     if (!overwrite) {
+      /** @type {DavError} */
       const err = new Error('目标已存在。');
       err.code = 'PRECONDITION_FAILED';
       throw err;
@@ -810,6 +858,7 @@ export async function davMovePath(env, sourcePath, destPath, overwrite = false, 
       return overwriteDavDirectory(env, source, dest, scoped);
     }
     if (srcStat.type !== 'file' || destStat.type !== 'file' || !srcStat.id || !destStat.id || !env.DB?.batch) {
+      /** @type {DavError} */
       const error = new Error('当前无法安全覆盖此目标。');
       error.code = 'PRECONDITION_FAILED';
       throw error;
@@ -868,6 +917,7 @@ export async function davMovePath(env, sourcePath, destPath, overwrite = false, 
 
 async function overwriteDavDirectory(env, source, target, mount) {
   if (source.startsWith(target + '/') || target.startsWith(source + '/')) {
+    /** @type {DavError} */
     const error = new Error('不能覆盖源目录的父目录或子目录。');
     error.code = 'PRECONDITION_FAILED';
     throw error;
@@ -923,6 +973,7 @@ async function overwriteDavDirectory(env, source, target, mount) {
     statement("SELECT * FROM files WHERE trashed_at IS NULL AND (folder_path = ?1 OR instr(folder_path, ?1 || '/') = 1)", target),
   ]);
   if (!moved?.meta?.changes) {
+    /** @type {DavError} */
     const error = new Error('源目录或挂载目录已变更。');
     error.code = 'PRECONDITION_FAILED';
     throw error;
@@ -973,6 +1024,7 @@ async function overwriteDavFileByMove(env, source, target, mount) {
     ).bind(Date.now(), source.id, target.id, version),
   ]);
   if (!updated?.meta?.changes) {
+    /** @type {DavError} */
     const error = new Error('源文件、目标文件或挂载目录已变更。');
     error.code = 'PRECONDITION_FAILED';
     throw error;
@@ -998,6 +1050,7 @@ export async function davCopyFile(env, sourcePath, destPath, overwrite = false, 
   const dest = scoped ? destPath : normalizeDavPath(destPath, '');
   const srcStat = await statDavPath(env, source, scoped);
   if (srcStat.type !== 'file') {
+    /** @type {DavError} */
     const err = new Error('源文件不存在或不是文件。');
     err.code = 'NOT_FOUND';
     throw err;
@@ -1006,11 +1059,13 @@ export async function davCopyFile(env, sourcePath, destPath, overwrite = false, 
   const destStat = await statDavPath(env, dest, scoped);
   if (destStat.type !== 'none') {
     if (!overwrite) {
+      /** @type {DavError} */
       const err = new Error('目标已存在。');
       err.code = 'PRECONDITION_FAILED';
       throw err;
     }
     if (destStat.type === 'folder') {
+      /** @type {DavError} */
       const error = new Error('无法用文件覆盖目录。');
       error.code = 'PRECONDITION_FAILED';
       throw error;
@@ -1083,6 +1138,7 @@ async function prepareDavCopy(env, srcStat, dest, scoped) {
 
 export async function davCopyDirectory(env, source, destination, overwrite, mount) {
   if (source === destination || destination.startsWith(source + '/')) {
+    /** @type {DavError} */
     const error = new Error('不能把目录复制到自身或其子目录。');
     error.code = 'PRECONDITION_FAILED';
     throw error;
@@ -1095,6 +1151,7 @@ export async function davCopyDirectory(env, source, destination, overwrite, moun
     const current = await statDavPath(env, target, mount);
     const targetPath = splitDavPath(target, mount);
     if ((current.type !== 'none' && !overwrite) || current.type === 'file') {
+      /** @type {DavError} */
       const error = new Error('目标目录已存在或同名文件发生冲突。');
       error.code = 'PRECONDITION_FAILED';
       throw error;
@@ -1120,6 +1177,7 @@ export async function davCopyDirectory(env, source, destination, overwrite, moun
       const original = await statDavPath(env, childSource, mount);
       if (original.type !== 'file' || existing.type === 'folder' ||
           (existing.type === 'file' && (!overwrite || !existing.id))) {
+        /** @type {DavError} */
         const error = new Error('源文件或目标已发生变化。');
         error.code = 'PRECONDITION_FAILED';
         throw error;
@@ -1185,6 +1243,7 @@ async function storeDavFile(env, path, metadata, existing, scoped) {
     const mount = await readWebdavMount(env).catch(() => null);
     if (mount?.status !== 'ready' || mount.rootPath !== scoped) {
       await discardDavContent(env, kvKey, metadata).catch(() => {});
+      /** @type {DavError} */
       const error = new Error('挂载根目录已变更，请检查 WebDAV 设置后重试。');
       error.code = 'MOUNT_UNAVAILABLE';
       throw error;
@@ -1200,6 +1259,7 @@ async function storeDavFile(env, path, metadata, existing, scoped) {
   const registered = await registerFileRecord(env, kvKey, metadata, options);
   if (!registered.ok) {
     if (registered.error === 'file-changed') await discardDavContent(env, kvKey, metadata).catch(() => {});
+    /** @type {DavError} */
     const error = new Error(registered.error === 'file-changed' ? '目标文件已发生变化，请重试。' : 'WebDAV file metadata write failed.');
     if (registered.error === 'file-changed') error.code = 'PRECONDITION_FAILED';
     throw error;
@@ -1247,7 +1307,32 @@ async function readBackendBytes(env, stat, telegramBlob, streamR2Copy) {
   return null;
 }
 
+/** @overload
+ * @param env
+ * @param {string} fileId
+ * @param {true} asBlob
+ * @returns {Promise<Blob|null>}
+ */
+/** @overload
+ * @param env
+ * @param {string} fileId
+ * @param {false} [asBlob]
+ * @returns {Promise<ArrayBuffer|null>}
+ */
+/** @overload
+ * @param env
+ * @param {string} fileId
+ * @param {boolean} asBlob
+ * @returns {Promise<Blob|ArrayBuffer|null>}
+ */
+/**
+ * @param env
+ * @param {string} fileId
+ * @param {boolean} [asBlob]
+ * @returns {Promise<Blob|ArrayBuffer|null>}
+ */
 async function readTelegramBody(env, fileId, asBlob = false) {
+  /** @type {RequestInit} */
   const options=env.COLLECT_TELEGRAM_READ_SCOPE?{redirect:'manual'}:{};
   const res = await fetch(`${buildTelegramBotApiUrl(env, 'getFile')}?file_id=${encodeURIComponent(fileId)}`,options);
   const data = await res.json().catch(() => null);

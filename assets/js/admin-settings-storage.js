@@ -1,5 +1,7 @@
+// @ts-check
 /* 管理后台：存储、上传与 Show 的状态和操作。data 工厂为每个应用实例创建独立表单。 */
-window.KVaultAdminStorage = {
+{
+const fragment = {
   ...window.KVaultConsistency,
   showLibraryData() { return {
     showEntries: [], showNext: null, showLoading: false, showBusy: false,
@@ -705,6 +707,7 @@ window.KVaultAdminStorage = {
       }
     },
   },
+  /** @this {ClassicStorageView} */
   applyUploadView(data, group) {
     if ((!group || group === 'download') && !this.telegramLiveSaving) {
       this.telegramLiveEnabled = typeof data.download?.telegramLiveEnabled === 'boolean' ? data.download.telegramLiveEnabled : null;
@@ -732,6 +735,7 @@ window.KVaultAdminStorage = {
       this.cfgSnapshots.storage = this.settingsDraft('storage');
     }
   },
+  /** @this {ClassicStorageView} */
   applyShowView(data, group) {
     if (!group || group === 'show') {
       // Show 公开影像展设置
@@ -765,6 +769,7 @@ window.KVaultAdminStorage = {
       this.cfgSnapshots.show = this.settingsDraft("show");
     }
   },
+  /** @this {ClassicStorageView} */
   applyHotlinkView(data, group) {
     if (!group || group === 'hotlink') {
       const hotlink = data.hotlink || {};
@@ -775,3 +780,7 @@ window.KVaultAdminStorage = {
     }
   },
 };
+window.KVaultAdminStorage = fragment;
+// TypeScript imports the real fragment through the Node test entry; the browser uses its existing binding.
+if (typeof module === "object" && module?.exports) module.exports = fragment;
+}

@@ -1,8 +1,10 @@
+// @ts-check
 ;(function () {
   "use strict";
 
   // URL 转存与本地文件共用入口创建的请求窗口及进度记录；不要在这里另建一套。
-  window.KVaultUploadUrlTransfer = ({
+  /** @param {BrowserUrlTransferDeps} deps Auxiliary progress observers never own a server receipt. */
+  const fragment = ({
     UploadEngine, r2UploadWindow, withR2RequestSlot, withTelegramSlot,
     workbenchSnapshot, settledUpload, trackWorkbenchUpload, finishWorkbenchUpload,
   }) => ({
@@ -11,6 +13,7 @@
         const active = new Set(["queued", "connecting", "transferring", "resuming", "saving", "finalizing"]);
         return this.urlTasks.filter((t) => active.has(t.phase)).length;
       },
+      /** @this {{urlActiveCount:number}} */
       urlUploading() {
         return this.urlActiveCount > 0;
       },
@@ -326,7 +329,8 @@
                 body: JSON.stringify({ uploadId }),
               },
             });
-            if (response.ok && data?.ok === true) return data.alreadyCompleted ? "published" : "canceled";
+            if (response.ok && data && typeof data === "object" && "ok" in data && data.ok === true)
+              return "alreadyCompleted" in data && data.alreadyCompleted ? "published" : "canceled";
             if (response.status < 500) break;
           } catch { /* A lost abort response does not prove the operation was canceled. */ }
         }
@@ -568,13 +572,17 @@
                 throw error;
               }, {
                 maxAttempts,
-                onFailure: async (error, {attempt, remaining}) => {
+                onFailure: async (cause, {attempt, remaining}) => {
+                  // JS promises can reject with primitives or provider-specific errors.
+                  // Read optional hints only; they never certify publication or a receipt.
+                  /** @type {Partial<Record<"name"|"code"|"status"|"retryable"|"rangeCooldown"|"rangeResponse"|"longCooldown"|"retryAfterMs",unknown>>} */
+                  const error = Object(cause);
                   if (!active() || error?.name === "AbortError") return;
-                  if (error.rangeCooldown || UploadEngine.isRateLimitError(error)) window.KVaultUploadMetrics?.add?.(task, "rateLimitCount");
-                  if (UploadEngine.isUnknownResult(error)) { task.reconcileOnly = true; return; }
+                  if (error.rangeCooldown || UploadEngine.isRateLimitError(cause)) window.KVaultUploadMetrics?.add?.(task, "rateLimitCount");
+                  if (UploadEngine.isUnknownResult(cause)) { task.reconcileOnly = true; return; }
                   if (task.telegramChunked && !error.status && !error.rangeCooldown) task.reconcileOnly = true;
                   if (error.longCooldown) {
-                    holdForCooldown(Math.ceil(error.retryAfterMs / 1000), "Telegram 长时间频控，已保存进度");
+                    holdForCooldown(Math.ceil(Number(error.retryAfterMs) / 1000), "Telegram 长时间频控，已保存进度");
                     return;
                   }
                   if (!remaining) return;
@@ -582,21 +590,21 @@
                     task.phase = "resuming";
                     task.resumeAttempt = attempt;
                     task.resumeMax = maxAttempts;
-                    await this.measureUploadRetry(task, true, () => this.sleepUrlWait(error.rangeCooldown * 1000, signal, sec => {
+                    await this.measureUploadRetry(task, true, () => this.sleepUrlWait(Number(error.rangeCooldown) * 1000, signal, sec => {
                       task.cooldownSeconds = sec;
                     }));
                     task.phase = "transferring";
-                    return "retry";
+                    return /** @type {const} */ ("retry");
                   }
                   const transient = error.code !== "SOURCE_CHANGED" && (!error.status ||
-                    [408, 429, 500, 502, 503, 504].includes(error.status) || error.retryable);
+                    (typeof error.status === "number" && [408, 429, 500, 502, 503, 504].includes(error.status)) || error.retryable);
                   if (!transient) return;
                   const backoff = error.rangeResponse ? Math.min(30000, 2000 * 2 ** (attempt - 1))
                     : Math.min(12000, 1000 * 2 ** (attempt - 1));
-                  if (error.rangeResponse) task.message = this.formatRetryReason(error);
-                  await this.measureUpload(task, "retryWaitMs", () => this.sleepUrlWait(Math.max(error.retryAfterMs || 0, backoff), signal));
+                  if (error.rangeResponse) task.message = this.formatRetryReason(cause);
+                  await this.measureUpload(task, "retryWaitMs", () => this.sleepUrlWait(Math.max(Number(error.retryAfterMs || 0), backoff), signal));
                   task.message = "";
-                  return "retry";
+                  return /** @type {const} */ ("retry");
                 },
               });
             } catch (error) {
@@ -645,7 +653,7 @@
             if (ambiguousComplete && (!remaining || !transient)) throw UploadEngine.unknownCompletion();
             if (!remaining || !transient) return;
             await this.measureUpload(task, "retryWaitMs", () => this.sleepUrlWait(1000 * attempt, signal));
-            return "retry";
+            return /** @type {const} */ ("retry");
           },
         });
         signal.throwIfAborted();
@@ -828,7 +836,7 @@
               const prevBytes = target._lastSampleBytes || 0;
               const prevAt = target._lastSampleAt || target.startedAt || now;
               const dt = (now - prevAt) / 1000;
-              const dBytes = event.receivedBytes - prevBytes;
+              const dBytes = Number(event.receivedBytes) - prevBytes;
               if (dt >= 0.25 && dBytes > 0) {
                 const instSpeed = dBytes / dt;
                 target.speedBps = target.speedBps > 0
@@ -837,7 +845,7 @@
                 target._lastSampleBytes = event.receivedBytes;
                 target._lastSampleAt = now;
                 if (target.totalBytes && target.totalBytes > event.receivedBytes && target.speedBps > 0) {
-                  target.etaSeconds = Math.max(1, Math.ceil((target.totalBytes - event.receivedBytes) / target.speedBps));
+                  target.etaSeconds = Math.max(1, Math.ceil((target.totalBytes - Number(event.receivedBytes)) / target.speedBps));
                 }
               }
               target.receivedBytes = event.receivedBytes;
@@ -1097,4 +1105,6 @@
       },
     },
   });
+  window.KVaultUploadUrlTransfer = fragment;
+  if (typeof module === "object" && module.exports) module.exports = fragment;
 })();

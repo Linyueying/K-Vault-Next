@@ -1,3 +1,4 @@
+// @ts-check
 // Original upload.html body, with the shell navigation and duplicate IDs removed.
 export const uploadTemplate = `<div id="upload-workspace-app">
       <section v-if="workspaceSessionExpired" class="card panel" role="status">

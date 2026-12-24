@@ -1,3 +1,4 @@
+// @ts-check
 // Request-local timing, file IDs and background work for a Pages file delivery.
 
 /**
@@ -55,6 +56,7 @@ export function flushBackground(context) {
   }
 }
 
+/** @param {Request} request @returns {string|null} */
 export function readDownloadRay(request) {
   const ray = request.headers.get('CF-Ray') || '';
   return /^[0-9a-f]{16}-[A-Z]{3}$/.test(ray) ? ray : null;

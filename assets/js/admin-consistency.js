@@ -1,5 +1,7 @@
+// @ts-check
 // Shared read-only scan engine. Both clients use exactly the same cursor, cooldown and coverage logic.
 (() => {
+/** @param {Request} request @returns {Promise<unknown>} The scanner validates each service response before applying it. */
 const defaultRead = request => KVault.fetchJSON(request);
 /** @typedef {{through:number|null, after:number, pages:number, scanned:number, verified:number, unchecked:number, issues:number, uncertain:boolean, telegram?:boolean, sampled?:number, retryAt?:number}} GlobalConsistencyProgress */
 const GLOBAL_CHECKPOINT_KEY = 'kvault:consistency-global:v1';
@@ -28,7 +30,8 @@ const TELEGRAM_REVIEW_REASONS = ['locator_unverified','provider_node_unverified'
   'provider_status_unverified','provider_request_unverified','probe_timeout'];
 const GLOBAL_UNAVAILABLE = ['d1_not_bound','d1_not_authoritative','d1_binding_mismatch','d1_read_failed','probe_aborted','probe_timeout'];
 const newGlobalCheck = () => ({through:null,after:0,pages:0,scanned:0,verified:0,unchecked:0,issues:0,uncertain:false});
-const globalCount = value => Number.isSafeInteger(value) && value >= 0;
+/** @param {unknown} value @returns {value is number} */
+const globalCount = value => Number.isSafeInteger(value) && /** @type {number} */ (value) >= 0;
 const PROBLEM_FILE_PAGE = 8;
 /** @typedef {{name:string,folderPath:string|null,kinds:string[]}} ConsistencyProblemFile */
 
@@ -108,7 +111,7 @@ function waitGlobalPage(signal) {
   });
 }
 
-window.KVaultConsistency = {
+const fragment = {
   // Used at an actual session boundary even if no inspector is currently mounted.
   forgetGlobalCheckpoint() { try { sessionStorage.removeItem(GLOBAL_CHECKPOINT_KEY); } catch { /* storage may be disabled */ } },
   /** @returns {{globalCheckProgress:GlobalConsistencyProgress|null, globalCheckState:string, globalCheckSaved:boolean, globalCheckReasons:Record<string,number>, globalCheckReason:string, globalCheckTelegram:boolean, globalProblemFiles:ConsistencyProblemFile[], globalProblemIndex:Map<string,number>, globalProblemPage:number, globalProblemReloaded:boolean, globalReviewFiles:ConsistencyProblemFile[], globalReviewIndex:Map<string,number>, globalReviewPage:number, globalReviewReloaded:boolean}} */
@@ -530,4 +533,7 @@ window.KVaultConsistency = {
     },
   },
 };
+window.KVaultConsistency = fragment;
+// TypeScript imports the real fragment through the Node test entry; the browser uses its existing binding.
+if (typeof module === "object" && module?.exports) module.exports = fragment;
 })();

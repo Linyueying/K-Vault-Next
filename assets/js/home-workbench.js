@@ -1,3 +1,5 @@
+// @ts-check
+/// <reference path="../../types/workspace-classic.d.ts" />
   window.KVaultHomeWorkbench = function (session, isActive, firstStatus, goUploads) {
     'use strict';
 
@@ -30,7 +32,18 @@
     var airdropHandledFromUrl = false;
     var lastAirdropTrigger = null;
 
-    var $ = function (id) { return document.getElementById(id); };
+    /**
+     * Element types follow workspace/home-template.js; dynamic ids retain HTMLElement.
+     */
+    /** @typedef {"logoutNavBtn" | "refreshTelemetryBtn" | "retryInitBtn" | "gateAirdropBtn" | "retryStatusBtn" | "quickUploadCopyBtn" | "quickUploadBtn" | "openAirdropSend" | "openAirdropRecv" | "inlineAirdropGo" | "clearRecentBtn" | "closeAirdropModal" | "airdropTabSend" | "airdropTabRecv" | "airdropSendBtn" | "airdropCopyCodeBtn" | "airdropCopyLinkBtn" | "airdropSendCancelBtn" | "airdropRecvBtn" | "airdropRecvCancelBtn"} HomeButtonId */
+    /** @typedef {"airdropModal"} HomeDialogId */
+    /** @typedef {"quickUploadInput" | "inlineAirdropCode" | "airdropFile" | "airdropCodeInput"} HomeInputId */
+    /** @typedef {"quickUploadProgress"} HomeProgressId */
+    /** @template {string} Id
+     * @typedef {Id extends HomeButtonId ? HTMLElementTagNameMap["button"] : Id extends HomeDialogId ? HTMLElementTagNameMap["dialog"] : Id extends HomeInputId ? HTMLElementTagNameMap["input"] : Id extends HomeProgressId ? HTMLElementTagNameMap["progress"] : HTMLElement} HomeElement
+     */
+    /** @template {string} Id @param {Id} id @returns {HomeElement<Id>|null} */
+    var $ = function (id) { return /** @type {HomeElement<Id>|null} */ (document.getElementById(id)); };
 
     function read(k, fb) { try { var v = localStorage.getItem(k); return v == null ? fb : v; } catch (e) { return fb; } }
     function write(k, v) { try { localStorage.setItem(k, v); } catch (e) { /* ignore */ } }
@@ -170,7 +183,7 @@
     }
 
     function setAuthOnlyVisible(visible) {
-      document.querySelectorAll('[data-auth-only]').forEach(function (el) {
+      /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll('[data-auth-only]')).forEach(function (el) {
         el.hidden = !visible;
       });
     }
@@ -192,7 +205,7 @@
 
     /* ================= 协议地址复制 ================= */
     document.addEventListener('click', function (e) {
-      var epBtn = e.target.closest('[data-copy-ep]');
+      var epBtn = /** @type {HTMLElement|null} */ (/** @type {Element} */ (e.target).closest('[data-copy-ep]'));
       if (!epBtn) return;
       e.preventDefault();
       e.stopPropagation();
@@ -215,7 +228,7 @@
     syncFormatSegment();
 
     $('recentFormatSeg').addEventListener('click', function (e) {
-      var btn = e.target.closest('[data-link-fmt]');
+      var btn = /** @type {HTMLElement|null} */ (/** @type {Element} */ (e.target).closest('[data-link-fmt]'));
       if (!btn) return;
       var fmt = btn.getAttribute('data-link-fmt');
       if (!fmt || fmt === state.linkFormat) return;
@@ -287,7 +300,7 @@
     }
 
     $('recentList').addEventListener('error', function (e) {
-      var img = e.target;
+      var img = /** @type {Element|null} */ (e.target);
       if (!img || img.tagName !== 'IMG') return;
       var holder = img.closest('.home-recent-item__thumb');
       if (!holder) return;
@@ -302,7 +315,7 @@
     }
 
     $('recentList').addEventListener('click', function (e) {
-      var delBtn = e.target.closest('[data-recent-del]');
+      var delBtn = /** @type {HTMLElement|null} */ (/** @type {Element} */ (e.target).closest('[data-recent-del]'));
       if (delBtn) {
         var delIdx = +delBtn.getAttribute('data-recent-del');
         var current = getValidRecentAll();
@@ -314,7 +327,7 @@
         return;
       }
 
-      var btn = e.target.closest('[data-recent]');
+      var btn = /** @type {HTMLElement|null} */ (/** @type {Element} */ (e.target).closest('[data-recent]'));
       if (!btn) return;
       var item = getValidRecentAll()[+btn.dataset.recent];
       if (item && item.src) {
@@ -370,7 +383,7 @@
     }
 
     $('nodeTags').addEventListener('click', function (e) {
-      var btn = e.target.closest('[data-pick-node]');
+      var btn = /** @type {HTMLElement|null} */ (/** @type {Element} */ (e.target).closest('[data-pick-node]'));
       if (!btn) return;
       var node = btn.getAttribute('data-pick-node');
       if (!node || state.enabledNodes.indexOf(node) === -1) return;
@@ -514,6 +527,7 @@
     }
 
     function syncAirdropControls(canSend, canRecv) {
+      /** @type {Partial<typeof state.airdrop>} */
       var ad = state.airdrop || {};
       $('openAirdropSend').disabled = !canSend;
       $('openAirdropRecv').disabled = !canRecv;
@@ -568,7 +582,7 @@
     }
 
     $('airdropNodePills').addEventListener('click', function (e) {
-      var btn = e.target.closest('[data-adnode]');
+      var btn = /** @type {HTMLElement|null} */ (/** @type {Element} */ (e.target).closest('[data-adnode]'));
       if (!btn) return;
       state.airdropNode = btn.dataset.adnode;
       renderAirdropNodes();
@@ -576,13 +590,13 @@
 
     function switchAirdropTab(mode, focusInput) {
       var nextMode = mode === 'recv' ? 'recv' : 'send';
-      $('airdropSeg').querySelectorAll('button[role="tab"]').forEach(function (b) {
+      /** @type {NodeListOf<HTMLButtonElement>} */ ($('airdropSeg').querySelectorAll('button[role="tab"]')).forEach(function (b) {
         var active = b.dataset.mode === nextMode;
         b.classList.toggle('is-active', active);
         b.setAttribute('aria-selected', active ? 'true' : 'false');
         b.tabIndex = active ? 0 : -1;
       });
-      document.querySelectorAll('.home-airdrop-pane').forEach(function (p) {
+      /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll('.home-airdrop-pane')).forEach(function (p) {
         p.classList.toggle('is-active', p.dataset.pane === nextMode);
       });
       if (nextMode === 'recv' && focusInput !== false) {
@@ -650,7 +664,7 @@
     });
 
     $('airdropSeg').addEventListener('click', function (e) {
-      var btn = e.target.closest('button[data-mode]');
+      var btn = /** @type {HTMLElement|null} */ (/** @type {Element} */ (e.target).closest('button[data-mode]'));
       if (btn) switchAirdropTab(btn.dataset.mode, true);
     });
     $('airdropSeg').addEventListener('keydown', function (e) {
@@ -767,7 +781,7 @@
       this.classList.add('is-dragover');
     });
     $('airdropPaneSend').addEventListener('dragleave', function (e) {
-      if (!this.contains(e.relatedTarget)) this.classList.remove('is-dragover');
+      if (!this.contains(/** @type {Node|null} */ (e.relatedTarget))) this.classList.remove('is-dragover');
     });
     $('airdropPaneSend').addEventListener('drop', function (e) {
       this.classList.remove('is-dragover');
@@ -958,7 +972,7 @@
             return;
           }
           if (handoff.kind !== 'handed-off' || handoff.method !== 'blob') {
-            throw handoff.error || new Error('浏览器未能保存文件，请检查下载权限。');
+            throw ('error' in handoff && handoff.error) || new Error('浏览器未能保存文件，请检查下载权限。');
           }
           if (!await window.KVaultAirdropWire.acknowledge(dlUrl, receipt, active)) return;
         }
@@ -1060,7 +1074,7 @@
     window.addEventListener('paste', function (e) {
       if (!canQuickDrop()) return;
       var active = document.activeElement;
-      if (active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.tagName === 'SELECT' || active.isContentEditable)) {
+      if (active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.tagName === 'SELECT' || /** @type {HTMLElement} */ (active).isContentEditable)) {
         return;
       }
       var cd = e.clipboardData;

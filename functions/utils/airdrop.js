@@ -1,3 +1,4 @@
+// @ts-check
 import { deleteTelegramMessagesBatch } from './telegram.js';
 /**
  * 隔空投送（Airdrop）核心逻辑
@@ -62,6 +63,26 @@ import {
   pickTelegramFileId
 } from './telegram.js';
 
+/** Fields read from the D1 session row. files_json is nullable on old rooms.
+ * @typedef {{code:string, status:string, sender_token:string, receiver_token:string|null,
+ *   files_json:string|null, file_count:number, total_size:number, progress:number, error:string|null,
+ *   created_at:number, linked_at:number|null, uploaded_at:number|null, completed_at:number|null, expires_at:number}} AirdropSession */
+/** Request routes may have only Telegram enabled. R2 operations below run after node selection.
+ * @typedef {Record<string,unknown> & import('./auth-sessions.js').AuthEnv & {
+ *   R2_BUCKET?: {
+ *     get: (key:string, options?:{range:{offset:number,length:number}}) => Promise<{size:number,body:ReadableStream<Uint8Array<ArrayBuffer>>}|null>,
+ *     put: (key:string, body:Blob|ReadableStream<Uint8Array<ArrayBuffer>>) => Promise<unknown>,
+ *     delete: (key:string) => Promise<unknown>
+ *   }
+ * }} AirdropEnv */
+/** @typedef {{request: Request, env: AirdropEnv}} AirdropContext */
+/** @typedef {{key:'r2'|'telegram', label:string, maxBytes:number}} AirdropNode */
+/** @typedef {{key:string, meta:{chatId:string, messageId:number|null}|null}} AirdropWriteReceipt */
+/** Metadata accepted by the manifest writer; stored legacy manifests may have different fields.
+ * @typedef {{name:string, size:number, type:string|null, backend:string} & AirdropWriteReceipt} AirdropFileInput */
+/** @typedef {{body: ReadableStream<Uint8Array<ArrayBuffer>>, size:number|null, totalSize:number|null,
+ *    status?:number, contentRange?:string|null}} AirdropDownload */
+
 // New rooms use six decimal digits. Legacy codes remain valid for existing rooms.
 export const AIRDROP_CODE_PATTERN = /^[0-9]{6}$/;
 export const LEGACY_AIRDROP_CODE_PATTERN = /^[A-Z0-9]{8}$/;
@@ -119,7 +140,7 @@ const UPLOADED_GRACE_MS = 5 * 60 * 1000;
  * 隔空投送的接口全部由本站点页面同源调用，不需要（也不该）加 CORS 头 ——
  * 加了反而把接口开放给任意站点。no-store 是必须的：房间状态是实时数据，
  * 被任何一层缓存住都会让两端看到不同的进度。
- */
+ * @param {unknown} data @param {number} [status] @param {Record<string,string>} [extraHeaders] */
 export function jsonResponse(data, status = 200, extraHeaders) {
   return new Response(JSON.stringify(data), {
     status,
@@ -181,6 +202,7 @@ function todayKey() {
  * KV 已移除：最终一致 + 25MB 硬顶，不适合私密临时传输。
  */
 export function availableBackends(env) {
+  /** @type {AirdropNode[]} */
   const out = [];
   if (env?.R2_BUCKET && typeof env.R2_BUCKET.put === 'function') {
     out.push({ key: 'r2', label: 'R2', maxBytes: R2_MAX_FILE_SIZE });
@@ -434,8 +456,11 @@ export async function claimJoinAttempt(env, ip) {
   const shortStart = Math.floor(now / JOIN_SHORT_WINDOW_MS) * JOIN_SHORT_WINDOW_MS;
   const longStart = Math.floor(now / JOIN_LONG_WINDOW_MS) * JOIN_LONG_WINDOW_MS;
   const ipScope = `ip:${ip}`;
+  /** @type {[number, number]} */
   const ipLimits = [6, 20];
+  /** @type {[number, number]} */
   const globalLimits = [180, 900];
+  /** @param {string} scope @param {[number, number]} limits */
   const claim = (scope, [shortLimit, longLimit]) => env.DB.prepare(
     `INSERT INTO airdrop_join_limits (scope, short_start, short_count, long_start, long_count)
      SELECT ?, ?, 1, ?, 1 WHERE NOT EXISTS (
@@ -557,13 +582,15 @@ export async function joinSession(env, code) {
   return { ok: true, code, receiverToken, expiresAt: session.expires_at };
 }
 
-/** 读一条房间记录；交付中的房间可在宽限期内继续审核或下载。 */
+/** 读一条房间记录；交付中的房间可在宽限期内继续审核或下载。
+ * @param {import('./auth-sessions.js').AuthEnv} env @param {string} code @param {{deliveryGrace?:boolean}} [options] @returns {Promise<AirdropSession|null>} */
 export async function getSession(env, code, { deliveryGrace = false } = {}) {
   await ensureSchema(env);
   if (!code) return null;
-  const row = await env.DB.prepare(
+  // SELECT * from the session schema plus migration 0011.
+  const row = /** @type {AirdropSession|null} */ (await env.DB.prepare(
     'SELECT * FROM airdrop_sessions WHERE code = ?'
-  ).bind(String(code).toUpperCase()).first();
+  ).bind(String(code).toUpperCase()).first());
 
   if (!row || TERMINAL_STATUSES.includes(row.status)) return row;
   const now = nowMs();
@@ -584,7 +611,8 @@ export function getSessionForDelivery(env, code) {
   return getSession(env, code, { deliveryGrace: true });
 }
 
-/** token 对应的角色；不匹配返回 null */
+/** token 对应的角色；不匹配返回 null
+ * @param {Pick<AirdropSession,'sender_token'|'receiver_token'>|null} session @param {string} token @returns {'sender'|'receiver'|null} */
 export function roleOf(session, token) {
   if (!session || !token) return null;
   if (session.sender_token && session.sender_token === token) return 'sender';
@@ -592,7 +620,8 @@ export function roleOf(session, token) {
   return null;
 }
 
-/** 从 files_json 列解析文件清单（永远返回数组，坏数据也不抛） */
+/** 从 files_json 列解析文件清单（永远返回数组，坏数据也不抛）
+ * @param {string|null|undefined} raw */
 export function parseManifest(raw) {
   if (!raw) return [];
   try {
@@ -656,6 +685,8 @@ const UPLOAD_SNAPSHOT_MATCH = `code = ? AND sender_token = ? AND files_json IS ?
     AND created_at + ${PAIRING_TTL_MS} > ${DB_NOW_MS}))
   AND expires_at >= ${DB_NOW_MS}`;
 
+/** @param {Pick<AirdropSession,'code'|'sender_token'|'files_json'|'status'>} session
+ * @param {AirdropFileInput} file @param {boolean} isFinal @returns {Promise<{fileCount:number,totalSize:number}|null>} */
 export async function addManifestFile(env, session, file, isFinal) {
   const files = parseManifest(session.files_json);
   const entry = {
@@ -691,7 +722,8 @@ export async function addManifestFile(env, session, file, isFinal) {
 
 const DELIVERY_OPEN = `status = 'uploaded' AND expires_at + ${UPLOADED_GRACE_MS} >= ${DB_NOW_MS}`;
 
-/** 在数据库里更新单个文件，避免并发确认覆盖其他文件的进度。 */
+/** 在数据库里更新单个文件，避免并发确认覆盖其他文件的进度。
+ * @param {Pick<AirdropSession,'code'|'sender_token'|'receiver_token'>} session @param {number} idx @returns {Promise<boolean>} */
 export async function markFileDownloaded(env, session, idx) {
   const path = `$[${idx}].status`;
   const result = await env.DB.prepare(
@@ -756,6 +788,9 @@ export async function cleanupExpired(env, now, onlyCode) {
 /** 写入中转节点。返回 { key, meta }。
  *  R2 走流式直传；Telegram 经由 Bot API 发到频道，
  *  meta 里带回 message_id 供完成后删除消息。 */
+/** @param {AirdropEnv} env
+ * @param {string} code @param {string} backend @param {string} fileName @param {Blob|ReadableStream<Uint8Array<ArrayBuffer>>} body
+ * @param {number} size @param {number} seq @param {{cloudSource?:boolean}} [options] @returns {Promise<AirdropWriteReceipt>} */
 export async function writeTempFile(env, code, backend, fileName, body, size, seq, { cloudSource = false } = {}) {
   if (backend === 'r2') {
     const key = storageKeyFor(code, seq, fileName);
@@ -779,7 +814,8 @@ export async function writeTempFile(env, code, backend, fileName, body, size, se
  * 与主上传 uploadToTelegramStorage 同一条链路：FormData + sendDocument/
  * sendAudio/sendVideo，拿回 file_id（索引键）与 message_id（删除用）。
  * Telegram 的 20MB 上限在 API 层已经拦过，这里再兜底一次。
- */
+ * @param {AirdropEnv} env @param {string} fileName @param {Blob|ReadableStream<Uint8Array<ArrayBuffer>>} body
+ * @param {number} size @param {boolean} cloudSource @returns {Promise<AirdropWriteReceipt>} */
 async function sendToTelegramTemp(env, fileName, body, size, cloudSource) {
   if (size && size > TG_MAX_FILE_SIZE) {
     throw new Error('文件超出 Telegram 节点上限');
@@ -853,7 +889,10 @@ async function getTelegramFilePath(env, fileId) {
   return data.result.file_path;
 }
 
-/** 从中转节点读出单个文件条目对应的字节流（支持 R2 瞬态重试与 Range 断点续传）。file 是 files_json 里的一条。 */
+/** 从中转节点读出单个文件条目对应的字节流（支持 R2 瞬态重试与 Range 断点续传）。file 是 files_json 里的一条。
+ * @param {AirdropEnv} env @param {{key:string,backend:string,size?:number}|null} file
+ * @param {{range?:{offset:number,length:number}|null, rangeHeader?:string|null}} [options]
+ * @returns {Promise<AirdropDownload|null>} */
 export async function readTempFile(env, file, options = {}) {
   if (!file || !file.key) return null;
   if (file.backend === 'r2') {
@@ -1226,7 +1265,7 @@ export async function clearStats(env) {
  * 用 created_at 作水位线而不是 rowid —— code 可能重复，created_at 有索引
  * （idx_airdrop_stats_created），取水位线和删除都走索引。
  *
- * @param {any} env
+ * @param {AirdropEnv} env
  * @param {number} [retention] 显式指定保留条数；缺省从运行时配置读
  * @returns {Promise<{deleted: number, retention: number}>}
  */
@@ -1242,15 +1281,16 @@ export async function pruneStats(env, retention) {
   if (!Number.isFinite(keep) || keep <= 0) return { deleted: 0, retention: 0 };
 
   // 找水位线：第 keep 新的那一行的时间戳（OFFSET keep-1 即第 keep 条）
-  const edge = await env.DB.prepare(
+  const edge = /** @type {{created_at:number}|null} */ (await env.DB.prepare(
     `SELECT created_at FROM airdrop_stats ORDER BY created_at DESC LIMIT 1 OFFSET ?`
-  ).bind(keep - 1).first();
+  ).bind(keep - 1).first());
 
   // 记录数还没到 keep 条：没什么可删
   if (!edge || edge.created_at == null) return { deleted: 0, retention: keep };
 
   // 删掉所有比水位线更旧的。用 `<` 而不是 `<=`：与水位线同刻的记录一并保留，
   // 避免同一毫秒内写入的一批记录被拦腰截断。
+  /** @type {import('./d1-result.js').D1ChangeResult} */
   const result = await env.DB.prepare(
     `DELETE FROM airdrop_stats WHERE created_at < ?`
   ).bind(edge.created_at).run();

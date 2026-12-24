@@ -1,3 +1,5 @@
+// @ts-check
+/// <reference path="../../types/workspace-classic.d.ts" />
 /* Shared browser upload engine.
  *
  * Layered structure (zero runtime dependencies, no build step):
@@ -53,8 +55,17 @@
 
 /** @typedef {{ name: string, url: string, size: number }} KVaultAdminUploadResult */
 
-(function (scope) {
+/** @typedef {Error & {code?:unknown, status?:number, networkError?:boolean, isTimeout?:boolean, requireLogin?:boolean,
+ * retryable?:boolean, upstreamStatus?:number, retryAfterMs?:number, longCooldown?:boolean}} UploadFault */
+/** @typedef {typeof globalThis & {KVault?:Partial<KVaultClassicApi>, KVaultUploadMetrics?:Window['KVaultUploadMetrics']}} UploadGlobal */
+
+(function (/** @type {UploadGlobal} */ scope) {
   "use strict";
+
+  /** @typedef {{env?:Partial<UploadGlobal>, crypto?:Crypto, FormData?:typeof FormData, Blob?:typeof Blob, DOMException?:typeof DOMException,
+   * fetch?:typeof fetch, document?:Document, kvault?:Partial<KVaultClassicApi>, getMetrics?:()=>Window['KVaultUploadMetrics']|null,
+   * perfNow?:()=>number,dateNow?:()=>number,r2UploadWindow?:ReturnType<typeof createR2UploadWindow>|null,
+   * withR2RequestSlot?:ReturnType<typeof createRequestSemaphore>, withTelegramSlot?:ReturnType<typeof createTelegramUploadWindow>}} UploaderOptions */
 
   const MB = 1024 * 1024;
   const MAX_TOTAL_CHUNKS = 256;
@@ -76,7 +87,20 @@
   // Layer 1: Transport & Stream Primitives
   // =========================================================================
 
+  /** @param {unknown} value @returns {value is Record<string, unknown>} */
+  function hasFields(value) {
+    return value !== null && (typeof value === "object" || typeof value === "function");
+  }
+  /** Read only; non-object JSON has none of the named protocol fields. @param {unknown} value */
+  function responseFields(value) {
+    return hasFields(value) ? value : {};
+  }
+  /** JS spread also keeps enumerable string/array indices in malformed 503 bodies.
+   * @template T @param {T} value @param {string} code */
+  function withResponseCode(value, code) { return { ...value, code }; }
+
   function transportError(kind) {
+    /** @type {UploadFault} */
     const error = new Error(kind === "abort" ? "__ABORTED__" : kind === "timeout" ? "网络请求超时" : "网络连接失败，上传中断");
     if (kind === "timeout") error.isTimeout = true;
     if (kind === "network") error.networkError = true;
@@ -93,6 +117,7 @@
    */
   function xhrJson(url, options = {}) {
     let xhr = null, settled = false, abort = null;
+    /** @type {Promise<KVaultUploadXhrResult>} */
     const promise = new Promise((resolve, reject) => {
       const signal = options.signal;
       const finish = (error, result) => {
@@ -144,12 +169,12 @@
         xhr.send(options.body);
       } catch (error) { finish(error); }
     });
-    promise._xhr = xhr;
+    const pending = Object.assign(promise, { _xhr: xhr });
     if (options.onSettled) {
       const done = () => options.onSettled(xhr);
       promise.then(done, done).catch(() => {});
     }
-    return promise;
+    return pending;
   }
 
   async function readJson(response) {
@@ -687,24 +712,32 @@
   // Layer 3: Shared File Upload Protocol Helpers & Unified Executor
   // =========================================================================
 
+  /** @param {unknown} data @param {string} fallback
+   * @param {Pick<Partial<KVaultClassicApi>, 'errorMessage'>} [kvault] */
   function formatErrorMessage(data, fallback, kvault) {
     const helper = kvault?.errorMessage || scope.KVault?.errorMessage;
     if (typeof helper === "function") return helper(data, fallback);
-    if (typeof data?.error === "string" && data.error) return data.error;
-    if (typeof data?.error?.message === "string" && data.error.message) return data.error.message;
-    if (typeof data?.message === "string" && data.message) return data.message;
+    const fields = responseFields(data);
+    const nested = responseFields(fields.error);
+    if (typeof fields.error === "string" && fields.error) return fields.error;
+    if (typeof nested.message === "string" && nested.message) return nested.message;
+    if (typeof fields.message === "string" && fields.message) return fields.message;
     return fallback;
   }
 
+  /** @param {number} status @param {unknown} data @param {string} fallback
+   * @param {number} [retryAfterMs] @param {Pick<Partial<KVaultClassicApi>, 'errorMessage'>} [kvault] */
   function uploadResponseError(status, data, fallback, retryAfterMs = 0, kvault) {
+    /** @type {UploadFault} */
     const error = new Error(formatErrorMessage(data, fallback, kvault));
+    const fields = responseFields(data);
     error.status = status;
-    error.code = data?.code || data?.error?.code;
-    error.requireLogin = data?.requireLogin === true;
-    error.retryable = data?.retryable === true;
-    error.isTimeout = data?.timedOut === true;
-    if (Number.isInteger(data?.upstreamStatus)) error.upstreamStatus = data.upstreamStatus;
-    const bodyRetrySec = Number(data?.retryAfter);
+    error.code = fields.code || responseFields(fields.error).code;
+    error.requireLogin = fields.requireLogin === true;
+    error.retryable = fields.retryable === true;
+    error.isTimeout = fields.timedOut === true;
+    if (typeof fields.upstreamStatus === "number" && Number.isInteger(fields.upstreamStatus)) error.upstreamStatus = fields.upstreamStatus;
+    const bodyRetrySec = Number(fields.retryAfter);
     const bodyRetryMs = Number.isFinite(bodyRetrySec) && bodyRetrySec > 0
       ? Math.min(3600000, Math.round(bodyRetrySec * 1000))
       : 0;
@@ -846,6 +879,7 @@
   }
 
   function createPartHasher() {
+    /** @type {Promise<unknown>} */
     let tail = Promise.resolve();
     return function queueHash(blob, assertActive, hashBlob = hashFileBlob) {
       const result = tail.then(() => {
@@ -1047,7 +1081,7 @@
     metrics = null,
     measure = (_field, run) => run(),
     sleep = (ms, sig, tick) => sleepWithSignal(ms, sig, tick, dateNow),
-    kvault = scope.KVault,
+    kvault = /** @type {Pick<Partial<KVaultClassicApi>, 'errorMessage'>} */ (scope.KVault),
   }) {
     signal.throwIfAborted();
     const offered = pacing?.permit;
@@ -1088,7 +1122,7 @@
       } catch (error) {
         signal.throwIfAborted();
         if (error.isTimeout) throw Object.assign(new Error("申请发送超时"), { isTimeout: true });
-        if (error instanceof Error && !error.retryable) error.networkError = true;
+        if (error instanceof Error && hasFields(error) && !error.retryable) error.networkError = true;
         throw error;
       }
       signal.throwIfAborted();
@@ -1119,6 +1153,7 @@
   // Unified browser file uploader used by both /upload.html and /admin.html.
   // Owns one shared page-level R2 window, Telegram semaphore, part hash queue,
   // and Telegram link rate tracker — never touches Vue or DOM globals directly.
+  /** @param {UploaderOptions} [options] */
   function createFileUploader(options = {}) {
     const getEnv = () => options.env || scope;
     const perfNow = () => (options.perfNow ? options.perfNow() : (getEnv().performance || scope.performance).now());
@@ -1193,7 +1228,10 @@
         }
       }
 
-      let transferStarted, rawR2Dispatched = false;
+      // Every resolved retry operation set this timestamp before dispatch.
+      /** @type {number} */
+      let transferStarted;
+      let rawR2Dispatched = false;
       const maxAttempts = 3;
       const data = await retry(() => {
         ctx.onStatus?.("上传中", "");
@@ -1230,28 +1268,29 @@
         maxAttempts,
         assertActive: ctx.assertActive,
         onFailure: async (err, { attempt, remaining }) => {
+          if (!hasFields(err)) return;
           if (descriptor && err.code === "USE_MULTIPART" && (mode !== "r2" || err.status === 415)) {
             descriptor = undefined;
             return "again";
           }
           // A missing XHR progress event is not proof the origin missed the PUT.
-          if (rawR2Dispatched && (err.networkError || err.isTimeout || err.status >= 500)) {
+          if (rawR2Dispatched && (err.networkError || err.isTimeout || Number(err.status) >= 500)) {
             err.code = "UPLOAD_RESULT_UNKNOWN";
             err.message = "未能确认 R2 是否已保存文件，请先检查上传记录再决定是否重传。";
             return;
           }
           if (mode === "telegram") {
-            if (err.code === "TG_RESULT_UNKNOWN" || (err.bodySent && (err.networkError || err.isTimeout || err.status >= 500))) {
+            if (err.code === "TG_RESULT_UNKNOWN" || (err.bodySent && (err.networkError || err.isTimeout || Number(err.status) >= 500))) {
               err.code = "TG_RESULT_UNKNOWN";
               err.message = "未能确认 Telegram 是否已保存文件，请先检查频道再决定是否重传。";
               return;
             }
-            if (err.code === "TG_RATE_LIMITED" && err.retryAfterMs > 300000) {
+            if (err.code === "TG_RATE_LIMITED" && Number(err.retryAfterMs) > 300000) {
               err.longCooldown = true;
               return;
             }
           }
-          if (err.bodySent && (err.networkError || err.isTimeout || err.status >= 500)) {
+          if (err.bodySent && (err.networkError || err.isTimeout || Number(err.status) >= 500)) {
             err.code = "UPLOAD_RESULT_UNKNOWN";
             err.message = "未能确认存储是否已保存文件，请先检查上传记录再决定是否重传。";
             return;
@@ -1351,6 +1390,7 @@
         maxAttempts: maxInitAttempts,
         assertActive: ctx.assertActive,
         onFailure: async (err, { attempt, remaining }) => {
+          if (!hasFields(err)) return;
           if (isRateLimitError(err)) getMetrics()?.add?.(ctx.item, "rateLimitCount");
           if (err?.message === "__ABORTED__" || !isTransientUploadError(err)) return;
           if (await ctx.waitForOnline?.(err)) return "again";
@@ -1387,6 +1427,7 @@
       const checksumsBySize = new Map();
       let forceFreshSession = false;
       const protectOriginal = () => Boolean(item.pendingComplete || item.reconcileOnly);
+      /** @type {number[]|null} */
       let repairMissingChunks = null;
 
       for (let sessionAttempt = 1; sessionAttempt <= MAX_SESSION_ATTEMPTS; sessionAttempt++) {
@@ -1779,6 +1820,7 @@
                 maxAttempts: 5,
                 assertActive: ctx.assertActive,
                 onFailure: async (err, { attempt, remaining }) => {
+                  if (!hasFields(err)) return;
                   err.chunkIndex = index;
                   // Never prepare a successor while its predecessor needs the
                   // channel for recovery. Fall back to serial sends on error.
@@ -1787,7 +1829,7 @@
                   if (isRateLimitError(err)) getMetrics()?.add?.(item, "rateLimitCount");
                   lane.reset();
                   ctx.onClearSpeed?.();
-                  if (err.code === "TG_RATE_LIMITED" && err.retryAfterMs > 300000) err.longCooldown = true;
+                  if (err.code === "TG_RATE_LIMITED" && Number(err.retryAfterMs) > 300000) err.longCooldown = true;
                   if (err.longCooldown || isUploadExpiredError(err) || !isTransientUploadError(err)) {
                     err.chunkRetryExhausted = !isUploadExpiredError(err);
                     return;
@@ -1799,7 +1841,7 @@
                   }
                   if (await ctx.waitForOnline?.(err)) return "again";
                   if (!remaining) { err.chunkRetryExhausted = true; return; }
-                  const delay = Math.max(err.retryAfterMs || 0, computeDelay(attempt, 2000, 30000));
+                  const delay = Math.max(Number(err.retryAfterMs || 0), computeDelay(attempt, 2000, 30000));
                   await ctx.measureRetry(err.code === "TG_RATE_LIMITED", () => ctx.sleepCountdown(delay, sec => {
                     ctx.onStatus?.("第 " + number + " 片 · " + formatRetryReason(err) + "，" + sec + "s 后重试");
                   }));
@@ -1873,6 +1915,7 @@
             maxAttempts: maxCompleteAttempts,
             assertActive: ctx.assertActive,
             onFailure: async (err, { attempt, remaining }) => {
+              if (!hasFields(err)) return;
               if (err?.message === "__ABORTED__") return;
               if (isUnknownResult(err)) return;
               if (isRateLimitError(err)) getMetrics()?.add?.(item, "rateLimitCount");
@@ -1884,7 +1927,7 @@
               }
               const staged = !isR2Streaming && !isTelegramChunked && initData.chunkBackend !== "s3-native";
               const canRetryStaged = err.code === "CHUNK_READ_RETRY" ||
-                (err.retryable && ["METADATA_WRITE_FAILED", "STAGED_COMMIT_UNAVAILABLE"].includes(err.code));
+                (err.retryable && (err.code === "METADATA_WRITE_FAILED" || err.code === "STAGED_COMMIT_UNAVAILABLE"));
               if (staged && !canRetryStaged && isTransientUploadError(err) && err.status !== 429) {
                 err.code = "UPLOAD_RESULT_UNKNOWN";
                 err.message = "存储端的合并结果尚未确认，请先核对文件列表";
@@ -1987,7 +2030,7 @@
     function fetchOptionsOnce(signal) {
       return (async () => {
         binding.assertAllowed?.();
-        const { response, data } = binding.publicNodes
+        const { response, data: payload } = binding.publicNodes
           ? { response: { ok: true, status: 200 }, data: { options: binding.publicNodes() } }
           : await fetchJson(ADMIN_UPLOAD_PATH + "options", {
           fetcher,
@@ -1995,10 +2038,11 @@
           request: { credentials: "same-origin", signal, cache: "no-store" },
         });
         signal?.throwIfAborted();
-        if (!response.ok || !Array.isArray(data?.options)) {
+        const data = responseFields(payload);
+        if (!response.ok || !Array.isArray(data.options)) {
           const error = response.status === 401 ? "登录已失效，请重新登录"
-            : data?.error?.message || (typeof data?.error === "string" && data.error) || "暂时无法获取可用存储";
-          throw Object.assign(new Error(error), { status: response.status });
+            : responseFields(data.error).message || (typeof data.error === "string" && data.error) || "暂时无法获取可用存储";
+          throw Object.assign(new Error(String(error)), { status: response.status });
         }
         const nodes = new Map();
         for (const node of data.options) {
@@ -2082,12 +2126,14 @@
       return matchesNativeS3Resume(saved, file, fileId) ? { ...saved, fileId } : null;
     }
 
+    /** @typedef {{ folderPath: string, storage: KVaultAdminUploadStorage, signal?: AbortSignal, onProgress?: (update: KVaultAdminUploadProgress) => void, metricsQueuedAt?: number, shareOptions?: Record<string, unknown>, onDispatch?: (kind:string) => void, onSession?: (uploadId:string, clear:()=>void, checkpoint?:{fileId:string,chunkSize:number}) => void, receiptOnly?:boolean, retryOriginal?: {name:string,size:number,lastModified:number,mode:string,folderPath:string,fileId?:string,uploadId?:string,chunkSize?:number}, onReceipt?: (result:Record<string,unknown>) => void }} AdminFilesUploadOptions */
+    /** @overload @param {File} file @param {AdminFilesUploadOptions} options @returns {Promise<KVaultAdminUploadResult>} */
     /**
      * Resolves only once the storage receipt has been verified. Cancellation
      * rejects; an uncertain result also rejects (with outcomeUnknown) and
      * must not be blindly replayed.
      * @param {File} file
-     * @param {{ folderPath: string, storage: KVaultAdminUploadStorage, signal?: AbortSignal, onProgress?: (update: KVaultAdminUploadProgress) => void, metricsQueuedAt?: number, shareOptions?: Record<string, unknown>, onDispatch?: (kind:string) => void, onSession?: (uploadId:string, clear:()=>void, checkpoint?:{fileId:string,chunkSize:number}) => void, receiptOnly?:boolean, retryOriginal?: {name:string,size:number,lastModified:number,mode:string,folderPath:string,fileId?:string,uploadId?:string,chunkSize?:number}, onReceipt?: (result:any) => void }} options
+     * @param {Partial<AdminFilesUploadOptions>} [options]
      * @returns {Promise<KVaultAdminUploadResult>}
      */
     async function upload(file, { folderPath, storage, signal, onProgress, metricsQueuedAt, shareOptions, onDispatch, onSession, onReceipt,retryOriginal,receiptOnly } = {}) {
@@ -2303,9 +2349,9 @@
         });
         return request.then(({ ok, status, data, text, retryAfter }) => {
           if (ok) return data || {};
-          if (status === 503 && !data?.code && !data?.error?.code) {
+          if (status === 503 && !responseFields(data).code && !responseFields(responseFields(data).error).code) {
             const edgeCode = /\b(?:1102|1019)\b/.exec(text)?.[0];
-            data = { ...data, code: edgeCode ? "EDGE_" + edgeCode : "HTTP_503_NO_CODE" };
+            data = withResponseCode(data, edgeCode ? "EDGE_" + edgeCode : "HTTP_503_NO_CODE");
           }
           throw uploadResponseError(status, data, "HTTP " + status, parseRetryAfterMs(retryAfter));
         }).catch(error => {
@@ -2318,14 +2364,15 @@
         const ctrl = new AbortController();
         abortControllers.add(ctrl);
         try {
-          const req = Object.assign({ credentials: "include" }, fetchOptions);
+          /** @type {RequestInit} */
+          const req = Object.assign({ credentials: /** @type {const} */ ("include") }, fetchOptions);
           if (!req.signal) req.signal = ctrl.signal;
           assertActive();
           if (url === endpoint("complete")) onDispatch?.("complete");
           const result = await fetchJson(url, { request: req, fetcher, timeoutMs });
           if (url === endpoint("complete") &&
               (result.response.ok || result.response.status === 408 || result.response.status >= 500) &&
-              result.data?.code !== "CHUNKS_INCOMPLETE") {
+              responseFields(result.data).code !== "CHUNKS_INCOMPLETE") {
             task.completionUncertain = true;
           }
           return result;
@@ -2333,11 +2380,12 @@
           if (url === endpoint("complete")) task.completionUncertain = true;
           if (err && err.name === "AbortError") {
             if (!isActive()) throw new Error("__ABORTED__");
+            /** @type {UploadFault} */
             const tErr = new Error("网络请求超时");
             tErr.isTimeout = true;
             throw tErr;
           }
-          if (err instanceof Error && !err.retryable) err.networkError = true;
+          if (err instanceof Error && hasFields(err) && !err.retryable) err.networkError = true;
           throw err;
         } finally {
           abortControllers.delete(ctrl);
@@ -2388,7 +2436,8 @@
         return true;
       };
 
-      let finalResult = null;
+      /** @type {{value: (Record<string, unknown> & {src?:unknown})|null}} */
+      const finalReceipt = { value: null };
       try {
         signal?.throwIfAborted();
         notify();
@@ -2478,13 +2527,14 @@
             task.chunkDone = [];
             task.parts = null;
             task.uploadedBytes = file.size;
-            finalResult = result;
+            finalReceipt.value = result;
           },
         });
 
         const filePrefix = "/file/";
+        const finalResult = finalReceipt.value;
         const rawSrc = finalResult?.src || "";
-        const key = rawSrc.startsWith(filePrefix) ? rawSrc.slice(filePrefix.length) : "";
+        const key = typeof rawSrc === "string" && rawSrc.startsWith(filePrefix) ? rawSrc.slice(filePrefix.length) : "";
         if (!key) throw new Error("存储回执无效");
         // Upload responses return raw object keys, including literal #, ?, and
         // slashes. Encode that key as one segment just like the admin file list.

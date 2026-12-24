@@ -1,3 +1,4 @@
+// @ts-check
 import { emitOperationalEvent } from '../utils/operational-events.js';
 import {
   RemoteUploadError, parseRemoteInputUrl, fetchRemote, readRemoteChunks, bufferRemoteFile,
@@ -622,10 +623,10 @@ async function mirrorUrl(context, body, { signal, report, guestLimit, shareOptio
       return jsonResponse(
         {
           error: error.message,
-          ...(error.timedOut ? { timedOut: true } : {}),
+          ...('timedOut' in error && error.timedOut ? { timedOut: true } : {}),
           ...(error.code ? { code: error.code } : {}),
           ...(typeof error.retryable === "boolean" ? { retryable: error.retryable } : {}),
-          ...(error.reference ? { reference: error.reference } : {}),
+          ...('reference' in error && error.reference ? { reference: error.reference } : {}),
         },
         error.status
       );

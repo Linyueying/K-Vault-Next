@@ -1,3 +1,4 @@
+// @ts-check
 import { envValue } from '../../utils/env-config.js';
 import { BufferedProviderError, isBufferedUploadBackend, saveBufferedUpload } from '../../utils/buffered-upload.js';
 import { persistMirrorMetadata } from '../../utils/upload-record.js';
@@ -281,7 +282,7 @@ export async function onRequestPost(context) {
       folderPath,
       request,
     });
-    if (!policyCheck.ok) {
+    if (policyCheck.ok === false) {
       return apiError(policyCheck.code, policyCheck.message, policyCheck.status);
     }
 
@@ -317,7 +318,7 @@ export async function onRequestPost(context) {
 
     // Exact MIME policy check.
     const exactMimeCheck = checkUploadPolicy(token, { storage, mime, sizeBytes, folderPath, request });
-    if (!exactMimeCheck.ok) {
+    if (exactMimeCheck.ok === false) {
       return apiError(exactMimeCheck.code, exactMimeCheck.message, exactMimeCheck.status);
     }
 

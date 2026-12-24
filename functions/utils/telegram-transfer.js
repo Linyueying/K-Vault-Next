@@ -1,3 +1,4 @@
+// @ts-check
 import {
   consumePermit, releasePermit, commitReceipt, armTelegramSend, clearTelegramSend, pendingTelegramSendResponse, telegramResultUnknown,
   TELEGRAM_SEND_SPACING_MS, waitForTelegramHandoff,
@@ -49,7 +50,9 @@ export async function transferTelegramPart(context, task, index, size, sha256, g
   let ticket = null, nextStartAt;
   // Pre-register waitUntil before streaming so Cloudflare Workers keeps the
   // isolate alive to release the D1 permit even when the client aborts mid-chunk.
+  /** @type {() => void} */
   let finishTransfer;
+  /** @type {Promise<void>} */
   const transferLifecycle = new Promise((resolve) => { finishTransfer = resolve; });
   context.waitUntil?.(transferLifecycle);
 
@@ -77,6 +80,7 @@ export async function transferTelegramPart(context, task, index, size, sha256, g
     arming = true;
     if (!localToken && !await armTelegramSend(env.DB, task, index, ticket)) {
       arming = false; // Zero rows: this invocation never owned the existing fence.
+      /** @type {Error & {code?: "PREPARE_REQUIRED"}} */
       const stale = new Error('Re-check Telegram permit');
       stale.code = 'PREPARE_REQUIRED';
       throw stale;
@@ -211,6 +215,7 @@ const FIXED_LENGTH_ERROR = /fixedlengthstream|exceeded|ended prematurely|expecte
 function asBytesMismatch(error) {
   if (error?.code === 'CHUNK_BYTES_MISMATCH') return error;
   if (!FIXED_LENGTH_ERROR.test(String(error?.message || error || ''))) return error;
+  /** @type {Error & {code?: "CHUNK_BYTES_MISMATCH"}} */
   const mismatch = new Error('CHUNK_BYTES_MISMATCH');
   mismatch.code = 'CHUNK_BYTES_MISMATCH';
   return mismatch;
