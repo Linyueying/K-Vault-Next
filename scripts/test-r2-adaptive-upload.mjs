@@ -125,21 +125,32 @@ test('a remote transfer waits for extra browser lanes to drain and disables prob
 });
 
 test('upload console initializes with an older engine and retains the two-slot semaphore', () => {
-  const { createR2UploadWindow: _missingOnOldPage, ...legacyEngine } = UploadEngine;
-  const requestedSlots = [];
-  legacyEngine.createRequestSemaphore = limit => {
-    requestedSlots.push(limit);
-    return UploadEngine.createRequestSemaphore(limit);
-  };
-  let mounted = 0;
-  const window = { location: new URL('https://vault.test/upload.html'), KVaultUploadEngine: legacyEngine };
   const source = readUploadAppSource();
-  runInNewContext(source, { window, URLSearchParams, Vue: {
-    reactive: value => value,
-    createApp() { return { mount() { mounted += 1; } }; },
-  } });
-  assert.equal(mounted, 1);
-  assert.deepEqual(requestedSlots, [2, 1]);
+  const initialize = engine => {
+    const requestedSlots = [];
+    engine.createRequestSemaphore = limit => {
+      requestedSlots.push(limit);
+      return UploadEngine.createRequestSemaphore(limit);
+    };
+    let mounted = 0;
+    const window = { location: new URL('https://vault.test/upload.html'), KVaultUploadEngine: engine };
+    runInNewContext(source, { window, URLSearchParams, Vue: {
+      reactive: value => value,
+      createApp() { return { mount() { mounted += 1; } }; },
+    } });
+    assert.equal(mounted, 1);
+    return requestedSlots;
+  };
+  // A truly older engine lacks both the R2 window and createFileUploader
+  // (which now owns the Telegram slot), so both semaphore fallbacks engage.
+  const {
+    createR2UploadWindow: _missingR2Window,
+    createFileUploader: _missingFileUploader,
+    ...legacyEngine
+  } = UploadEngine;
+  assert.deepEqual(initialize(legacyEngine), [2, 1]);
+  // The current engine supplies both windows itself; no fallback semaphore.
+  assert.deepEqual(initialize({ ...UploadEngine }), []);
 });
 
 test('R2 byte budget vetoes extra lanes even when receipts are fast; queued abort returns its slot', async () => {
