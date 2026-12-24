@@ -1738,7 +1738,7 @@ setTimeout(function () {
     var blob = new Blob([content], { type: (mime || "application/octet-stream") + ";charset=utf-8" });
     var handoff = await window.KVault.scheduleDownload({ blob: blob, fileName: filename });
     if (handoff.kind !== "handed-off" || handoff.method !== "blob") {
-      throw new Error(handoff.feedback?.message || "浏览器未能开始保存文件，请检查下载权限。");
+      throw new Error(("feedback" in handoff && handoff.feedback?.message) || "浏览器未能开始保存文件，请检查下载权限。");
     }
   }
 
