@@ -1268,3 +1268,195 @@ for (const target of ['webdav', 'github']) {
     assert.equal(writes, 1);
   });
 }
+
+test('v1 ordinary duplicates retain independent records and optional dedup hits them in authoritative D1', async t => {
+  const digest = createHash('sha256').update('test data').digest('hex');
+  for (const storage of ['telegram', 'r2', 's3']) {
+    await t.test(storage, async t => {
+      const migrated = makeMigratedEnv();
+      t.after(() => migrated._db.close());
+      const env = { ...migrated, img_url: makeKv(), KVAULT_REQUIRE_D1: '1',
+        KV_LEGACY_WRITE: 'false' };
+      let puts = 0;
+      if (storage === 'r2') env.R2_BUCKET = { async put(key, file) {
+        assert.equal(await file.text(), 'test data'); puts++;
+      } };
+      if (storage === 'telegram') {
+        Object.assign(env, { TG_BOT_TOKEN: 'fixture', TG_CHAT_ID: 'fixture',
+          CUSTOM_BOT_API_URL: 'https://telegram.example', TG_UPLOAD_NOTIFY: 'false' });
+        t.mock.method(globalThis, 'fetch', async (url, init) => {
+          assert.ok(String(url).startsWith('https://telegram.example/'));
+          if (String(url).endsWith('/sendMessage')) return Response.json({ ok: true });
+          assert.ok(String(url).endsWith('/sendDocument'));
+          const file = init.body.get('document');
+          assert.equal(await file.text(), 'test data'); puts++;
+          return Response.json({ ok: true, result: { message_id: puts,
+            document: { file_id: 'telegram-test-' + puts, file_size: file.size } } });
+        });
+      }
+      if (storage === 's3') {
+        Object.assign(env, { S3_ENDPOINT: 'https://s3.example', S3_BUCKET: 'fixture',
+          S3_REGION: 'us-east-1', S3_ACCESS_KEY_ID: 'fixture-id', S3_SECRET_ACCESS_KEY: 'fixture-secret' });
+        t.mock.method(globalThis, 'fetch', async (url, init) => {
+          assert.ok(String(url).startsWith('https://s3.example/'));
+          assert.equal(init.method, 'PUT');
+          assert.deepEqual(Buffer.from(init.body), Buffer.from('test data'));
+          assert.equal(new Headers(init.headers).get('x-amz-content-sha256'), digest);
+          puts++; return new Response(null, { headers: { 'x-amz-version-id': 'fixture-version' } });
+        });
+      }
+      const data = { apiToken: { id: 'fixture', policies: { folderPrefix: 'docs' } } };
+      const send = async (folder, { deduplicate, idemKey } = {}) => {
+        const request = uploadRequest({ storage, folder, ...(deduplicate ? { deduplicate: 'true' } : {}) });
+        if (idemKey) request.headers.set('Idempotency-Key', idemKey);
+        const response = await upload({ request, env, data });
+        const body = await response.json();
+        assert.equal(response.status, 200, JSON.stringify(body));
+        return { response, body };
+      };
+      const a = (await send('docs/one')).body.file.id;
+      const b = (await send('docs/two')).body.file.id;
+      const c = (await send('docs/two', { idemKey: 'repeat-one-task' })).body.file.id;
+      assert.equal(new Set([a, b, c]).size, 3);
+      const replay = await send('docs/two', { idemKey: 'repeat-one-task' });
+      assert.equal(replay.response.headers.get('Idempotency-Replayed'), 'true');
+      assert.equal(replay.body.file.id, c);
+      assert.equal(puts, 3);
+      const reused = await send('docs/one', { deduplicate: true });
+      assert.equal(reused.body.deduplicated, true);
+      assert.equal(reused.body.file.id, a);
+      assert.equal(puts, 3);
+      const rows = migrated._db.prepare('SELECT kv_key, content_sha FROM files WHERE is_folder=0').all();
+      assert.equal(rows.length, 3);
+      assert.ok(rows.every(row => row.content_sha === digest));
+      assert.deepEqual(new Set(rows.map(row => row.kv_key)), new Set([a,b,c]));
+    });
+  }
+});
+
+test('v1 real metadata failure never becomes a confirmed receipt or an undeclared durable duplicate', async t => {
+  for (const authoritative of [true,false]) {
+    const migrated = makeMigratedEnv();
+    t.after(() => migrated._db.close());
+    const stored = new Map(), removed = [];
+    const env = { ...migrated, img_url: makeKv(), KVAULT_REQUIRE_D1: authoritative ? '1' : '0',
+      KV_LEGACY_WRITE: 'false', R2_BUCKET: {
+        async put(key, file) { stored.set(key, await file.text()); },
+        async delete(key) { removed.push(key); stored.delete(key); },
+      }};
+    migrated._db.exec("CREATE TRIGGER fixture_reject_file BEFORE INSERT ON files BEGIN SELECT RAISE(ABORT,'fixture write denied'); END");
+    const response = await upload({
+      request: uploadRequest({ storage: 'r2' }), env, data: { apiToken: { id: 'fixture' } },
+    });
+    assert.equal(response.status, 500);
+    assert.equal((await response.json()).error.code, 'UPLOAD_METADATA_FAILED');
+    assert.equal(migrated._db.prepare('SELECT count(*) AS n FROM files').get().n, 0);
+    assert.equal(removed.length, 1);
+    assert.equal(stored.size, 0);
+  }
+});
+
+test('v1 KV rollback retains ordinary duplicates and optional reuse', async t => {
+  const migrated = makeMigratedEnv();
+  t.after(() => migrated._db.close());
+  for (const DB of [undefined, migrated.DB]) {
+    const kv = makeKv();
+    let puts = 0;
+    const env = { img_url: kv, DB, R2_BUCKET: { async put() { puts++; } } };
+    const data = { apiToken: { id: 'fixture' } };
+    const send = async fields => {
+      const result = await upload({ request: uploadRequest({ storage:'r2', ...fields }), env, data });
+      assert.equal(result.status, 200);
+      return result.json();
+    };
+    const first = await send({}), second = await send({});
+    assert.notEqual(first.file.id, second.file.id);
+    assert.equal(puts, 2);
+    assert.equal((await send({deduplicate:'true'})).deduplicated, true);
+    assert.equal(puts, 2);
+    assert.equal((await kv.getWithMetadata(first.file.id)).metadata.contentSha,
+      (await kv.getWithMetadata(second.file.id)).metadata.contentSha);
+  }
+});
+
+test('v1 signed Telegram metadata-off remains a successful signed-link-only receipt', async t => {
+  const migrated = makeMigratedEnv();
+  t.after(() => migrated._db.close());
+  const env = { ...migrated, img_url:makeKv(), KVAULT_REQUIRE_D1:'1', TELEGRAM_LINK_MODE:'signed',
+    SIGNED_LINK_SECRET:'test-signing-secret-for-unit-test', TELEGRAM_METADATA_MODE:'off',
+    TG_BOT_TOKEN:'fixture', TG_CHAT_ID:'fixture', TG_UPLOAD_NOTIFY:'false',
+    CUSTOM_BOT_API_URL:'https://telegram.example' };
+  t.mock.method(globalThis,'fetch',async (url,init) => {
+    assert.ok(String(url).endsWith('/sendDocument'));
+    return Response.json({ ok:true, result:{ message_id:1, document:{
+      file_id:'telegram-test-signed', file_size:init.body.get('document').size } } });
+  });
+  const res = await upload({ request:uploadRequest({storage:'telegram'}), env, data:{apiToken:{id:'fixture'}} });
+  assert.equal(res.status,200);
+  const body=await res.json();
+  assert.equal(body.links.delete,null);
+  assert.ok(body.links.download.includes('/file/'));
+  assert.equal(migrated._db.prepare('SELECT count(*) n FROM files').get().n,0);
+});
+
+test('v1 D1 idempotency lease rejects simultaneous same-key calls; distinct concurrent dedup misses can store same content', async t => {
+  const migrated=makeMigratedEnv();
+  t.after(()=>migrated._db.close());
+  let puts=0, entered, resume;
+  const started=new Promise(resolve=>{entered=resolve}), paused=new Promise(resolve=>{resume=resolve});
+  const env={...migrated,img_url:makeKv(),KVAULT_REQUIRE_D1:'1',R2_BUCKET:{async put(){
+    puts++; if(puts===1){entered();await paused;}
+  }}};
+  const send=key=>{
+    const request=uploadRequest({storage:'r2',deduplicate:'true'});
+    request.headers.set('Idempotency-Key',key);
+    return upload({request,env,data:{apiToken:{id:'fixture'}}});
+  };
+  const first=send('one-task');
+  try{
+    await started;
+    const same=await send('one-task');
+    assert.equal(same.status,409);
+    assert.equal((await same.json()).error.code,'IDEMPOTENCY_IN_PROGRESS');
+    assert.equal(puts,1);
+    const independent=await send('other-task');
+    assert.equal(independent.status,200);
+    assert.equal(puts,2);
+  } finally { resume(); await first; }
+  assert.equal((await first).status,200);
+  assert.equal(migrated._db.prepare('SELECT COUNT(content_sha) n FROM files').get().n,2);
+});
+
+test('internal direct route invocation without KV preserves the provider receipt shape', async () => {
+  // The external v1 middleware requires KV; this is the existing lower-level route fixture.
+  let writes = 0;
+  const result = await upload({ request: uploadRequest({ storage: 'r2' }),
+    env: { R2_BUCKET: { async put() { writes++; } } }, data: { apiToken: { id: 'fixture' } } });
+  assert.equal(result.status, 200);
+  const body = await result.json();
+  assert.equal(writes, 1);
+  assert.equal(body.file.storage, 'r2');
+  assert.equal(body.success, true);
+});
+
+test('v1 S3 registration failure rolls back the written object version only if absence is confirmed', async t => {
+  const migrated=makeMigratedEnv();
+  t.after(()=>migrated._db.close());
+  migrated._db.exec("CREATE TRIGGER fixture_reject_file BEFORE INSERT ON files BEGIN SELECT RAISE(ABORT,'fixture write denied'); END");
+  const env={...migrated,img_url:makeKv(),KVAULT_REQUIRE_D1:'1',S3_ENDPOINT:'https://s3.example',
+    S3_BUCKET:'fixture',S3_REGION:'us-east-1',S3_ACCESS_KEY_ID:'fixture-id',S3_SECRET_ACCESS_KEY:'fixture-secret'};
+  const calls=[];
+  t.mock.method(globalThis,'fetch',async (url,init)=>{
+    const target=new URL(url); assert.equal(target.hostname,'s3.example');
+    calls.push({method:init.method, path:target.pathname, version:target.searchParams.get('versionId')});
+    if(init.method==='PUT')return new Response(null,{headers:{'x-amz-version-id':'test-version'}});
+    assert.equal(init.method,'DELETE');
+    return new Response(null,{status:204});
+  });
+  const res=await upload({request:uploadRequest({storage:'s3'}),env,data:{apiToken:{id:'fixture'}}});
+  assert.equal(res.status,500);
+  assert.equal((await res.json()).error.code,'UPLOAD_METADATA_FAILED');
+  assert.equal(calls.length,2);
+  assert.deepEqual(calls[1],{method:'DELETE',path:calls[0].path,version:'test-version'});
+  assert.equal(migrated._db.prepare('SELECT count(*) n FROM files').get().n,0);
+});

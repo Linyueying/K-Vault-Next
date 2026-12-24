@@ -309,15 +309,10 @@ async function importLegacy(env, db, items) {
   const known = await indexedMembers(db, records.map(record => record.item));
   const conflicts = records.filter(record => !known.has(record.item.key));
   if (!conflicts.length) return;
-  // Omit a conflicting dedupe index before touching sharing. An occupied slug keeps its current owner.
-  const withoutChecksum = record => ({ ...record.metadata, contentSha: null, sha256: null });
-  await db.batch(conflicts.map(record => insert(record, withoutChecksum(record))));
-  const resolved = await indexedMembers(db, conflicts.map(record => record.item));
-  const remaining = conflicts.filter(record => !resolved.has(record.item.key));
-  if (!remaining.length) return;
-  await db.batch(remaining.map(record => insert(record, { ...withoutChecksum(record), shareSlug: null })));
-  const inserted = await indexedMembers(db, remaining.map(record => record.item));
-  if (remaining.some(record => !inserted.has(record.item.key))) {
+  // Content fingerprints no longer conflict; an occupied slug keeps its current owner.
+  await db.batch(conflicts.map(record => insert(record, { ...record.metadata, shareSlug: null })));
+  const inserted = await indexedMembers(db, conflicts.map(record => record.item));
+  if (conflicts.some(record => !inserted.has(record.item.key))) {
     throw new TreeJobError('存在两个不同记录使用相同文件标识，目录尚未回收。');
   }
 }

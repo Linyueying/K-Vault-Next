@@ -415,3 +415,19 @@ test('share edits and revocation preserve content hash and historical data after
   assert.equal(row.content_sha, 'fixture-sha');
   assert.equal(row.share_download_count, 7);
 });
+
+test('legacy same-content files preserve independent fingerprints and identity during migration', async t => {
+  const env = fixture(t);
+  env.KVAULT_LEGACY_KV_IMPORT = '1';
+  for (const [id, slug] of [['r2:duplicate-a','copy-a'], ['r2:duplicate-b','copy-b']]) {
+    await env.img_url.put(id, '', { metadata: { ...file, r2Key: id.slice(3), fileName: id.slice(3),
+      shareSlug: slug, contentSha: 'fixture-duplicate-sha' } });
+  }
+  assert.equal((await request(env, 'start')).phase, 'checking');
+  assert.equal((await finishMigration(env)).phase, 'ready');
+  const rows = env._db.prepare('SELECT kv_key,share_slug,content_sha FROM files ORDER BY kv_key').all();
+  assert.equal(rows.length, 2);
+  assert.deepEqual(rows.map(row => [row.kv_key,row.share_slug,row.content_sha]), [
+    ['r2:duplicate-a','copy-a','fixture-duplicate-sha'], ['r2:duplicate-b','copy-b','fixture-duplicate-sha'],
+  ]);
+});

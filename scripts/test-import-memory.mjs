@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { onRequestPost } from '../functions/api/v1/import.js';
 import { base64RequestBody } from '../functions/utils/upload-byte-stream.js';
+import { makeMigratedEnv } from './test-utils.mjs';
 
 const env = {
   S3_ENDPOINT: 'https://s3.example', S3_BUCKET: 'fixture', S3_ACCESS_KEY_ID: 'test', S3_SECRET_ACCESS_KEY: 'test',
@@ -11,6 +12,40 @@ const env = {
   GITHUB_REPO: 'test/images', GITHUB_TOKEN: 'fixture', GITHUB_BRANCH: 'fixture',
   HF_REPO: 'test/images', HF_TOKEN: 'fixture',
 };
+
+test('explicit v1 import dedup registers a D1 content fingerprint on first publication', async t => {
+  const migrated = makeMigratedEnv();
+  t.after(() => migrated._db.close());
+  let writes = 0;
+  const kv = { async get() { return null; }, async getWithMetadata() { return { metadata: null, value: null }; },
+    async put() {}, async delete() {} };
+  const bytes = image(32);
+  t.mock.method(globalThis, 'fetch', async target => {
+    assert.equal(new URL(target).hostname, 'origin.example');
+    return source(bytes);
+  });
+  const bindings = { ...migrated, img_url: kv, KVAULT_REQUIRE_D1: '1',
+    R2_BUCKET: { async put(key, body) {
+      assert.deepEqual(new Uint8Array(await new Response(body).arrayBuffer()), bytes); writes++;
+    } } };
+  const upload = async deduplicate => {
+    const res = await run('r2', bindings, undefined, { deduplicate });
+    return [res.status, (await res.json()).data];
+  };
+  const [firstStatus, first] = await upload(true);
+  assert.equal(firstStatus, 201);
+  const [hitStatus, hit] = await upload(true);
+  assert.equal(hitStatus, 200);
+  assert.equal(hit.deduplicated, true);
+  assert.equal(hit.file.id, first.file.id);
+  assert.equal(writes, 1);
+  const [newStatus, independent] = await upload(false);
+  assert.equal(newStatus, 201);
+  assert.equal(independent.deduplicated, false);
+  assert.notEqual(independent.file.id, first.file.id);
+  assert.equal(writes, 2);
+  assert.equal(migrated._db.prepare('SELECT count(*) n FROM files WHERE content_sha=?').get(digest(bytes)).n, 1);
+});
 function image(size) {
   const a = Uint8Array.from({ length: size }, (_, i) => i % 251);
   a.set([137,80,78,71,13,10,26,10]); return a;

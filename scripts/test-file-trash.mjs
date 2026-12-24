@@ -11,6 +11,7 @@ import { listRecordsInFolder, registerFileRecord } from '../functions/utils/file
 import { createSignedTelegramFileId } from '../functions/utils/telegram.js';
 import { showFiles } from '../functions/utils/show.js';
 import { makeMigratedEnv } from './test-utils.mjs';
+import { findDuplicate } from '../functions/utils/dedup-index.js';
 
 const origin = 'https://example.test';
 
@@ -53,9 +54,10 @@ test('D1 trash preserves the original row and prevents cached downloads until re
   t.after(() => _db.close());
   const kv = fakeKv();
   let backendDeletes = 0;
+  const deletedObjects = [];
   const env = {
     DB, img_url: kv, BASIC_USER: 'admin', BASIC_PASS: 'password', DISABLE_RATE_LIMIT: 'true',
-    R2_BUCKET: { async delete() { backendDeletes++; } },
+    R2_BUCKET: { async delete(key) { backendDeletes++; deletedObjects.push(key); } },
   };
   const id = 'r2:trash-test.png';
   const metadata = {
@@ -121,8 +123,17 @@ test('D1 trash preserves the original row and prevents cached downloads until re
   assert.equal(restored.share_download_count, 4);
   assert.equal(restored.share_title, metadata.shareTitle);
   assert.equal(restored.trashed_at, null);
-  assert.equal(_db.prepare("SELECT id FROM files WHERE content_sha = 'same-content'").get().id, 'copy.png');
+  assert.deepEqual(_db.prepare("SELECT id FROM files WHERE content_sha = 'same-content' ORDER BY id").all().map(row => row.id),
+    ['copy.png', 'trash-test.png']);
+  assert.equal((await findDuplicate(env, 'same-content')).kvKey, 'r2:copy.png');
   assert.deepEqual(kv.records.get(id), { value: JSON.stringify({ metadata }), metadata });
+  const again = await manage(env, { id, action: 'trash' });
+  assert.equal(again.status, 200);
+  const nextTrash = (await again.json()).entry.trashedAt;
+  assert.equal((await manage(env, { id, action: 'purge', trashedAt: nextTrash })).status, 200);
+  assert.equal(backendDeletes, 1);
+  assert.deepEqual(deletedObjects, ['trash-test.png']);
+  assert.equal((await findDuplicate(env, 'same-content')).kvKey, 'r2:copy.png');
 });
 
 test('KV-only trash can be restored using the bare ID while preserving the raw payload', async () => {
@@ -490,4 +501,43 @@ test('provider delete and native S3 decline redirects without sending a second r
   await assert.rejects(deleteWebDAVFile('object.bin', dav), /307/);
   assert.equal(await deleteDiscordMessage('123', '456', { DISCORD_BOT_TOKEN: 'fixture' }), false);
   assert.deepEqual(targets, ['s3.example', 's3.example', 'dav.example', 'discord.com']);
+});
+
+test('same-content files stay independent across indexed folder trash and restore', async t => {
+  const { DB, _db } = makeMigratedEnv();
+  t.after(()=>_db.close());
+  const kv=fakeKv();
+  const env={DB,img_url:kv,BASIC_USER:'admin',BASIC_PASS:'password',DISABLE_RATE_LIMIT:'true'};
+  // Two legacy entries and one already-active D1 copy. The folder path must import
+  // and trash both originals without clearing their checksums or slug identities.
+  const timestamp=Date.now(), operation='tree:00000000-0000-4000-8000-000000000002';
+  let now=timestamp;
+  t.mock.method(Date,'now',()=>now);
+  for(const id of ['folder-a','folder-b']) await kv.put('r2:'+id,'',{
+    metadata:{fileName:id,fileSize:1,folderPath:'same-content-folder',storageType:'r2',
+      TimeStamp:timestamp,r2Key:id,contentSha:'same-folder-content',shareSlug:id} });
+  assert.equal((await registerFileRecord(env,'r2:outside-copy',{
+    fileName:'outside-copy',fileSize:1,storageType:'r2',TimeStamp:timestamp+1,
+    r2Key:'outside-copy',contentSha:'same-folder-content',
+  })).ok,true);
+  const finish=async initial=>{
+    let body=initial;
+    for(let i=0;i<40;i++){
+      now+=2000;
+      const response=await manage(env,body), result=await response.json();
+      assert.equal(response.status,200,JSON.stringify(result));
+      if(!result.pending)return result;
+      body={kind:'folder',id:operation,action:'resume',trashedAt:result.entry.trashedAt};
+    }
+    assert.fail('folder operation not completed');
+  };
+  const removed=await finish({kind:'folder',id:'same-content-folder',action:'trash',operation});
+  const rows=()=>_db.prepare("SELECT id,content_sha,trashed_at,share_slug FROM files WHERE is_folder=0 ORDER BY id").all();
+  assert.equal(rows().length,3);
+  assert.ok(rows().slice(0,2).every(row=>row.trashed_at&&row.share_slug===row.id));
+  assert.equal((await findDuplicate(env,'same-folder-content')).kvKey,'r2:outside-copy');
+  const restored=await finish({kind:'folder',id:operation,action:'restore',trashedAt:removed.entry.trashedAt});
+  assert.ok(restored.restoredPath);
+  assert.ok(rows().every(row=>row.content_sha==='same-folder-content'&&row.trashed_at===null));
+  assert.equal((await findDuplicate(env,'same-folder-content',{folderPath:restored.restoredPath})).kvKey,'r2:folder-a');
 });

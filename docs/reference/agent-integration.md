@@ -496,6 +496,8 @@ curl -X POST "https://your-kvault-domain/api/v1/upload" \
 
 成功：`{"success":true,"file":{"id":"...","name":"cover.png",...},"links":{"download":"...","share":"...","delete":"..."}}`。启用内容去重且符合匹配条件（包括文件 ≤25 MiB）时，命中索引会附加 `"deduplicated": true` 并返回已有文件。
 
+默认不查重：相同指纹可以登记多个独立文件 ID，不合并存储对象；Telegram 若返回同一文件 ID 和扩展名，仍沿用其既有文件标识。显式查重只复用 90 天内未回收的候选，按最近上传时间、再按文件 ID 选取；有目录范围策略时只查目标目录；新的分享设置不复用已有文件。查重不预占物理对象，不保证不同请求同时查重时只发生一次写入。请求重放使用同一 `Idempotency-Key`，并遵循前述请求键约束，不等于按内容自动合并任务。
+
 ### 4.4 kvault_import_url
 
 | 参数 | 位置 | 必填 | 说明 |
