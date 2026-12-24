@@ -77,7 +77,7 @@ await withNavigationFixture(repo,fixture=>fixture.withPages(async env=>{
     // This assertion also ensures the candidate is integrated, not using /upload.
     await page.locator('[data-native-view="transfers"] [data-native-transfer-view]').waitFor();
     assert.equal(await page.getByRole('dialog',{name:'传输面板'}).count(),0);
-    assert.equal(await queueRow(page,first).getByText('已收到回执',{exact:true}).count(),0);
+    assert.equal(await queueRow(page,first).getByText('上传完成',{exact:true}).count(),0);
     await nav(page,'settings').click();await nav(page,'files').click();
     assert.equal(await page.evaluate(()=>performance.timeOrigin),documentId);
     const done=stage(page,'direct');h.release.resolve();assert.equal((await done).status(),200);
@@ -116,7 +116,7 @@ await withNavigationFixture(repo,fixture=>fixture.withPages(async env=>{
         await button(row,'暂停').click();await button(row,'继续').waitFor();
         chunkHold=null;h.release.resolve();const complete=stage(page,'complete');
         await button(row,'继续').click();assert.equal((await complete).status(),200);
-        await row.getByText('已收到回执',{exact:true}).waitFor();
+        await row.getByText('上传完成',{exact:true}).waitFor();
         assert.ok(inits.length>=2 && typeof inits.at(-1).uploadId==='string' && inits.at(-1).uploadId);
         await checkedRow(env.adminContext,name,big);
       }else{
@@ -137,7 +137,7 @@ await withNavigationFixture(repo,fixture=>fixture.withPages(async env=>{
       const write=stage(page,'direct');
       await select(page,buttonName,filename,small);
       assert.ok((await write).ok());
-      await queueRow(page,filename).getByText('已收到回执',{exact:true}).waitFor();
+      await queueRow(page,filename).getByText('上传完成',{exact:true}).waitFor();
       await checkedRow(env.adminContext,filename,small,true,'');
     }
 
