@@ -15,6 +15,8 @@ import { envValue } from './env-config.js';
 /**
  * 回收站清理实际读取的文件元数据字段（均为可选：旧记录与不同后端只带其中一部分）。
  * @typedef {object} PurgeFileMetadata
+ * @property {string} [storageType] - Optional explicit backend before falling back to the key prefix.
+ * @property {string} [storage]
  * @property {string} [r2Key]
  * @property {string} [s3Key]
  * @property {string} [s3VersionId]
@@ -31,8 +33,8 @@ import { envValue } from './env-config.js';
  * @property {string} [webdavPath]
  * @property {string} [webdavEtag]
  * @property {string} [path]
- * @property {Array<{msgId?: string | number, messageId?: string | number}>} [telegramChunks]
- * @property {string | number} [telegramMessageId]
+ * @property {unknown} [telegramChunks] - Normalize legacy entries before treating them as message IDs.
+ * @property {unknown} [telegramMessageId]
  * @property {boolean} [telegramChunked]
  * @property {string | number} [telegramChatId]
  * @property {TelegramIdentity} [collectTelegram]

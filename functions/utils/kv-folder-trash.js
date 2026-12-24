@@ -1,3 +1,4 @@
+// @ts-check
 import { invalidateFileLookup, hydrateKvRecord, deriveIndexId, deleteRecordIndex, DOWNLOAD_COUNT_PREFIX } from './file-record.js';
 import { inferStorageType, invalidateFileList, isFolderMarker, normalizeFolderPath, shouldIncludeKey } from './file-list.js';
 import { prepareFileRecord } from './metadata-d1.js';
@@ -108,6 +109,12 @@ function pending(job) {
   return { status: 200, pending: true, retryAfter: CHECKPOINT_DELAY, entry: treeJobEntry(job) };
 }
 
+/**
+ * A new trash request supplies its path; subsequent requests resume the saved job by ID.
+ * @param env
+ * @param {{id:string, action:'trash'|'restore'|'purge'|'resume', expected?:number, origin:string, path?:string}} options
+ * @param index
+ */
 export async function resumeTreeJob(env, { id, action, expected, origin, path }, index) {
   if (jobsInFlight.has(id) || (path && [...pathsInFlight].some(activePath => inTree(path, activePath) || inTree(activePath, path)))) {
     return { status: 409, error: '该文件夹操作正在进行，请稍后继续。' };

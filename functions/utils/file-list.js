@@ -1,3 +1,4 @@
+// @ts-check
 /**
  * 文件列表的公共工具 —— 从 `functions/api/manage/list.js` 提取而来。
  *
@@ -18,14 +19,20 @@ import { inferFileType } from './file-type.js';
 // idxt: 为记录索引键、dlc: 为下载计数键 —— 均属内部辅助数据，不得出现在文件列表中。
 export const INVALID_PREFIXES = ['session:', 'chunk:', 'upload:', 'temp:', 'idxt:', 'dlc:', 'trash-tree:', 'trash-tree-page:'];
 
+/** @typedef {import('./metadata-d1.js').FileMetadata} FileMetadata */
+/** @typedef {{name:string, metadata?: FileMetadata|null}} FileListKey */
+/** @typedef {{name:string, metadata:FileMetadata & {storageType:string, fileType:import('./file-type.js').FileType, folderPath:string}}} NormalizedFile */
+
+/** @typedef {{ts:number, keys:FileListKey[], pending?:undefined}|{pending:Promise<FileListKey[]>, ts?:undefined, keys?:undefined}} ListCacheEntry */
+
 // 判定下沉到 file-type.js（metadata-d1.js 写库时也要用同一份），
 // 此处 re-export 是为了不动既有 import 方。
 export { inferFileType, IMAGE_EXTS, VIDEO_EXTS, AUDIO_EXTS, FILE_TYPES } from './file-type.js';
 
 /**
  * 归一化文件夹路径：统一斜杠、去掉空段与 `.`、解析 `..`。
- * @param value - 原始路径。
- * @returns 归一化后的路径（无前导/尾随斜杠）。
+ * @param {unknown} [value] - 原始路径。
+ * @returns {string} 归一化后的路径（无前导/尾随斜杠）。
  */
 export function normalizeFolderPath(value = '') {
   const raw = String(value || '').replace(/\\/g, '/').trim();
@@ -44,6 +51,9 @@ export function normalizeFolderPath(value = '') {
 
 /**
  * 推断存储后端类型：优先读元数据显式声明，否则按 KV key 前缀判断。
+ * @param {unknown} name
+ * @param {Pick<FileMetadata,'storageType'|'storage'>} [metadata]
+ * @returns {string}
  */
 export function inferStorageType(name, metadata = {}) {
   const explicit = metadata.storageType || metadata.storage;
@@ -85,7 +95,8 @@ export function shouldIncludeKey(key) {
  * 注意：`metadata` 是展开保留的，因此分享字段（`shareSlug`、`shareExpiresAt`、
  * `shareMaxDownloads`、`sharePasswordHash` 等）会原样带出，调用方可直接使用。
  *
- * @param key - `env.img_url.list()` 返回的单条记录。
+ * @param {FileListKey} key - `env.img_url.list()` 返回的单条记录，或 D1 的同形记录。
+ * @returns {NormalizedFile}
  */
 export function normalizeKey(key) {
   const metadata = key.metadata || {};
@@ -114,12 +125,18 @@ export function normalizeKey(key) {
 // 代价：上传后最多 LIST_CACHE_TTL_MS 内才会出现在列表中；上传响应本身已返回新文件，
 // 且列表并非强一致场景，2 秒窗口的轻微陈旧在文件库场景可接受。
 const LIST_CACHE_TTL_MS = 2000;
-const listCache = new Map(); // prefix -> { ts, keys }
+/** @type {Map<string,ListCacheEntry>} */
+const listCache = new Map();
 
 export function invalidateFileList() {
   listCache.clear();
 }
 
+/**
+ * @param env
+ * @param {string} [prefix]
+ * @returns {Promise<FileListKey[]>}
+ */
 export async function listAllKeys(env, prefix = '') {
   const cacheKey = prefix || '';
   const cached = listCache.get(cacheKey);
@@ -139,6 +156,10 @@ export async function listAllKeys(env, prefix = '') {
   }
 }
 
+/**
+ * @param {{img_url:{list(options:{limit:number,cursor?:string,prefix?:string}):Promise<{keys:FileListKey[],list_complete:boolean,cursor?:string}>}}} env
+ * @param {string} prefix
+ */
 async function scanKeys(env, prefix) {
   const allKeys = [];
   let cursor;
@@ -167,8 +188,8 @@ async function scanKeys(env, prefix) {
  * 两条路径产出的条目形状完全一致（都经 `normalizeKey`），调用方无感。
  *
  * @param env - Pages 环境（D1 走 `DB`，兜底走 `img_url`）。
- * @param options.prefix - 可选前缀过滤（仅 KV 路径生效；D1 路径由 storage 列表达）。
- * @returns {Promise<Array>} 归一化后的文件条目数组。
+ * @param {Parameters<typeof listAllRecords>[1] & {prefix?: string}} [options] - 前缀仅用于 KV；无前缀时沿用 D1 的过滤与分页选项。
+ * @returns {Promise<NormalizedFile[]>} 归一化后的文件条目数组。
  */
 export async function listNormalizedFiles(env, options = {}) {
   // ---------- 路径 A：D1 ----------
@@ -199,7 +220,7 @@ export async function listNormalizedFiles(env, options = {}) {
  *   limit?: number, offset?: number, prefix?: string,
  *   storage?: string, sort?: string, folderPath?: string
  * }} options
- * @returns {Promise<{keys: Array, list_complete: boolean, cursor: string|null, source: string, total?: number, disabled?: boolean}>}
+ * @returns {Promise<{keys: NormalizedFile[], list_complete: boolean, cursor: string|null, source: 'd1'|'kv', total?: number, disabled?: boolean}>}
  */
 export async function listFilesPage(env, options = {}) {
   const limit = Math.min(Math.max(Number(options.limit) || 100, 1), 1000);

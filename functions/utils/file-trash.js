@@ -1,3 +1,4 @@
+// @ts-check
 import { d1Unavailable, isD1Required } from './d1-authority.js';
 import { changedCount } from './d1-result.js';
 import { DOWNLOAD_COUNT_PREFIX, deriveIndexId, getRecordWithKey, hydrateKvRecord, invalidateFileLookup } from './file-record.js';
@@ -13,6 +14,11 @@ import { isTreeJobId, listedTreeJobs, resumeTreeJob } from './kv-folder-trash.js
 const PAGE_SIZE = 50;
 const PURGE_TOMBSTONE_MS = 24 * 60 * 60 * 1000;
 
+/**
+ * @param {string} id
+ * @param {import('./metadata-d1.js').FileMetadata} metadata
+ * @param {number} trashedAt
+ */
 function entry(id, metadata, trashedAt) {
   return {
     id,
@@ -142,6 +148,11 @@ export async function listTrash(env, offset) {
   return { entries, total, next: total > offset + PAGE_SIZE ? offset + PAGE_SIZE : null };
 }
 
+/**
+ * @param env
+ * @param {{id:string, action:'trash'|'restore', expected?:number, origin:string, location?:import('./metadata-d1.js').FileLocation, mount?:string}} options
+ * @returns {Promise<{status:number, error?:string, entry?:ReturnType<typeof entry>, restoredFilePath?:string}>}
+ */
 export async function changeTrash(env, { id, action, expected, origin, location, mount }) {
   const db = await trashDb(env);
   const row = db ? await db.prepare(

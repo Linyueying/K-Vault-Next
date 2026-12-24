@@ -1,3 +1,4 @@
+// @ts-check
 ﻿import { isD1Required } from '../../utils/d1-authority.js';
 import {
   listFolderStats,
@@ -70,6 +71,10 @@ function shouldIncludeFileRecord(key) {
   return !metadata.trashedAt && Boolean(metadata.fileName) && metadata.TimeStamp !== undefined && metadata.TimeStamp !== null;
 }
 
+/**
+ * @param {string} pathValue
+ * @param {Set<string>} set
+ */
 function includeParentPaths(pathValue, set) {
   const parts = normalizeFolderPath(pathValue).split('/').filter(Boolean);
   for (let i = 1; i < parts.length; i += 1) {

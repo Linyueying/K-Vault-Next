@@ -89,6 +89,9 @@ import { inferFileType } from './file-type.js';
  * @property {string|null} [shareTitle]
  * @property {string|null} [shareDescription]
  * @property {number} [trashedAt]
+ * @property {number[]} [trashDeletedTelegram] - Message IDs checkpointed by the purge worker.
+ * @property {Partial<import('./purge-trash-file.js').PurgeTelegramResult>} [trashTelegramCleanup]
+ * @property {'shared'|'confirmed'} [trashPayloadOutcome]
  */
 /** @typedef {KnownFileMetadata & import('./core-contracts.js').TransferFileFields & Record<string, unknown>} FileMetadata */
 
