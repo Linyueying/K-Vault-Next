@@ -1,21 +1,23 @@
 // @ts-check
+/**
+ * 对话框状态（data() 的 dlg；validate 返回非空字符串表示校验失败，
+ * resolver 是 requestDialog 排队时存下的 Promise 决议函数）。
+ * @typedef {{
+ *   visible: boolean, mode: string, tone: string, icon: string,
+ *   title: string, subtitle: string, message: string, note: string,
+ *   label: string, value: string, placeholder: string, hint: string, error: string,
+ *   maxlength: number|null, confirmText: string, cancelText: string, confirmIcon: string,
+ *   showCancel: boolean, closable: boolean,
+ *   validate: ((value: string) => string|undefined)|null,
+ *   resolver: ((result: unknown) => void)|null
+ * }} DialogState
+ */
+
 ;(function () {
   "use strict";
   /* ===== 统一自定义对话框：默认配置（替代 alert / confirm / prompt） ===== */
 
-  /**
-   * 对话框状态（data() 的 dlg；validate 返回非空字符串表示校验失败，
-   * resolver 是 requestDialog 排队时存下的 Promise 决议函数）。
-   * @typedef {{
-   *   visible: boolean, mode: string, tone: string, icon: string,
-   *   title: string, subtitle: string, message: string, note: string,
-   *   label: string, value: string, placeholder: string, hint: string, error: string,
-   *   maxlength: number|null, confirmText: string, cancelText: string, confirmIcon: string,
-   *   showCancel: boolean, closable: boolean,
-   *   validate: ((value: string) => string|undefined)|null,
-   *   resolver: ((result: unknown) => void)|null
-   * }} DialogState
-   */
+
 
   /**
    * 对话框请求选项（requestDialog / confirmDialog 等的入参；键值均为可选，

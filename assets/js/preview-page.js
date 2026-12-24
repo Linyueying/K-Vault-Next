@@ -1,3 +1,5 @@
+// @ts-check
+/// <reference path="../../types/workspace-classic.d.ts" />
     (() => {
       "use strict";
 
@@ -105,10 +107,10 @@
       window.addEventListener("keydown", event => {
         if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
         if (event.key !== "Escape" &&
-            event.target.closest?.("input, textarea, select, [contenteditable], video, audio")) return;
+            /** @type {Element|null} */ (event.target).closest?.("input, textarea, select, [contenteditable], video, audio")) return;
         const action = { Escape: "close", ArrowLeft: "previous", ArrowRight: "next" }[event.key];
         if (inQuickLook && action) {
-          if (action !== "close" && event.target.closest?.(".table-scroll, .text-view, .data-code")) return;
+          if (action !== "close" && /** @type {Element|null} */ (event.target).closest?.(".table-scroll, .text-view, .data-code")) return;
           event.preventDefault();
           requestQuickLookAction(action);
         }
@@ -647,7 +649,7 @@
         disposePreview = null;
         imageGestures?.dispose();
         imageGestures = null;
-        for (const media of els.viewer.querySelectorAll("video, audio")) {
+        for (const media of /** @type {NodeListOf<HTMLMediaElement>} */ (els.viewer.querySelectorAll("video, audio"))) {
           media.onerror = null;
           media.removeAttribute("src");
           media.load();
@@ -719,7 +721,7 @@
           <button class="ql-button" type="button" aria-label="缩小" title="缩小"><span class="ql-glyph" aria-hidden="true">−</span></button>
           <button class="ql-button ql-zoom-value" type="button" aria-label="还原缩放" title="还原缩放">100%</button>
           <button class="ql-button" type="button" aria-label="放大" title="放大"><i class="fas fa-plus" aria-hidden="true"></i></button>`;
-        const [smaller, reset, larger] = controls.children;
+        const [smaller, reset, larger] = /** @type {HTMLCollectionOf<HTMLButtonElement>} */ (controls.children);
         smaller.disabled = reset.disabled = true;
         smaller.onclick = () => imageGestures?.zoom(1 / 1.35);
         reset.onclick = () => imageGestures?.zoom(0);
@@ -755,6 +757,7 @@
       async function readTrackFragment(source, signal) {
         const max = 32 * 1024 * 1024;
         if (!getLocalFileId(source)) throw new Error("仅支持本站分片");
+        /** @type {RequestInit} */
         const options = { signal, headers: { Range: 'bytes=0-' + max }, redirect: "error", credentials: "same-origin" };
         // The primary uses its existing password gate. A companion must use its
         // own address and never change the primary's credentials or gate.
@@ -1065,7 +1068,7 @@
         const { createBook } = await import("./preview-epub.js");
         const zip = await loadZip(await readPreviewPackage("电子书"));
         const wrapper = createPagedView("doc-view", "doc-page");
-        await createBook(zip, wrapper.firstElementChild, previewRequests.signal);
+        await createBook(zip, /** @type {HTMLElement} */ (wrapper.firstElementChild), previewRequests.signal);
         if (previewRequests.signal.aborted) return;
         clearViewer();
         els.viewer.appendChild(wrapper);
@@ -1121,7 +1124,7 @@
       function renderArchivePage(title, entries, source) {
         const visibleEntries = (source ? entries.filter((entry) => !entry.name.endsWith("/")) : entries).slice(0, 500);
         const wrapper = createPagedView("archive-view", "archive-page");
-        const page = wrapper.firstElementChild;
+        const page = /** @type {HTMLElement} */ (wrapper.firstElementChild);
         const detail = source ? `共识别 ${entries.length} 个条目，当前展示前 ${visibleEntries.length} 个文件。`
           : `仅列出名称，不提取文件或打开链接。显示 ${visibleEntries.length} / ${entries.length} 项。`;
         appendPageHeading(page, title, detail);
@@ -1295,7 +1298,7 @@
         }
 
         const wrapper = createPagedView("font-view", "font-page");
-        const page = wrapper.firstElementChild;
+        const page = /** @type {HTMLElement} */ (wrapper.firstElementChild);
         appendPageHeading(page, "字体样张", "使用浏览器字体接口在本页临时加载，离开预览后不会写入系统。");
         page.appendChild(createDataSummary([
           ["格式", state.extension.toUpperCase()],
@@ -1518,7 +1521,7 @@
         const category = options.category || info.category;
         const notes = options.notes || info.notes;
         const wrapper = createPagedView("summary-view", "summary-page");
-        const page = wrapper.firstElementChild;
+        const page = /** @type {HTMLElement} */ (wrapper.firstElementChild);
 
         const icon = document.createElement("div");
         icon.className = "summary-icon";

@@ -1,3 +1,5 @@
+// @ts-check
+/// <reference path="../../types/workspace-classic.d.ts" />
 /**
  * 隔空投送（Airdrop · Beta）—— 前端组件
  *
@@ -388,6 +390,7 @@
       },
 
       /** 剩余时间文案：>60s 显示「M:SS」，否则显示「Ns」 */
+      /** @this {{expiresInSec:number}} */
       expiresLabel() {
         const s = this.expiresInSec;
         if (!s) return '';
@@ -400,6 +403,7 @@
       },
 
       /** 剩余不足 1 分钟时高亮提醒，让用户知道要抓紧 */
+      /** @this {{expiresAt:number;expiresInSec:number}} */
       expiresUrgent() {
         return this.expiresAt > 0 && this.expiresInSec <= 60;
       },
@@ -414,10 +418,12 @@
       },
 
       /** 发端选中的节点信息 */
+      /** @this {{nodeList:BrowserAirdropNode[];selectedNode:string}} */
       selectedNodeInfo() {
         return this.nodeList.find((n) => n.key === this.selectedNode) || this.nodeList[0] || null;
       },
 
+      /** @this {{selectedNodeInfo:BrowserAirdropNode|null}} */
       maxBytes() {
         return Number((this.selectedNodeInfo && this.selectedNodeInfo.maxBytes) || 0);
       },
@@ -427,6 +433,7 @@
       },
 
       /** 选中的节点标签，用于底部状态条 */
+      /** @this {{selectedNodeInfo:BrowserAirdropNode|null}} */
       backendLabel() {
         return this.selectedNodeInfo ? this.selectedNodeInfo.label : '未选择';
       },
@@ -448,6 +455,7 @@
         }
       },
 
+      /** @this {{code:string, shareUrl:string}} */
       qrSvg() {
         if (!this.code || typeof window === 'undefined' || !window.QRCode) return '';
         const url = this.shareUrl;
@@ -1405,6 +1413,7 @@
                     if (!res.ok && res.status !== 206) {
                       let msg = '接收失败。';
                       try { const d = await res.json(); msg = d.error || msg; } catch (e) { /* 忽略 */ }
+                      /** @type {Error & {status?:number;retryAfterMs?:number}} */
                       const httpErr = new Error(msg);
                       httpErr.status = res.status;
                       httpErr.retryAfterMs = (Number(res.headers.get('Retry-After')) || 0) * 1000;
@@ -1450,6 +1459,7 @@
                     }
 
                     if (expectedLength !== null && received < expectedLength) {
+                      /** @type {Error & {transient?:boolean}} */
                       const truncErr = new Error('连接中断，正在尝试断点续传…');
                       truncErr.transient = true;
                       throw truncErr;
@@ -1493,7 +1503,7 @@
               return;
             }
             if (handoff.kind !== 'handed-off' || handoff.method !== 'blob') {
-              throw handoff.error || new Error('浏览器未能开始保存文件，请检查下载权限。');
+              throw ('error' in handoff && handoff.error) || new Error('浏览器未能开始保存文件，请检查下载权限。');
             }
             if (!await window.KVaultAirdropWire.acknowledge(url, receipt, active)) return;
             this.receivedBytes += handoff.size;

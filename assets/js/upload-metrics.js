@@ -31,7 +31,7 @@
  * @typedef {{
  *   start: (task: UploadMetricsTask, source: string) => UploadAttemptMetrics,
  *   add: (task: UploadMetricsTask, field: string, value?: number) => void,
- *   measure: <T>(task: UploadMetricsTask, field: string, run: () => T) => Promise<Awaited<T>>,
+ *   measure: <T>(task: UploadMetricsTask, field: string, run: () => T | PromiseLike<T>) => Promise<T>,
  *   request: (task: UploadMetricsTask, key: string, expectedBytes: number) => UploadRequestTracker|null,
  *   confirmed: (task: UploadMetricsTask, bytes: number) => void,
  *   markResumed: (task: UploadMetricsTask) => void,
@@ -86,8 +86,8 @@
    * @param {UploadMetricsTask} task - 上传任务
    * @param {string} field - 阶段名
    * @template T
-   * @param {() => T} run - 被计时的步骤
-   * @returns {Promise<Awaited<T>>} run 的返回值
+   * @param {() => T|PromiseLike<T>} run - 被计时的步骤
+   * @returns {Promise<T>} run 的返回值
    */
   async function measure(task, field, run) {
     const metrics = attempts.get(task);

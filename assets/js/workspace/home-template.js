@@ -1,3 +1,4 @@
+// @ts-check
 // Static workbench document fragment, preserved from the original index.
 // No user-controlled text enters this template.
 export const homeTemplate = `

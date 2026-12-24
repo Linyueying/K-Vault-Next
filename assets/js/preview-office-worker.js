@@ -1,7 +1,10 @@
+// @ts-check
+/// <reference path="../../types/office-preview-worker.d.ts" />
 // One local document per classic worker. The host transfers bytes only (never a file URL,
 // password or cookie) and terminates this worker after completion, cancellation or timeout.
 "use strict";
 
+const officeWorker = /** @type {typeof self & OfficePreviewWorker} */ (self);
 const MiB = 1024 * 1024;
 const limits = { maxEntries: 8192, maxEntryBytes: 16 * MiB, maxTotalBytes: 48 * MiB, maxCompressionRatio: 500 };
 const MAX_ROWS = 200;
@@ -27,11 +30,12 @@ function isCompound(bytes) {
  */
 async function presentation(bytes) {
   const ppt = await import("../vendor/office/web-ppt/core.js");
+  /** @type {Map<string,Blob>} */
   const images = new Map();
   const create = URL.createObjectURL.bind(URL);
   URL.createObjectURL = blob => {
     const id = create(blob);
-    if (/^image\/(png|jpeg|gif|webp)$/i.test(blob.type) && blob.size <= 6 * MiB) images.set(id, blob);
+    if (blob instanceof Blob && /^image\/(png|jpeg|gif|webp)$/i.test(blob.type) && blob.size <= 6 * MiB) images.set(id, blob);
     return id;
   };
   const deck = await ppt.parse(bytes, { zip: limits, embeddedFonts: "source" });
@@ -44,7 +48,7 @@ async function presentation(bytes) {
     svg = svg.replace(/blob:[^"'\s<>]+/g, key => {
       const blob = images.get(key);
       if (!blob || (budget -= Math.ceil(blob.size / 3) * 4) < 0) return "";
-      return new FileReaderSync().readAsDataURL(blob);
+      return new officeWorker.FileReaderSync().readAsDataURL(blob);
     });
     if (budget < 0) break;
     slides.push({ svg, text: ppt.slideText(slide).slice(0, 16000) });
@@ -69,8 +73,12 @@ async function legacyWord(bytes) {
       blocks.push({ text: item.text.slice(0, remaining) });
       remaining -= item.text.length;
     } else if (item.type === "table") {
+      // The vendored parser assembles table rows after block creation, so its
+      // inferred paragraph type doesn't include them. Reject an invalid table.
+      const tableRows = "rows" in item ? item.rows : null;
+      if (!Array.isArray(tableRows)) throw new Error();
       const rows = [];
-      for (const row of item.rows.slice(0, MAX_ROWS)) {
+      for (const row of tableRows.slice(0, MAX_ROWS)) {
         if (cells <= 0 || remaining <= 0) break;
         rows.push(row.cells.slice(0, Math.min(MAX_COLS, cells)).map(cell => {
           const value = cell.paragraphs.map(p => p.text).join("\n").slice(0, Math.min(4096, Math.max(0, remaining)));
@@ -91,14 +99,15 @@ async function legacyWord(bytes) {
  * @param {Uint8Array} bytes @param {boolean} cfb @returns {Promise<object>}
  */
 async function spreadsheet(bytes, cfb) {
-  importScripts("../vendor/office/sheetjs/xlsx.full.min.js");
+  officeWorker.importScripts("../vendor/office/sheetjs/xlsx.full.min.js");
+  /** @type {OfficeSheetOptions} */
   const options = {
     type: "array", cellFormula: false, cellHTML: false, bookVBA: false, bookDeps: false,
     sheetRows: MAX_ROWS, sheets: [0, 1, 2, 3, 4]
   };
   let book;
   if (cfb) {
-    book = XLSX.read(bytes, options);
+    book = officeWorker.XLSX.read(bytes, options);
   } else {
     const { safeUnzipSync } = await import("../vendor/office/web-ppt/zip.js");
     const parts = safeUnzipSync(bytes, { limits, filter: ({ name }) =>
@@ -110,7 +119,7 @@ async function spreadsheet(bytes, cfb) {
     }
     const files = Object.create(null);
     for (const [name, content] of Object.entries(parts)) files[name] = { name, type: 2, content };
-    book = XLSX.parse_zip({ files }, options);
+    book = officeWorker.XLSX.parse_zip({ files }, options);
   }
   const sheets = [];
   let partial = book.SheetNames.length > MAX_SHEETS;
@@ -120,12 +129,12 @@ async function spreadsheet(bytes, cfb) {
     if (!sheet) continue;
     const rows = [];
     if (sheet["!ref"]) {
-      const range = XLSX.utils.decode_range(sheet["!ref"]);
+      const range = officeWorker.XLSX.utils.decode_range(sheet["!ref"]);
       partial ||= Boolean(sheet["!fullref"]) || range.e.r >= MAX_ROWS || range.e.c >= MAX_COLS;
       for (let r = 0; r <= Math.min(range.e.r, MAX_ROWS - 1); r++) {
         const row = [];
         for (let c = 0; c <= Math.min(range.e.c, MAX_COLS - 1); c++) {
-          const cell = sheet[XLSX.utils.encode_cell({ r, c })];
+          const cell = sheet[officeWorker.XLSX.utils.encode_cell({ r, c })];
           const text = String(cell?.w ?? cell?.v ?? "");
           const value = text.slice(0, Math.min(4096, budget));
           partial ||= text.length !== value.length;

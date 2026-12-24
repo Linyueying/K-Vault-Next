@@ -1,7 +1,8 @@
+// @ts-check
 ;(function () {
   "use strict";
-  let fragment;
-  window.KVaultUploadShare = fragment = {
+  // Keep the classic global and CommonJS type view bound to the same fragment.
+  const { share } = { share: {
     data() { return {
         /* 交付结果 */
         resultSelectMode: false,
@@ -725,7 +726,7 @@
           menu.style.maxHeight = Math.max(46, up ? above : below) + "px";
           const left = Math.max(8, Math.min(rect.right - menu.offsetWidth, root.clientWidth - menu.offsetWidth - 8));
           menu.style.right = Math.round(rect.right - left - menu.offsetWidth) + "px";
-          menu.querySelector('[role="menuitem"]')?.focus({ preventScroll: true });
+          /** @type {HTMLElement|null} */ (menu.querySelector('[role="menuitem"]'))?.focus({ preventScroll: true });
         });
       },
       resultMenuBlur(e) {
@@ -749,7 +750,7 @@
       },
       runResultMenuAction(action, file) {
         if (this.resultMenuFor !== file) return;
-        const anchor = document.getElementById("upload-file-actions")?.previousElementSibling;
+        const anchor = /** @type {HTMLElement|null} */ (document.getElementById("upload-file-actions")?.previousElementSibling);
         anchor?.focus({ preventScroll: true });
         this.menuAct();
         if (action === "preview") this.openPreview(file, anchor);
@@ -889,6 +890,7 @@
       },
       closeResultMenus() { this.resultMenuFor = null; this.resultFormatMenuOpen = false; },
     },
-  };
-  if (typeof module === "object" && module.exports) module.exports = fragment;
+  } };
+  window.KVaultUploadShare = share;
+  if (typeof module === "object" && module.exports) module.exports = share;
 })();

@@ -1,19 +1,21 @@
+// @ts-check
+/// <reference path="../../types/workspace-classic.d.ts" />
 (() => {
   const coverSection = document.getElementById('show-cover');
   const coverOpen = document.getElementById('cover-open');
   const coverMedia = document.getElementById('cover-media');
-  const pager = coverSection.querySelector('.cover__pager');
+  const pager = /** @type {HTMLElement} */ (coverSection.querySelector('.cover__pager'));
   const shareButton = document.getElementById('share-page');
   const filterBar = document.getElementById('show-filter-bar');
   const journal = document.getElementById('journal');
   const grid = document.getElementById('journal-grid');
   const status = document.getElementById('gallery-status');
-  const more = document.getElementById('more-work');
-  const workTemplate = document.getElementById('work-template');
-  const seriesTemplate = document.getElementById('series-template');
-  const dialog = document.getElementById('show-lightbox');
+  const more = /** @type {HTMLButtonElement} */ (document.getElementById('more-work'));
+  const workTemplate = /** @type {HTMLTemplateElement} */ (document.getElementById('work-template'));
+  const seriesTemplate = /** @type {HTMLTemplateElement} */ (document.getElementById('series-template'));
+  const dialog = /** @type {HTMLDialogElement} */ (document.getElementById('show-lightbox'));
   const stage = dialog.querySelector('.lightbox__stage');
-  const zoomMedia = dialog.querySelector('.lightbox__media');
+  const zoomMedia = /** @type {HTMLElement} */ (dialog.querySelector('.lightbox__media'));
   const downloadBtn = document.getElementById('lightbox-download');
   const motion = window.matchMedia('(prefers-reduced-motion: no-preference)');
   const staticView = () => !motion.matches || document.documentElement.dataset.perf === 'low';
@@ -180,7 +182,7 @@
   }
 
   coverOpen.addEventListener('click', () => openViewer(currentItems(), coverIndex, coverOpen));
-  pager.querySelectorAll('[data-step]').forEach(button => {
+  /** @type {NodeListOf<HTMLButtonElement>} */ (pager.querySelectorAll('[data-step]')).forEach(button => {
     button.addEventListener('click', () => showCover(coverIndex + Number(button.dataset.step)));
   });
   coverSection.addEventListener('keydown', event => {
@@ -193,7 +195,7 @@
     let start = null;
     let suppressClick = false;
     element.addEventListener('pointerdown', event => {
-      if (!event.isPrimary || event.button !== 0 || event.target.tagName === 'VIDEO') return;
+      if (!event.isPrimary || event.button !== 0 || /** @type {Element} */ (event.target).tagName === 'VIDEO') return;
       suppressClick = false;
       start = { id: event.pointerId, x: event.clientX, y: event.clientY };
       element.setPointerCapture(event.pointerId);
@@ -217,7 +219,7 @@
   function createGroup(label) {
     const group = { label, items: [], container: grid };
     if (document.documentElement.dataset.showStyle === 'journal') return group;
-    const node = seriesTemplate.content.firstElementChild.cloneNode(true);
+    const node = /** @type {HTMLElement} */ (seriesTemplate.content.firstElementChild.cloneNode(true));
     node.querySelector('h3').textContent = label;
     node.querySelector('.series__index').textContent = pad2(groups.size + 1);
     group.node = node;
@@ -248,14 +250,14 @@
   }
 
   function addWork(item, group) {
-    const card = workTemplate.content.firstElementChild.cloneNode(true);
+    const card = /** @type {HTMLButtonElement} */ (workTemplate.content.firstElementChild.cloneNode(true));
     const frame = card.querySelector('.work-media');
     const media = createMedia(item, false, false);
     card.setAttribute('aria-label', mediaLabel(item));
     attachMedia(frame, media, item);
     addPlayBadgeIfVideo(frame, item);
     card.querySelector('.work__title').textContent = item.title;
-    const caption = card.querySelector('.work__caption');
+    const caption = /** @type {HTMLElement|null} */ (card.querySelector('.work__caption'));
     caption.textContent = item.caption || '';
     caption.hidden = !item.caption;
     card.querySelector('.work__label').textContent = group.node
@@ -392,7 +394,7 @@
     const updateRatio = () => {
       if (!zoomMedia.contains(media)) return;
       const ratio = ratioFrom(media, ratioFrom(source, 4 / 3));
-      zoomMedia.style.setProperty('--zoom-ratio', Math.min(3.2, Math.max(.33, ratio)));
+      zoomMedia.style.setProperty('--zoom-ratio', String(Math.min(3.2, Math.max(.33, ratio))));
     };
     if (!borrowedImage) {
       media.addEventListener(item.kind === 'video' ? 'loadedmetadata' : 'load', updateRatio, { once: true });
@@ -403,11 +405,11 @@
     updateRatio();
 
     dialog.querySelector('h2').textContent = item.title;
-    const caption = dialog.querySelector('.lightbox__text p');
+    const caption = /** @type {HTMLParagraphElement} */ (dialog.querySelector('.lightbox__text p'));
     caption.textContent = item.caption || '';
     caption.hidden = !item.caption;
     dialog.querySelector('.lightbox__count').textContent = (viewing.index + 1) + ' / ' + viewing.items.length;
-    dialog.querySelector('.lightbox__controls').hidden = viewing.items.length < 2;
+    /** @type {HTMLElement} */ (dialog.querySelector('.lightbox__controls')).hidden = viewing.items.length < 2;
     if (downloadBtn) downloadBtn.hidden = !(settings.allowDownload && item.src);
   }
 
@@ -461,7 +463,7 @@
   }
 
   dialog.querySelector('[data-close]').addEventListener('click', closeViewer);
-  dialog.querySelectorAll('[data-step]').forEach(button => {
+  /** @type {NodeListOf<HTMLButtonElement>} */ (dialog.querySelectorAll('[data-step]')).forEach(button => {
     button.addEventListener('click', () => stepViewer(Number(button.dataset.step)));
   });
   dialog.addEventListener('click', event => {
@@ -472,7 +474,7 @@
     void closeViewer();
   });
   dialog.addEventListener('keydown', event => {
-    if (event.target.tagName === 'VIDEO' || !['ArrowLeft', 'ArrowRight'].includes(event.key)) return;
+    if (/** @type {Element} */ (event.target).tagName === 'VIDEO' || !['ArrowLeft', 'ArrowRight'].includes(event.key)) return;
     event.preventDefault();
     stepViewer(event.key === 'ArrowLeft' ? -1 : 1);
   });

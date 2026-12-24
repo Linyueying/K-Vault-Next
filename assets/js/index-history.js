@@ -1,6 +1,8 @@
+// @ts-check
 ;(function () {
   "use strict";
   // 私有上传历史与访问状态；不在加载脚本时读取会话或存储。
+  /** @param {{transfers?:UploadTransferRecordStore,STORAGE_META:Record<string,{label:string}>}} deps */
   const fragment = ({ transfers, STORAGE_META }) => ({
     records(transferRetryId) { return { uploadHistory: [], historyScope: "", transferRecordsAllowed: false, transferRetryId,
         transferRetryRecord: null, transferRetryChecking: false, transferRetryError: "" }; },
@@ -54,6 +56,7 @@
          超过阈值后换普通 <div>，与 resultListWrap 同套路。 */
       historyLean() { return this.historySorted.length > 40; },
       historyListWrap() { return this.historyLean ? "div" : Vue.TransitionGroup; },
+      /** @this {BrowserHistoryGetters} */
       historySorted() {
         const arr = this.historyFiltered.slice();
         switch (this.historySort) {
@@ -64,6 +67,7 @@
         }
         return arr;
       },
+      /** @this {BrowserHistoryGetters} */
       historyGroups() {
         const list = this.historySorted;
         if (!this.historySort.startsWith("time")) return [{ label: "", items: list }];
@@ -84,7 +88,9 @@
         });
         return groups;
       },
+      /** @this {BrowserHistoryGetters} */
       historyAllSelected() { const list = this.historySorted; return list.length > 0 && list.every((it) => it.selected); },
+      /** @this {BrowserHistoryGetters} */
       historySelectedCount() { return this.historySorted.filter((it) => it.selected).length; },
     },
     methods: {
