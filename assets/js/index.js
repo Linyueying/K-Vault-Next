@@ -228,11 +228,9 @@
   const UploadEngine = window.KVaultUploadEngine;
   const r2UploadWindow = UploadEngine.createR2UploadWindow?.();
   const withR2RequestSlot = r2UploadWindow?.withSlot || UploadEngine.createRequestSemaphore(2);
-  const withTelegramSlot = UploadEngine.createRequestSemaphore(1);
   const fileUploader = UploadEngine.createFileUploader?.({
     r2UploadWindow,
     withR2RequestSlot,
-    withTelegramSlot,
     perfNow: () => performance.now(),
     dateNow: () => Date.now(),
     getMetrics: () => window.KVaultUploadMetrics,
@@ -244,6 +242,7 @@
     DOMException: typeof DOMException !== "undefined" ? DOMException : undefined,
     kvault: typeof KVault !== "undefined" ? KVault : undefined,
   });
+  const withTelegramSlot = fileUploader?.withTelegramSlot || UploadEngine.createRequestSemaphore(1);
   // Only known parameters become upload admission state. An invalid explicit
   // destination must not silently send a task to the root.
   function readUploadLocation(search) {
@@ -840,7 +839,7 @@
 
       /* Application adapter: keep active XHRs out of Vue's proxy and keep
          transport-byte metrics separate from server-confirmed file bytes. */
-      xhrUpload(url, body, onProgress, timeoutMs, task, contentType, sha256, ticket, headers) {
+      xhrUpload(url, body, onProgress, timeoutMs, task, contentType, sha256, ticket, headers, onBodySent) {
         if (this.workspaceRole) this.requireWorkspaceOwner();
         const uploadMetrics = window.KVaultUploadMetrics?.request(task, url, body?.size ?? task?.size);
         let bodySent = false;
@@ -855,6 +854,7 @@
           onSent: () => {
             bodySent = true;
             uploadMetrics?.sent();
+            onBodySent?.();
           },
           onOpen: xhr => {
             if (!task) return;
@@ -883,7 +883,7 @@
         result._xhr = request._xhr;
         return result;
       },
-      async withFileUploadSlot(mode, item, token, send, bytes = item.size, adaptiveR2 = false) {
+      async withFileUploadSlot(mode, item, token, send, bytes = item.size, adaptiveR2 = false, pipeline) {
         const slot = mode === "telegram" ? withTelegramSlot : mode === "r2" ? withR2RequestSlot : null;
         if (!slot) return send();
         const controller = Vue.markRaw(new AbortController());
@@ -893,7 +893,7 @@
           return await slot(controller.signal, acknowledge => {
             this.assertTaskRunning(item, token);
             return send(controller.signal, acknowledge);
-          }, bytes, adaptiveR2);
+          }, mode === "telegram" ? { pipeline } : bytes, adaptiveR2);
         } catch (error) {
           if (controller.signal.aborted) throw new Error("__ABORTED__");
           throw error;
@@ -2225,9 +2225,9 @@
           endpoint: action => this.fileUploadEndpoint(action),
           isActive: () => item.runToken === token,
           assertActive: () => this.assertTaskRunning(item, token),
-          withSlot: (slotMode, send, bytes, adaptiveR2) => this.withFileUploadSlot(slotMode, item, token, send, bytes, adaptiveR2),
-          sendXhr: (url, body, onProgress, timeoutMs, contentType, sha256, ticket, headers) =>
-            this.xhrUpload(url, body, onProgress, timeoutMs, item, contentType, sha256, ticket, headers),
+          withSlot: (slotMode, send, bytes, adaptiveR2, _kind, pipeline) => this.withFileUploadSlot(slotMode, item, token, send, bytes, adaptiveR2, pipeline),
+          sendXhr: (url, body, onProgress, timeoutMs, contentType, sha256, ticket, headers, onBodySent) =>
+            this.xhrUpload(url, body, onProgress, timeoutMs, item, contentType, sha256, ticket, headers, onBodySent),
           fetchControl: (url, options, timeoutMs) => this.fetchWithAbort(item, token, url, options, timeoutMs),
           hashBlob: blob => this.hashFileBlob(blob),
           computeFileId: file => this.computeFileId(file),

@@ -380,23 +380,25 @@
     };
   }
 
-  // Only a direct upload can overlap another direct upload's reply. A part
-  // (including URL Range) owns the channel through prepare and confirmation.
+  // Overlap only two direct requests or two adjacent parts in one local
+  // upload. A waiting URL, another file or a retry retains FIFO exclusivity.
   function createTelegramUploadWindow(dateNow) {
     let cooldownUntil = 0, serialUntil = 0;
     const gate = createRequestGate((active, next) => {
       if (!active.size) return true;
       const [previous] = active;
-      return active.size === 1 && next.overlap && previous.sent && dateNow() >= serialUntil;
+      if (active.size !== 1 || dateNow() < serialUntil) return false;
+      if (next.pipeline?.enabled) return next.pipeline === previous.pipeline;
+      return next.overlap && previous.sent;
     });
     /**
      * @template T
      * @param {AbortSignal} signal
      * @param {(bodySent?: () => void) => Promise<T>} request Notify only on XHR upload.load.
-     * @param {{direct?: boolean, overlap?: boolean, onWait?: (seconds: number) => void}} [options]
+     * @param {{direct?: boolean, overlap?: boolean, pipeline?: {enabled: boolean}, onWait?: (seconds: number) => void}} [options]
      * @returns {Promise<T>}
      */
-    return function withTelegramSlot(signal, request, { direct = false, overlap = false, onWait } = {}) {
+    return function withTelegramSlot(signal, request, { direct = false, overlap = false, pipeline, onWait } = {}) {
       return gate(signal, async (entry, pump) => {
         const wait = cooldownUntil - dateNow();
         if (direct && wait > 0) {
@@ -415,7 +417,7 @@
           }
           throw error;
         }
-      }, { overlap: direct && overlap });
+      }, { overlap: direct && overlap, pipeline });
     };
   }
 
@@ -643,6 +645,7 @@
     async function worker() {
       while (!failed && cursor < pending.length && active()) {
         const part = plan.range(pending[cursor++]);
+        const turn = options.pipeline?.next();
         let writing = true;
         const report = (rawBytes) => {
           if (!writing || !active() || done.has(part.index)) return;
@@ -652,8 +655,10 @@
           notify(part);
         };
         try {
-          const result = await options.send(part, { report, reset: () => report(0), snapshot, canRetry: () => !failed && active() });
+          if (turn?.previous && !await turn.previous.ready) return;
+          const result = await options.send(part, { report, reset: () => report(0), snapshot, canRetry: () => !failed && active(), turn });
           if (result === SKIP_PART) continue;
+          if (turn?.previous && !await turn.previous.confirmed) return;
           options.assertActive?.();
           if (done.has(part.index)) continue;
           done.add(part.index);
@@ -663,6 +668,7 @@
         } catch (err) {
           if (!failed) { failed = true; error = err; }
         } finally {
+          turn?.finish(done.has(part.index));
           const changed = transmitting.delete(part.index);
           writing = false;
           if (changed || done.has(part.index)) notify(part);
@@ -980,6 +986,35 @@
     }
 
     return Object.freeze({ sample, resolveChunkSizeForMode });
+  }
+
+  // Two workers share one upload stream. upload.load releases the next
+  // request, but the earlier checkpoint must commit first, even if HTTP
+  // replies arrive out of order. A missing event falls back to confirmation.
+  function createTelegramPipeline() {
+    let tail;
+    const pipeline = {
+      enabled: true,
+      next() {
+        const previous = tail;
+        let release, confirm;
+        const current = tail = {
+          ready: new Promise(resolve => { release = resolve; }),
+          confirmed: new Promise(resolve => { confirm = resolve; }),
+          settled: false,
+        };
+        return {
+          previous,
+          sent() { if (pipeline.enabled) release(true); },
+          finish(ok) {
+            current.settled = true;
+            release(ok);
+            confirm(ok);
+          },
+        };
+      },
+    };
+    return pipeline;
   }
 
   function startTelegramPart(task, pacing, metrics, perfNow = () => scope.performance.now()) {
@@ -1537,6 +1572,9 @@
         const adaptiveR2 = Boolean(r2UploadWindow) && isR2Streaming && initData.r2Multipart === true &&
           initData.r2AdaptiveMultipart === true && totalChunks - doneSet.size >= 8;
         const telegramPacing = { attemptId: firstAttemptId || getCrypto().randomUUID() };
+        const pipeline = effectiveMode === "telegram" && integrity && initData.telegramPipeline === true &&
+          totalChunks - doneSet.size > 1 ? createTelegramPipeline() : null;
+        let lastStarted = -1;
         // Budget the whole init round trip against the offer. Digest work and
         // waiting for the shared channel slot also age it before first use.
         if (firstAttemptId && isTelegramChunked && initData.resumed === false && initData.firstPermit?.chunkIndex === 0 &&
@@ -1561,11 +1599,11 @@
           delete item._abortedTelegramAttempt;
         }
 
-        const checkpoint = () => {
+        const checkpoint = (displayBytes = uploadedBase) => {
           item.chunkDone = [...doneSet];
           item.parts = collectedParts.slice();
           ctx.writeResume?.(item.fileId, chunkCheckpoint(file, mode, uploadId, chunkSize, pendingAbortedAttempt, item));
-          ctx.onCheckpoint?.(uploadedBase);
+          ctx.onCheckpoint?.(displayBytes);
         };
         ctx.onBeforeParts?.();
         checkpoint();
@@ -1574,7 +1612,8 @@
         // The core marks a part confirmed only after this adapter validates its receipt.
         try {
           await runParts(plan, {
-            concurrency: adaptiveR2 ? 4 : isR2Streaming ? 2 : 1,
+            concurrency: adaptiveR2 ? 4 : (isR2Streaming || pipeline) ? 2 : 1,
+            pipeline,
             assertActive: ctx.assertActive,
             onProgress: progress => {
               if (!ctx.isActive()) return;
@@ -1585,13 +1624,14 @@
                 pendingAbortedAttempt = null;
                 delete item._abortedTelegramAttempt;
               }
-              if (isTelegramChunked) noteTelegramReceipt(telegramPacing, receipt, perfNow);
+              if (isTelegramChunked && part.index >= lastStarted) noteTelegramReceipt(telegramPacing, receipt, perfNow);
               if (receipt.etag) collectedParts.push({ partNumber: receipt.partNumber, etag: receipt.etag });
               uploadedBase = progress.confirmedBytes;
               if (!receipt.reused) getMetrics()?.confirmed(item, part.size);
-              checkpoint();
+              checkpoint(pipeline ? progress.displayBytes : uploadedBase);
             },
             send: async ({ index, number, start, end, size }, lane) => {
+              const { turn } = lane;
               const blob = file.slice(start, end);
               const sha256 = integrity ? await getPartHash(index, blob) : undefined;
               prehashNext(index + 1);
@@ -1599,15 +1639,23 @@
               const validReceipt = receipt => receipt?.success && (!sha256 || receipt.sha256 === sha256) &&
                 (receipt.chunkIndex == null || receipt.chunkIndex === index) && (receipt.size == null || receipt.size === size) &&
                 (!(isTelegramChunked || isR2Streaming || initData.chunkBackend === "s3-native") || (receipt.partNumber === number && receipt.etag));
+              let early = false;
               return retry(async () => {
                 if (!lane.canRetry()) return SKIP_PART;
                 const receipt = await ctx.withSlot(effectiveMode, async (signal, acknowledge) => {
+                  // A predecessor can fail while this turn waits behind
+                  // another task in the shared page queue.
+                  if (turn && !lane.canRetry()) return SKIP_PART;
                   let ticket;
                   let sendingStarted = false;
                   let bodySent = false;
                   const attemptId = telegramPacing.attemptId;
                   ctx.onStatus?.(undefined, "");
-                  if (isTelegramChunked) {
+                  early = Boolean(turn?.previous && !turn.previous.settled);
+                  if (early && (!pipeline.enabled || getDoc()?.hidden)) {
+                    throw uploadResponseError(409, { code: "PREPARE_REQUIRED", retryable: true }, "等待上一片确认");
+                  }
+                  if (isTelegramChunked && !early) {
                     const abortedAttempt = pendingAbortedAttempt &&
                       pendingAbortedAttempt.uploadId === uploadId &&
                       pendingAbortedAttempt.chunkIndex === index
@@ -1649,7 +1697,10 @@
                   ctx.assertActive();
                   ctx.onStatus?.("正在发送第 " + number + "/" + totalChunks + " 片");
                   const startedAt = dateNow();
-                  if (isTelegramChunked) startTelegramPart(item, telegramPacing, getMetrics(), perfNow);
+                  if (isTelegramChunked) {
+                    lastStarted = Math.max(lastStarted, index);
+                    startTelegramPart(item, telegramPacing, getMetrics(), perfNow);
+                  }
                   sendingStarted = true;
                   const sending = ctx.sendXhr(
                     url,
@@ -1671,7 +1722,12 @@
                     isTelegramChunked ? {
                       "X-Telegram-Upload-Attempt": attemptId,
                       "X-Telegram-Next-Part": lookahead.get(index + 1)?.hash,
-                      "X-Telegram-Paced-Permit": lookahead.get(index + 1)?.hash ? "1" : undefined,
+                      "X-Telegram-Paced-Permit": (lookahead.get(index + 1)?.hash || pipeline?.enabled) ? "1" : undefined,
+                      "X-Telegram-Pipeline": pipeline?.enabled ? "1" : undefined,
+                    } : undefined,
+                    turn ? () => {
+                      bodySent = true;
+                      if (ctx.isActive() && !getDoc()?.hidden) turn.sent();
                     } : undefined,
                   );
                   prehashNext(index + 2);
@@ -1709,7 +1765,8 @@
                     }
                     throw error;
                   }
-                }, size, adaptiveR2);
+                }, size, adaptiveR2, "chunk", pipeline);
+                if (receipt === SKIP_PART) return SKIP_PART;
                 ctx.assertActive();
                 if (!validReceipt(receipt)) {
                   if (isTelegramChunked) throw Object.assign(new Error("Telegram 分片回执无法核对，已保留原任务。"), {
@@ -1723,6 +1780,10 @@
                 assertActive: ctx.assertActive,
                 onFailure: async (err, { attempt, remaining }) => {
                   err.chunkIndex = index;
+                  // Never prepare a successor while its predecessor needs the
+                  // channel for recovery. Fall back to serial sends on error.
+                  if (pipeline) pipeline.enabled = false;
+                  if (turn?.previous) await turn.previous.confirmed;
                   if (isRateLimitError(err)) getMetrics()?.add?.(item, "rateLimitCount");
                   lane.reset();
                   ctx.onClearSpeed?.();
@@ -1732,6 +1793,10 @@
                     return;
                   }
                   if (!lane.canRetry()) return;
+                  if (early && err.code === "PREPARE_REQUIRED" && remaining) {
+                    delete telegramPacing.permit;
+                    return "retry";
+                  }
                   if (await ctx.waitForOnline?.(err)) return "again";
                   if (!remaining) { err.chunkRetryExhausted = true; return; }
                   const delay = Math.max(err.retryAfterMs || 0, computeDelay(attempt, 2000, 30000));
@@ -2151,7 +2216,7 @@
       signal?.addEventListener("abort", stop, { once: true });
 
       let telegramBodySent;
-      const withSlot = async (mode, send, bytes = file.size, adaptiveR2 = false, kind = "chunk") => {
+      const withSlot = async (mode, send, bytes = file.size, adaptiveR2 = false, kind = "chunk", pipeline) => {
         const slot = mode === "telegram" ? uploader.withTelegramSlot : mode === "r2" ? uploader.withR2RequestSlot : null;
         if (!slot) return send();
         const ctrl = new AbortController();
@@ -2162,7 +2227,7 @@
             return send(ctrl.signal, acknowledge);
           };
           if (mode === "telegram") {
-            if (kind !== "direct" || binding.publicNodes) return await slot(ctrl.signal, dispatch);
+            if (kind !== "direct" || binding.publicNodes) return await slot(ctrl.signal, dispatch, { pipeline });
             return await slot(ctrl.signal, bodySent => {
               telegramBodySent = bodySent;
               return dispatch();
@@ -2185,7 +2250,7 @@
         }
       };
 
-      const sendXhr = (url, body, onXhrProgress, timeoutMs, contentType, sha256, ticket, headers) => {
+      const sendXhr = (url, body, onXhrProgress, timeoutMs, contentType, sha256, ticket, headers, onBodySent) => {
         let bodySent = false;
         // Sum actual sends across parallel parts. Checkpoints can include earlier
         // sessions and must never contribute to the current speed sample.
@@ -2220,6 +2285,7 @@
             sample?.sent();
             bodySent = true;
             if (direct) telegramBodySent?.();
+            else onBodySent?.();
             if (task.directStarted && !task.directBodySent) {
               task.directBodySent = true;
               notify();

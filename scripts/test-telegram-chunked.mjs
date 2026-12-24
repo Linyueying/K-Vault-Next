@@ -2199,10 +2199,10 @@ test('Telegram carried permit survives a lost receipt and still checks the chann
 });
 
 // Exercise the public handlers without chunkPost's test-only automatic permit.
-function localPermitFixture(t, transferMs = 3500) {
+function localPermitFixture(t, transferMs = 3500, apis = ['Date']) {
   const { env } = makeEnv();
   const telegram = createMockTelegramServer();
-  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  t.mock.timers.enable({ apis, now: Date.now() });
   t.mock.method(globalThis, 'fetch', (...args) => {
     t.mock.timers.tick(transferMs);
     return telegram.mockFetch(...args);
@@ -2211,12 +2211,14 @@ function localPermitFixture(t, transferMs = 3500) {
   const begin = () => startLifecycleUpload(env);
   const prepare = (uploadId, chunkIndex, attemptId) => lifecycleRequest(env, 'prepare', preparePost,
     { uploadId, chunkIndex, attemptId, size: MB, sha256: hash });
-  async function send(uploadId, index, ticket, attemptId, { signal, paced = false } = {}) {
+  async function send(uploadId, index, ticket, attemptId, { signal, paced = false, pipeline = false, next = hash } = {}) {
     const ctx = makeContext(authedRequest(
       `https://vault.test/api/chunked-upload/chunk?uploadId=${uploadId}&chunkIndex=${index}`, {
         method: 'POST', headers: {
           'Content-Type': 'application/octet-stream', 'Content-Length': String(MB),
-          'X-Chunk-SHA256': hash, 'X-Upload-Permit': ticket, 'X-Telegram-Next-Part': hash,
+          'X-Chunk-SHA256': hash, ...(ticket ? { 'X-Upload-Permit': ticket } : {}),
+          ...(next ? { 'X-Telegram-Next-Part': next } : {}),
+          ...(pipeline ? { 'X-Telegram-Pipeline': '1' } : {}),
           ...(attemptId ? { 'X-Telegram-Upload-Attempt': attemptId } : {}),
           ...(paced ? { 'X-Telegram-Paced-Permit': '1' } : {}),
         }, body: payload, signal,
@@ -2234,6 +2236,93 @@ function initWithFirstPermit(env, firstAttemptId, extra = {}) {
     storageMode: 'telegram', firstAttemptId, ...extra,
   });
 }
+
+test('Telegram pipeline accepts an early local body but forwards only after the previous receipt', async t => {
+  const { env, telegram, send } = localPermitFixture(t);
+  const attempt = crypto.randomUUID();
+  const { body: { uploadId, firstPermit, telegramPipeline } } = await initWithFirstPermit(env, attempt);
+  const started = Promise.withResolvers(), release = Promise.withResolvers();
+  const upstream = telegram.mockFetch;
+  telegram.mockFetch = async (...args) => {
+    const response = await upstream(...args);
+    started.resolve();
+    await release.promise;
+    return response;
+  };
+  const opt = { pipeline: true, paced: true };
+  const first = send(uploadId, 0, firstPermit.ticket, attempt, opt);
+  await started.promise;
+  const early = send(uploadId, 1, null, attempt, opt);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(telegram.stats.sendDocumentCalls, 1);
+  assert.equal(env.DB.sqlite.prepare('SELECT next_index FROM telegram_upload_sessions').get().next_index, 0);
+  release.resolve();
+  assert.equal((await first).status, 200);
+  assert.equal((await early).status, 200);
+  assert.equal(telegramPipeline, true);
+  assert.equal(telegram.stats.sendDocumentCalls, 2);
+  assert.equal(env.DB.sqlite.prepare('SELECT next_index FROM telegram_upload_sessions').get().next_index, 2);
+  assert.equal((await send(uploadId, 1, null, attempt, opt)).status, 409);
+  assert.equal(telegram.stats.sendDocumentCalls, 2);
+});
+
+test('Telegram pipeline respects spacing, cancellation, live cooldown and single consumption', async t => {
+  const { env, telegram, send } = localPermitFixture(t, 1000, ['Date','setTimeout']);
+  const attempt = crypto.randomUUID();
+  const { body: { uploadId, firstPermit } } = await initWithFirstPermit(env, attempt);
+  const opt = { pipeline: true, paced: true };
+  const first = await send(uploadId, 0, firstPermit.ticket, attempt, { ...opt, next: null });
+  assert.equal(first.body.nextPermit.waitMs, 2200);
+  assert.equal((await send(uploadId, 1, null, crypto.randomUUID(), opt)).status, 409);
+  const ctrl = new AbortController();
+  const paused = send(uploadId, 1, null, attempt, { ...opt, signal: ctrl.signal });
+  const queued = send(uploadId, 1, null, attempt, opt);
+  await new Promise(resolve => setImmediate(resolve));
+  t.mock.timers.tick(2199);
+  assert.equal(telegram.stats.sendDocumentCalls, 1);
+  ctrl.abort();
+  assert.equal((await paused).status, 409);
+  await env.DB.prepare('INSERT INTO telegram_upload_cooldowns VALUES (?,?)')
+    .bind(env.TG_CHAT_ID, Date.now() + 500).run();
+  t.mock.timers.tick(1);
+  assert.equal((await queued).status, 409);
+  assert.equal(telegram.stats.sendDocumentCalls, 1);
+  t.mock.timers.tick(500);
+  const race = await Promise.all([send(uploadId, 1, null, attempt, opt), send(uploadId, 1, null, attempt, opt)]);
+  assert.equal(race.filter(r => r.status === 200).length, 1);
+  assert.equal(telegram.stats.sendDocumentCalls, 2);
+});
+
+test('Telegram pipeline rejects mismatched handoffs and cannot borrow a normal prepare ticket', async t => {
+  const { env, telegram, send, prepare } = localPermitFixture(t);
+  const attempt = crypto.randomUUID();
+  const { body: { uploadId, firstPermit } } = await initWithFirstPermit(env, attempt);
+  const opt = { pipeline: true, paced: true };
+  const first = await send(uploadId, 0, firstPermit.ticket, attempt, { ...opt, next: 'a'.repeat(64) });
+  assert.ok(first.body.nextPermit);
+  assert.equal((await send(uploadId, 1, null, attempt, opt)).status, 409);
+  const other = crypto.randomUUID();
+  const normal = await prepare(uploadId, 1, other);
+  assert.equal(normal.body.state, 'send');
+  assert.equal((await send(uploadId, 1, null, other, opt)).status, 409);
+  assert.equal(telegram.stats.sendDocumentCalls, 1);
+  assert.equal((await send(uploadId, 1, normal.body.ticket, other)).status, 200);
+});
+
+test('Telegram pipeline never advances or retries when a provider outcome is unknown', async t => {
+  const { env, telegram, send } = localPermitFixture(t);
+  const attempt = crypto.randomUUID();
+  const { body: { uploadId, firstPermit } } = await initWithFirstPermit(env, attempt);
+  const opt = { pipeline: true, paced: true };
+  telegram.setInjectSendTimeoutOnce();
+  const first = await send(uploadId, 0, firstPermit.ticket, attempt, opt);
+  assert.equal(first.body.code, 'TG_RESULT_UNKNOWN');
+  const next = await send(uploadId, 1, null, attempt, opt);
+  assert.equal(next.body.code, 'TG_RESULT_UNKNOWN');
+  assert.equal(next.body.chunkIndex, 0);
+  assert.equal(next.body.retryable, false);
+  assert.equal(telegram.stats.sendDocumentCalls, 1);
+});
 
 test('Telegram init first permit binds one local attempt, checks live cooldown and sends once', async t => {
   const { env, telegram, send, prepare } = localPermitFixture(t, 1000);
@@ -2263,6 +2352,7 @@ test('Telegram init first permit is optional and can be replaced immediately by 
   const resumed = await initWithFirstPermit(env, crypto.randomUUID(), { uploadId });
   assert.equal(resumed.body.resumed, true);
   assert.equal(resumed.body.firstPermit, undefined);
+  assert.equal(resumed.body.telegramPipeline, true);
   const other = await initWithFirstPermit(env, crypto.randomUUID(), { fileName: 'other.bin' });
   assert.equal(other.status, 200);
   assert.equal(other.body.firstPermit, undefined);

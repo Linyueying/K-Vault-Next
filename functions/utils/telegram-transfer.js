@@ -1,6 +1,6 @@
 import {
   consumePermit, releasePermit, commitReceipt, armTelegramSend, clearTelegramSend, pendingTelegramSendResponse, telegramResultUnknown,
-  TELEGRAM_SEND_SPACING_MS,
+  TELEGRAM_SEND_SPACING_MS, waitForTelegramHandoff,
 } from './telegram-permit.js';
 import { encodeTelegramPartRef } from './chunk-state.js';
 import { buildTelegramBotApiUrl } from './telegram.js';
@@ -27,7 +27,9 @@ async function releaseWithRetry(statement, warning) {
 
 export async function transferTelegramPart(context, task, index, size, sha256, getSource, timing) {
   const { request, env } = context;
-  const offered = request.headers.get('X-Upload-Permit');
+  const attempt = request.headers.get('X-Telegram-Upload-Attempt');
+  const pipeline = !task.remoteSourceId && request.headers.get('X-Telegram-Pipeline') === '1';
+  let offered = request.headers.get('X-Upload-Permit');
   const chat = task.telegramChatId;
   if (chat !== envValue(env, 'TG_CHAT_ID')) return Response.json({ code: 'TG_CHAT_CHANGED' }, { status: 409 });
   const prepareRequired = async (localConflict = false) => {
@@ -37,6 +39,9 @@ export async function transferTelegramPart(context, task, index, size, sha256, g
     if (pending && !(localConflict && task.hadTelegramReservation && pending.status === 503)) return pending;
     return Response.json({ code: 'PREPARE_REQUIRED', retryable: true }, { status: 409 });
   };
+  if (!offered && pipeline) {
+    offered = await waitForTelegramHandoff(env.DB, task, index, sha256, attempt, request.signal);
+  }
   if (!offered) return prepareRequired();
   // A private token lets the pre-dispatch cleanup target only this request,
   // even if the acknowledgement of the local D1 batch is lost.
@@ -85,8 +90,7 @@ export async function transferTelegramPart(context, task, index, size, sha256, g
     ctrl.signal.throwIfAborted();
     ticket = localToken;
     arming = Boolean(localToken);
-    const permit = await consumePermit(env.DB, task, index, offered, sha256 || '',
-      request.headers.get('X-Telegram-Upload-Attempt'), localToken);
+    const permit = await consumePermit(env.DB, task, index, offered, sha256 || '', attempt, localToken);
     if (!permit) {
       arming = false;
       ticket = null;
@@ -140,7 +144,8 @@ export async function transferTelegramPart(context, task, index, size, sha256, g
     const nextHeader = request.signal.aborted ? null : request.headers.get('X-Telegram-Next-Part');
     const nextSha = task.remoteSourceId && nextHeader === 'range' ? '' : nextHeader;
     const paced = !task.remoteSourceId && request.headers.get('X-Telegram-Paced-Permit') === '1';
-    const committed = await commitReceipt(env.DB, task, index, ticket, receipt, nextSha, paced ? nextStartAt : 0);
+    const committed = await commitReceipt(env.DB, task, index, ticket, receipt, nextSha, paced ? nextStartAt : 0,
+      pipeline && !request.signal.aborted);
     saved = committed.saved;
     if (!saved) {
       timing.failure = 'receipt_unconfirmed';

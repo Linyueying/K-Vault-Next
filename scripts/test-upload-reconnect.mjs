@@ -11,7 +11,7 @@ const source = readUploadAppSource();
 const chunkSize = 5 * 1024 * 1024;
 
 function setup(t, { mode = 'github', chunked = false, failAt = 'direct', httpError, prepareWait, interruptedResponse,
-  firstPartPending = false, receiptHint, receiptTransitMs = 0, totalChunks = 2, XMLHttpRequest, onControl, firstCompleteReply, laterCompleteReply } = {}) {
+  firstPartPending = false, receiptHint, receiptTransitMs = 0, totalChunks = 2, telegramPipeline, XMLHttpRequest, onControl, firstCompleteReply, laterCompleteReply } = {}) {
   t.mock.timers.enable({ apis: ['Date', 'setInterval', 'setTimeout'] });
   const browser = Object.assign(new EventTarget(), {
     KVaultUploadEngine: XMLHttpRequest ? {
@@ -56,7 +56,7 @@ function setup(t, { mode = 'github', chunked = false, failAt = 'direct', httpErr
       if (phase === 'complete' && firstAttempt && firstCompleteReply) return firstCompleteReply;
       if (phase === 'complete' && !firstAttempt && laterCompleteReply) return laterCompleteReply;
       if (phase === 'init') {
-        return Response.json({ uploadId: 'existing-session', chunkSize, totalChunks, uploadedChunks: firstPartPending ? [] : [0] });
+        return Response.json({ uploadId: 'existing-session', chunkSize, totalChunks, telegramPipeline, uploadedChunks: firstPartPending ? [] : [0] });
       }
       if (phase === 'prepare' && firstAttempt && prepareWait) return Response.json(prepareWait);
       if (phase === 'prepare' && firstPartPending && Date.now() < readyAt) {
@@ -272,7 +272,7 @@ test('pausing during the server Telegram pace wait sends no more requests', asyn
 // Only XHR events, the local digest, and the control-plane responses are faked.
 // The page adapter, hash queue, permit logic and receipt validation are real.
 const digest = index => (index + 1).toString(16).repeat(64);
-function controlledParts(t, { totalChunks = 3, mode = 'telegram', read, onControl } = {}) {
+function controlledParts(t, { totalChunks = 3, mode = 'telegram', telegramPipeline, read, onControl } = {}) {
   const writes = [], controls = [], reads = [];
   class PartXHR {
     upload = {}; headers = new Headers();
@@ -286,15 +286,20 @@ function controlledParts(t, { totalChunks = 3, mode = 'telegram', read, onContro
     getResponseHeader() { return null; }
     send(body) { this.bytes = body.size; writes.push(this); }
     sent() { this.upload.onload({ lengthComputable: true, total: this.bytes, loaded: this.bytes }); }
+    refused() {
+      this.status = 409;
+      this.responseText = JSON.stringify({ code: 'PREPARE_REQUIRED', retryable: true });
+      this.onload();
+    }
     reply(overrides = {}) {
       this.status = 200;
       this.responseText = JSON.stringify({ success: true, partNumber: this.index + 1,
         etag: 'part-' + this.index, sha256: this.headers.get('X-Chunk-SHA256'), ...overrides });
       this.onload();
     }
-    abort() { this.onabort(); }
+    abort() { this.aborted = true; this.onabort(); }
   }
-  const rig = setup(t, { mode, chunked: true, firstPartPending: true, totalChunks,
+  const rig = setup(t, { mode, chunked: true, firstPartPending: true, totalChunks, telegramPipeline,
     XMLHttpRequest: PartXHR, onControl(action, payload) {
       controls.push({ action, payload });
       return onControl?.(action, payload);
@@ -312,6 +317,91 @@ function controlledParts(t, { totalChunks = 3, mode = 'telegram', read, onContro
   return { ...rig, writes, controls, reads, start: () => app.uploadOne(item, item.runToken),
     prepares: () => controls.filter(c => c.action === 'prepare').map(c => c.payload.chunkIndex) };
 }
+
+test('Telegram pipeline starts on upload.load, caps at two and commits receipts in order', async t => {
+  const r = controlledParts(t, { telegramPipeline: true });
+  const work = r.start();
+  await flush();
+  const [first] = r.writes;
+  first.upload.onprogress({ lengthComputable: true, loaded: first.bytes, total: first.bytes });
+  await flush();
+  assert.equal(r.writes.length, 1);
+  first.sent();
+  await flush();
+  assert.equal(r.writes.length, 2);
+  const second = r.writes[1];
+  assert.equal(second.headers.get('X-Telegram-Pipeline'), '1');
+  assert.equal(second.headers.has('X-Upload-Permit'), false);
+  second.sent();
+  await flush();
+  assert.equal(r.writes.length, 2);
+  second.reply();
+  await flush();
+  assert.deepEqual([...r.item.chunkDone], []);
+  assert.equal(r.writes.length, 2);
+  first.reply();
+  await flush();
+  assert.deepEqual([...r.item.chunkDone], [0, 1]);
+  assert.equal(r.writes.length, 3);
+  r.writes[2].reply();
+  await work;
+  assert.deepEqual(r.controls.at(-1).payload.partChecksums, [0,1,2].map(digest));
+  assert.deepEqual(r.controls.at(-1).payload.parts.map(p => p.partNumber), [1,2,3]);
+});
+
+test('Telegram pipeline cannot retry a refused successor until the first receipt is trusted', async t => {
+  const r = controlledParts(t, { telegramPipeline: true });
+  const work = r.start();
+  await flush();
+  r.writes[0].sent();
+  await flush();
+  r.writes[1].refused();
+  await flush();
+  assert.deepEqual(r.prepares(), [0]);
+  r.writes[0].reply();
+  await flush();
+  assert.deepEqual(r.prepares(), [0,1]);
+  assert.deepEqual(r.writes.map(w => w.index), [0,1,1]);
+  r.writes[2].sent();
+  await flush();
+  assert.equal(r.writes.length, 3);
+  r.writes[2].reply();
+  await flush();
+  r.writes[3].reply();
+  await work;
+  assert.deepEqual(r.prepares(), [0,1,2]);
+});
+
+test('Telegram pipeline preserves the original session on a bad predecessor, without retry or complete', async t => {
+  const r = controlledParts(t, { telegramPipeline: true });
+  const work = assert.rejects(r.start(), { code: 'TG_RESULT_UNKNOWN', retryable: false });
+  await flush();
+  r.writes[0].sent();
+  await flush();
+  r.writes[1].sent();
+  r.writes[0].reply({sha256: 'wrong'});
+  r.writes[1].refused();
+  await work;
+  assert.equal(r.item.reconcileOnly, true);
+  assert.equal(r.item.uploadId, 'existing-session');
+  assert.deepEqual([...r.item.chunkDone], []);
+  assert.deepEqual(r.writes.map(w => w.index), [0,1]);
+  assert.deepEqual(r.controls.map(c => c.action), ['init','prepare']);
+});
+
+test('pausing a Telegram pipeline cancels both XHRs and cannot advance a checkpoint', async t => {
+  const r = controlledParts(t, { telegramPipeline: true });
+  const work = assert.rejects(r.start(), /__ABORTED__/);
+  await flush();
+  r.writes[0].sent();
+  await flush();
+  r.app.pauseUpload(r.item);
+  await work;
+  assert.deepEqual(r.writes.map(w => w.aborted), [true,true]);
+  assert.equal(r.item._abortedTelegramAttempt.chunkIndex, 1);
+  assert.equal(r.item.status, 'paused');
+  assert.deepEqual([...r.item.chunkDone], []);
+});
 
 for (const pause of [false, true]) {
   test(`Telegram paced permit ${pause ? 'can be paused' : 'skips both prepare requests without sending early'}`, async t => {
