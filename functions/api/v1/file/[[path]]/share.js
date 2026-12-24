@@ -1,3 +1,4 @@
+// @ts-check
 /**
  * `PATCH /api/v1/file/:id/share` —— 为「已存在的文件」创建 / 修改 / 取消分享。
  *
@@ -178,18 +179,21 @@ export async function onRequest(context) {
   }
 
   // ---- 以下为写路径 ----
-  let body = {};
+  /** @type {unknown} */
+  let payload = {};
   try {
     const text = await request.text();
     if (text && text.trim()) {
-      body = JSON.parse(text);
+      payload = JSON.parse(text);
     }
   } catch {
     return apiError('BAD_REQUEST', '请求体必须是合法 JSON。', 400);
   }
-  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
     return apiError('BAD_REQUEST', '请求体必须是 JSON 对象。', 400);
   }
+
+  const body = /** @type {Record<string, unknown>} */ (payload);
 
   // GET 查询自带 action，写路径的默认动作是 create（与 manage 版一致）。
   const action = String(body.action || 'create').trim().toLowerCase();

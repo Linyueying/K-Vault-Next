@@ -1,3 +1,4 @@
+// @ts-check
 /**
  * 分享元信息接口 —— `GET /api/share-info?s=<slug 或文件 ID>` 或 `?b=<合集 slug>`
  *
@@ -214,7 +215,7 @@ function folderDisplayName(folderPath = '') {
  * @param env - Pages 环境。
  * @param slug - 合集 slug。
  * @param url - 请求 URL（用于取密码参数）。
- * @param request - 请求对象（用于取密码头）。
+ * @param {Request} request - 请求对象（用于取密码头）。
  */
 async function respondBundle(env, slug, url, request) {
   try {
@@ -355,6 +356,7 @@ function handleOptions() {
   });
 }
 
+/** @param {string} retryAfter */
 function passwordCooldownResponse(retryAfter) {
   return jsonResponse({
     error: 'SHARE_PASSWORD_RATE_LIMITED',
@@ -363,6 +365,11 @@ function passwordCooldownResponse(retryAfter) {
   }, 429, { 'Retry-After': retryAfter });
 }
 
+/**
+ * @param {unknown} body
+ * @param {number} [status]
+ * @param {Record<string,string>} [extraHeaders]
+ */
 function jsonResponse(body, status = 200, extraHeaders = {}) {
   return new Response(JSON.stringify(body), {
     status,

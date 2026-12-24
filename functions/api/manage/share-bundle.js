@@ -1,3 +1,4 @@
+// @ts-check
 /**
  * 合集分享写入接口 —— `POST /api/manage/share-bundle`
  *
@@ -118,6 +119,10 @@ export async function onRequest(context) {
  * revoke
  * ============================================================ */
 
+/**
+ * @param env
+ * @param {Record<string,unknown>} body - Field values remain untrusted until parsed by the handler.
+ */
 async function handleRevoke(env, body) {
   const slug = String(body.slug || '').trim().toLowerCase();
   if (!slug) {
@@ -144,6 +149,11 @@ async function handleRevoke(env, body) {
  * create / update
  * ============================================================ */
 
+/**
+ * @param env
+ * @param {Record<string,unknown>} body
+ * @param {string} action - Validated by the dispatcher before choosing create/update.
+ */
 async function handleWrite(env, body, action) {
   const isUpdate = action === 'update';
 
@@ -425,6 +435,7 @@ async function handleWrite(env, body, action) {
  * 响应辅助
  * ============================================================ */
 
+/** @param {unknown} body @param {number} [status] */
 function jsonResponse(body, status = 200) {
   return new Response(JSON.stringify(body), {
     status,
