@@ -2,7 +2,7 @@
 
 > 本篇记录一次针对后端上传下载链路的系统性改造：
 > **改了什么、为什么这么改、上线要注意什么**。
-> 想了解整体架构请看 [`architecture.md`](./architecture.md)。
+> 想了解整体架构请看 [`architecture.md`](./architecture.md)。分片回执、后端差异与 HTTP 返回类型见[核心传输类型契约](./transfer-type-contracts.md)。
 
 > **没有开关**：本页涉及的四项延迟优化（Telegram 路径缓存、记录定位缓存、
 > 公开文件字节缓存、上传后预热）**恒定开启**，不读环境变量、不读 KV，

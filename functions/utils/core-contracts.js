@@ -95,4 +95,22 @@
 
 /** @typedef {{code: Extract<UploadRecoveryErrorCode, 'CHUNKS_INCOMPLETE'>, error: string, missingChunks: number[], retryable: true}} MissingPartError */
 
+/**
+ * Only the legacy lookup operation used by physical file readers. The whole
+ * binding can be absent, and a lookup may return no record or null metadata.
+ * @template {object} Metadata
+ * @typedef {{img_url?: {getWithMetadata: (key: string) => Promise<{metadata: Metadata|null}|null>}}} LegacyFileLookup
+ */
+
+/**
+ * Provider readers return the actual HTTP Response (including a 4xx/5xx,
+ * partial stream or bodyless HEAD), not a "successful bytes" envelope.
+ * The R2 argument is an object key; S3 and Telegram receive the file ID.
+ * @template {object} Env
+ * @template {object} Metadata
+ * @typedef {(context: {request: Request, env: Env, waitUntil?: (job: Promise<unknown>) => void,
+ *     __kvEntityTag?: string|null, __kvLastModifiedMs?: number},
+ *   key: string, record?: {metadata: Metadata|null}|null) => Promise<Response>} FileDeliveryAdapter
+ */
+
 export {};

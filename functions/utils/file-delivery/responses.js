@@ -1,6 +1,8 @@
+// @ts-check
 // HTTP response construction and per-request presentation. Never looks up records or storage.
 import { parseByteLength, upstreamByteLength } from '../download-length.js';
 
+/** @type {Readonly<Partial<Record<string, string>>>} */
 const MIME_TYPES = {
   mp4: 'video/mp4',
   webm: 'video/webm',
@@ -51,6 +53,7 @@ const MIME_TYPES = {
 
 const ACTIVE_DOWNLOAD_TYPE = /^(?:text\/(?:html|css|javascript|ecmascript|xml|xsl)|application\/(?:xhtml\+xml|javascript|ecmascript|xml|xslt\+xml)|image\/svg\+xml|multipart\/related)$/i;
 
+/** @param {Response} response @returns {Response} */
 export function isolateDownload(response) {
   if (response.status !== 200 && response.status !== 206) return response;
   const headers = new Headers(response.headers);
@@ -75,9 +78,9 @@ export function isolateDownload(response) {
  * 注意这只能省掉「边缘 → 客户端」这一段的开销；真正省掉上游读取的，是
  * R2 分支里改用 `head()` 的短路（见 handleR2File）。
  *
- * @param request - 原始请求。
- * @param response - 待收敛的响应。
- * @returns 无 body 的响应（非 HEAD 或本来就没 body 时原样返回）。
+ * @param {Request} request - 原始请求。
+ * @param {Response} response - 待收敛的响应。
+ * @returns {Response} 无 body 的响应（非 HEAD 或本来就没 body 时原样返回）。
  */
 export function stripBodyForHead(request, response) {
   if (!response) return response;
@@ -91,11 +94,13 @@ export function stripBodyForHead(request, response) {
   });
 }
 
+/** @param {string} [fileName] @returns {string} */
 export function getMimeType(fileName = '') {
   const ext = String(fileName).split('.').pop()?.toLowerCase() || '';
   return MIME_TYPES[ext] || 'application/octet-stream';
 }
 
+/** @param {Headers} headers @returns {Headers} */
 export function addCorsHeaders(headers) {
   headers.set('Access-Control-Allow-Origin', '*');
   headers.set('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
@@ -105,6 +110,14 @@ export function addCorsHeaders(headers) {
   return headers;
 }
 
+/**
+ * @param {Headers} headers
+ * @param {string} fileName
+ * @param {string} mimeType
+ * @param {Response|null} [upstream] Raw provider response describing the forwarded bytes.
+ * @param {unknown} [fullSize] Additional full-size hint, not a substitute for a Range length.
+ * @returns {void}
+ */
 export function addResponseHeaders(headers, fileName, mimeType, upstream = null, fullSize = null) {
   addCorsHeaders(headers);
   headers.set('Content-Type', mimeType || 'application/octet-stream');
@@ -124,6 +137,7 @@ export function addResponseHeaders(headers, fileName, mimeType, upstream = null,
   }
 }
 
+/** @returns {Response} */
 export function handleOptions() {
   const headers = new Headers();
   addCorsHeaders(headers);
@@ -133,6 +147,7 @@ export function handleOptions() {
 
 const DOWNLOAD_NAVIGATION_VARY = 'Accept, Sec-Fetch-Dest, User-Agent, Sec-Fetch-Mode, X-Requested-With, Origin';
 
+/** @param {Headers} headers @returns {void} */
 export function preventDownloadPageCaching(headers) {
   headers.set('Cache-Control', 'no-store');
   headers.set('CDN-Cache-Control', 'no-store');
@@ -140,6 +155,12 @@ export function preventDownloadPageCaching(headers) {
   headers.set('Vary', DOWNLOAD_NAVIGATION_VARY);
 }
 
+/**
+ * @param {string} message
+ * @param {number} [status]
+ * @param {Record<string, string|number|null|undefined>|null} [extraHeaders]
+ * @returns {Response}
+ */
 export function errorResponse(message, status = 500, extraHeaders = null) {
   const headers = new Headers();
   addCorsHeaders(headers);
@@ -153,7 +174,7 @@ export function errorResponse(message, status = 500, extraHeaders = null) {
   return new Response(message, { status, headers });
 }
 
-/** 请求是否为 HEAD（只问元数据、不要字节）。 */
+/** 请求是否为 HEAD（只问元数据、不要字节）。 @param {Request} request @returns {boolean} */
 export function isHeadRequest(request) {
   return String(request?.method || '').toUpperCase() === 'HEAD';
 }
@@ -164,6 +185,10 @@ export function isHeadRequest(request) {
  * 外层 stripBodyForHead 已经能脱掉 body，但那是**下载之后**再丢掉：
  * 上游的字节已经跨网络走了一趟。真正的省法是在存储分支里就不要发起
  * 下载 —— 本函数是那些分支的统一收口。
+ * @param {string} fileName
+ * @param {string} mimeType
+ * @param {unknown} contentLength
+ * @returns {Response}
  */
 export function headOnlyResponse(fileName, mimeType, contentLength) {
   const headers = new Headers();
@@ -173,7 +198,7 @@ export function headOnlyResponse(fileName, mimeType, contentLength) {
   return new Response(null, { status: 200, headers });
 }
 
-/** 请求是否显式要求下载（`?dl=1`）。 */
+/** 请求是否显式要求下载（`?dl=1`）。 @param {Request} request @returns {boolean} */
 export function isExplicitDownload(request) {
   try {
     return new URL(request.url).searchParams.get('dl') === '1';
@@ -196,9 +221,9 @@ export function isExplicitDownload(request) {
  *      而且 `Response.redirect()` 的响应是 immutable 的，改头会抛
  *      `TypeError: immutable`。
  *
- * @param context - Pages 请求上下文。
- * @param response - 内层处理函数返回的响应。
- * @returns 改写后的响应（无需改写时原样返回）。
+ * @param {{request: Request}} context - Pages 请求上下文。
+ * @param {Response} response - 内层处理函数返回的响应。
+ * @returns {Response} 改写后的响应（无需改写时原样返回）。
  */
 export function applyDownloadDisposition(context, response) {
   try {
@@ -226,7 +251,11 @@ export function applyDownloadDisposition(context, response) {
     });
   } catch (error) {
     // 头改写属于锦上添花：失败时退回原响应，不要让下载整个挂掉
-    console.warn('Failed to apply download disposition:', error?.message || error);
+    if (error && (typeof error === 'object' || typeof error === 'function') && 'message' in error) {
+      console.warn('Failed to apply download disposition:', error?.message || error);
+    } else {
+      console.warn('Failed to apply download disposition.');
+    }
     return response;
   }
 }
@@ -234,8 +263,8 @@ export function applyDownloadDisposition(context, response) {
 /**
  * 从已有的 `Content-Disposition` 里抠出文件名。
  * 优先读 RFC 5987 的 `filename*`（UTF-8 编码），退回 `filename`。
- * @param header - 原响应头值。
- * @returns 解码后的文件名，取不到时为空串。
+ * @param {string|null} header - 原响应头值。
+ * @returns {string} 解码后的文件名，取不到时为空串。
  */
 function extractFileNameFromDisposition(header) {
   const value = String(header || '');

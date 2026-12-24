@@ -13,6 +13,7 @@
       "/assets/vendor/glassfx/index.js": ["./assets/vendor/glassfx/index.js"]
     }
   },
+  "files": ["types/transfer-contracts.test.ts"],
   "include": ["assets/js/**/*.js", "assets/js/native-workspace/*.mjs", "functions/**/*.js"],
   "exclude": [
     "assets/js/vault-render.js",

@@ -1,0 +1,30 @@
+// Compile-only assertions over the real module exports. No browser/Worker module
+// imports these tests, and no assertions or compiler suppressions satisfy them.
+import type { R2FileLocator, S3FileLocator, TelegramManifestMetadata, Sha256Hex } from '../functions/utils/core-contracts.js';
+import type { handleR2File } from '../functions/utils/file-delivery/r2.js';
+import type { handleS3File } from '../functions/utils/file-delivery/http-providers.js';
+import type { handleTelegramFile } from '../functions/utils/file-delivery/telegram.js';
+import type { prepareR2Publication } from '../functions/utils/upload-completion/native-r2.js';
+import type { prepareNativeS3Publication } from '../functions/utils/upload-completion/native-s3.js';
+import type { buildTelegramManifest, prepareTelegramManifest } from '../functions/utils/upload-completion/telegram-manifest.js';
+import type { finalizeNativeS3 } from '../functions/utils/s3-native-upload.js';
+import type { listTelegramReceipts } from '../functions/utils/telegram-permit.js';
+
+type Same<A, B> = (<T>() => T extends A ? 1 : 2) extends (<T>() => T extends B ? 1 : 2) ? true : false;
+type Check<T extends true> = T;
+type Prepared<T> = Exclude<Awaited<T>, Response>;
+
+type R2Read = Check<Same<Awaited<ReturnType<typeof handleR2File>>, Response>>;
+type S3Read = Check<Same<Awaited<ReturnType<typeof handleS3File>>, Response>>;
+type TelegramRead = Check<Same<Awaited<ReturnType<typeof handleTelegramFile>>, Response>>;
+
+type R2Write = Check<Same<Prepared<ReturnType<typeof prepareR2Publication>>['extraMetadata'], R2FileLocator>>;
+type S3Write = Check<Same<Prepared<ReturnType<typeof prepareNativeS3Publication>>['extraMetadata'], S3FileLocator>>;
+type TelegramWrite = Check<Same<Prepared<ReturnType<typeof prepareTelegramManifest>>['extraMetadata'], TelegramManifestMetadata>>;
+
+// A lookup failure is not a successful upload without a key. A raw string
+// is not a verified checksum; old manifest receipts need not have a size.
+type NoEmptyS3Result = Check<{} extends Awaited<ReturnType<typeof finalizeNativeS3>> ? false : true>;
+type UnverifiedDigest = Check<string extends Sha256Hex ? false : true>;
+type LegacyManifestReceipt = Check<{partNumber: number, etag: string} extends Parameters<typeof buildTelegramManifest>[0][number] ? true : false>;
+type DurableTelegramRow = Check<Same<Awaited<ReturnType<typeof listTelegramReceipts>>[number]['partNumber'], number>>;

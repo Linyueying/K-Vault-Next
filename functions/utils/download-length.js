@@ -26,7 +26,7 @@ export function upstreamByteLength(response, fullSize = null) {
   const declared = parseByteLength(response.headers.get('Content-Length'));
   if (response.status === 206) {
     const range = /^bytes (\d+)-(\d+)\/(?:\d+|\*)$/i.exec(response.headers.get('Content-Range') || '');
-    if (!range) return declared > 0 ? declared : null;
+    if (!range) return declared !== null && declared > 0 ? declared : null;
     const start = parseByteLength(range[1]);
     const end = parseByteLength(range[2]);
     if (start === null || end === null || end < start) return null;
@@ -35,7 +35,7 @@ export function upstreamByteLength(response, fullSize = null) {
   }
 
   // Some backends use 0 to mean unknown. Only use a zero supplied by trusted object metadata.
-  if (declared > 0) return declared;
+  if (declared !== null && declared > 0) return declared;
   return response.status === 200 ? parseByteLength(fullSize) : null;
 }
 
@@ -67,8 +67,9 @@ export function withDownloadLength(response, { preserveBody = false } = {}) {
   // FixedLengthStream 是 Workers 运行时全局，tsc 的 DOM lib 未声明它；
   // 经 globalThis 读取同一全局值（调用时读取，与原先直接引用全局的时机一致），
   // 仅为类型检查引入局部别名，不改变运行时行为。
-  /** @type {new (size: number) => { readable: ReadableStream<Uint8Array<ArrayBuffer>>, writable: WritableStream<Uint8Array<ArrayBuffer>> }} */
-  const FixedLengthStreamCtor = /** @type {any} */ (globalThis).FixedLengthStream;
+  const FixedLengthStreamCtor = /** @type {typeof globalThis & {
+    FixedLengthStream?: new (size: number) => {readable: ReadableStream<Uint8Array<ArrayBuffer>>, writable: WritableStream<Uint8Array<ArrayBuffer>>}
+  }} */ (globalThis).FixedLengthStream;
 
   // Workers derives the wire header from the body, ignoring a manually set length on generic streams.
   if (!preserveBody && body && typeof FixedLengthStreamCtor === 'function') {

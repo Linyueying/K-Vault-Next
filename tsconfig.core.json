@@ -7,6 +7,9 @@
   "files": [
     "functions/utils/core-contracts.js",
     "functions/utils/upload-integrity.js",
+    "functions/utils/download-length.js",
+    "functions/utils/file-delivery/responses.js",
+    "functions/utils/file-delivery/conditions.js",
     "functions/utils/auth.js",
     "functions/utils/auth-sessions.js",
     "functions/utils/passkey-store.js"
