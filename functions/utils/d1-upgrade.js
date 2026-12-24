@@ -1,3 +1,4 @@
+// @ts-check
 import { emitOperationalEvent } from './operational-events.js';
 import { changedCount } from './d1-result.js';
 import {
@@ -27,6 +28,10 @@ const TABLES = {
   audit: ['deployment_d1_imported', 'source_key'], tree: ['folder_trash', 'id'],
 };
 
+/**
+ * @param env
+ * @param {{schemaHealthy?:boolean}} [options] - Reuse the caller's read-only schema check when supplied.
+ */
 export async function d1UpgradeStatus(env, { schemaHealthy } = {}) {
   const authority = await readD1Authority(env);
   if (!env?.img_url?.list || !env.img_url.put) return { phase: 'unavailable' };
