@@ -1,7 +1,7 @@
 ;(function () {
   "use strict";
   // 私有上传历史与访问状态；不在加载脚本时读取会话或存储。
-  window.KVaultUploadHistory = ({ transfers, STORAGE_META }) => ({
+  const fragment = ({ transfers, STORAGE_META }) => ({
     records(transferRetryId) { return { uploadHistory: [], historyScope: "", transferRecordsAllowed: false, transferRetryId,
         transferRetryRecord: null, transferRetryChecking: false, transferRetryError: "" }; },
     authDefaults: { isAuthenticated: false, authRequired: false, uploadAccessMessage: "" },
@@ -503,4 +503,6 @@
       },
     },
   });
+  window.KVaultUploadHistory = fragment;
+  if (typeof module === "object" && module.exports) module.exports = fragment;
 })();

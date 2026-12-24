@@ -1,6 +1,7 @@
 ;(function () {
   "use strict";
-  window.KVaultUploadShare = {
+  let fragment;
+  window.KVaultUploadShare = fragment = {
     data() { return {
         /* 交付结果 */
         resultSelectMode: false,
@@ -889,4 +890,5 @@
       closeResultMenus() { this.resultMenuFor = null; this.resultFormatMenuOpen = false; },
     },
   };
+  if (typeof module === "object" && module.exports) module.exports = fragment;
 })();

@@ -2,7 +2,7 @@
   "use strict";
 
   // URL 转存与本地文件共用入口创建的请求窗口及进度记录；不要在这里另建一套。
-  window.KVaultUploadUrlTransfer = ({
+  const fragment = ({
     UploadEngine, r2UploadWindow, withR2RequestSlot, withTelegramSlot,
     workbenchSnapshot, settledUpload, trackWorkbenchUpload, finishWorkbenchUpload,
   }) => ({
@@ -1097,4 +1097,6 @@
       },
     },
   });
+  window.KVaultUploadUrlTransfer = fragment;
+  if (typeof module === "object" && module.exports) module.exports = fragment;
 })();
