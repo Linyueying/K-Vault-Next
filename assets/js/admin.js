@@ -1,3 +1,4 @@
+// @ts-check
 /* ============ q-tip：标题旁的灰色小问号 + 说明浮层 ============
    把设置区大量常驻的「功能解释」收进浮层，悬停显示、点击固定。
 
@@ -96,8 +97,9 @@ const qTipComponent = {
 `,
 };
 
+/** @param {ClassicAdminWorkspaceContext|null} [workspace] Existing shell context; null denotes a standalone page. */
 function createAdminApp(workspace = null) {
-const __kvApp = Vue.createApp({
+const __kvApp = /** @type {ClassicVueFactory<ClassicAdminRuntime>} */ (Vue.createApp)({
   mixins: [window.KVaultCollectAdmin, window.KVaultAdminUpload],
   components: {
     'folder-node': window.KVaultAdminFiles.folderNodeComponent,
@@ -396,7 +398,7 @@ const __kvApp = Vue.createApp({
         /* 只在「刚转为失败」的那一次提示，避免重试期间的中间态也弹 toast */
         if (state === 'failed' && prev !== 'failed') {
           const err = this.syncDetail.lastError;
-          const msg = (err && err.message) ? err.message : '网络异常';
+          const msg = (err && (typeof err === 'object' || typeof err === 'function') && 'message' in err && err.message) ? err.message : '网络异常';
           this.showToast(`同步失败（已自动重试 2 次）：${msg}`, 'error');
         }
       });
@@ -596,6 +598,7 @@ const __kvApp = Vue.createApp({
       )) return;
       await this.checkD1Upgrade({ action: phase === 'done' ? 'cleanup_restart' : 'cleanup' });
     },
+    /** @param {{action?:string}} [options] */
     async checkD1Upgrade({ action } = {}) {
       if (this._d1UpgradeStopped) return;
       if (this.d1UpgradeBusy) {
@@ -833,7 +836,7 @@ const __kvApp = Vue.createApp({
     },
     loadTransferRecords(event) {
       if (this.activeSection !== 'transfers' || !this.transferHistoryEnabled) return;
-      const store = window.KVaultTransferRecords;
+      const store = /** @type {Window & ClassicAdminExtensions} */ (window).KVaultTransferRecords;
       if (event?.type === 'storage' && event.key && !event.key.startsWith(store?.prefix || 'kvault:transfer:')) return;
       try {
         this.transferRecords = store.list();
@@ -1578,7 +1581,7 @@ const __kvApp = Vue.createApp({
     }
   }
 });
-window.KVaultControls?.installVue(__kvApp);
+/** @type {Window & ClassicAdminExtensions} */ (window).KVaultControls?.installVue(__kvApp);
 return __kvApp;
 }
 window.KVaultAdminWorkspace = {

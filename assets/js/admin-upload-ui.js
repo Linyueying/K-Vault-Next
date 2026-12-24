@@ -1,3 +1,4 @@
+// @ts-check
 /* The in-place admin queue owns only UI state. The upload engine owns
    node discovery, authorization, transfer retries and storage receipts. */
 (function (scope) {
@@ -196,7 +197,7 @@
         const controller = new AbortController();
         this._adminUploadOptionsController = controller;
         try {
-          if (!this._adminUploader) this._adminUploader = scope.KVaultUploadEngine.createAdminFilesUploader();
+          if (!this._adminUploader) this._adminUploader = /** @type {Window & ClassicAdminExtensions} */ (scope).KVaultUploadEngine.createAdminFilesUploader();
           const targets = await this._adminUploader.getOptions({ signal: controller.signal });
           if (controller.signal.aborted || this.adminUpload !== upload) return;
           if (!Array.isArray(targets)) throw new Error('无效的存储节点列表');

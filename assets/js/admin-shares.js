@@ -1,3 +1,4 @@
+// @ts-check
 /* 后台文件、合集和目录分享。脚本由 admin.js 按原先顺序装入同一 Vue 应用。 */
 {
 const published = {};
@@ -95,6 +96,7 @@ published.KVaultAdminShares = {
       return this.bundleFiles.map(f => f.fileName || f.name || f.id || '').filter(Boolean);
     },
     /* 文件名预览：超过 4 个就省略，避免对话框被长清单撑长。 */
+    /** @this {{bundleFileNames:string[]}} */
     bundleNamesPreview() {
       const names = this.bundleFileNames;
       if (!names.length) return '';

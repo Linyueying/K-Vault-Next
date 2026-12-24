@@ -1,3 +1,4 @@
+// @ts-check
 /* 接入与服务：WebDAV、MCP 与 API Token。设置读取和鉴权仍由主程序编排。 */
 {
 const fragment = {
