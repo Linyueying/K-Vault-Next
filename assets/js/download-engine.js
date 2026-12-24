@@ -1,3 +1,5 @@
+// @ts-check
+/// <reference path="../../types/workspace-classic.d.ts" />
 /* Shared browser download engine.
  *
  * Layered structure (zero runtime dependencies, no build step):
@@ -63,11 +65,11 @@
 
 /**
  * @typedef {"storage-moved" | "exceeds-blob-budget" | "stream-unavailable"} KVaultDownloadFallbackReason
- * @typedef {
+ * @typedef {(
  *   { ok: true, size: number, etag: string | null, lanes: number, metrics: Record<string, number | null>, blob?: Blob | null, liveStream?: true }
  *   | { fallbackNative: true, reason: KVaultDownloadFallbackReason, totalBytes: number, storageHint: string }
  *   | { requiresSaveLocation: true, totalBytes: number }
- * } KVaultDownloadResult
+ * )} KVaultDownloadResult
  * @typedef {{ promise: Promise<KVaultDownloadResult>, pause: () => void, resume: () => void, cancel: () => void }} KVaultDownloadJob
  *
  * @typedef {{ size?: number | string, fileSize?: number | string, storageType?: string, storageMode?: string, storage?: string, targetMode?: string, telegramChunked?: boolean }} KVaultDownloadFileFields
@@ -107,17 +109,20 @@
  * )} KVaultDownloadRequest
  *
  * @typedef {{ kind: "failed" | "interrupted" | "cancelled" | "live-unavailable" | "save-cancelled", type: "info" | "error", message: string, id?: string }} KVaultDownloadFeedback
- * @typedef {
+ * @typedef {(
  *   { kind: "saved", size: number, details: KVaultDownloadResult }
  *   | { kind: "guided" | "duplicate" }
  *   | { kind: "handed-off", method: "native" | "blob" | "telegram-live", size?: number, reason?: KVaultDownloadFallbackReason, message?: string, details?: KVaultDownloadResult }
  *   | { kind: "needs-location", retry: (() => Promise<KVaultDownloadOutcome>) | null, message: string }
  *   | { kind: "failed" | "interrupted" | "cancelled" | "live-unavailable" | "save-cancelled", method?: "telegram-live", feedback?: KVaultDownloadFeedback, error?: unknown, browserRetry?: (() => Promise<KVaultDownloadOutcome>) | null, attachmentAttempted?: boolean }
- * } KVaultSingleDownloadOutcome
+ * )} KVaultSingleDownloadOutcome
  * @typedef {KVaultSingleDownloadOutcome | { kind: "batch", outcomes: KVaultSingleDownloadOutcome[], notStarted: number }} KVaultDownloadOutcome
  */
 
-(function (scope) {
+/** Download-owned error metadata; never widen Error for other APIs. */
+/** @typedef {Error & {kind?:string, status?:number, retryAfterMs?:number, code?:string,
+ * attachmentAttempted?:boolean, reason?:string}} DownloadFault */
+(function (/** @type {typeof globalThis & Pick<Window,'KVault'|'KVaultTelegramLiveSession'>} */ scope) {
   "use strict";
 
   // =========================================================================
@@ -412,7 +417,8 @@
     document.body.appendChild(el);
 
     el.addEventListener("click", function (e) {
-      var btn = e.target && e.target.closest ? e.target.closest("[data-act]") : null;
+      var btn = e.target && 'closest' in e.target && typeof e.target.closest === 'function'
+          ? e.target.closest("[data-act]") : null;
       if (!btn) return;
       var act = btn.getAttribute("data-act");
       var url = el.getAttribute("data-open") || "";
@@ -702,6 +708,7 @@
     var dedicated;
     try {
       if (typeof storage.estimate === "function") {
+        /** @type {StorageEstimate} */
         var estimate = await storage.estimate().catch(function () { return {}; });
         if (estimate.quota > 0 && estimate.quota - estimate.usage < totalBytes) return null;
       }
@@ -804,6 +811,7 @@
   }
 
   function downloadError(message, kind) {
+    /** @type {DownloadFault} */
     var error = new Error(message);
     error.kind = kind;
     return error;
@@ -2524,7 +2532,7 @@
         if (input.blob != null || typeof input.loadBlob === "function") {
           // Protocol-specific loaders (AirDrop) keep their verified and
           // authenticated receipt handshake. They never use the generic HEAD.
-          if (input.loadBlob && input.guideUrl && guardDownload(downloadGuideUrl(input.guideUrl), fileName)) {
+          if (input.loadBlob && input.guideUrl && guardDownload(downloadGuideUrl(input.guideUrl))) {
             return result("guided");
           }
           observation?.begin("正在准备文件");
@@ -2549,7 +2557,7 @@
           : downloadStrategy(input, url);
         if (fileRoute || reviewRoute) cleanDownloadParams(url);
         var guide = downloadGuideUrl(reviewRoute ? "/admin/shares" : input.guideUrl, url.href);
-        if (/^https?:$/.test(url.protocol) && guardDownload(guide, fileName)) return result("guided");
+        if (/^https?:$/.test(url.protocol) && guardDownload(guide)) return result("guided");
 
         if (transport === "native") {
           if (fileRoute) url.searchParams.set("dl", "1");
@@ -2592,6 +2600,7 @@
         observation?.begin("正在准备下载");
         input.onPrepare?.(size);
         if (live && !canOfferTelegramLive()) {
+          /** @type {DownloadFault} */
           var unsupported = new Error("实时流不可用");
           unsupported.code = "LIVE_STREAM_UNAVAILABLE";
           unsupported.attachmentAttempted = false;
@@ -2639,6 +2648,7 @@
           // Never hand off the source URL, reopen the picker or silently start
           // a second attachment, including when a navigation's result is unknown.
           if (answer?.liveStream !== true) {
+            /** @type {DownloadFault} */
             var unknownDelivery = new Error("未确认浏览器交付结果");
             unknownDelivery.attachmentAttempted = true; // conservatively advise checking the downloads list
             throw unknownDelivery;
@@ -2672,7 +2682,7 @@
           }
           var nativeUrl = new URL(prepared.url, window.location.href);
           nativeUrl.searchParams.set("dl", "1");
-          if (guardDownload(guide, fileName)) return result("guided");
+          if (guardDownload(guide)) return result("guided");
           handOffDownload(nativeUrl.href, fileName, reviewRoute);
           var explanation = answer.reason === "storage-moved"
             ? "文件已不在 Telegram，已切换浏览器原生下载"
@@ -2721,7 +2731,10 @@
       }
     }
 
-    /** @type {typeof scheduleDownload} */
+    /** @overload @param {KVaultDownloadRequest} input @returns {Promise<KVaultSingleDownloadOutcome>} */
+    /** @overload @param {KVaultDownloadRequest | ReadonlyArray<KVaultDownloadRequest | null | undefined>} input @returns {Promise<KVaultDownloadOutcome>} */
+    /** @param {KVaultDownloadRequest | ReadonlyArray<KVaultDownloadRequest | null | undefined>} input
+     * @returns {Promise<KVaultDownloadOutcome>} */
     async function schedule(input) {
       if (!Array.isArray(input)) return scheduleOne(input || {}, false, 0);
       var files = input.filter(Boolean);
@@ -2776,6 +2789,8 @@
 
   var defaultScheduler = createScheduler();
 
+  /** @overload @param {KVaultDownloadRequest} input @returns {Promise<KVaultSingleDownloadOutcome>} */
+  /** @overload @param {KVaultDownloadRequest | ReadonlyArray<KVaultDownloadRequest | null | undefined>} input @returns {Promise<KVaultDownloadOutcome>} */
   /**
    * Public same-gesture entrypoint for one download or a serial selection.
    * "handed-off" means only that the browser took over, not that the user
@@ -2829,7 +2844,7 @@
     getSchedulerState: defaultScheduler.getState,
   }, KVAULT_EXPORTS);
 
-  scope.KVaultDownloadEngine = engineApi;
+  (/** @type {typeof scope & {KVaultDownloadEngine?:typeof engineApi}} */ (scope)).KVaultDownloadEngine = engineApi;
   if (scope.KVault && typeof scope.KVault === "object") {
     attachToKVault(scope.KVault);
   }
