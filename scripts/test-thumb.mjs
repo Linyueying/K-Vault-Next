@@ -30,6 +30,7 @@ import {
   THUMB_D1_TABLE,
 } from '../functions/utils/thumb-store.js';
 import { saveRuntimeConfig } from '../functions/utils/runtime-config.js';
+import { onRequest as serveThumb } from '../functions/thumb/[[path]].js';
 import { validateThumb } from '../functions/api/manage/settings.js';
 
 let pass = 0;
@@ -261,6 +262,24 @@ console.log('\n[10] 后台保存校验：未绑定的后端必须被拒');
   eq('质量越界被拒', Boolean(validateThumb({ quality: 2 }, onlyKv).error), true);
   eq('绑了 D1 后可选 d1', validateThumb({ backend: 'd1' }, { img_url: makeKv(), DB: makeD1() }).ok, true);
   eq('绑了 R2 后可选 r2', validateThumb({ backend: 'r2' }, { img_url: makeKv(), R2_BUCKET: makeR2() }).ok, true);
+}
+
+// Exercise the real route with buffered KV replies, not just the store adapter.
+// An unused ArrayBuffer needs no cancellation and must never enter the response.
+{
+  const kv = makeKv(), key = 'r2:buffered-thumb.png', env = { img_url: kv };
+  await kv.put(thumbKvKey(key), bytes(12).buffer, { metadata: { contentType: 'image/webp' } });
+  const req = query => serveThumb({ env, params: { path: key },
+    request: new Request('https://vault.example/thumb/' + key + query) });
+  const [miss] = await Promise.allSettled([req('?thumbOnly=1')]);
+  check('带孤立缓冲缩略图的 thumbOnly 请求仍返回空 404 且禁止缓存',
+    miss.status === 'fulfilled' && miss.value.status === 404 &&
+    miss.value.body === null && miss.value.headers.get('Cache-Control') === 'no-store', String(miss.reason || ''));
+  await kv.put(key, '', { metadata: { sharePasswordHash: 'test-only' } });
+  const [guard] = await Promise.allSettled([req('?dl=1')]);
+  check('受保护的缓冲缩略图不发送字节，匿名请求退回原文件鉴权', guard.status === 'fulfilled' &&
+    guard.value.status === 302 && guard.value.body === null &&
+    guard.value.headers.get('Location') === 'https://vault.example/file/' + key + '?dl=1', String(guard.reason || ''));
 }
 
 /* ------------------------------------------------------------------ [11] */

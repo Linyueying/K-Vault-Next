@@ -69,17 +69,17 @@ async function handle(context, headOnly) {
     context.waitUntil(Promise.allSettled(background));
   }
   if (lookup?.unavailable) {
-    if (thumb?.body?.cancel) thumb.body.cancel().catch(() => {});
+    discardBody(thumb?.body);
     return new Response(null, { status: 503, headers: { 'Cache-Control': 'no-store' } });
   }
   if (lookup?.trashedAt) {
-    if (thumb?.body?.cancel) thumb.body.cancel().catch(() => {});
+    discardBody(thumb?.body);
     return new Response(null, { status: 404, headers: { 'Cache-Control': 'no-store' } });
   }
   if (!thumb) return fallbackToFile(request, key);
   const metadata = lookup?.record?.metadata;
   if (!metadata && isThumbnailOnly(request)) {
-    thumb.body?.cancel().catch(() => {});
+    discardBody(thumb.body);
     return thumbnailMissing();
   }
 
@@ -89,7 +89,7 @@ async function handle(context, headOnly) {
     // 只有受保护文件才付一次会话校验的代价；绝大多数文件走不到这里。
     const isAdmin = isAuthRequired(env) && (await isAdminRequest(context));
     if (!isAdmin) {
-      thumb.body?.cancel().catch(() => {});
+      discardBody(thumb.body);
       return fallbackToFile(request, key);
     }
   }
@@ -97,9 +97,7 @@ async function handle(context, headOnly) {
   const etag = buildThumbEtag(key, thumb, metadata);
   const ifNoneMatch = String(request.headers.get('If-None-Match') || '').trim();
   if (etag && ifNoneMatch && (ifNoneMatch === '*' || ifNoneMatch.includes(etag))) {
-    if (thumb.body && typeof thumb.body.cancel === 'function') {
-      thumb.body.cancel().catch(() => {});
-    }
+    discardBody(thumb.body);
     const headers304 = new Headers();
     headers304.set('ETag', etag);
     headers304.set('Access-Control-Allow-Origin', '*');
@@ -129,6 +127,15 @@ async function handle(context, headOnly) {
   if (guarded) headers.set('CDN-Cache-Control', 'no-store');
 
   return new Response(headOnly ? null : thumb.body, { status: 200, headers });
+}
+
+/** R2 returns a stream; a buffered KV/D1 thumbnail has nothing to cancel.
+ * @param {ReadableStream<Uint8Array> | ArrayBuffer | null | undefined} body
+ */
+function discardBody(body) {
+  if (body && 'cancel' in body && typeof body.cancel === 'function') {
+    body.cancel().catch(() => {});
+  }
 }
 
 function buildThumbEtag(key, thumb, metadata) {
