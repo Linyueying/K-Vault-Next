@@ -1,3 +1,4 @@
+// @ts-check
 import { isD1Required } from './d1-authority.js';
 /**
  * 密码库独立存储层（D1 优先 + KV 兜底 + 乐观锁 CAS + 旧版 Paste 自动迁移）。
@@ -32,6 +33,33 @@ const KV_VAULT_PREFIX = 'vault:record:';
 const LEGACY_PASTE_PREFIX = 'paste:';
 const LEGACY_VAULT_LANGUAGE = 'kvault-vault-v1';
 
+/**
+ * Stored records can predate validation. These optional views describe the
+ * fields read from JSON; they do not assert that the fields are well-formed.
+ * @typedef {{v?:unknown, ct?:unknown, kdf?:{salt?:unknown, iterations?:unknown}|null,
+ *   context?:{id?:unknown, generation?:unknown}|null, meta?:{updatedAt?:unknown}|null}} StoredEnvelopeView
+ * @typedef {{revision?:unknown, updatedAt?:unknown, updated_at?:unknown, updatedBy?:unknown, updated_by?:unknown,
+ *   byteSize?:unknown, byte_size?:unknown, envelope?:unknown}} StoredVaultRow
+ * @typedef {{exists:boolean, deleted?:boolean, revision:number, updatedAt:number, updatedBy:string,
+ *   byteSize:number, envelope?:StoredEnvelopeView|null, digest?:string}} VaultRecordView
+ * @typedef {({ok:true, conflict?:false} & Omit<VaultRecordView, 'envelope'|'digest'>)
+ *   | {ok:false, conflict:true, current:VaultRecordView}} VaultCommitReceipt
+ *
+ * @typedef {{DB?:{prepare:(sql:string)=>{bind:(...values:(string|number|null)[])=>{
+ *   run:()=>Promise<import('./d1-result.js').D1ChangeResult>, first:()=>Promise<StoredVaultRow|null>
+ * }}}}} VaultMutationEnv
+ *
+ * The external validator checks these fields (not arbitrary v1 metadata).
+ * @typedef {{kdf:{name:'PBKDF2', hash:'SHA-256', iterations:number, salt:string},
+ *   enc:{name:'AES-GCM', iv:string, tagLength:128}, ct:string} & ({v:1}
+ *   | {v:2, context:{purpose:'sync'|'backup'|'local', id:string, generation:number,
+ *                     revision:number, parent:string}})} ValidatedVaultEnvelope
+ * @typedef {{validate:(input:unknown)=>input is ValidatedVaultEnvelope,
+ *   digest:(stored:StoredEnvelopeView)=>Promise<string>,
+ *   tombstoneDigest:(revision:number)=>Promise<string>}} StoredEnvelopeProtocol
+ * The digest operation is fallible for legacy rows; it does not validate them.
+ */
+
 function isD1Enabled(env) {
   return Boolean(env && env.DB && typeof env.DB.prepare === 'function');
 }
@@ -59,6 +87,7 @@ function kvKey(vaultKey) {
 /**
  * 校验零知识密文信封结构，返回规范化后的对象与序列化文本/字节数。
  * 服务端永远无法、也不尝试解密密文，仅校验外层结构与体积上限。
+ * @param {unknown} rawEnvelope
  */
 export function validateVaultEnvelope(rawEnvelope) {
   let envelope = rawEnvelope;
@@ -69,7 +98,7 @@ export function validateVaultEnvelope(rawEnvelope) {
       throw Object.assign(new Error('密文信封不是有效的 JSON。'), { status: 400 });
     }
   }
-  if (!globalThis.VaultEnvelope.validate(envelope)) {
+  if (!(/** @type {StoredEnvelopeProtocol} */ (globalThis.VaultEnvelope)).validate(envelope)) {
     throw Object.assign(new Error('密码库信封格式或密码学参数无效。'), { status: 400, code: 'VAULT_ENVELOPE' });
   }
 
@@ -82,6 +111,7 @@ export function validateVaultEnvelope(rawEnvelope) {
   return { envelope, serialized, byteSize };
 }
 
+/** @param {unknown} raw @returns {StoredEnvelopeView|null} */
 function parseStoredEnvelope(raw) {
   if (!raw) return null;
   if (typeof raw === 'object') return raw;
@@ -93,6 +123,7 @@ function parseStoredEnvelope(raw) {
   }
 }
 
+/** @param {StoredVaultRow|null} row @param {{metaOnly?:boolean}} [options] @returns {VaultRecordView} */
 function formatRecord(row, { metaOnly = false } = {}) {
   if (!row) {
     return {
@@ -123,9 +154,19 @@ function formatRecord(row, { metaOnly = false } = {}) {
  * 旧版 Pastebin 密码库零损自动迁移（仅在规范存储尚无记录时触发）
  * ============================================================================ */
 
+/** @param {StoredEnvelopeView} env @param {unknown} fallbackTs */
 function envelopeTimestamp(env, fallbackTs) {
   const metaTs = Number(env && env.meta && env.meta.updatedAt) || 0;
   return metaTs > 0 ? metaTs : (Number(fallbackTs) || 0);
+}
+
+/** Preserve JSON scalar addition for legacy rows without asserting that a stored generation is a number.
+ * @param {unknown} value @param {number} increment @returns {number|string}
+ */
+function advanceStoredGeneration(value, increment) {
+  if (typeof value === 'number') return value + increment;
+  if (value == null || typeof value === 'boolean') return Number(value) + increment;
+  return String(value) + increment;
 }
 
 async function scanLegacyVaultCandidates(env) {
@@ -248,6 +289,7 @@ async function migrateLegacyVaultIfFound(env, vaultKey) {
  * 规范读写接口
  * ============================================================================ */
 
+/** @returns {Promise<StoredVaultRow|null>} */
 async function readRawRecord(env, vaultKey) {
   if (isD1Enabled(env)) {
     const schema = await ensureSchema(env);
@@ -301,7 +343,7 @@ export async function getVaultRecord(env, { vaultKey = DEFAULT_VAULT_KEY, metaOn
     // Bind the digest to the same stored row as the returned revision.
     const envelope = parseStoredEnvelope(raw.envelope);
     if (envelope?.v === 2) {
-      record.digest = await globalThis.VaultEnvelope.digest(validateVaultEnvelope(envelope).envelope);
+      record.digest = await (/** @type {StoredEnvelopeProtocol} */ (globalThis.VaultEnvelope)).digest(validateVaultEnvelope(envelope).envelope);
     }
   }
   return record;
@@ -313,21 +355,24 @@ export async function getVaultRecord(env, { vaultKey = DEFAULT_VAULT_KEY, metaOn
  * - `expectedRevision === 0`：仅当云端尚无记录时创建（revision = 1），否则返回 conflict + 当前最新记录；
  * - `expectedRevision >= 1`：仅当云端当前 revision 严格等于 `expectedRevision` 时推进至 `revision + 1`，否则返回 conflict + 当前最新记录；
  * - 删除标记只能由读取了其版本的显式新建请求替换。
+ * @param {VaultMutationEnv} env
+ * @param {{vaultKey?:string, envelope?:unknown, expectedRevision?:number, deviceId?:string, recreate?:boolean}} [options]
+ * @returns {Promise<VaultCommitReceipt>}
  */
 export async function putVaultRecord(
   env,
   {
     vaultKey = DEFAULT_VAULT_KEY,
-    envelope,
+    envelope: rawEnvelope,
     expectedRevision = 0,
     deviceId = '',
     recreate = false,
   } = {}
 ) {
   const key = normalizeVaultKey(vaultKey);
-  const validated = validateVaultEnvelope(envelope);
+  const validated = validateVaultEnvelope(rawEnvelope);
   const { serialized, byteSize } = validated;
-  envelope = validated.envelope;
+  const envelope = validated.envelope;
   const expected = Math.max(0, Math.floor(Number(expectedRevision) || 0));
   const actor = normalizeDeviceId(deviceId);
   const now = Date.now();
@@ -338,6 +383,7 @@ export async function putVaultRecord(
       throw new Error(schema.error || 'D1 schema 初始化失败，无法保存密码库。');
     }
 
+    /** @type {StoredEnvelopeProtocol} */
     const protocol = globalThis.VaultEnvelope;
     if (envelope.v === 2 || expected > 0) {
       const previous = await readRawRecord(env, key);
@@ -363,7 +409,7 @@ export async function putVaultRecord(
         const sameKdf = before && envelope.kdf.salt === current.envelope.kdf.salt &&
           envelope.kdf.iterations === current.envelope.kdf.iterations;
         if (next.purpose !== 'sync' || next.revision !== expected + 1 || next.parent !== parent ||
-            (before ? (next.id !== before.id || next.generation !== before.generation + (sameKdf ? 0 : 1))
+            (before ? (next.id !== before.id || next.generation !== advanceStoredGeneration(before.generation, sameKdf ? 0 : 1))
               : next.generation !== 1)) {
           throw Object.assign(new Error('密文提交与当前密码库版本不匹配。'), { status: 409, code: 'VAULT_CHAIN' });
         }
@@ -444,6 +490,9 @@ export async function putVaultRecord(
   throw Object.assign(new Error('云端保存需要配置 D1（DB）。本地编辑和导出仍可用。'), { status: 503 });
 }
 
+/** @param {VaultMutationEnv} env @param {{vaultKey?:string, expectedRevision?:number}} [options]
+ * @returns {Promise<{ok:true, deleted:boolean}>}
+ */
 export async function deleteVaultRecord(env, { vaultKey = DEFAULT_VAULT_KEY, expectedRevision } = {}) {
   const key = normalizeVaultKey(vaultKey);
   if (!isD1Enabled(env)) {
