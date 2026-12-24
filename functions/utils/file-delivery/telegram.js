@@ -1,3 +1,5 @@
+// @ts-check
+/// <reference path="../../../types/worker-file-fetch.d.ts" />
 // Telegram file readers: ordinary, signed and manifest-backed. Public gates stay in the route.
 import { collectTelegramEnv } from '../collect-telegram-storage.js';
 import { putKvFileMetadata, putRecordIndex } from '../file-record.js';
@@ -10,6 +12,17 @@ import {
   resolveTelegramFilePathDetailed,
 } from './telegram-origin.js';
 
+/** @typedef {import('../metadata-d1.js').FileMetadata} FileMetadata */
+/**
+ * A regular read can use the token alone; path-cache KV, intake read scope
+ * and D1 are not mandatory for every Telegram file.
+ * @typedef {Record<string, unknown> & {TG_BOT_TOKEN?: string, COLLECT_TELEGRAM_READ_SCOPE?: string,
+ *   img_url?: {get: (key: string) => Promise<string|null>, put: (key: string, path: string, options: {expirationTtl: number}) => Promise<unknown>,
+ *     delete: (key: string) => Promise<unknown>}, DB?: unknown}} TelegramReadEnv
+ */
+/** @typedef {import('../core-contracts.js').FileDeliveryAdapter<TelegramReadEnv, FileMetadata>} TelegramReader */
+
+/** @param {Parameters<TelegramReader>[0]} context @param {string} fileId @param {Parameters<TelegramReader>[2]} [record] @returns {ReturnType<TelegramReader>} */
 export async function handleTelegramFile(context, fileId, record = null) {
   const {request}=context;
   const metadata=record?.metadata||{};
@@ -82,9 +95,9 @@ async function serveTelegramFile(context, env, fileId, fileName, mimeType) {
  * `cf.cacheTtl: 0`：不让 Cloudflare 在这一跳上自行缓存 —— 字节是否该缓存
  * 由交付路径的字节缓存（Cache API）统一决定，避免两处缓存互相打架。
  *
- * @param env - Pages 环境。
- * @param request - 原始请求（取 Range 与方法）。
- * @param filePath - 已解析的 file_path。
+ * @param {Record<string, unknown>} env - Pages 环境。
+ * @param {Request} request - 原始请求（取 Range 与方法）。
+ * @param {string} filePath - 已解析的 file_path。
  * @returns {Promise<Response>}
  */
 async function fetchTelegramUpstream(env, request, filePath) {

@@ -77,6 +77,7 @@ import { inferFileType } from './file-type.js';
  * @property {string} [hfPath]
  * @property {string} [webdavPath]
  * @property {string} [githubStorageKey]
+ * @property {import('./collect-telegram-storage.js').TelegramIdentity} [collectTelegram]
  * @property {string} [discordMessageId]
  * @property {string} [contentSha]
  * @property {string} [sha256]

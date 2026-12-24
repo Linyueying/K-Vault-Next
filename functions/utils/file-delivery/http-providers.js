@@ -1,3 +1,4 @@
+// @ts-check
 // HTTP-backed storage adapters. Keep each provider’s metadata, HEAD and Range behavior explicit.
 import { getDiscordFileUrl } from '../discord.js';
 import { upstreamByteLength } from '../download-length.js';
@@ -13,6 +14,12 @@ import {
   isHeadRequest,
 } from './responses.js';
 
+/** @typedef {import('../metadata-d1.js').FileMetadata} FileMetadata */
+/** @typedef {import('../core-contracts.js').LegacyFileLookup<FileMetadata>} MetadataLookup */
+/** @typedef {MetadataLookup & import('../s3-native-plan.js').S3Env} S3ReadEnv */
+/** @typedef {import('../core-contracts.js').FileDeliveryAdapter<S3ReadEnv, FileMetadata>} S3Reader */
+
+/** @param {Parameters<S3Reader>[0]} context @param {string} fileId @param {Parameters<S3Reader>[2]} [record] @returns {ReturnType<S3Reader>} */
 export async function handleS3File(context, fileId, record = null) {
   const { request, env } = context;
 
@@ -221,6 +228,7 @@ export async function handleGitHubFile(context, fileId, record = null) {
   });
 }
 
+/** @param {MetadataLookup} env @param {string} fileId @param {string[]} [prefixes] @returns {Promise<{metadata: FileMetadata|null}|null>} */
 async function findRecordByPrefixes(env, fileId, prefixes = []) {
   if (!env.img_url) return null;
 
