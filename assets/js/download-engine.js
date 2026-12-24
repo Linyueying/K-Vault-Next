@@ -248,6 +248,12 @@
     return guide.href;
   }
 
+  function downloadStorageHint(file) {
+    var meta = file?.metadata;
+    return String(meta?.storageType || meta?.storage || file?.storageType ||
+      file?.storageMode || file?.storage || file?.targetMode || "").toLowerCase();
+  }
+
   /**
    * Chooses a local strategy; the downloader still probes ambiguous metadata
    * before relying on storage classification or attempting native fallback.
@@ -261,10 +267,7 @@
     if (input.accelerated) return "probe";
     var file = input.file || {};
     var meta = file.metadata || {};
-    var hint = String(
-      meta.storageType || meta.storage || file.storageType ||
-      file.storageMode || file.storage || file.targetMode || ""
-    ).toLowerCase();
+    var hint = downloadStorageHint(file);
     var explicit = file.telegramChunked ?? meta.telegramChunked;
     // In particular, old upload history, Show and URL-only preview have no
     // reliable classification. Unknown is not the same as ordinary storage.
@@ -542,6 +545,12 @@
     }
   }
 
+  function resumableUrl(url, source) {
+    var target = new URL(url, window.location.href);
+    if (source) target.searchParams.set("downloadSource", source);
+    return target.href;
+  }
+
   /**
    * Prepares the URL and an optional writer for large files. Call from the
    * user gesture when the native picker may open; a cancelled picker rejects.
@@ -553,8 +562,7 @@
    * @returns {Promise<{ url: string, writable: KVaultDownloadWriter | null }>}
    */
   async function prepareResumableDownload(url, fileName, size, source, options) {
-    var target = new URL(url, window.location.href);
-    if (source) target.searchParams.set("downloadSource", source);
+    var target = resumableUrl(url, source);
     var writable = null;
     // A separate user action can choose the browser's bounded staging path.
     if (!options?.useBrowserStorage && size > DL_DEFAULT_MAX_BLOB_BYTES &&
@@ -566,7 +574,7 @@
         if (err && err.name === "AbortError") throw err;
       }
     }
-    return { url: target.href, writable: writable };
+    return { url: target, writable: writable };
   }
 
   // =========================================================================
@@ -1220,8 +1228,15 @@
   // writes happen by position. Pause keeps committed data; version changes
   // rebuild at most once; commit only runs after full verification.
 
+  function downloadConcurrency(opts) {
+    return Math.max(1, Math.min(DL_MAX_CONCURRENCY, Math.floor(Number(opts.maxConcurrency) || DL_MAX_CONCURRENCY)));
+  }
+
+  function telegramConcurrency(ctx) {
+    return Math.min(ctx.maxConcurrency, ctx.spool ? 2 : 3);
+  }
+
   function createTransferContext(url, opts) {
-    var maxConcurrency = Math.max(1, Math.min(DL_MAX_CONCURRENCY, Math.floor(Number(opts.maxConcurrency) || DL_MAX_CONCURRENCY)));
     var blobBudget = Number(opts.maxBlobBytes);
     var maxBlobBytes = Number.isFinite(blobBudget) && blobBudget > 0 ? blobBudget : DL_DEFAULT_MAX_BLOB_BYTES;
     var baseHeaders = sanitizeBaseHeaders(opts.headers);
@@ -1236,7 +1251,7 @@
       opts: opts,
       origin: origin,
       liveMode: opts.liveTelegram === true && !opts.writable && opts.autoSave !== false,
-      maxConcurrency: maxConcurrency,
+      maxConcurrency: downloadConcurrency(opts),
       maxBlobBytes: maxBlobBytes,
       baseHeaders: baseHeaders,
       writable: opts.writable || null,
@@ -1267,6 +1282,7 @@
         if (ctx.cancelled) throw new Error("__CANCELLED__");
       },
       abortRequests: function () {
+        ctx.batch?.discard();
         ctx.controllers.forEach(function (ctrl) { ctrl.abort(); });
       },
       abortWriter: function () {
@@ -1396,6 +1412,7 @@
         }
         try { return await operation(); }
         catch (err) {
+          ctx.batch?.discard();
           ctx.checkCancelled();
           if (err.kind === "pause") continue;
           if (err.kind && err.kind !== "retry") throw err;
@@ -1424,38 +1441,43 @@
     return ctx;
   }
 
-  function probeDownloadTarget(ctx) {
+  function requestDownloadHead(ctx) {
     var target = new URL(ctx.url, window.location.href);
     var probeHeaders = ctx.baseHeaders;
     if (ctx.opts.requireTelegramChunks && target.origin === new URL(window.location.href).origin &&
         target.pathname.startsWith("/file/")) {
       probeHeaders = Object.assign({}, ctx.baseHeaders, { "X-KVault-Download-Start": "1" });
     }
+    return ctx.request("HEAD", probeHeaders, 20000, function (res) {
+      if (ctx.liveMode && res.status === 409 && res.headers.get("X-KVault-Download-Error") === "live-disabled") {
+        throw liveUnavailable("站点已关闭实验性流式下载。", "disabled");
+      }
+      ctx.checkStatus(res);
+      var headers = res.headers;
+      if (res.status !== 200 || headers.has("Content-Range")) {
+        throw downloadError("探测响应不是完整文件", "invalid");
+      }
+      var tag = headers.get("ETag");
+      return {
+        length: downloadLength(headers),
+        tag: tag,
+        etag: strongDownloadTag(tag),
+        observedTag: tag !== null,
+        modified: headers.get("Last-Modified"),
+        supportsRange: (headers.get("Accept-Ranges") || "").toLowerCase() === "bytes",
+        contentType: headers.get("Content-Type") || "application/octet-stream",
+        storageHint: (headers.get("X-KVault-Storage") || "").toLowerCase(),
+        pathPrefetch: headers.get("X-KVault-Path-Prefetch") === "1",
+        lengths: headers.get("X-KVault-Chunk-Lengths"),
+        chunkSize: headers.get("X-KVault-Chunk-Size"),
+      };
+    });
+  }
+
+  // A queued probe gets one attempt. Only the foreground job can retry.
+  function probeDownloadTarget(ctx) {
     return ctx.retrySerial(function () {
-      return ctx.request("HEAD", probeHeaders, 20000, function (res) {
-        if (ctx.liveMode && res.status === 409 && res.headers.get("X-KVault-Download-Error") === "live-disabled") {
-          throw liveUnavailable("站点已关闭实验性流式下载。", "disabled");
-        }
-        ctx.checkStatus(res);
-        var headers = res.headers;
-        if (res.status !== 200 || headers.has("Content-Range")) {
-          throw downloadError("探测响应不是完整文件", "invalid");
-        }
-        var tag = headers.get("ETag");
-        return {
-          length: downloadLength(headers),
-          tag: tag,
-          etag: strongDownloadTag(tag),
-          observedTag: tag !== null,
-          modified: headers.get("Last-Modified"),
-          supportsRange: (headers.get("Accept-Ranges") || "").toLowerCase() === "bytes",
-          contentType: headers.get("Content-Type") || "application/octet-stream",
-          storageHint: (headers.get("X-KVault-Storage") || "").toLowerCase(),
-          pathPrefetch: headers.get("X-KVault-Path-Prefetch") === "1",
-          lengths: headers.get("X-KVault-Chunk-Lengths"),
-          chunkSize: headers.get("X-KVault-Chunk-Size"),
-        };
-      });
+      return ctx.batch?.take(ctx) || requestDownloadHead(ctx);
     }, 3);
   }
 
@@ -1475,7 +1497,7 @@
       }
       ctx.active = 1;
       try {
-        await ctx.request("GET", headers, estimateDownloadTimeout(size || DL_MIN_SEGMENT_BYTES, ctx.speed), async function (res, touch, check, signal) {
+        var receiving = ctx.request("GET", headers, estimateDownloadTimeout(size || DL_MIN_SEGMENT_BYTES, ctx.speed), async function (res, touch, check, signal) {
           ctx.checkStatus(res);
           if ((res.headers.get("X-KVault-Storage") || "").toLowerCase() === "telegram-chunked") {
             throw downloadError("下载期间文件存储已改变", "version");
@@ -1518,6 +1540,8 @@
           }, Boolean(ctx.writable), Math.min(ctx.maxBlobBytes, MAX_TELEGRAM_SLICE_BYTES));
           if (size !== null && offset !== size) throw new Error("下载流提前中断");
         });
+        ctx.batch?.warm(ctx);
+        await receiving;
       } finally {
         ctx.active = 0;
       }
@@ -1551,7 +1575,7 @@
 
   async function runSegmentedRangeTransfer(ctx, meta, telegram, lengths, chunkSize) {
     var count = lengths ? lengths.length : Math.ceil(ctx.total / chunkSize);
-    var lanes = Math.min(count, ctx.maxConcurrency, telegram ? (ctx.spool ? 2 : 3) : DL_MAX_CONCURRENCY);
+    var lanes = Math.min(count, telegram ? telegramConcurrency(ctx) : ctx.maxConcurrency);
     var limit = ctx.spool ? 1 : lanes;
     var streamToDisk = telegram && Boolean(ctx.writable);
     // A legacy fetch with only arrayBuffer still needs space for the full response.
@@ -1583,6 +1607,7 @@
       new URL(ctx.url, window.location.href).pathname.startsWith("/file/");
 
     function scheduleRetry(seg, error, generation, discardedBytes) {
+      ctx.batch?.discard();
       if (!planSegmentRetry(ctx, seg, error, telegram)) {
         retries.push(seg);
         if (discardedBytes) {
@@ -1790,6 +1815,9 @@
             }
           }
         }
+        // All ranges have been dispatched. Never take a lane from this file,
+        // including while OPFS is still ramping up.
+        if (next === count && ctx.active && (!ctx.spool || ctx.active < limit)) ctx.batch?.warm(ctx);
         await ctx.wait(retryAt - now);
       }
     } finally {
@@ -2089,8 +2117,12 @@
    * @returns {KVaultDownloadJob}
    */
   function downloadResumable(url, options) {
-    var opts = options || {};
+    return startResumableDownload(url, options || {});
+  }
+
+  function startResumableDownload(url, opts, batch) {
     var ctx = createTransferContext(url, opts);
+    ctx.batch = batch;
 
     function fallback(reason, meta) {
       return { fallbackNative: true, reason: reason, totalBytes: ctx.total, storageHint: meta.storageHint };
@@ -2155,6 +2187,7 @@
       throw err;
     }).finally(async function () {
       ctx.settled = true;
+      ctx.batch = null;
       ctx.tracker.clearTimer();
       if (window.removeEventListener) {
         window.removeEventListener("online", ctx.notify);
@@ -2243,7 +2276,7 @@
     return { kind: attempted ? "interrupted" : "failed", type: "error", message: message, id: id };
   }
 
-  function downloadObservation(input) {
+  function downloadObservation(input, onRemove) {
     var path = scope.location?.pathname || "";
     var admin = /^\/admin(?:\/|\.html$|$)/.test(path);
     var workbench = /^\/upload(?:\.html|\/)?$/.test(path) && input.trackTransfer === true;
@@ -2281,6 +2314,7 @@
       if (!queued) return;
       queued = false;
       removed = true;
+      onRemove?.();
       publish("finish", { status: "cancelled", detail: detail });
     }
     return {
@@ -2362,6 +2396,90 @@
     };
   }
 
+  function cleanDownloadParams(url) {
+    url.searchParams.delete("preview");
+    url.searchParams.delete("dl");
+    if (url.searchParams.get("downloadMode") === "tg-live") url.searchParams.delete("downloadMode");
+  }
+
+  function telegramBatchTarget(input, transport) {
+    return transport === "telegram" || (transport === "probe" &&
+      ["telegram", "telegram-chunked"].includes(downloadStorageHint(input.file)));
+  }
+
+  // Borrow a free lane at the tail of a Telegram file for just the next HEAD.
+  // The queued entry still owns no bytes, writer, attachment or UI controls.
+  function createBatchProbe(files, queue) {
+    var pending = null;
+    var attempted = -1;
+    function discard(index) {
+      if (!pending || (index !== undefined && index !== pending.index)) return;
+      pending.owner.abortRequests();
+      pending = null;
+    }
+    function warm(ctx) {
+      var index = batch.index + 1;
+      if (pending || attempted === index || index >= files.length ||
+          ctx.active >= telegramConcurrency(ctx) ||
+          ctx.cancelled || ctx.pauseEpoch || ctx.metrics.retries || ctx.offline() ||
+          ctx.cooldownUntil() > Date.now()) return;
+      attempted = index;
+      var input = files[index];
+      try {
+        if (queue[index]?.removed || input.blob != null || input.loadBlob || input.liveTelegram ||
+            downloadConcurrency(input) === 1) return;
+        var url = webDownloadUrl(input.url);
+        if (!url || url.origin !== window.location.origin || !url.pathname.startsWith("/file/")) return;
+        var transport = downloadStrategy(input, url);
+        if (!telegramBatchTarget(input, transport) || (input.allowStart && input.allowStart() !== true)) return;
+        cleanDownloadParams(url);
+        var href = resumableUrl(url.href, input.source);
+        if (href === ctx.url) return;
+        var owner = createTransferContext(href, { requireTelegramChunks: transport === "telegram" });
+        var result = requestDownloadHead(owner).then(
+          function (meta) { return { meta: meta }; },
+          function (error) { return { error: error }; }
+        );
+        pending = { index: index, owner: owner, result: result };
+      } catch (_) { /* Optional preparation cannot fail the current file. */ }
+    }
+    function take(ctx) {
+      var head = pending;
+      if (!head) return null;
+      if (head.index !== batch.index || head.owner.url !== ctx.url ||
+          head.owner.opts.requireTelegramChunks !== ctx.opts.requireTelegramChunks ||
+          Date.now() - head.owner.startedAt > 30000) {
+        discard();
+        return null;
+      }
+      var epoch = ctx.pauseEpoch;
+      return head.result.then(function (response) {
+        if (head === pending) pending = null;
+        ctx.checkCancelled();
+        if (epoch !== ctx.pauseEpoch) throw downloadError("__PAUSED__", "pause");
+        if (response.error) {
+          if (response.error.status === 429) {
+            ctx.metrics.rateLimits++;
+            ctx.rateHits++;
+            // The probe already installed the origin-wide Retry-After deadline.
+            response.error.retryAfterMs = 0;
+          }
+          throw response.error;
+        }
+        // A speculative header must never authorize a native fallback. Check
+        // storage moves, oversized ordinary files and unpinned versions afresh.
+        var meta = response.meta;
+        if (!meta.etag || (meta.storageHint !== "telegram-chunked" &&
+            (ctx.opts.requireTelegramChunks || meta.length > ctx.maxBlobBytes))) {
+          return requestDownloadHead(ctx);
+        }
+        return meta;
+      });
+    }
+    var batch = { index: 0, warm: warm, take: take, discard: discard };
+    return batch;
+  }
+
   /**
    * Creates isolated scheduling state. Production uses the shared instance;
    * adapters may provide the same preparation, engine and notice contracts.
@@ -2429,11 +2547,7 @@
         var transport = reviewRoute && input.telegram && input.source === "direct"
           ? "telegram"
           : downloadStrategy(input, url);
-        if (fileRoute || reviewRoute) {
-          url.searchParams.delete("preview");
-          url.searchParams.delete("dl");
-          if (url.searchParams.get("downloadMode") === "tg-live") url.searchParams.delete("downloadMode");
-        }
+        if (fileRoute || reviewRoute) cleanDownloadParams(url);
         var guide = downloadGuideUrl(reviewRoute ? "/admin/shares" : input.guideUrl, url.href);
         if (/^https?:$/.test(url.protocol) && guardDownload(guide, fileName)) return result("guided");
 
@@ -2492,7 +2606,7 @@
         });
         writable = prepared.writable;
         preparing = false;
-        job = engine(prepared.url, {
+        var options = {
           fileName: fileName,
           writable: writable,
           ...(live ? { liveTelegram: true, headers: input.headers, credentials: input.credentials } : {}),
@@ -2504,7 +2618,11 @@
             try { input.onProgress?.(progress); } catch (ignored) { /* presentation only */ }
           } : undefined,
           offerSaveLocation: true,
-        });
+        };
+        job = batch && fileRoute && prepare === prepareResumableDownload && engine === downloadResumable &&
+          telegramBatchTarget(input, transport)
+          ? startResumableDownload(prepared.url, options, batch)
+          : engine(prepared.url, options);
         observation?.started(job);
         if (input.onJob) {
           input.onJob(job);
@@ -2614,17 +2732,20 @@
       downloadBatchActive = true;
       var outcomes = [];
       var queue = [];
+      var batch = createBatchProbe(files, queue);
       try {
         // Keep the first handoff inside the original click, even for a large
-        // selection. Queued cards are passive until the serial scheduler reaches them.
-        var first = scheduleOne(files[0], true, files.length - 1);
+        // selection. Only the foreground job can request bytes and save.
+        var first = scheduleOne(files[0], batch, files.length - 1);
         for (var q = 1; q < files.length; q++) {
-          queue[q] = downloadObservation(files[q]);
+          queue[q] = downloadObservation(files[q], batch.discard.bind(null, q));
           queue[q]?.queue();
         }
         for (var i = 0; i < files.length; i++) {
+          batch.index = i;
           if (queue[i]?.removed) { outcomes.push({ kind: "cancelled" }); continue; }
-          var item = await (i === 0 ? first : scheduleOne(files[i], true, files.length - i - 1, queue[i]));
+          var item = await (i === 0 ? first : scheduleOne(files[i], batch, files.length - i - 1, queue[i]));
+          if (item.kind !== "saved") batch.discard();
           outcomes.push(item);
           if (item.kind === "needs-location" || item.kind === "cancelled" ||
               item.kind === "save-cancelled" || item.kind === "guided") break;
@@ -2634,6 +2755,7 @@
         }
         return { kind: "batch", outcomes: outcomes, notStarted: files.length - outcomes.length };
       } finally {
+        batch.discard();
         queue.forEach(function (item) { item?.discard("本批已停止，此文件未开始下载"); });
         downloadBatchActive = false;
       }
