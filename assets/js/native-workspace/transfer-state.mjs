@@ -422,7 +422,7 @@ export function createWorkspaceTransfers(workspace, hooks = {}) {
       sharePath:links.sharePath,shareSlug:links.shareSlug,shareProtected:!!receipt.sharePasswordProtected,shareRequested:row.shareRequested,
       shareExpiresAt:Number(receipt.shareExpiresAt) || 0};
     accepted.set(row,'receipt:'+ ++serial);
-    row.storage=storage;row.status='done'; row.detail=links.link?'已收到存储回执':'文件已保存；分享链接未确认。'; row.bytes=row.total=size;
+    row.storage=storage;row.status='done'; row.detail=links.link?'上传完成':'文件已保存；分享链接未确认。'; row.bytes=row.total=size;
     row.url=url; row.link=links.link; row.name=name;
     try {
       const storage = readStorage();
