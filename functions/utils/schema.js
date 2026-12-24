@@ -1,3 +1,4 @@
+// @ts-check
 import { emitOperationalEvent } from './operational-events.js';
 /**
  * D1 schema 定义与运行时自动迁移（**SQL 的唯一来源**）。
@@ -46,7 +47,43 @@ import { emitOperationalEvent } from './operational-events.js';
  * @module schema
  */
 
-/** D1 是否可用（绑定名 DB）。 */
+/**
+ * D1's read-only probes. Rows are typed at their SQL projection, not by
+ * guessing from the contents of a historical KV record.
+ * @template {Record<string, unknown>} Row
+ * @typedef {{success?: boolean, results?: Row[]}} SchemaRows
+ */
+/** @typedef {{all: <Row extends Record<string, unknown> = Record<string, unknown>>() => Promise<SchemaRows<Row>>}} ReadProbe */
+/** @typedef {{prepare: (sql: string) => ReadProbe}} SchemaReader */
+/** D1 write results may carry more fields; only an explicit false is rejected by requireWrite.
+ * @typedef {{success?: boolean, meta?: unknown, results?: unknown}} MigrationReceipt
+ */
+/** @typedef {ReadProbe & {bind: (...values: (string|number|null)[]) => MigrationStatement,
+ * first: () => Promise<Record<string, unknown>|null>, run: () => Promise<MigrationReceipt>}} MigrationStatement
+ */
+/** @typedef {{DB: {prepare: (sql: string) => MigrationStatement,
+ * batch: (statements: MigrationStatement[]) => Promise<MigrationReceipt[]>}}} BoundMigrationEnv
+ */
+/** @typedef {{DB: SchemaReader}} BoundReadEnv */
+/** @typedef {{name: string, type: string, pk: number, notnull: number, dflt_value: string|null}} TableColumn */
+/** @typedef {{version: string, applied_at: number|null}} AppliedMigration */
+/** @typedef {Partial<Record<string, boolean>>} PresenceMap */
+/**
+ * Missing key = not reported; a null column probe failed (false means it
+ * returned and the column was absent). Skipped counts omit the whole map;
+ * null in a requested map isn't a zero-row table.
+ * @typedef {{enabled: true, healthy: boolean, applied: AppliedMigration[], missing: string[],
+ * tables: PresenceMap, columns: Partial<Record<string, boolean|null>>, objects: PresenceMap,
+ * constraints: PresenceMap, counts: Partial<Record<string, number|null>>|null, error: string|null}} BoundSchemaStatus
+ */
+/** @typedef {BoundSchemaStatus | {enabled: false, healthy: false, reason: string}} SchemaStatus */
+
+/**
+ * D1 是否可用（绑定名 DB）。Preserve the caller's declared binding type.
+ * @template {{DB?: {prepare?: unknown}|null}} E
+ * @param {E|null|undefined} env
+ * @returns {env is E & {DB: NonNullable<E['DB']>}}
+ */
 function isD1Enabled(env) {
   return Boolean(env && env.DB && typeof env.DB.prepare === 'function');
 }
@@ -1114,7 +1151,7 @@ export async function ensureSchema(env, { force = false } = {}) {
  *   · 新部署带来的新迁移会被自动应用
  *   · 即使 meta 表丢失（极罕见）也有 guard / IF NOT EXISTS 兜底
  *
- * @param {any} env
+ * @param {BoundMigrationEnv} env
  * @returns {Promise<{ok: boolean, applied?: string[], error?: string}>}
  */
 async function runMigrations(env) {
@@ -1166,10 +1203,12 @@ async function runMigrations(env) {
   }
 }
 
+/** @param {MigrationReceipt|null|undefined} result @param {string} step */
 function requireWrite(result, step) {
   if (result?.success === false) throw new Error(`D1 schema write failed: ${step}`);
 }
 
+/** @param {BoundMigrationEnv} env @param {string} version @param {string[]} statements */
 async function applyMigrationBatch(env, version, statements) {
   const results = await env.DB.batch([
     ...statements.map(sql => env.DB.prepare(sql)),
@@ -1181,6 +1220,12 @@ async function applyMigrationBatch(env, version, statements) {
   for (const result of results) requireWrite(result, version);
 }
 
+/**
+ * @template {Record<string, unknown>} Row
+ * @param {SchemaRows<Row>|null|undefined} response
+ * @param {string} probe
+ * @returns {Row[]}
+ */
 function requireRows(response, probe) {
   if (response?.success === false || !Array.isArray(response?.results)) {
     throw new Error(`D1 schema probe failed: ${probe}`);
@@ -1188,11 +1233,14 @@ function requireRows(response, probe) {
   return response.results;
 }
 
+/** @param {BoundReadEnv} env @param {string} table @returns {Promise<Map<string, TableColumn>>} */
 async function tableInfo(env, table) {
+  /** @type {SchemaRows<TableColumn>} */
   const result = await env.DB.prepare(`PRAGMA table_info(${table})`).all();
   return new Map(requireRows(result, table).map((row) => [String(row.name), row]));
 }
 
+/** @param {BoundReadEnv} env @param {{table: string, column: string}} guard */
 async function guardAllows(env, guard) {
   const columns = await tableInfo(env, guard.table);
   if (!columns.size) throw new Error(`D1 migration guard table missing: ${guard.table}`);
@@ -1227,13 +1275,16 @@ const COLLECT_CONSTRAINTS = {
     "backend TEXT NOT NULL CHECK(backend IN ('telegram','r2'))"],
 };
 
+/** @param {unknown} sql */
 function normalizedDdl(sql) {
   return String(sql || '').replace(/\bIF\s+NOT\s+EXISTS\b/gi, '').replace(/\s+/g, '').replace(/;$/, '').toLowerCase();
 }
 
 // Some restore tools copy rows and schema_migrations but omit triggers. A
 // marker alone must not enable Show, nor should a damaged gallery stop uploads.
+/** @param {BoundReadEnv} env @returns {Promise<PresenceMap>} */
 export async function inspectShowSource(env) {
+  /** @type {SchemaRows<{name: string, sql: string|null}>} */
   const result = await env.DB.prepare(
     "SELECT name, sql FROM sqlite_master WHERE name LIKE 'show_source_%' OR name='idx_show_source'"
   ).all();
@@ -1254,6 +1305,7 @@ const COLLECT_TELEGRAM_COLUMNS = M0037_FILE_REQUEST_TELEGRAM.slice(1).map(sql =>
   return { table, column, type, defaultValue, sql };
 });
 
+/** @param {TableColumn|undefined} row @param {string} type @param {string|undefined} defaultValue */
 function correctTelegramColumn(row, type, defaultValue) {
   if (!row || row.type?.toUpperCase() !== type || Number(row.pk) !== 0) return false;
   if (defaultValue === undefined) return Number(row.notnull) === 0 && row.dflt_value === null;
@@ -1263,6 +1315,7 @@ function correctTelegramColumn(row, type, defaultValue) {
 }
 
 const COLLECT_TABLES = [...Object.keys(COLLECT_BASE_COLUMNS), 'collect_preferences'];
+/** @param {BoundReadEnv} env */
 async function inspectCollect(env) {
   const [master, ...tableRows] = await Promise.all([
     env.DB.prepare("SELECT name, type, sql FROM sqlite_master WHERE name LIKE 'collect_%' OR name LIKE 'idx_collect_%'").all(),
@@ -1270,8 +1323,11 @@ async function inspectCollect(env) {
   ]);
   const byName = new Map(requireRows(master, 'collect sqlite_master').map(row => [row.name, row]));
   const tables = new Map(COLLECT_TABLES.map((table, i) => [table, tableRows[i]]));
+  /** @type {PresenceMap} */
   const columns = {};
+  /** @type {PresenceMap} */
   const objects = {};
+  /** @type {PresenceMap} */
   const constraints = {};
   for (const [table, names] of Object.entries(COLLECT_BASE_COLUMNS)) {
     for (const column of names) columns[`${table}.${column}`] = tables.get(table).has(column);
@@ -1296,6 +1352,7 @@ async function inspectCollect(env) {
   return { columns, objects, constraints, preferencesPresent: byName.has('collect_preferences') };
 }
 
+/** @param {Awaited<ReturnType<typeof inspectCollect>>} shape */
 function collectRepairPlan(shape) {
   const preferences = 'collect_preferences';
   const errors = [
@@ -1323,6 +1380,7 @@ function collectRepairPlan(shape) {
   return statements;
 }
 
+/** @param {BoundMigrationEnv} env @param {boolean} recorded */
 async function reconcileCollectTelegram(env, recorded) {
   const id = COLLECT_TELEGRAM_MIGRATION;
   let statements = collectRepairPlan(await inspectCollect(env));
@@ -1347,7 +1405,7 @@ async function reconcileCollectTelegram(env, recorded) {
   return statements.length > 0;
 }
 
-/** 记录某个迁移版本已应用。 */
+/** 记录某个迁移版本已应用。 @param {BoundMigrationEnv} env @param {string} version */
 function appliedStatement(env, version) {
   return env.DB.prepare(
     `INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)
@@ -1355,6 +1413,7 @@ function appliedStatement(env, version) {
   ).bind(version, now());
 }
 
+/** @param {BoundMigrationEnv} env @param {string} version */
 async function markApplied(env, version) {
   requireWrite(await appliedStatement(env, version).run(), version);
 }
@@ -1400,6 +1459,7 @@ const REQUIRED_COLUMNS = [
   { table: 'show_entries', column: 'source_ref' },
 ];
 
+/** @param {BoundReadEnv} env @param {string} table @param {string} column @returns {Promise<boolean|null>} */
 async function columnExists(env, table, column) {
   try {
     return (await tableInfo(env, table)).has(column);
@@ -1413,8 +1473,9 @@ async function columnExists(env, table, column) {
  *
  * **不触发迁移**（不写任何东西）——主动修复使用 `ensureSchema(env, { force: true })`。
  *
- * @param {any} env
+ * @param {{DB?: SchemaReader|null}|null|undefined} env
  * @param {{counts?: boolean}} [options] counts=false 时跳过行数统计（大表更快）
+ * @returns {Promise<SchemaStatus>}
  */
 export async function schemaStatus(env, options = {}) {
   const withCounts = options.counts !== false;
@@ -1427,6 +1488,7 @@ export async function schemaStatus(env, options = {}) {
     };
   }
 
+  /** @type {BoundSchemaStatus} */
   const result = {
     enabled: true,
     healthy: false,
@@ -1442,6 +1504,7 @@ export async function schemaStatus(env, options = {}) {
 
   // 1) 已应用的迁移版本
   try {
+    /** @type {SchemaRows<AppliedMigration>} */
     const res = await env.DB.prepare(
       `SELECT version, applied_at FROM ${META_TABLE} ORDER BY version`
     ).all();
@@ -1500,6 +1563,7 @@ export async function schemaStatus(env, options = {}) {
         continue;
       }
       try {
+        /** @type {SchemaRows<{n: number}>} */
         const res = await env.DB.prepare(`SELECT COUNT(*) AS n FROM ${table}`).all();
         result.counts[table] = res?.results?.[0]?.n ?? null;
       } catch (error) {
