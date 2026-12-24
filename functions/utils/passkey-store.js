@@ -1,3 +1,4 @@
+// @ts-check
 import { validAuthOrigin } from './auth-request.js';
 import { ensureAuthSchema } from './schema.js';
 import { generateSessionToken, hasSessionDatabase } from './auth-sessions.js';

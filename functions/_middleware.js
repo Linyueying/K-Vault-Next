@@ -1,3 +1,4 @@
+// @ts-check
 /**
  * 根级中间件 —— 阻止生产环境把源码 / 配置 / 开发产物当静态资源发出去。
  *
@@ -152,8 +153,17 @@ const SECURITY_HEADERS = {
     "frame-ancestors 'self'",
 };
 
+/**
+ * @typedef {Parameters<typeof serveWorkspacePage>[0] & {
+ *   env: import('./utils/auth-sessions.js').AuthEnv & import('./utils/d1-authority.js').D1AuthorityEnv,
+ *   next: (request?: Request) => Promise<Response>
+ * }} SiteContext
+ * @typedef {{matches: (path: string) => boolean, max: number, public?: boolean, media?: boolean,
+ *   hits: Map<string, number>, windowStart: number}} SiteRateBucket
+ */
 const LOCAL_WINDOW_MS = 60_000;
 // 路径只用于选桶。各 IP 在桶内共享额度，媒体的 Range 和缩略图批量加载有独立额度。
+/** @type {SiteRateBucket[]} */
 const rateBuckets = [
   { matches: (path) => path === '/api/collect' || path === '/api/collect/', max: 384, public: false },
   { matches: (path) => path === '/api/share-info', max: 60, public: true },
@@ -169,6 +179,7 @@ const notFoundCooldown = createFailureCooldown({
   cooldownMs: 60_000,
 });
 
+/** @param {SiteRateBucket} bucket @param {string} ip */
 function localRateLimit(bucket, ip) {
   const now = Date.now();
   const windowStart = Math.floor(now / LOCAL_WINDOW_MS) * LOCAL_WINDOW_MS;
@@ -182,6 +193,7 @@ function localRateLimit(bucket, ip) {
   return 0;
 }
 
+/** @param {Request} request */
 function needsD1Authority(request) {
   if (request.method === 'OPTIONS') return false;
   const path = normalizePathname(new URL(request.url).pathname).replace(/\/+$/, '').toLowerCase();
@@ -193,6 +205,7 @@ function needsD1Authority(request) {
     path === base || path.startsWith(base + '/'));
 }
 
+/** @param {SiteContext} context @returns {Promise<Response>} */
 export async function onRequest(context) {
   // 预览部署门禁必须排在**最前面**：它要在静态资源回落、业务中间件、
   // 甚至是下面的静态文件黑名单之前生效，否则 `/wrangler.toml` 之类的
@@ -251,6 +264,7 @@ export async function onRequest(context) {
   }
 }
 
+/** @param {SiteContext} context */
 function unavailableD1Response(context) {
   emitOperationalEvent('d1_unavailable', 'request');
   return harden(Response.json({
@@ -277,10 +291,14 @@ function tooManyRequests(retryAfterMs = 0) {
  *
  * 静态资源响应的 headers 有可能是只读的，直接 `set` 会抛；
  * 这时复制一份头再构造新 Response，而不是让整条请求 500。
+ * @param {Response} response
+ * @param {SiteContext} context
+ * @param {boolean} [hotlinkEnabled]
  */
 async function harden(response, context, hotlinkEnabled = false) {
   if (!response || !response.headers) return response;
 
+  /** @type {Record<string, string>} */
   const extra = { ...SECURITY_HEADERS };
   if (hotlinkEnabled) {
     // 仍可使用 handler 内部的字节缓存，每次对外交付都先经过 Referer 校验。
@@ -342,7 +360,9 @@ async function harden(response, context, hotlinkEnabled = false) {
   }
 }
 
-/** 复制一份响应头后重建 Response（用于只读 headers 或需要删头的场景） */
+/** 复制一份响应头后重建 Response（用于只读 headers 或需要删头的场景）
+ * @param {Response} response @param {Record<string, string>} extraHeaders @param {string[]} [dropHeaders]
+ */
 function rebuild(response, extraHeaders, dropHeaders = []) {
   const headers = new Headers(response.headers);
   for (const key of dropHeaders) headers.delete(key);

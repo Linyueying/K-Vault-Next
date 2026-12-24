@@ -1,3 +1,4 @@
+// @ts-check
 import { serveWorkspacePage } from '../utils/workspace-page.js';
 
 // Keep the browser URL (including legacy query arguments) while serving the
@@ -11,6 +12,7 @@ const HAS_EXTENSION = /\.[a-z0-9]+$/i;
  * 不用 `params.path`：catch-all 在不同 wrangler / Pages 版本下，
  * 对「单段」「多段」「带点号」的取值形态并不一致（数组 / 字符串 / 已解码），
  * 而这里要的只是「有没有扩展名」这一个判断，直接从 pathname 取最稳。
+ * @param {Request} request
  */
 function adminSubPath(request) {
   try {
@@ -21,6 +23,7 @@ function adminSubPath(request) {
   }
 }
 
+/** @param {Parameters<typeof serveWorkspacePage>[0] & {next: (request?: Request) => Promise<Response>}} context */
 export async function onRequest(context) {
   const { request } = context;
 

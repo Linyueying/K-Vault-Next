@@ -1,3 +1,4 @@
+// @ts-check
 import { emitOperationalEvent } from './operational-events.js';
 /**
  * 认证工具模块
