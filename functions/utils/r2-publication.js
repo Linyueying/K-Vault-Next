@@ -23,7 +23,7 @@ import { recoverStagedPublication } from './staged-upload-commit.js';
  * @property {unknown} [remoteSourceId]
  * @property {string} [folderPath]
  * @property {number} [chunkSize]
- * @property {string} [completionSha256]
+ * @property {string|null} [completionSha256]
  */
 
 /**
@@ -50,7 +50,7 @@ import { recoverStagedPublication } from './staged-upload-commit.js';
 /**
  * @typedef {object} R2PublicationLookup
  * @property {boolean} [conflict]
- * @property {any} [metadata]
+ * @property {import('./metadata-d1.js').FileMetadata|null} [metadata]
  */
 
 /**

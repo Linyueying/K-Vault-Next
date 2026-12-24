@@ -9,7 +9,7 @@ export function isSampledUpload(fileId) {
 
 /**
  * @param {unknown} value
- * @returns {boolean}
+ * @returns {value is import('./core-contracts.js').Sha256Hex}
  */
 export function isChunkSha256(value) {
   return typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
@@ -41,7 +41,8 @@ export async function chunkSha256(bytes) {
 export async function chunkStreamSha256(body) {
   // crypto.DigestStream is not in the TS 5.9 DOM lib; read it through a
   // cast so the runtime call stays exactly the same.
-  const DigestStreamCtor = /** @type {any} */ (crypto).DigestStream;
+  const DigestStreamCtor = /** @type {Crypto & {DigestStream: new (algorithm: 'SHA-256') =>
+    WritableStream<Uint8Array> & {digest: Promise<ArrayBuffer>}}} */ (crypto).DigestStream;
   const stream = new DigestStreamCtor('SHA-256');
   // A source error also aborts the sink. Observe both rejections, and wait
   // for the pipe (including cancellation) before inspecting its digest.

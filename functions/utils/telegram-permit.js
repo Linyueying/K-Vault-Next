@@ -434,6 +434,17 @@ export async function commitReceipt(db, task, index, ticket, receipt, nextSha, p
   return { saved: false };
 }
 
+/**
+ * D1 is authoritative on this route. The query aliases one-based part_number;
+ * no KV fallback or success inference from a pending ticket.
+ * @typedef {import('./core-contracts.js').TelegramPartReceipt} TelegramPartReceipt
+ * @typedef {{DB: {prepare: (sql: string) => {bind: (uploadId: string) => {all: () => Promise<{results: TelegramPartReceipt[]}>}}}} TelegramReceiptBindings
+ */
+/**
+ * @param {TelegramReceiptBindings} env
+ * @param {string} uploadId
+ * @returns {Promise<TelegramPartReceipt[]>}
+ */
 export async function listTelegramReceipts(env, uploadId) {
   const result = await env.DB.prepare(`SELECT part_number AS partNumber,size,etag,sha256
     FROM upload_parts WHERE upload_id=? ORDER BY chunk_index`).bind(uploadId).all();

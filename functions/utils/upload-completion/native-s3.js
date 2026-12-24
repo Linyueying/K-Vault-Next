@@ -1,14 +1,23 @@
+// @ts-check
 import { finalizeNativeS3 } from '../s3-native-upload.js';
 import { getRecordWithKey } from '../file-record.js';
 import { jsonResponse } from './contract.js';
 
 // A native multipart object is the only copy of the bytes. Recovered
 // publication reuses its file record only if the digest and locator agree.
+/** @typedef {import('../core-contracts.js').S3FileLocator} S3FileLocator */
+/** @typedef {import('./contract.js').PreparedPublication<S3FileLocator> & {storedMetadata: import('../metadata-d1.js').FileMetadata|null}} PreparedNativeS3 */
+/**
+ * @param {import('../s3-native-plan.js').S3Env & {DB?: unknown, img_url?: unknown}} env S3 credentials and delegated file-record bindings.
+ * @param {Pick<import('./contract.js').PreparationJob<import('../s3-native-upload.js').S3NativeTask>, 'taskData'|'expectedChecksums'|'completionSha256'>} job
+ * @returns {Promise<Response|PreparedNativeS3>}
+ */
 export async function prepareNativeS3Publication(env, { taskData, expectedChecksums, completionSha256 }) {
   let storedMetadata = null;
   const result = await finalizeNativeS3(env, taskData, expectedChecksums);
   if (result.response) return result.response;
   const metadataKey = `s3:${result.key}`;
+  /** @type {S3FileLocator} */
   const extraMetadata = { s3Key: result.key };
   if (result.versionId) extraMetadata.s3VersionId = result.versionId;
   if (result.recovered) {
