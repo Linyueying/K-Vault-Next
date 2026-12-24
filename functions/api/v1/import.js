@@ -132,7 +132,7 @@ function appendCommonMetadata(metadata, folderPath) {
   return folderPath ? { ...metadata, folderPath } : metadata;
 }
 
-async function uploadToTelegramStorage(env, { image, mime, fileName, extension, fileSize, folderPath }) {
+async function uploadToTelegramStorage(env, { image, mime, fileName, extension, fileSize, folderPath, contentSha }) {
   const file = image.toFile(fileName, mime);
   const { method: apiEndpoint, field } = getTelegramUploadMethodAndField(mime);
 
@@ -179,7 +179,7 @@ async function uploadToTelegramStorage(env, { image, mime, fileName, extension, 
       telegramChatId: envValue(env, 'TG_CHAT_ID'),
       signedLink: shouldUseSignedTelegramLinks(env),
     }, folderPath);
-    await persistMirrorMetadata(env, `${telegramFileId}.${extension}`, recordMetadata);
+    await writeImportMetadata(env, `${telegramFileId}.${extension}`, recordMetadata, contentSha);
   }
 
   try {
@@ -197,7 +197,7 @@ async function uploadToTelegramStorage(env, { image, mime, fileName, extension, 
   return { fileId: `${telegramFileId}.${extension}`, directId };
 }
 
-async function uploadToR2Storage(env, { bytes, mime, fileName, extension, fileSize, folderPath }) {
+async function uploadToR2Storage(env, { bytes, mime, fileName, extension, fileSize, folderPath, contentSha }) {
   if (!env.R2_BUCKET) throw new ImportError('STORAGE_NOT_CONFIGURED', 'R2 is not configured.', 400);
   const fileId = randomId('r2');
   const objectKey = `${fileId}.${extension}`;
@@ -213,13 +213,18 @@ async function uploadToR2Storage(env, { bytes, mime, fileName, extension, fileSi
     }, folderPath);
     const key = `r2:${objectKey}`;
     try {
-      await persistMirrorMetadata(env, key, recordMetadata);
+      await writeImportMetadata(env, key, recordMetadata, contentSha);
     } catch (error) {
       if (await canDiscardUncommittedFile(env, key)) await env.R2_BUCKET.delete(objectKey).catch(() => {});
       throw error;
     }
   }
   return { fileId: objectKey, directId: `r2:${objectKey}` };
+}
+
+function writeImportMetadata(env, key, metadata, contentSha) {
+  return persistMirrorMetadata(env, key, { ...metadata, ...(contentSha ? { contentSha } : {}) },
+    { requireRegistered: Boolean(contentSha) });
 }
 
 async function storeImage(env, storage, file) {
@@ -238,7 +243,7 @@ async function storeImage(env, storage, file) {
     byteLength: file.fileSize, sha256: file.sha256,
     fileName: file.fileName, extension: file.extension, folderPath: file.folderPath,
     contentType: file.mime, maxBytes: MAX_V1_IMPORT_BYTES,
-  }, persistMirrorMetadata);
+  }, (targetEnv, key, metadata) => writeImportMetadata(targetEnv, key, metadata, file.contentSha));
   const directId = result.src.slice('/file/'.length);
   return { fileId: deriveIndexId(directId), directId };
 }
@@ -327,7 +332,7 @@ export async function onRequestPost(context) {
     // Content dedup (requirement #11).
     if (deduplicate) {
       try {
-        // D1 优先（content_sha 唯一索引 + 90 天窗口），未命中回落 KV 的存量键。
+        // D1 优先（content_sha 查询索引 + 90 天窗口）；兼容模式可回落 KV。
         // 命中后还原成 `existing` 的原形状：
         //   · directId = kvKey（/file/<kvKey> 直接可用）
         //   · fileId   = 剥离存储前缀后的裸 ID（与 dispatcher 的返回一致）
@@ -380,7 +385,7 @@ export async function onRequestPost(context) {
     }
 
     const uploadResult = await storeImage(env, storage, {
-      image: fetched.image, sha256,
+      image: fetched.image, sha256, contentSha: deduplicate ? sha256 : undefined,
       mime,
       fileName,
       extension: fileName.split('.').pop().toLowerCase().replace(/[^a-z0-9]/g, '') || 'bin',
