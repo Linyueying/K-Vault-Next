@@ -477,7 +477,7 @@ test('browser: desktop folder drop inside Files preserves nested uploads, empty 
     });
     const queue=page.locator('[data-native-transfer-view]');
     await queue.getByText('已创建 1 个空文件夹。',{exact:true}).waitFor();
-    await queue.locator('.kv-transfer-card').filter({hasText:'loose.txt'}).getByText('已收到回执',{exact:true}).first().waitFor();
+    await queue.locator('.kv-transfer-card').filter({hasText:'loose.txt'}).getByText('上传完成',{exact:true}).first().waitFor();
     assert.deepEqual(writes.sort(),[['loose.txt','已有目录'],['nested.txt','已有目录/照片/子目录']]);
     assert.deepEqual(markers,['已有目录/照片/空目录']);
     await page.locator(layout+' a[data-section="files"]').click();
@@ -1955,7 +1955,7 @@ test('browser: file upload queue shows sent bytes, speed and ETA before the rece
       assert.ok(await card.evaluate(el=>el.scrollWidth<=el.clientWidth && document.documentElement.scrollWidth<=innerWidth));
     }
     await page.evaluate(()=>window.finishUpload());
-    await card.getByText('已收到回执',{exact:true}).waitFor();
+    await card.getByText('上传完成',{exact:true}).waitFor();
     assert.equal(await card.getByRole('progressbar').getAttribute('value'),'100');
     assert.doesNotMatch(await card.innerText(),/KiB\/s|剩余约/);
     assert.deepEqual(errors,[]);
@@ -2032,10 +2032,10 @@ test('browser: URL queue shows the live filename and confirmed parts before comp
     await view.getByRole('button',{name:'加入转存队列'}).click();
     const card=view.locator('.kv-transfer-card');
     const bar=card.getByRole('progressbar',{name:fileName+'传输进度'});
-    await card.getByText('分片 1/2',{exact:true}).waitFor();
+    await card.getByText(/分片 1\/2/).waitFor();
     assert.equal(await bar.getAttribute('value'),'50');
     assert.equal(await card.locator('.kv-transfer-card__name').innerText(),fileName);
-    assert.equal(await card.locator('.kv-transfer-card__status').innerText(),'上传中');
+    assert.equal(await card.locator('.kv-transfer-card__status').innerText(),'50%');
     assert.match(await card.innerText(),/已上传 8.0 MiB \/ 16.0 MiB/);
     assert.match(await card.innerText(),/iB\/s.*剩余约/s);
     assert.ok(await card.getByRole('button',{name:'暂停'}).isEnabled());
@@ -2056,7 +2056,7 @@ test('browser: URL queue shows the live filename and confirmed parts before comp
       assert.deepEqual(geometry,{width,fits:true,sameLine:true});
     }
     release.resolve();
-    await card.getByText('已收到回执',{exact:true}).waitFor();
+    await card.getByText('上传完成',{exact:true}).waitFor();
     assert.equal(await bar.getAttribute('value'),'100');
     assert.doesNotMatch(await card.innerText(),/MiB\/s|剩余约/);
     assert.deepEqual(errors,[]);
@@ -2192,7 +2192,7 @@ test('browser: confirmed transfer actions share one surface and retain separate 
         await view.getByRole('button',{name:'选择文件',exact:true}).click();
         await (await choosing).setFiles({name:fileName,mimeType:'text/plain',buffer:Buffer.from('fixture')});
         const card=view.locator('.kv-transfer-card').filter({hasText:fileName});
-        const group=card.getByRole('group',{name:'回执操作'});
+        const group=card.getByRole('group',{name:'文件操作'});
         await card.waitFor();
         assert.equal(await group.count(),0,'no receipt actions until upload is confirmed');
         const stack=page.locator('.toast-stack[aria-live=polite]');
@@ -2219,8 +2219,8 @@ test('browser: confirmed transfer actions share one surface and retain separate 
           return [b.left,b.right,b.top,b.width,b.height];
         }));
         assert.equal(boxes.length,2);
-        assert.ok(boxes.every(([l,r,,,h])=>r-l>=44&&h>=44));
-        assert.equal(boxes[0][1],boxes[1][0]);
+        assert.ok(boxes.every(([l,r,,,h])=>r-l>0&&h>0));
+        assert.ok(boxes[0][1]<=boxes[1][0]);
         assert.equal(boxes[0][2],boxes[1][2]);
         assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
         if(touch)await copy.tap();

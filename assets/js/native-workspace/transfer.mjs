@@ -106,7 +106,7 @@ export function taskCard(row) {
   const received=task?.receivedBytes ?? row.bytes;
   const percent=done ? 100 : total>0 && Number.isFinite(received)
     ? Math.min(99,Math.max(0,Math.floor(100*received/total))) : null;
-  const card={name:row.name,storage:row.storage,status:done?'已收到回执':phases[row.status],percent,
+  const card={name:row.name,storage:row.storage,status:done?'上传完成':phases[row.status],percent,
     amount:bytes(total),detail:row.detail,rate:'',eta:''};
   if(row.kind==='file' && (running || row.status==='paused') && total>0) {
     card.amount='已发送 '+bytes(received)+' / '+bytes(total);
@@ -204,8 +204,12 @@ function transferSurface(inline){return {
     const cards=computed(()=>items.value.map(r=>{
       const card=taskCard(r);
       if(r.kind==='url')card.storage=s.nodes.find(n=>n.id===card.storage)?.label || r.storage;
-      const showProgress=['running','paused'].includes(r.status) && !!card.amount;
-      return {r,card,showProgress};
+      const badge=r.status==='running' && card.percent!==null ? card.percent+'%' : card.status;
+      const meta=[card.storage,r.path || '根目录',card.amount].filter(Boolean).join(' · ');
+      const foot=r.status==='done' && card.detail==='上传完成'
+        ? '已保存到'+(r.path || '根目录')
+        : [card.detail,card.rate,card.eta].filter(Boolean).join(' · ');
+      return {r,card,badge,meta,foot};
     }));
     const observed=computed(()=>pageRows(s.observed).map(r=>{
       const active=r.kind==='download' && (r.status==='running' || r.status==='paused');
@@ -462,31 +466,24 @@ function transferSurface(inline){return {
               </transition>
             </details>
             <p v-if="!s.tasks.length && !s.observed.length" class="ntx-empty nv-empty"><svg class="nv-empty-mark" aria-hidden="true"><use href="#nv-transfer"/></svg>队列为空。开始传输后，进度会显示在这里。</p>
-            <ol ref="taskList" v-show="s.tasks.length" class="ntx-list kv-reorder" aria-label="本次传输"><li v-for="{r,card,showProgress} in cards" :key="r.id" class="kv-transfer-card">
-              <span class="kv-transfer-card__icon" aria-hidden="true"><i :class="icon(card)"></i></span>
+            <ol ref="taskList" v-show="s.tasks.length" class="ntx-list kv-reorder" aria-label="本次传输"><li v-for="{r,card,badge,meta,foot} in cards" :key="r.id" class="kv-transfer-card ntx-card">
               <div class="kv-transfer-card__body" :class="{'ntx-url-task':r.kind==='url'}">
-              <div class="ntx-line"><strong class="kv-transfer-card__name">{{card.name}}</strong><span class="kv-transfer-card__status" :class="'kv-transfer-card__status--'+tone(r.status)">{{card.status}}</span></div>
-              <p class="kv-transfer-card__meta">
-                <span>{{card.storage}} · {{r.path || '根目录'}}</span>
-                <span v-if="card.amount && !showProgress">{{card.amount}}</span>
-              </p>
-              <p v-if="showProgress" class="kv-transfer-card__meta ntx-progress-amount">
-                <span>{{card.amount}}</span><strong v-if="card.percent!==null">{{card.percent}}%</strong>
-              </p>
+              <div class="ntx-line ntx-card__head"><strong class="kv-transfer-card__name" :title="card.name">{{card.name}}</strong><span class="kv-transfer-card__status" :class="'kv-transfer-card__status--'+tone(r.status)">{{badge}}</span></div>
+              <p class="kv-transfer-card__meta ntx-card__meta">{{meta}}</p>
               <progress v-if="['running','done'].includes(r.status) || r.status==='paused' && card.percent!==null" class="kv-transfer-progress" :class="{'is-done':r.status==='done'}" max="100" :value="card.percent ?? undefined" :aria-label="card.name+'传输进度'"></progress>
-              <p class="kv-transfer-card__detail" :class="{'kv-transfer-card__meta':card.rate}">
-                <span>{{card.detail}}</span><span v-if="card.rate" class="kv-transfer-card__detail--speed">{{card.rate}}</span><span v-if="card.eta">{{card.eta}}</span>
-              </p>
-              <div v-if="r.status==='done' && r.link" class="ntx-receipt-actions" role="group" aria-label="回执操作">
-                <a class="ntx-receipt-action kv-press" :href="r.link" target="_blank" rel="noopener noreferrer"><svg class="ntx-glyph" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M13.5 3.5h7v7M20 4 10 14M9 5H6a3 3 0 0 0-3 3v10a3 3 0 0 0 3 3h10a3 3 0 0 0 3-3v-3"/></svg><span>打开文件</span></a>
-                <button class="ntx-receipt-action kv-press" type="button" @click="copy(r.link)"><svg class="ntx-glyph" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="8.25" y="8.25" width="12.75" height="13.25" rx="2.75"/><path d="M15.75 5.25a2.75 2.75 0 0 0-2.75-2.75H5.75A2.75 2.75 0 0 0 3 5.25V13a2.75 2.75 0 0 0 2.75 2.75"/></svg><span>复制链接</span></button>
-              </div>
-              <div v-else class="ntx-row-actions">
-                <button class="btn btn--ghost btn--sm" v-if="mayPause(r)" type="button" @click="tx.pause(r)">暂停</button>
-                <button class="btn btn--ghost btn--sm" v-if="mayRetry(r)" type="button" @click="tx.retry(r)">{{r.status==='paused'?'继续':'重试'}}</button>
-                <button class="btn btn--ghost btn--sm" v-if="['queued','running','paused'].includes(r.status)" type="button" @click="tx.cancel(r)">取消</button>
-                <button class="btn btn--ghost btn--sm" v-if="r.status==='unknown' && (r.checking || tx.canInspect(r))" :disabled="r.checking" type="button" @click="tx.inspect(r)">{{r.checking?'正在核对…':'向服务器核对原任务'}}</button>
-                <button class="btn btn--ghost btn--sm" v-if="r.status==='unknown' && isAdmin" type="button" @click="tx.close();ws.navigate('files',{path:r.path,scope:'folder',q:'',category:''})">核对目标目录</button>
+              <div class="ntx-card__foot">
+                <p class="kv-transfer-card__detail">{{foot}}</p>
+                <div v-if="r.status==='done' && r.link" class="ntx-card__actions" role="group" aria-label="文件操作">
+                  <a class="ntx-card__action" :href="r.link" target="_blank" rel="noopener noreferrer">打开文件</a>
+                  <button class="ntx-card__action" type="button" @click="copy(r.link)">复制链接</button>
+                </div>
+                <div v-else class="ntx-card__actions">
+                  <button class="ntx-card__action" v-if="mayPause(r)" type="button" @click="tx.pause(r)">暂停</button>
+                  <button class="ntx-card__action" v-if="mayRetry(r)" type="button" @click="tx.retry(r)">{{r.status==='paused'?'继续':'重试'}}</button>
+                  <button class="ntx-card__action" v-if="['queued','running','paused'].includes(r.status)" type="button" @click="tx.cancel(r)">取消</button>
+                  <button class="ntx-card__action" v-if="r.status==='unknown' && (r.checking || tx.canInspect(r))" :disabled="r.checking" type="button" @click="tx.inspect(r)">{{r.checking?'正在核对…':'向服务器核对原任务'}}</button>
+                  <button class="ntx-card__action" v-if="r.status==='unknown' && isAdmin" type="button" @click="tx.close();ws.navigate('files',{path:r.path,scope:'folder',q:'',category:''})">核对目标目录</button>
+                </div>
               </div>
               </div>
             </li></ol>
