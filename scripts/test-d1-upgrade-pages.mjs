@@ -45,7 +45,7 @@ const oldFile = {
   folderPath: 'rehearsal', shareSlug: 'upgrade-fixture-old-link',
 };
 
-async function withPages(databaseId, callback, persistRoot = localDir, bindKV = true) {
+async function withPages(databaseId, callback, persistRoot = localDir, bindKV = true, legacyKvImport = false) {
   const worker = new Miniflare({
     modules: true,
     modulesRoot: buildDir,
@@ -55,6 +55,7 @@ async function withPages(databaseId, callback, persistRoot = localDir, bindKV = 
     compatibilityFlags: ['enable_request_signal'],
     bindings: {
       BASIC_USER: 'fixture-admin', BASIC_PASS: password,
+      ...(legacyKvImport ? { KVAULT_LEGACY_KV_IMPORT: '1' } : {}),
       API_CORS_ORIGINS: 'https://cors-fixture.invalid', MCP_ENABLED: 'true',
       WEBDAV_SERVER_ENABLED: 'true', WEBDAV_SERVER_USERNAME: 'fixture-admin',
       WEBDAV_SERVER_PASSWORD: password, WEBDAV_SERVER_BACKEND: 'r2',
@@ -261,6 +262,86 @@ async function verifyFile(call) {
   assert.equal(payload.fileUrl, '/file/' + encodeURIComponent('r2:' + oldFile.r2Key));
 }
 
+// A different, genuinely historical pure-KV site. Seed only the original
+// namespace and local object, not a D1 file row. A temporary operator-approved
+// source flag permits the first import; remove it after confirmed takeover.
+async function rehearsePureKvTakeover() {
+  const persistRoot = join(localDir, 'historical-pure-kv');
+  const fileKey = 'r2:' + oldFile.r2Key;
+  const markerKey = 'folder:' + oldFile.folderPath;
+  const shareKey = 'share_slug:' + oldFile.shareSlug;
+  const folder = { folderMarker: true, folderPath: oldFile.folderPath };
+  async function verifyHistory(env) {
+    const file = await env.img_url.getWithMetadata(fileKey);
+    const marker = await env.img_url.getWithMetadata(markerKey);
+    assert.equal(file.value, '');
+    assert.deepEqual(file.metadata, oldFile);
+    assert.equal(marker.value, '');
+    assert.deepEqual(marker.metadata, folder);
+    assert.equal(await env.img_url.get(shareKey), fileKey);
+    const object = await env.R2_BUCKET.get(oldFile.r2Key);
+    assert.ok(object);
+    assert.equal(digest(Buffer.from(await object.arrayBuffer())), digest(body));
+  }
+  await withPages(null, async (call, worker) => {
+    const env = await worker.getBindings();
+    assert.equal(env.DB, undefined, 'historical site has never had a D1 binding');
+    await env.R2_BUCKET.put(oldFile.r2Key, body);
+    await env.img_url.put(fileKey, '', { metadata: oldFile });
+    await env.img_url.put(markerKey, '', { metadata: folder });
+    await env.img_url.put(shareKey, fileKey);
+    assert.equal(await env.img_url.get('config:d1-authority'), null);
+    await verifyHistory(env);
+    assert.equal((await call(filePath)).status, 503);
+  }, persistRoot);
+
+  async function verifyTakenOver(call, env) {
+    const status = await admin(call, upgrade);
+    assert.equal(status.phase, 'ready');
+    assert.equal(status.cleanup.phase, 'idle');
+    const rows = await env.DB.prepare(
+      'SELECT id,kv_key,folder_path,is_folder FROM files ORDER BY id'
+    ).all();
+    assert.equal(rows.success, true);
+    assert.deepEqual(rows.results, [
+      { id: markerKey, kv_key: markerKey, folder_path: oldFile.folderPath, is_folder: 1 },
+      { id: oldFile.r2Key, kv_key: fileKey, folder_path: oldFile.folderPath, is_folder: 0 },
+    ]);
+    const folders = await admin(call, '/api/manage/folders');
+    assert.equal(folders.success, true);
+    assert.deepEqual(folders.folders.map(node => node.path), [oldFile.folderPath]);
+    const listing = await admin(call, '/api/manage/list?' + new URLSearchParams({
+      view: 'browser', scope: 'folder', folder: oldFile.folderPath,
+    }));
+    assert.deepEqual(listing.keys.map(item => [item.name, item.metadata.fileName, item.metadata.folderPath]),
+      [[fileKey, oldFile.fileName, oldFile.folderPath]]);
+    await verifyFile(call);
+    await verifyHistory(env);
+  }
+  await withPages(originalId, async (call, worker) => {
+    const env = await worker.getBindings();
+    assert.equal(env.KVAULT_LEGACY_KV_IMPORT, '1');
+    assert.equal(await env.DB.prepare("SELECT name FROM sqlite_master WHERE name='files'").first(), null,
+      'the target database starts empty');
+    assert.equal((await admin(call, upgrade)).phase, 'idle');
+    assert.equal((await call(filePath)).status, 503);
+    let state = await admin(call, upgrade, { action: 'start' });
+    assert.equal(state.phase, 'checking');
+    for (let step = 0; step < 25 && state.phase === 'checking'; step += 1) {
+      state = await admin(call, upgrade, { action: 'continue' });
+    }
+    assert.equal(state.phase, 'ready', JSON.stringify(state));
+    await verifyTakenOver(call, env);
+  }, persistRoot, true, true);
+
+  await withPages(originalId, async (call, worker) => {
+    const env = await worker.getBindings();
+    assert.equal(env.KVAULT_LEGACY_KV_IMPORT, undefined);
+    await verifyTakenOver(call, env);
+  }, persistRoot);
+  console.log('PASS: pure-KV history imports into empty D1, preserves old bytes/folder/link and remains ready without the temporary source flag');
+}
+
 // Reopen a persisted 0040 schema, not the current schema with a marker removed.
 // No legacy KV file metadata: only an operational authoritative D1 can serve this URL.
 async function rehearseContentLookupUpgrade() {
@@ -330,6 +411,7 @@ async function rehearseContentLookupUpgrade() {
 try {
   execFileSync(process.execPath, [cli, 'pages', 'functions', 'build', 'functions', '--outdir', buildDir,
     '--compatibility-date', '2026-05-03', '--compatibility-flag', 'enable_request_signal'], { cwd: root, stdio: 'inherit' });
+  await rehearsePureKvTakeover();
   await rehearseContentLookupUpgrade();
   await withPages(originalId, async (_call, worker) => {
     const env = await worker.getBindings();
