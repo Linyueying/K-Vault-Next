@@ -5,6 +5,8 @@ import { verifySharePassword } from '../functions/utils/share-options.js';
 import { prepareStagedPublication } from '../functions/utils/upload-completion/staged.js';
 import { readExactUploadBytes } from '../functions/utils/upload-body.js';
 import { makeMigratedEnv } from './test-utils.mjs';
+import { onRequest as root } from '../functions/_middleware.js';
+import { requireOperationalD1 } from '../functions/utils/d1-authority.js';
 import { onRequestGet as get, onRequestPost as init } from '../functions/api/chunked-upload/init.js';
 import { onRequestPost as chunk } from '../functions/api/chunked-upload/chunk.js';
 import { onRequestPost as complete } from '../functions/api/chunked-upload/complete.js';
@@ -42,6 +44,21 @@ const send = (env,id) => call(env,chunk,bytes,'?uploadId='+id+'&chunkIndex=0', {
   'Content-Length':String(bytes.length), 'X-Chunk-SHA256':digest, 'Content-Type':'application/octet-stream',
 });
 const finish = (env,id) => call(env,complete,{uploadId:id,partChecksums:[digest]});
+
+// Production admission + normal Basic administrator + actual upload handler.
+async function rootCall(env, handler, body, qs = '', opts = {}) {
+  const route = new Map([[get, 'init'], [init, 'init'], [chunk, 'chunk'], [complete, 'complete']]).get(handler);
+  assert.ok(route);
+  const context = { env, request: new Request('https://fixture.invalid/api/chunked-upload/' + route + qs, {
+    method: handler === get ? 'GET' : 'POST',
+    headers: { Authorization: 'Basic ' + btoa(env.BASIC_USER + ':fixture'), ...opts },
+    ...(body !== null && { body: handler === chunk ? body : JSON.stringify(body) }),
+  }) };
+  const res = await root({ ...context, next: () => handler(context) });
+  return { ...await res.json(), status: res.status };
+}
+const withoutFlags = env => ({ ...env, KVAULT_REQUIRE_D1: undefined, UPLOAD_STAGED_SESSIONS_D1: undefined });
+const stagedCount = db => db.prepare('SELECT count(*) AS n FROM staged_upload_sessions').get().n;
 
 // In-memory provider: receipt responses only follow a fully consumed PUT.
 function mockDavWrites(t, beforeCommit = async () => {}) {
@@ -184,6 +201,162 @@ test('opt-in staged init, primary resume, authenticated upload and terminal repl
   assert.equal((await call(env,abort,{uploadId:id})).alreadyCompleted,true);
   assert.equal(puts,1);
   assert.doesNotMatch((await call(env,init,{...plan,resume:false})).uploadId,/^d1[0-9a-f]{32}$/);
+});
+
+test('authoritative D1 discovers an existing sampled session even without either enrollment flag', async t => {
+  const { env, db, entries } = fixture(t);
+  const provider = mockDavWrites(t);
+  const original = await rootCall(env, init, plan);
+  assert.equal(original.status, 200, JSON.stringify(original));
+  assert.match(original.uploadId, /^d1[0-9a-f]{32}$/);
+  const id = original.uploadId;
+  const row = () => db.prepare('SELECT * FROM staged_upload_sessions').get();
+  const before = row(), priorEntries = [...entries];
+  // No upload ID is deliberately provided: a freshly reopened client has only
+  // the sampled fingerprint. Enrollment and D1-required flags may both be absent.
+  for (const current of [env, { ...env, UPLOAD_STAGED_SESSIONS_D1: undefined },
+    { ...env, KVAULT_REQUIRE_D1: undefined }, withoutFlags(env)]) {
+    const resumed = await rootCall(current, init, plan);
+    assert.equal(resumed.status, 200, JSON.stringify(resumed));
+    assert.equal(resumed.uploadId, id);
+    assert.equal((await rootCall(current, init, { ...plan, uploadId: id })).uploadId, id);
+    assert.equal(stagedCount(db), 1);
+    assert.deepEqual(row(), before);
+    assert.deepEqual([...entries], priorEntries, 'discovery must not allocate a shadow KV task or resume map');
+    assert.equal(provider.puts, 0);
+  }
+  const off = withoutFlags(env);
+  assert.equal((await rootCall(off, get, null, '?uploadId=' + id)).uploadId, id);
+  assert.equal((await rootCall(off, chunk, bytes, '?uploadId=' + id + '&chunkIndex=0', {
+    'Content-Length': String(bytes.length), 'X-Chunk-SHA256': digest, 'Content-Type': 'application/octet-stream',
+  })).status, 200);
+  const resumed = await rootCall(off, init, plan);
+  assert.equal(resumed.uploadId, id);
+  assert.deepEqual(resumed.uploadedChunks, [0]);
+  assert.deepEqual((await rootCall(off, get, null, '?uploadId=' + id)).uploadedChunks, [0]);
+  assert.equal(provider.puts, 0);
+
+  const done = await rootCall(off, complete, { uploadId: id, partChecksums: [digest] });
+  assert.equal(done.status, 200, JSON.stringify(done));
+  assert.equal((await rootCall(off, complete, { uploadId: id, partChecksums: [digest] })).src, done.src);
+  assert.equal((await rootCall(off, init, { ...plan, uploadId: id, recoverCompleted: true })).result.src, done.src);
+  assert.equal(stagedCount(db), 1);
+  assert.equal(row().phase, 'done');
+  assert.equal(db.prepare('SELECT count(*) AS n FROM files').get().n, 1);
+  assert.ok(!entries.has('upload:' + id));
+  assert.ok(!entries.has('resume-map:admin:' + fileId));
+  assert.equal(provider.puts, 1);
+  assert.deepEqual([...provider.objects.values()], [bytes]);
+});
+
+test('a failed staged fingerprint lookup without flags rejects rather than allocating another task', async t => {
+  const { env, db, entries } = fixture(t);
+  const provider = mockDavWrites(t);
+  const { uploadId: id } = await rootCall(env, init, plan);
+  assert.match(id, /^d1[0-9a-f]{32}$/);
+  const before = db.prepare('SELECT * FROM staged_upload_sessions').get();
+  const priorEntries = [...entries];
+  let lookupFails = true;
+  const prepare = env.DB.prepare;
+  t.mock.method(env.DB, 'prepare', sql => {
+    if (lookupFails && sql.includes('SELECT upload_id FROM staged_upload_sessions WHERE owner_id=')) {
+      throw new Error('fixture unavailable fingerprint query');
+    }
+    return prepare(sql);
+  });
+  const off = withoutFlags(env);
+  const failed = await rootCall(off, init, plan);
+  assert.equal(failed.status, 503, JSON.stringify(failed));
+  assert.equal(failed.code, 'STAGED_COMMIT_UNAVAILABLE');
+  assert.equal(failed.retryable, true);
+  assert.deepEqual([...entries], priorEntries);
+  assert.equal(stagedCount(db), 1);
+  assert.deepEqual(db.prepare('SELECT * FROM staged_upload_sessions').get(), before);
+  assert.equal(provider.puts, 0);
+
+  // Failed root identity admission also remains fail-closed without a new task.
+  const bad = await rootCall({ ...off, DB: { ...off.DB, prepare() { throw new Error('fixture D1 unavailable'); } } }, init, plan);
+  assert.equal(bad.status, 503);
+  assert.equal(bad.code, 'D1_UNAVAILABLE');
+  assert.deepEqual([...entries], priorEntries);
+  lookupFails = false;
+  assert.equal((await rootCall(off, init, plan)).uploadId, id);
+  assert.equal(stagedCount(db), 1);
+  assert.deepEqual([...entries], priorEntries);
+  assert.equal(provider.puts, 0);
+});
+
+test('confirmed absence keeps new enrollment opt-in; ordinary transfer contracts still commit metadata to D1', async t => {
+  for (const [name, required, enrollment, requested, expected] of [
+    ['both', '1', '1', plan, 'staged'],
+    ['require-only', '1', undefined, plan, 'ordinary'],
+    ['enrollment-only', undefined, '1', plan, 'refused'],
+    ['neither', undefined, undefined, plan, 'ordinary'],
+    ['unsampled', '1', '1', { ...plan, fileId: 'fixture-unsampled' }, 'ordinary'],
+  ]) {
+    await t.test(name, async t => {
+      const { env, db, entries } = fixture(t);
+      const provider = mockDavWrites(t);
+      const current = { ...env, KVAULT_REQUIRE_D1: required, UPLOAD_STAGED_SESSIONS_D1: enrollment };
+      // Warm the schema before measuring only the genuine admitted route.
+      await requireOperationalD1(current);
+      const queries = [], reads = [];
+      const prepare = env.DB.prepare;
+      const kvGet = env.img_url.get;
+      t.mock.method(env.DB, 'prepare', sql => { queries.push(sql); return prepare(sql); });
+      t.mock.method(env.img_url, 'get', async (...args) => { reads.push(args[0]); return kvGet(...args); });
+      const priorEntries = [...entries];
+      const result = await rootCall(current, init, requested);
+      const counts = { queries: queries.length, reads: reads.length,
+        identity: queries.filter(sql => sql.includes('SELECT database_id, ready_at, CASE')).length,
+        fingerprint: queries.filter(sql => sql.includes('SELECT upload_id FROM staged_upload_sessions WHERE owner_id=')).length,
+        markers: reads.filter(key => key === 'config:d1-authority' || key === 'config:d1-migration').length };
+      t.diagnostic(JSON.stringify(counts));
+      if (expected === 'refused') {
+        assert.equal(result.status, 503, JSON.stringify(result));
+        assert.equal(result.code, 'STAGED_COMMIT_UNAVAILABLE');
+        assert.deepEqual([...entries], priorEntries);
+        assert.equal(stagedCount(db), 0);
+      } else {
+        assert.equal(result.status, 200, JSON.stringify(result));
+        const id = result.uploadId;
+        if (expected === 'staged') {
+          assert.match(id, /^d1[0-9a-f]{32}$/);
+          assert.equal(stagedCount(db), 1);
+          // Ordinary init accounting is still written to KV; no shadow
+          // transfer contract or fingerprint mapping should be created.
+          assert.ok(!entries.has('upload:' + id));
+          assert.ok(!entries.has('resume-map:admin:' + requested.fileId));
+        } else {
+          assert.match(id, /^[0-9a-f]{32}$/);
+          assert.equal(stagedCount(db), 0);
+          assert.equal(JSON.parse(entries.get('upload:' + id).value).commitBackend, 'd1');
+          assert.equal(entries.get('resume-map:admin:' + requested.fileId).value, id);
+          assert.equal((await rootCall(current, init, requested)).uploadId, id);
+        }
+      }
+      assert.equal(provider.puts, 0);
+      assert.equal(db.prepare('SELECT count(*) AS n FROM files').get().n, 0);
+      if (name === 'neither') {
+        assert.equal(counts.fingerprint, 1);
+        assert.equal(counts.identity, 2);
+        assert.equal(counts.markers, 4);
+        assert.equal((await rootCall(current, chunk, bytes, '?uploadId=' + result.uploadId + '&chunkIndex=0', {
+          'Content-Length': String(bytes.length), 'X-Chunk-SHA256': digest, 'Content-Type': 'application/octet-stream',
+        })).status, 200);
+        const done = await rootCall(current, complete, { uploadId: result.uploadId, partChecksums: [digest] });
+        assert.equal(done.status, 200, JSON.stringify(done));
+        assert.equal(stagedCount(db), 0);
+        assert.equal(db.prepare('SELECT count(*) AS n FROM files').get().n, 1);
+        assert.equal(provider.puts, 1);
+        assert.deepEqual([...provider.objects.values()], [bytes]);
+      } else if (name === 'unsampled') {
+        assert.equal(counts.fingerprint, 0);
+        assert.equal(counts.identity, 1);
+        assert.equal(counts.markers, 2);
+      }
+    });
+  }
 });
 
 test('durable D1 completion cleans only its staged bytes, even after disabling enrollment', async t => {

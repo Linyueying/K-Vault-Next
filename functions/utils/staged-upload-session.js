@@ -1,7 +1,7 @@
 // @ts-check
 import { buildPasswordFields, verifySharePassword } from './share-options.js';
 import { changedCount } from './d1-result.js';
-import { readD1Authority, requireOperationalD1 } from './d1-authority.js';
+import { isD1Required, readD1Authority, requireOperationalD1 } from './d1-authority.js';
 import { isSampledUpload, isChunkSha256 } from './upload-integrity.js';
 
 /** @typedef {import('./share-options.js').ShareOptions} ShareOptions */
@@ -185,10 +185,11 @@ export async function matchesStagedShare(task, requested) {
  */
 export async function findStagedSession(env, owner, request) {
   if (!STAGED.has(request.storageMode) || !isSampledUpload(request.fileId)) return null;
-  // A D1-required site continues to discover its existing sessions with
-  // enrollment disabled, without depending on a possibly stale KV pointer.
-  if (!enabled(env.UPLOAD_STAGED_SESSIONS_D1) && !enabled(env.KVAULT_REQUIRE_D1)) return null;
+  // An authoritative site keeps discovering existing sessions even if both
+  // enrollment flags are absent. This is discovery only: dbFor still verifies
+  // the current binding; new enrollment stays explicitly opt-in.
   try {
+    if (!enabled(env.UPLOAD_STAGED_SESSIONS_D1) && !await isD1Required(env)) return null;
     const db = await dbFor(env);
     return (await db.prepare(`SELECT upload_id FROM staged_upload_sessions WHERE owner_id=? AND resume_key=?
       AND expires_at>? AND ${active} ORDER BY created_at DESC LIMIT 1`)
