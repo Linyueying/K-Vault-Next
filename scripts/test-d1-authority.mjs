@@ -5,7 +5,7 @@ import { onRequest } from '../functions/_middleware.js';
 import { onRequest as admin } from '../functions/api/admin/_middleware.js';
 import { onRequest as upgrade } from '../functions/api/admin/d1-upgrade.js';
 import { onRequest as collect } from '../functions/api/collect.js';
-import { readCurrentD1Markers, readD1UpgradeIdentity } from '../functions/utils/d1-authority.js';
+import { readCurrentD1Markers, readD1UpgradeIdentity, recordD1Authority, beginD1Maintenance, endD1Maintenance } from '../functions/utils/d1-authority.js';
 import { makeMigratedEnv, wrapAsD1 } from './test-utils.mjs';
 import { unusedKV } from './fixtures/deployment-binding-shapes.mjs';
 
@@ -290,4 +290,30 @@ test('read-only marker and identity interfaces reject ambiguous undefined, false
   const markers=await readCurrentD1Markers(f.env);
   assert.deepEqual(markers,{authority:{databaseId:original},maintenance:null});
   assert.equal((await request(f.env)).status,200);
+});
+
+
+test('read-only marker bindings permit verified no-ops but cannot perform required writes', async t => {
+  const f = fixture(t);
+  f.setAuthority(); f.ready();
+  f.records.set(maintenanceKey, original);
+  const env = { DB: f.db, img_url: { get: f.kv.get } };
+  const events = [];
+  t.mock.method(console, 'warn', value => events.push(JSON.parse(value)));
+  // No writer interface is needed to confirm an already recorded authority
+  // or begin an already-owned maintenance phase.
+  await recordD1Authority(env, original);
+  await beginD1Maintenance(env, original);
+  assert.equal(f.records.get(maintenanceKey), original);
+  f.records.delete(authorityKey);
+  await assert.rejects(recordD1Authority(env, original), { code: 'D1_UNAVAILABLE' });
+  assert.equal(f.records.has(authorityKey), false);
+  await endD1Maintenance(env, 'other-db');
+  assert.deepEqual(events, []);
+  await endD1Maintenance(env, original);
+  assert.deepEqual(events, [{ event: 'migration_failure', scope: 'maintenance_cleanup' }]);
+  assert.equal(f.records.get(maintenanceKey), original);
+  f.records.delete(maintenanceKey);
+  await assert.rejects(beginD1Maintenance(env, original), { code: 'D1_UNAVAILABLE' });
+  assert.equal(f.records.has(maintenanceKey), false);
 });

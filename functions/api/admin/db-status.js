@@ -17,6 +17,7 @@ import { emitOperationalEvent } from '../../utils/operational-events.js';
  */
 import { ensureSchema, schemaStatus, MIGRATIONS } from '../../utils/schema.js';
 import { d1UpgradeStatus } from '../../utils/d1-upgrade.js';
+import { requireAuthD1Identity } from '../../utils/auth-d1-identity.js';
 import { apiError, apiSuccess } from '../../utils/api-v1.js';
 import { parseConsistencyQuery, readDataConsistency } from '../../utils/data-consistency.js';
 
@@ -60,6 +61,8 @@ export async function onRequest(context) {
     if (request.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase() !== 'application/json') {
       return apiError('UNSUPPORTED_MEDIA_TYPE', '请求须使用 JSON。', 415);
     }
+    try { await requireAuthD1Identity(env); }
+    catch { return apiError('D1_UNAVAILABLE', 'D1 暂不可用，请检查部署绑定或稍后重试。', 503); }
   }
 
   const counts = url.searchParams.get('counts') !== '0';

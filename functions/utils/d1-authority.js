@@ -87,13 +87,17 @@ export async function readD1Authority(env) {
 export async function recordD1Authority(env, databaseId) {
   const kv = env.img_url;
   try {
+    if (typeof kv?.get !== 'function') throw d1Unavailable();
     const { authority, maintenance } = await readCurrentD1Markers(env);
     if ((authority && authority.databaseId !== databaseId) ||
         (maintenance !== null && maintenance !== databaseId) ||
         (!authority && maintenance !== databaseId)) throw d1Unavailable();
     if (!confirmsD1Identity(await readD1UpgradeIdentity(env), databaseId)) throw d1Unavailable();
     const value = authority || { databaseId, activatedAt: Date.now() };
-    if (!authority) await kv.put(AUTHORITY_KEY, JSON.stringify(value));
+    if (!authority) {
+      if (typeof kv.put !== 'function') throw d1Unavailable();
+      await kv.put(AUTHORITY_KEY, JSON.stringify(value));
+    }
     authorityCache.set(kv, { value, expires: Date.now() + CACHE_MS });
   } catch {
     if (kv) authorityCache.delete(kv);
@@ -109,10 +113,12 @@ export async function recordD1Authority(env, databaseId) {
  * @returns {Promise<void>}
  */
 export async function beginD1Maintenance(env, databaseId) {
-  const current = await env.img_url.get(MIGRATION_KEY);
+  const kv = env.img_url;
+  if (typeof kv?.get !== 'function') throw d1Unavailable();
+  const current = await kv.get(MIGRATION_KEY);
   if (current === databaseId) return;
-  if (current) throw d1Unavailable();
-  await env.img_url.put(MIGRATION_KEY, databaseId);
+  if (current || typeof kv.put !== 'function') throw d1Unavailable();
+  await kv.put(MIGRATION_KEY, databaseId);
 }
 
 /**
@@ -124,7 +130,12 @@ export async function beginD1Maintenance(env, databaseId) {
  */
 export async function endD1Maintenance(env, databaseId) {
   try {
-    if (await env.img_url.get(MIGRATION_KEY) === databaseId) await env.img_url.delete(MIGRATION_KEY);
+    const kv = env.img_url;
+    if (typeof kv?.get !== 'function') throw d1Unavailable();
+    if (await kv.get(MIGRATION_KEY) === databaseId) {
+      if (typeof kv.delete !== 'function') throw d1Unavailable();
+      await kv.delete(MIGRATION_KEY);
+    }
   } catch {
     emitOperationalEvent('migration_failure', 'maintenance_cleanup');
   }
