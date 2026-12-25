@@ -282,15 +282,38 @@ test('upload browser: mobile refresh/reselect while another tab owns a different
 });
 
 test('upload browser: batch results open their common destination without interrupting the workbench', browserTest, async t => {
-  const {files, open, start, errors} = await workbench(t,true,['batch-a.bin','batch-b.bin']);
+  const {files, open, start, errors, sessions, calls} = await workbench(t,true,['batch-a.bin','batch-b.bin']);
   const page = await open();
   for (const file of files) {
     await start(page,file);
-    // Only the active task has these controls.
-    await action(page,'暂停').tap();
-    await action(page,'继续上传').tap();
+    const task = page.locator('.task').filter({
+      has: page.locator('.task__name[title="' + file.name + '"]'),
+    });
+    const uploadId = [...sessions].find(([, session]) => session.file === file)?.[0];
+    assert.ok(uploadId, 'the upload must have its own server session');
+    assert.deepEqual(file.writes,[1], 'only the first part has a provider receipt');
+    assert.equal(file.completed,0);
+    await task.getByRole('button',{name:'暂停',exact:true}).tap();
+    // The button event must actually pause this file, not just complete the
+    // touch gesture. The original task/checkpoint must still be recoverable.
+    await task.locator('.task__status[title="已暂停"]').waitFor();
+    assert.deepEqual(await checkpoints(page),[uploadId]);
+    assert.equal(file.inits.length,1);
+    assert.equal(file.completed,0);
+    const resume = task.getByRole('button',{name:'继续上传',exact:true});
+    await resume.waitFor();
+    await resume.tap();
     await result(page,file);
+    assertResumed(file,sessions);
+    assert.deepEqual(await checkpoints(page),[]);
+    // This is a sequential batch fixture: the result row appears before the
+    // success task's delayed removal. Observe that real removal before the
+    // next file, otherwise the queue may reflow under its mobile pause tap.
+    // The completed result must survive, as the destination check below
+    // verifies. This fixture does not model overlapping cleanup and input.
+    await task.waitFor({state:'detached'});
   }
+  assert.equal(calls.get(complete),files.length);
   const link = page.getByRole('link',{name:'打开目标文件夹',exact:true});
   assert.match(await link.getAttribute('href'), /\?folder=$/);
   const [admin] = await Promise.all([page.waitForEvent('popup'), link.tap()]);
