@@ -473,6 +473,122 @@ async function checkConfirmedManagementBundleList() {
     old.body.bundles?.[0]?.slug==='legacy-live');
 }
 
+// Keep the metadata source selected by the management list. A slow D1
+// statement can outlive the short-lived, non-authoritative marker memo.
+async function checkManagementBundleMemberSource() {
+  console.log('[N] 管理固定合集成员沿用已选择的 D1 数据源');
+  const realNow = Date.now;
+  for (const mode of ['normal', 'long-read', 'long-read-failure', 'trashed']) {
+    const { env } = await makeSnapshotEnv();
+    const currentId = 'member-current-' + mode;
+    const missingId = 'member-missing-' + mode;
+    seedFile(env, { id: currentId, name: '本轮正常文件.bin' });
+    env._db.prepare('UPDATE files SET file_size = ?, storage_extra = ?, trashed_at = ? WHERE id = ?')
+      .run(12, JSON.stringify({ fileType: 'audio' }), mode === 'trashed' ? 1000 : null, currentId);
+    await writeBundle(env, { slug: 'management-member-source', type: 'files', fileIds: [
+      'r2:' + currentId, 'r2:' + missingId,
+    ] });
+    for (const id of [currentId, missingId]) {
+      await env.img_url.put('r2:' + id, '', { metadata: {
+        TimeStamp: 1000, fileName: '旧副本文件.bin', fileSize: 7, storageType: 'r2', r2Key: id,
+      } });
+    }
+    const persisted = () => JSON.stringify({
+      files: env._db.prepare('SELECT * FROM files').all(),
+      members: env._db.prepare('SELECT * FROM bundle_files ORDER BY position').all(),
+    });
+    const before = persisted();
+    let delayed = false;
+    const trace = { memberLists: 0, fileReads: 0, staleAuthority: 0, oldReads: 0, cacheReads: 0, cacheWrites: 0 };
+    const kv = env.img_url;
+    const get = kv.get.bind(kv);
+    const getWithMetadata = kv.getWithMetadata.bind(kv);
+    const put = kv.put.bind(kv);
+    kv.get = async (key, type) => {
+      if (key === 'config:d1-authority' && delayed) {
+        trace.staleAuthority += 1;
+        return null; // Simulated stale absence after the real ready check.
+      }
+      if (key.startsWith('reccache:')) trace.cacheReads += 1;
+      return get(key, type);
+    };
+    kv.getWithMetadata = async key => {
+      trace.oldReads += 1;
+      return getWithMetadata(key);
+    };
+    kv.put = async (key, value, options) => {
+      if (key.startsWith('reccache:')) trace.cacheWrites += 1;
+      return put(key, value, options);
+    };
+    const db = env.DB;
+    env.DB = {
+      ...db,
+      prepare(sql) {
+        const stmt = db.prepare(sql);
+        if (sql === 'SELECT bundle_slug, file_id FROM bundle_files ORDER BY bundle_slug ASC, position ASC, file_id ASC') {
+          return { ...stmt, async all() {
+            const result = await stmt.all();
+            trace.memberLists += 1;
+            if (mode.startsWith('long-read')) delayed = true;
+            return result;
+          } };
+        }
+        if (sql === 'SELECT * FROM files WHERE id = ? LIMIT 1') {
+          return { ...stmt, bind(id) {
+            const bound = stmt.bind(id);
+            return { ...bound, async first() {
+              trace.fileReads += 1;
+              if (mode === 'long-read-failure' && id === currentId) throw Error('fixture metadata read unavailable');
+              return bound.first();
+            } };
+          } };
+        }
+        return stmt;
+      },
+    };
+    try {
+      Date.now = () => realNow() + (delayed ? 11000 : 0);
+      const response = await managementBundleList(env);
+      const d1Only = trace.memberLists === 1 && trace.fileReads === 2 &&
+        trace.oldReads === 0 && trace.cacheReads === 0 && trace.cacheWrites === 0 &&
+        trace.staleAuthority === 0 && persisted() === before;
+      const bundle = response.body.bundles?.[0];
+      const detail = JSON.stringify({ status: response.status, bundle, trace });
+      if (mode === 'long-read-failure') {
+        check('长列表读取后 D1 文件查询异常仍返回503/no-store，不冒充空列表或旧文件',
+          response.status === 503 && response.body.code === 'D1_UNAVAILABLE' &&
+          response.body.success === false && !Object.hasOwn(response.body, 'bundles') &&
+          response.headers.get('Cache-Control')?.includes('no-store') && d1Only, detail);
+      } else if (mode === 'trashed') {
+        check('D1 回收站固定成员与真缺失保持原 missing 口径',
+          response.status === 200 && response.body.source === 'd1' && bundle?.fileCount === 0 &&
+          bundle?.missingCount === 2 && response.body.stats?.missingFiles === 2 && d1Only, detail);
+      } else {
+        check(mode === 'normal' ? '固定合集正常 D1 成员和真缺失不读旧副本'
+          : '已选择 D1 的长列表不因权威标记缓存到期改读旧 KV',
+          response.status === 200 && response.body.source === 'd1' && bundle?.fileCount === 1 &&
+          bundle?.missingCount === 1 && response.body.stats?.totalFiles === 1 &&
+          response.body.stats?.missingFiles === 1 && JSON.stringify(bundle.files) ===
+          JSON.stringify([{ fileName: '本轮正常文件.bin', fileSize: 12, fileType: 'audio', storageType: 'r2' }]) &&
+          d1Only, detail);
+      }
+    } finally {
+      Date.now = realNow;
+      env._db.close();
+    }
+  }
+  const legacy = { img_url: makeKV() };
+  await legacy.img_url.put('r2:legacy-fixed-member', '', { metadata: {
+    fileName: '旧式正常文件.bin', fileSize: 7, TimeStamp: 1000, storageType: 'r2',
+  } });
+  await writeBundle(legacy, { slug: 'legacy-fixed-list', type: 'files', fileIds: ['r2:legacy-fixed-member'] });
+  const old = await managementBundleList(legacy, '/api/manage/share-bundles', false);
+  check('明确 KV 来源的历史固定合集仍沿用兼容读取',
+    old.status === 200 && old.body.source === 'kv' &&
+    old.body.bundles?.[0]?.files?.[0]?.fileName === '旧式正常文件.bin' &&
+    old.body.bundles?.[0]?.fileCount === 1 && old.body.bundles?.[0]?.missingCount === 0);
+}
+
 async function main() {
   // ==========================================================================
   console.log('[A] 快照型合集 round-trip');
@@ -770,6 +886,7 @@ async function main() {
   await checkFolderSnapshots();
   await checkBoundFolderSnapshotAfterAdmission();
   await checkConfirmedManagementBundleList();
+  await checkManagementBundleMemberSource();
 
   console.log(`\n===== 结果: ${pass} 通过 / ${fail} 失败 =====`);
   process.exit(fail === 0 ? 0 : 1);
