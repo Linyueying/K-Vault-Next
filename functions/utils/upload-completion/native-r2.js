@@ -1,6 +1,8 @@
 // @ts-check
 import { abortUnmergedR2, findR2Publication, isFencedR2Id, matchesR2TaskObject, unavailableR2Publication } from '../r2-publication.js';
 import { chunkTaskExpiration, deletePartStates, listUploadedParts } from '../chunk-state.js';
+import { computeExpectedChunkSize } from '../upload-task.js';
+import { r2PartReceiptOptions, r2ReceiptUnavailable } from '../r2-upload-part.js';
 import { classifyR2Error, retryR2Op } from '../r2-retry.js';
 import { chunkSha256, chunkStreamSha256 } from '../upload-integrity.js';
 import { isD1Enabled } from '../metadata-d1.js';
@@ -17,7 +19,7 @@ const R2_HEAD_RETRY_BASE_DELAY_MS = 300;
 /** @typedef {Pick<PartReceipt, 'partNumber'|'etag'>} NativePart */
 /** @typedef {import('./contract.js').PreparedPublication<R2FileLocator> & {storedMetadata: import('../metadata-d1.js').FileMetadata|null|undefined, r2Completed: true}} PreparedR2 */
 /** @typedef {Omit<import('../r2-publication.js').R2PublicationTask, 'r2Multipart'> & {
- *   r2Multipart?: {key: string, uploadId: string}, uploadedParts?: PartReceipt[], completionPhase?: string
+ *   r2Multipart?: {key: string, uploadId: string}, uploadedParts?: PartReceipt[], completionPhase?: string, r2PartReceiptStore?: 'd1'
  * }} R2Task */
 /** @typedef {R2Task & {r2Multipart: {key: string, uploadId: string}}} LocatedTask */
 /** @typedef {import('./contract.js').PreparationJob<R2Task>} R2Job */
@@ -58,11 +60,31 @@ export async function prepareR2Publication(env, job, body, rollback) {
   let recoveringPublication = completionPhase === 'object_ready';
   let verifiedR2Object = null;
   let verifiedParts;
-  if (expectedChecksums && completionPhase !== 'object_ready') {
-    const stored = await listUploadedParts(env, uploadId, { mergeKv: true, strict: true, totalChunks });
-    const verification = verifyPartReceipts(stored, expectedChecksums);
-    if (verification.response) return verification.response;
-    verifiedParts = verification.parts;
+  /** @type {PartReceipt[]|undefined} */
+  let storedParts;
+  if (completionPhase !== 'object_ready') {
+    try {
+      const options = await r2PartReceiptOptions(env, taskData);
+      if (expectedChecksums || options.requireD1) {
+        storedParts = await listUploadedParts(env, uploadId, { ...options, mergeKv: Boolean(expectedChecksums), strict: true, totalChunks });
+      }
+    } catch { return r2ReceiptUnavailable('complete'); }
+    if (taskData.r2PartReceiptStore === 'd1') {
+      // The client's ETags are only hints: a new pinned task requires the
+      // server's complete receipts even for clients without a checksum list.
+      const byNumber = new Map((storedParts || []).map(part => [part.partNumber, part]));
+      const missingChunks = [];
+      for (let i = 0; i < totalChunks; i++) {
+        if (byNumber.get(i + 1)?.size !== computeExpectedChunkSize(taskData, i, totalChunks, Number(taskData.fileSize))) missingChunks.push(i);
+      }
+      if (missingChunks.length) return jsonResponse({ error: '部分分片尚未确认，请重试原任务的缺失分片。', code: 'CHUNKS_INCOMPLETE', missingChunks, retryable: true }, 409);
+      verifiedParts = storedParts;
+    }
+    if (expectedChecksums) {
+      const verification = verifyPartReceipts(storedParts || [], expectedChecksums);
+      if (verification.response) return verification.response;
+      verifiedParts = verification.parts;
+    }
   }
   if (completionPhase === 'object_ready') {
     if (expectedChecksums && taskData.completionSha256 !== completionSha256) return contentChangedResponse();
@@ -72,7 +94,7 @@ export async function prepareR2Publication(env, job, body, rollback) {
     };
     console.log(`Complete: resume from object_ready phase for uploadId=${uploadId}`);
   } else {
-    const parts = await resolveR2Parts(env, job, body, verifiedParts);
+    const parts = await resolveR2Parts(env, job, body, verifiedParts, storedParts);
     if (parts instanceof Response) return parts;
     const merged = await completeR2Parts(env, job, parts);
     if (merged instanceof Response) return merged;
@@ -114,7 +136,7 @@ function hasMultipartLocator(task) {
 }
 
 // Fill a short client list from persisted receipts before validating its shape.
-async function resolveR2Parts(env, { uploadId, taskData, totalChunks }, body, verifiedParts) {
+async function resolveR2Parts(env, { uploadId, taskData, totalChunks }, body, verifiedParts, storedParts) {
   let rawParts = verifiedParts || (
     Array.isArray(body?.parts) && body.parts.length
       ? body.parts
@@ -123,7 +145,7 @@ async function resolveR2Parts(env, { uploadId, taskData, totalChunks }, body, ve
         : []);
 
   if (rawParts.length < totalChunks) {
-    const serverParts = await listUploadedParts(env, uploadId);
+    const serverParts = storedParts ?? await listUploadedParts(env, uploadId);
     if (serverParts.length) {
       rawParts = mergeParts(serverParts, rawParts);
       console.log(

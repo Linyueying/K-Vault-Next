@@ -2,6 +2,7 @@
 import { emitOperationalEvent } from './operational-events.js';
 import { isChunkSha256 } from './upload-integrity.js';
 import { isD1Required } from './d1-authority.js';
+import { changedCount } from './d1-result.js';
 /**
  * 分片上传状态统一模块（D1 优先 / KV 并发回落）
  *
@@ -310,9 +311,10 @@ export function decodeTelegramPartRef(etag) {
  * @param {number} chunkIndex
  * @param {UploadedPartInfo | null | undefined} partInfo
  * @param {any} taskData
+ * @param {{requireD1?:boolean}} [options] - A pinned receipt must never be acknowledged by KV.
  * @returns {Promise<PartStoreResult>}
  */
-export async function recordUploadedPart(env, uploadId, chunkIndex, partInfo, taskData) {
+export async function recordUploadedPart(env, uploadId, chunkIndex, partInfo, taskData, { requireD1 = false } = {}) {
   const partNumber = Number(partInfo?.partNumber);
   const etag = String(partInfo?.etag || '');
   const size = Number(partInfo?.size || 0);
@@ -325,6 +327,10 @@ export async function recordUploadedPart(env, uploadId, chunkIndex, partInfo, ta
   if (!uploadId || !Number.isInteger(chunkIndex) || !Number.isInteger(partNumber) || !etag) {
     return { ok: false, store: 'none' };
   }
+  if (requireD1) {
+    try { validateRequiredPart(partInfo?.partNumber, partInfo?.etag, partInfo?.size, chunkIndex, false); }
+    catch { return {ok: false, store: 'd1'}; }
+  }
 
   if (await ensurePartsTable(env)) {
     try {
@@ -333,14 +339,16 @@ export async function recordUploadedPart(env, uploadId, chunkIndex, partInfo, ta
          (upload_id, chunk_index, part_number, etag, size, uploaded_at, expires_at, sha256)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
       ).bind(uploadId, chunkIndex, partNumber, etag, size, uploadedAt, expiresAt, sha256).run();
-      if (result?.success === false) throw new Error('D1 part write failed');
+      if (result?.success === false || (requireD1 && (result?.success !== true || changedCount(result) !== 1))) {
+        throw new Error('D1 part write failed');
+      }
       return { ok: true, store: 'd1' };
     } catch {
       emitOperationalEvent('chunk_failure', 'part_write_d1');
     }
   }
 
-  if (await isD1Required(env)) return { ok: false, store: 'd1' };
+  if (requireD1 || await isD1Required(env)) return { ok: false, store: 'd1' };
 
   if (env?.img_url) {
     try {
@@ -361,6 +369,24 @@ export async function recordUploadedPart(env, uploadId, chunkIndex, partInfo, ta
 }
 
 /**
+ * Required D1 reads validate actual coordinates and byte counts before they
+ * can acknowledge a part. Only explicitly pre-pin R2 tasks may carry the
+ * historical zero-size witness (upload_parts.size originally defaults to 0).
+ * @param {unknown} partNumber
+ * @param {unknown} etag
+ * @param {unknown} size
+ * @param {number} chunkIndex
+ * @param {boolean} allowLegacySize
+ */
+function validateRequiredPart(partNumber, etag, size, chunkIndex, allowLegacySize) {
+  if (!Number.isSafeInteger(chunkIndex) || chunkIndex < 0 || !Number.isSafeInteger(partNumber) || partNumber !== chunkIndex + 1 ||
+      typeof etag !== 'string' || !etag.trim() || typeof size !== 'number' || !Number.isSafeInteger(size) ||
+      !(size > 0 || (allowLegacySize && size === 0))) {
+    throw new Error('Invalid upload part receipt');
+  }
+}
+
+/**
  * 精准查询单个分片的已持久化 part 记录（D1 主键直查优先，未命中或无 D1 时回落 KV）。
  *
  * 用于 Telegram 虚拟分片服务端幂等复用：若客户端因响应丢失/超时重发同一分片，
@@ -368,25 +394,35 @@ export async function recordUploadedPart(env, uploadId, chunkIndex, partInfo, ta
  * @param {any} env
  * @param {string} uploadId
  * @param {number} chunkIndex
- * @param {{strict?: boolean}} [options]
+ * @param {{strict?: boolean, requireD1?:boolean, allowLegacyKv?:boolean, allowLegacySize?:boolean}} [options]
  * @returns {Promise<UploadedPartRecord | null>}
  */
-export async function getUploadedPart(env, uploadId, chunkIndex, { strict = false } = {}) {
+export async function getUploadedPart(env, uploadId, chunkIndex, { strict = false, requireD1 = false, allowLegacyKv = true, allowLegacySize = false } = {}) {
   if (!uploadId || !Number.isInteger(chunkIndex) || chunkIndex < 0) return null;
 
   const hasD1 = await ensurePartsTable(env);
-  if (strict && isD1Available(env) && !hasD1) throw new Error('Upload part database unavailable');
+  if ((requireD1 || (strict && isD1Available(env))) && !hasD1) throw new Error('Upload part database unavailable');
   if (hasD1) {
     try {
       const bound = env.DB.prepare(
-        `SELECT part_number, etag, size, uploaded_at, sha256
+        `SELECT part_number, etag, size, uploaded_at, sha256${requireD1 ? ', chunk_index' : ''}
          FROM upload_parts
          WHERE upload_id = ? AND chunk_index = ?
          LIMIT 1`
       ).bind(uploadId, chunkIndex);
-      const row = typeof bound.first === 'function'
-        ? await bound.first()
-        : (await bound.all())?.results?.[0];
+      // A failed or malformed query is not an authoritative empty result.
+      let row;
+      if (requireD1) {
+        const result = await bound.all();
+        if (result?.success !== true || !Array.isArray(result.results) || result.results.length > 1) throw new Error('Upload part database unavailable');
+        if (result.results.length) {
+          row = result.results[0];
+          if (row?.chunk_index !== chunkIndex) throw new Error('Invalid D1 part coordinate');
+          validateRequiredPart(row.part_number, row.etag, row.size, chunkIndex, allowLegacySize);
+        }
+      } else {
+        row = typeof bound.first === 'function' ? await bound.first() : (await bound.all())?.results?.[0];
+      }
       const partNumber = Number(row?.part_number);
       const etag = typeof row?.etag === 'string' ? row.etag : '';
       const size = Number(row?.size || 0);
@@ -400,15 +436,19 @@ export async function getUploadedPart(env, uploadId, chunkIndex, { strict = fals
           store: 'd1',
         };
       }
+      if (requireD1 && row) throw new Error('Invalid D1 part receipt');
     } catch (err) {
-      if (strict) throw err;
+      if (strict || requireD1) throw err;
       emitOperationalEvent('chunk_failure', 'part_read_d1');
     }
   }
 
-  if (env?.img_url) {
+  if (allowLegacyKv && env?.img_url) {
     try {
       const raw = await env.img_url.get(partStateKey(uploadId, chunkIndex), { type: 'json' });
+      if (requireD1 && raw != null) {
+        validateRequiredPart(raw.partNumber, raw.etag, raw.size === undefined && allowLegacySize ? 0 : raw.size, chunkIndex, allowLegacySize);
+      }
       const partNumber = Number(raw?.partNumber);
       const etag = typeof raw?.etag === 'string' ? raw.etag : '';
       const size = Number(raw?.size || 0);
@@ -423,7 +463,7 @@ export async function getUploadedPart(env, uploadId, chunkIndex, { strict = fals
         };
       }
     } catch (err) {
-      if (strict) throw err;
+      if (strict || requireD1) throw err;
       emitOperationalEvent('chunk_failure', 'part_read_kv');
     }
   }
@@ -474,10 +514,10 @@ function parseChunkIndex(key) {
  * 16 路并发批量读取，彻底消除旧版 N 次串行 KV get 延迟。
  * @param {any} env
  * @param {string} uploadId
- * @param {{mergeKv?: boolean, includeDuplicates?: boolean, strict?: boolean, totalChunks?: number}} [options]
+ * @param {{mergeKv?: boolean, includeDuplicates?: boolean, strict?: boolean, requireD1?:boolean, allowLegacyKv?:boolean, allowLegacySize?:boolean, totalChunks?: number}} [options]
  * @returns {Promise<PartReceipt[]>}
  */
-export async function listUploadedParts(env, uploadId, { mergeKv = false, includeDuplicates = false, strict = false, totalChunks = 0 } = {}) {
+export async function listUploadedParts(env, uploadId, { mergeKv = false, includeDuplicates = false, strict = false, requireD1 = false, allowLegacyKv = true, allowLegacySize = false, totalChunks = 0 } = {}) {
   if (!uploadId) return [];
 
   /** @type {PartReceipt[]} */
@@ -492,7 +532,7 @@ export async function listUploadedParts(env, uploadId, { mergeKv = false, includ
    */
   const add = (partNumber, etag, size, sha256) => {
     if (!Number.isInteger(partNumber) || partNumber <= 0 || !etag) return;
-    const key = includeDuplicates ? etag : partNumber;
+    const key = includeDuplicates && !requireD1 ? etag : partNumber;
     if (seen.has(key)) return;
     seen.add(key);
     seenPartNumbers.add(partNumber);
@@ -500,19 +540,27 @@ export async function listUploadedParts(env, uploadId, { mergeKv = false, includ
   };
 
   const hasD1 = await ensurePartsTable(env);
-  if (strict && isD1Available(env) && !hasD1) throw new Error('Upload part database unavailable');
+  if ((requireD1 || (strict && isD1Available(env))) && !hasD1) throw new Error('Upload part database unavailable');
   if (hasD1) {
     try {
       const res = await env.DB.prepare(
-        `SELECT part_number, etag, size, sha256
+        `SELECT part_number, etag, size, sha256${requireD1 ? ', chunk_index' : ''}
          FROM upload_parts
          WHERE upload_id = ?
          ORDER BY part_number ASC`
       ).bind(uploadId).all();
-      if (strict && (res?.success === false || !Array.isArray(res?.results))) {
+      if ((requireD1 && res?.success !== true) || ((strict || requireD1) && (res?.success === false || !Array.isArray(res?.results)))) {
         throw new Error('Upload part database unavailable');
       }
+      let previous = 0;
       for (const row of res?.results || []) {
+        if (requireD1) {
+          validateRequiredPart(row?.part_number, row?.etag, row?.size, row?.chunk_index, allowLegacySize);
+          // The query orders by part number; duplicate, descending or
+          // out-of-contract coordinates are corruption, never partial success.
+          if (row.part_number <= previous || (totalChunks > 0 && row.part_number > totalChunks)) throw new Error('Invalid D1 part order');
+          previous = row.part_number;
+        }
         add(Number(row.part_number), row.etag, Number(row.size), row.sha256);
       }
       if (parts.length && !mergeKv) return parts;
@@ -526,12 +574,12 @@ export async function listUploadedParts(env, uploadId, { mergeKv = false, includ
         return parts;
       }
     } catch (err) {
-      if (strict) throw err;
+      if (strict || requireD1) throw err;
       emitOperationalEvent('chunk_failure', 'part_list_d1');
     }
   }
 
-  if (env?.img_url) {
+  if (allowLegacyKv && env?.img_url) {
     try {
       const useDirectKeys =
         Number.isInteger(totalChunks) && totalChunks > 0 && totalChunks <= MAX_TOTAL_CHUNKS;
@@ -555,12 +603,28 @@ export async function listUploadedParts(env, uploadId, { mergeKv = false, includ
         }
         // Older local bindings and test doubles may only implement single-key reads.
         const loaded = values instanceof Map
-          ? values.values()
+          ? (requireD1 ? batch.map(key => values.get(key)) : values.values())
           : await Promise.all(batch.map((key) => env.img_url.get(key, { type: 'json' })));
-        for (const raw of loaded) add(raw?.partNumber, raw?.etag, Number(raw?.size), raw?.sha256);
+        if (requireD1) {
+          // Compare a legacy witness to the exact key under the validated
+          // task. A healthy authoritative D1 row always wins that index.
+          let offset = 0;
+          for (const raw of loaded) {
+            const key = batch[offset++];
+            if (raw == null) continue;
+            const index = parseChunkIndex(key);
+            if (index === null || key !== partStateKey(uploadId, index) || (totalChunks > 0 && index >= totalChunks)) throw new Error('Invalid legacy part coordinate');
+            if (seenPartNumbers.has(index + 1)) continue;
+            const size = raw.size === undefined && allowLegacySize ? 0 : raw.size;
+            validateRequiredPart(raw.partNumber, raw.etag, size, index, allowLegacySize);
+            add(raw.partNumber, raw.etag, size, raw.sha256);
+          }
+        } else {
+          for (const raw of loaded) add(raw?.partNumber, raw?.etag, Number(raw?.size), raw?.sha256);
+        }
       }
     } catch (err) {
-      if (strict) throw err;
+      if (strict || requireD1) throw err;
       emitOperationalEvent('chunk_failure', 'part_list_kv');
     }
   }

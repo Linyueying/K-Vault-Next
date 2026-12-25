@@ -9,7 +9,8 @@ import {
 } from '../../utils/s3-native-upload.js';
 import { createTelegramSession, listTelegramReceipts, offerFirstTelegramPermit, pendingTelegramSendResponse } from '../../utils/telegram-permit.js';
 import { isChunkSha256, isSampledUpload } from '../../utils/upload-integrity.js';
-import { readR2Completion } from '../../utils/chunk-state.js';
+import { readR2Completion, getUploadedPart } from '../../utils/chunk-state.js';
+import { r2PartReceiptOptions, r2ReceiptUnavailable } from '../../utils/r2-upload-part.js';
 /**
  * Initialize chunked upload task.
  * POST /api/chunked-upload/init
@@ -404,6 +405,7 @@ async function handleUploadRequest(context) {
       folderPath,
     }).catch((error) => {
       if (error?.code === 'STAGED_COMMIT_UNAVAILABLE') return sessionError(error);
+      if (normalizedStorage === 'r2') return r2ReceiptUnavailable('resume');
       if (normalizedStorage === 's3') {
         return jsonResponse({ error: '暂时无法读取 S3 上传断点，请重试', code: 'S3_RESUME_RETRY', retryable: true }, 503);
       }
@@ -519,7 +521,16 @@ async function handleUploadRequest(context) {
     const createdAt = Date.now();
     let mp = null;
     let r2Multipart = null;
+    /** @type {'d1'|undefined} */
+    let r2PartReceiptStore;
     if (normalizedStorage === 'r2' && env.R2_BUCKET) {
+      try {
+        const options = await r2PartReceiptOptions(env, {});
+        if (options.requireD1) {
+          await getUploadedPart(env, uploadId, 0, {...options, allowLegacyKv: false, allowLegacySize: false});
+          r2PartReceiptStore = 'd1';
+        }
+      } catch { return r2ReceiptUnavailable('resume'); }
       const ext = getFileExtension(fileName);
       const r2Id = `r2_${Date.now()}_${Math.random()
         .toString(36)
@@ -614,6 +625,7 @@ async function handleUploadRequest(context) {
       uploadedChunks: [],
       chunkSizes: {},
       r2Multipart,
+      ...(r2PartReceiptStore ? {r2PartReceiptStore} : {}),
       ...(s3Multipart ? { s3Multipart } : {}),
       ...(!r2Multipart && !s3Multipart && !isTelegramChunked && normalizedStorage !== 'telegram'
         ? { commitBackend: env.DB?.prepare ? 'd1' : 'kv' } : {}),
@@ -806,6 +818,7 @@ export async function onRequestGet(context) {
     try {
       if (isPartTracked) parts = await readResumeParts(env, uploadId, taskData);
     } catch (error) {
+      if (taskData.storageMode === 'r2') return r2ReceiptUnavailable('resume');
       if (!isS3NativeId(uploadId)) throw error;
       return jsonResponse({ error: '暂时无法读取 S3 上传断点，请重试', code: 'S3_RESUME_RETRY', retryable: true }, 503);
     }
@@ -881,9 +894,10 @@ async function writeResumeMap(env, ownerId, fileId, uploadId, taskData) {
 /** @returns {Promise<(import('../../utils/core-contracts.js').PartProof & {etag:string|null,size?:number})[]>} */
 async function readResumeParts(env, uploadId, task) {
   if (isS3NativeTask(task)) return listNativeS3ResumeParts(env, task);
+  const r2Options = task.storageMode === 'r2' ? await r2PartReceiptOptions(env, task) : {};
   const parts = isTelegramUpload(task)
     ? await listTelegramReceipts(env, uploadId)
-    : await listUploadedParts(env, uploadId, { mergeKv: isSampledUpload(task.fileId), totalChunks: task.totalChunks });
+    : await listUploadedParts(env, uploadId, { mergeKv: isSampledUpload(task.fileId), totalChunks: task.totalChunks, ...r2Options });
   return parts.map(({ partNumber, etag, size, sha256 }) => ({ partNumber, etag, size, ...(sha256 ? { sha256 } : {}) }));
 }
 

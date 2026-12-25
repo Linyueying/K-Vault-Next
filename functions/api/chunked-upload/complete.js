@@ -18,6 +18,7 @@ import {
 } from '../../utils/upload-completion/contract.js';
 import { replayR2Completion, replayExpiredTask } from '../../utils/upload-completion/replay.js';
 import { prepareR2Publication } from '../../utils/upload-completion/native-r2.js';
+import { r2ReceiptUnavailable } from '../../utils/r2-upload-part.js';
 import { prepareNativeS3Publication } from '../../utils/upload-completion/native-s3.js';
 import { prepareTelegramManifest } from '../../utils/upload-completion/telegram-manifest.js';
 import { prepareStagedPublication } from '../../utils/upload-completion/staged.js';
@@ -194,7 +195,7 @@ async function handleUploadRequest(context) {
     // A receipt/index read can fail before we have even checked ownership.
     // Only the explicit, verified provider failures above can abandon an R2 session.
     if (releaseR2Task || isFencedR2Id(uploadId) || taskData?.storageMode === 'r2') {
-      return jsonResponse({ error: 'R2 完成状态暂时无法确认，请重试', code: 'R2_COMPLETE_RETRY', retryable: true }, 503);
+      return r2ReceiptUnavailable('complete');
     }
     if (rollback.file) await discardUncommittedObject(env, rollback);
 
