@@ -136,15 +136,15 @@ Cloudflare Pages Functions（`functions/`），无 Node 服务器、无 Docker�
 
 | 绑定 | 名称 | 用途 | 必需 |
 | :--- | :--- | :--- | :---: |
-| KV | **`img_url`** | 运行配置、缓存、上传暂存和接管标记；纯 KV 兼容模式的业务数据 | ✅ |
-| R2 | **`R2_BUCKET`** | 对象存储，唯一支持原生分片的后端 | 强烈推荐 |
-| D1 | **`DB`** | 文件与目录索引、回收站、分享、管理会话和其他业务记录 | 新部署必需；旧实例可继续纯 KV 兼容模式 |
+| KV | **`img_url`** | 运行配置、缓存、上传暂存和接管标记；保留的业务历史副本供核对与清理 | ✅ |
+| R2 | **`R2_BUCKET`** | 对象存储，支持原生分片上传 | 强烈推荐 |
+| D1 | **`DB`** | 文件与目录索引、回收站、分享、管理会话和其他业务记录 | ✅（所有部署） |
 
-三者都是 **Pages 绑定**（Settings → Functions），**不是环境变量**。名称写错整个项目跑不起来。
+三者都是 **Pages 绑定**（Settings → Bindings），**不是环境变量**。必需的 D1、KV 任一绑定缺少或不正确时，站点返回 503 并提示配置。
 
-**绑定 D1 不等于接管**：老实例先保留原绑定，再由管理员启动一次性核对。接管后 D1 是文件索引等业务数据的权威来源；原 D1 不可用或绑错库时，相关业务请求返回 503，而不是改读旧 KV。
+**绑定 D1 不等于接管**：所有实例（含新站）均须管理员明确启动核对。旧站应先保留原绑定。完成接管前普通业务返回 503；接管后 D1 是文件索引等业务数据的权威来源，原 D1 不可用、绑错库或接管标记未能核对时仍返回 503，而不是改读旧 KV。正确绑定及身份核验通过时，登录与已鉴权的接管、诊断入口保留。每次普通业务入场都重新核对身份；已经放行的业务固定使用 D1，不因同一 isolate 后续标记缓存失效而改读 KV，这不是缓存入场许可。
 
-- **建表是自动的**：运行时首次访问 D1 触发懒迁移（`functions/utils/schema.js` 的 `ensureSchema()`），按 `schema_migrations` 记账依次补齐，同 isolate 内只跑一次。DDL 的唯一真源是 `schema.js` 里的 JS 常量——Workers 没有文件系统，读不到 `.sql`；`migrations/*.sql` 只是 `scripts/gen-migrations.py` 生成的副本，**不要手改**（会被覆盖）
+- **结构可自动补齐，但不能自动接管**：新站的授权初始化及接管流程可准备表结构；已接管站点先核对原库身份，再由 `functions/utils/schema.js` 的 `ensureSchema()` 按 `schema_migrations` 记账补齐。普通 `GET /api/admin/db-status` 只做诊断，不触发结构写入。DDL 的唯一真源是 `schema.js` 里的 JS 常量——Workers 没有文件系统，读不到 `.sql`；`migrations/*.sql` 只是 `scripts/gen-migrations.py` 生成的副本，**不要手改**（会被覆盖）
 - **建库或绑定不替代迁移**：可在 Cloudflare 控制台准备数据库与 Pages 绑定，或使用仓库的建库脚本准备本地配置。上线前仍需按清单核对历史数据。
 - 上线与灰度验证的完整清单见 [`guides/d1-migration-checklist.md`](../guides/d1-migration-checklist.md)
 
@@ -205,7 +205,7 @@ Workers 运行时不带图像库，服务端转码需付费能力，因此缩略
 1. 绑定 KV，绑定名 **`img_url`**。
 2. 配置一种实际文件存储：新装推荐 R2（绑定 **`R2_BUCKET`**）；用 Telegram 时改填 `TG_BOT_TOKEN` 和 `TG_CHAT_ID`，不要求同时启用两种。
 3. 设置 `BASIC_USER` 和 `BASIC_PASS`，密码保存为机密。
-4. 新装再绑定 D1（**`DB`**）并设 `KVAULT_REQUIRE_D1=1`，从后台完成首次接管。旧 KV 单绑定实例的兼容与接管路径见 [D1 迁移清单](../guides/d1-migration-checklist.md)。
+4. 所有部署均须同时绑定 D1（**`DB`**），从后台显式核对并完成接管；普通业务门禁不依赖 `KVAULT_REQUIRE_D1`；该变量仍用于保留的兼容契约及高级暂存分片新会话。新建高级会话仍须显式开启 `KVAULT_REQUIRE_D1=1` 和 `UPLOAD_STAGED_SESSIONS_D1=1`，已接管站点关闭两开关仍可发现原进行中会话，排空期间须保留原绑定和接管标记。旧 KV 单绑定不能运行本版本，保留原数据并按 [D1 迁移清单](../guides/d1-migration-checklist.md)处理。
 
 > **公网部署必须设 `BASIC_USER` 与 `BASIC_PASS`**，否则管理接口一律 `503 ADMIN_AUTH_NOT_CONFIGURED`（fail-closed）。
 

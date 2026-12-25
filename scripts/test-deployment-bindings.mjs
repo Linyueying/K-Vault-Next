@@ -1,4 +1,9 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { onRequest } from '../functions/_middleware.js';
 import { missingRequiredBindings } from '../functions/utils/deployment-bindings.js';
@@ -109,4 +114,39 @@ test('both binding objects present preserve setup entry and distinguish existing
   const response = await onRequest({env:failing,request:request('/api/manage/list'),next:forbidden});
   assert.equal(response.status,503);
   assert.equal((await response.json()).code,'D1_UNAVAILABLE');
+});
+
+test('D1 setup dry-run gives truthful deployment and recovery steps without invoking Wrangler or changing data',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'kvault-setup-guidance-'));
+  t.after(()=>rm(dir,{recursive:true,force:true}));
+  const cliDir=join(dir,'node_modules','.bin');
+  await mkdir(cliDir,{recursive:true});
+  await mkdir(join(dir,'migrations'));
+  // Any invocation of the local CLI is a test failure, not a network request.
+  await writeFile(join(cliDir,'wrangler'),'#!/bin/sh\nprintf invoked > "$PWD/wrangler-invoked"\nexit 99\n',{mode:0o755});
+  const toml='[[d1_databases]]\nbinding = "DB"\ndatabase_id = "old-fixture-value"\n';
+  const migration='-- disposable fixture, never execute\nSELECT 1;\n';
+  await writeFile(join(dir,'wrangler.toml'),toml);
+  await writeFile(join(dir,'migrations','0001_fixture.sql'),migration);
+  const script=fileURLToPath(new URL('./setup-d1.sh',import.meta.url));
+  const env={PATH:process.env.PATH||'/usr/bin:/bin'};
+  const help=execFileSync('bash',[script,'--help'],{cwd:dir,env,encoding:'utf8'});
+  assert.match(help,/--apply/);
+  assert.match(help,/--dry-run/);
+  assert.match(help,/接管/);
+  const result=execFileSync('bash',[script,'--id','00000000-0000-4000-8000-000000000001','--apply','--dry-run'],{cwd:dir,env,encoding:'utf8'});
+  assert.match(result,/dry-run：将执行 migrations\/0001_fixture.sql/);
+  assert.match(result,/dry-run：仅列出 SQL，未执行远程迁移/);
+  assert.match(result,/DB.*img_url|img_url.*DB/);
+  assert.match(result,/REQUIRED_BINDINGS_MISSING/);
+  assert.match(result,/D1_UNAVAILABLE/);
+  assert.match(result,/设置 → 系统维护 → 数据库维护/);
+  assert.match(result,/upgrade\.phase.*ready/);
+  assert.match(result,/GET \/api\/admin\/db-status\?counts=0.*只读/);
+  assert.match(result,/POST \/api\/admin\/db-status\?apply=1&counts=0/);
+  assert.match(result,/Content-Type: application\/json/);
+  assert.doesNotMatch(result,/未命中 D1 时会回落 KV|加 \?apply=1 再访问一次|迁移执行完毕/);
+  assert.equal(await readFile(join(dir,'wrangler.toml'),'utf8'),toml);
+  assert.equal(await readFile(join(dir,'migrations','0001_fixture.sql'),'utf8'),migration);
+  await assert.rejects(access(join(dir,'wrangler-invoked')),{code:'ENOENT'});
 });
