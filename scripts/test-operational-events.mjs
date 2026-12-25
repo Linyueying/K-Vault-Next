@@ -11,6 +11,7 @@ import { ensureSchema } from '../functions/utils/schema.js';
 import { emitOperationalEvent } from '../functions/utils/operational-events.js';
 import { observeUploadRequest } from '../functions/utils/upload-metrics.js';
 import { makeMigratedEnv } from './test-utils.mjs';
+import { unusedKV, unusedD1 } from './fixtures/deployment-binding-shapes.mjs';
 
 const privateUrl = 'https://source.example.test/private-file.txt?signature=fixture-signed-url-secret';
 const forbidden = ['fixture-password-secret', 'fixture-token-secret', 'fixture-cookie-secret',
@@ -145,7 +146,7 @@ test('authority and migration errors produce fixed events even when the thrown n
   const log = capture(t);
   const fail = () => { throw Object.assign(new Error(privateText), {name:privateUrl}); };
   const response = await root({request:new Request('https://vault.example.test/file/fixture-record-id'),
-    env:{KVAULT_REQUIRE_D1:'1',img_url:{async get(){return null;}}},next:fail});
+    env:{KVAULT_REQUIRE_D1:'1',DB:unusedD1(),img_url:unusedKV({async get(){return null;}})},next:fail});
   assert.equal(response.status,503);
   assert.equal((await response.json()).code,'D1_UNAVAILABLE');
   const failedMigration = await ensureSchema({DB:{prepare:fail}});

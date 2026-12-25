@@ -99,6 +99,7 @@ function isBlocked(paths) {
 import { serveWorkspacePage } from './utils/workspace-page.js';
 import { emitOperationalEvent } from './utils/operational-events.js';
 import { requireOperationalD1 } from './utils/d1-authority.js';
+import { missingRequiredBindings, missingBindingsResponse } from './utils/deployment-bindings.js';
 import { resolveCorsHeaders } from './utils/cors.js';
 import { getClientIp } from './utils/ratelimit.js';
 import { previewAccessGuard } from './utils/auth.js';
@@ -223,6 +224,11 @@ export async function onRequest(context) {
       },
     });
   }
+
+  // A deployment without either required binding cannot run any route,
+  // including login, public reads, setup APIs and preflights. No business I/O.
+  const missing = missingRequiredBindings(context.env);
+  if (missing.length) return harden(missingBindingsResponse(context.request, paths, missing), context);
 
   const bucket = rateBuckets.find(({ matches }) => paths.some(matches));
   const ip = bucket ? (getClientIp(context.request) || 'unknown') : null;

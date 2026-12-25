@@ -25,7 +25,7 @@ npx playwright install chromium
 - **本地全栈类**（默认 `BASE=http://127.0.0.1:8099`，详见 [`docs/development.md`](../../docs/development.md)）：
   ```bash
   npx wrangler pages dev ./ \
-    --kv "img_url" --r2=R2_BUCKET \
+    --kv "img_url" --d1 DB --r2=R2_BUCKET \
     --compatibility-date=2026-05-03 \
     --port 8099 --persist-to /tmp/kvdata \
     --binding BASIC_USER=admin --binding "BASIC_PASS=${BASIC_PASS:?请先设置本地开发密码}" \

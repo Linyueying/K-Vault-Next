@@ -9,10 +9,12 @@ import { deriveIndexId, DOWNLOAD_COUNT_PREFIX, hydrateKvRecord } from './file-re
 import { inferStorageType, isFolderMarker, normalizeFolderPath, shouldIncludeKey } from './file-list.js';
 import { metadataToColumns, prepareFileRecord } from './metadata-d1.js';
 import { validateVaultEnvelope } from './vault-store.js';
+import { hasTelegramMigrationLocator } from './data-consistency-telegram.js';
 
 const PAGE_SIZE = 250;
 const IMPORT_SIZE = 6;
-const VERIFICATION_VERSION = 4;
+// Pending pre-v5 verification did not check Telegram delivery locators.
+const VERIFICATION_VERSION = 5;
 const MAX_LOCATORS = 16;
 const MAX_LOCATORS_PER_KIND = 4;
 const STATE = 'SELECT * FROM deployment_d1_upgrade WHERE singleton = 1';
@@ -179,6 +181,44 @@ function legacyFileMetadata(entry, metadata) {
   };
 }
 
+/**
+ * Confirm local delivery metadata, not provider availability or deletability.
+ * Virtual uploads use telegram:tg_ keys. A remaining first-part file_id is
+ * not a usable ordinary-file locator when the actual manifest is missing.
+ * @param {Parameters<typeof hasTelegramMigrationLocator>[0]} row
+ * @returns {string | null} Internal equivalence marker, never returned in a report.
+ */
+function telegramMigrationLocator(row) {
+  let metadata;
+  if (hasTelegramMigrationLocator(row)) {
+    // The shared checker has already checked the stored JSON.
+    metadata = JSON.parse(row.storage_extra || '{}');
+  } else {
+    // Some historical ordinary records explicitly carried false. The
+    // stricter diagnostics infer a bare ID only in the absence of this
+    // property. Treat explicit false like absence for *validation only*;
+    // retain every other check and the original metadata.
+    if (typeof row.storage_extra !== 'string' || row.storage_extra.length > 32 * 1024 ||
+        row.kv_key !== row.storage_key) return null;
+    try { metadata = JSON.parse(row.storage_extra); } catch { return null; }
+    if (metadata?.telegramChunked !== false) return null;
+    const { telegramChunked, ...ordinary } = metadata;
+    if (!hasTelegramMigrationLocator({ ...row, storage_extra: JSON.stringify(ordinary) })) return null;
+  }
+  if (metadata.telegramChunked === true) return 'manifest';
+  const key = row.kv_key || row.storage_key || '';
+  // Direct uploads generate tg_ + 32 hex digest characters; URL imports
+  // use tg_ + timestamp + a base-36 suffix. Old index prefixes may precede
+  // either form. Do not reject a real ordinary file_id merely because it
+  // starts with the same three characters.
+  const virtualKey = /^telegram:tg_/i.test(key) ||
+    /^tg_(?:[a-f0-9]{32}|\d{13}_[a-z0-9]{0,6})\.[a-z0-9]+$/i.test(deriveIndexId(key));
+  if (virtualKey || metadata.telegramChunks != null || metadata.telegramChunkSize != null) return null;
+  // The validated ordinary locator is either an explicit Telegram file_id
+  // or the historical, unprefixed <fileId>.<ext> key.
+  return 'file:' + (metadata.telegramFileId || key.split('.')[0]);
+}
+
 function matchesLegacyFile(row, entry, metadata) {
   if (!row || row.is_folder || (row.kv_key || row.id) !== entry.key) return false;
   const columns = metadataToColumns(legacyFileMetadata(entry, metadata), entry.key);
@@ -186,9 +226,17 @@ function matchesLegacyFile(row, entry, metadata) {
       date(row.trashed_at) !== date(metadata.trashedAt) ||
       (row.trash_group || '') !== (metadata.trashTree || '') ||
       date(row.share_expires_at) !== date(columns.share_expires_at)) return false;
+  if (columns.storage === 'telegram') {
+    const source = telegramMigrationLocator({ ...columns, kv_key: entry.key });
+    if (!source || telegramMigrationLocator(row) !== source) return false;
+  }
   try {
     const extra = JSON.parse(row.storage_extra || '{}') || {};
     const legacy = JSON.parse(columns.storage_extra || '{}');
+    // The same textual file_id can resolve under a different Bot. A newly
+    // pinned Collect scope cannot be proven by a legacy unpinned mirror.
+    if (columns.storage === 'telegram' &&
+        !equalJson(extra.collectTelegram ?? null, legacy.collectTelegram ?? null)) return false;
     return Object.entries(legacy).every(([field, value]) => equalJson(extra[field], value));
   } catch { return false; }
 }
@@ -227,6 +275,11 @@ async function importFile(env, entry, metadata, state) {
     return;
   }
   const record = legacyFileMetadata(entry, metadata);
+  if (!folder && record.storageType === 'telegram' &&
+      !telegramMigrationLocator({ ...metadataToColumns(record, entry.key), kv_key: entry.key })) {
+    await noteConflict(state, 'file_metadata', entry);
+    return;
+  }
   const insert = async value => changedCount(await prepareFileRecord(env, id, entry.key, value, {
     insertOnly: true, initialTrash: date(metadata.trashedAt) || null,
   }).run());

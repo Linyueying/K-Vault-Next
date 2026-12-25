@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { onRequest } from '../functions/_middleware.js';
 import { makeMigratedEnv } from './test-utils.mjs';
+import { unusedKV } from './fixtures/deployment-binding-shapes.mjs';
 
 const authorityKey = 'config:d1-authority';
 const maintenanceKey = 'config:d1-migration';
@@ -11,13 +12,13 @@ function fixture(t) {
   t.after(() => env._db.close());
   const records = new Map();
   const reads = [];
-  const kv = {
+  const kv = unusedKV({
     async get(key, format) {
       reads.push(key);
       const raw = records.get(key) ?? null;
       return format === 'json' ? JSON.parse(raw) : raw;
     },
-  };
+  });
   return { db: env.DB, kv, records, reads };
 }
 
@@ -53,14 +54,18 @@ test('healthy wrong D1 cannot bypass a visible maintenance marker when authority
   assert.equal((await request(env)).status, 200);
 });
 
-test('pure KV still works before cutover but not while its maintenance marker is visible', async t => {
-  const { kv, records } = fixture(t);
+test('pure KV is unavailable before, during and after maintenance without a D1 binding', async t => {
+  const { kv, records, reads } = fixture(t);
   const env = { img_url: kv };
-  assert.equal((await request(env)).status, 200);
-  records.set(maintenanceKey, 'original-db');
-  await assertBlocked(env);
-  records.delete(maintenanceKey);
-  assert.equal((await request(env)).status, 200);
+  for (const marker of [null, 'original-db', null]) {
+    if (marker) records.set(maintenanceKey, marker); else records.delete(maintenanceKey);
+    const response = await request(env);
+    assert.equal(response.status, 503);
+    const data = await response.json();
+    assert.equal(data.code, 'REQUIRED_BINDINGS_MISSING');
+    assert.deepEqual(data.missingBindings, ['DB']);
+  }
+  assert.deepEqual(reads, [], 'do not read legacy metadata or maintenance markers on a missing binding');
 });
 
 test('D1-required mode blocks fallback even when neither marker is visible', async t => {
