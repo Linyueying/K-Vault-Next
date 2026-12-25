@@ -925,11 +925,12 @@ function isSnapshotObject(value) {
  * @param {string} folderPath Normalized directory path.
  * @param {boolean} includeSubfolders
  * @param {number} limit Maximum members accepted by the caller.
- * @returns {Promise<{total:number,fileIds:string[]}|null>} null only before D1 takeover.
+ * @param {{requireD1?:boolean}} [options] A bound ordinary route pins the D1 selection source.
+ * @returns {Promise<{total:number,fileIds:string[]}|null>} null only for a historical direct tool before D1 takeover.
  */
-export async function listAuthoritativeFolderSnapshotKeys(env, folderPath, includeSubfolders, limit) {
+export async function listAuthoritativeFolderSnapshotKeys(env, folderPath, includeSubfolders, limit, { requireD1 = false } = {}) {
   try {
-    if (!(await isD1Required(env))) return null;
+    if (!requireD1 && !(await isD1Required(env))) return null;
     if (!isD1Enabled(env) || !Number.isSafeInteger(limit) || limit < 1) throw d1Unavailable();
 
     /** @type {string[]} */

@@ -23,7 +23,7 @@ import {
   listBundleRecords,
   isSlugTaken,
 } from '../functions/utils/bundle-store.js';
-import { listRecordsInFolder } from '../functions/utils/file-record.js';
+import { listRecordsInFolder, listAuthoritativeFolderSnapshotKeys } from '../functions/utils/file-record.js';
 import {
   readBundle,
   writeBundle,
@@ -35,6 +35,8 @@ import {
 import { makeMigratedEnv } from './test-utils.mjs';
 import { onRequest as readShareInfo } from '../functions/api/share-info.js';
 import { onRequest as manageBundle } from '../functions/api/manage/share-bundle.js';
+import { onRequest as rootMiddleware } from '../functions/_middleware.js';
+import { onRequest as manageMiddleware } from '../functions/api/manage/_middleware.js';
 import { invalidateFileList } from '../functions/utils/file-list.js';
 import { recordD1Authority, requireOperationalD1 } from '../functions/utils/d1-authority.js';
 
@@ -275,6 +277,12 @@ async function checkFolderSnapshots() {
   {
     const { env, trace } = await makeSnapshotEnv({ authoritative: false });
     env.img_url.get = async () => { throw new Error('fixture authority marker unavailable'); };
+    // Explicit historical internal-tool probe still distinguishes unknown mode.
+    let unknown=false;
+    try { await listAuthoritativeFolderSnapshotKeys(env,'',false,100); }
+    catch(error) {unknown=error?.code==='D1_UNAVAILABLE';}
+    check('接管状态未知的历史直接helper拒绝回退',unknown&&trace.lists===0);
+    delete env.DB;
     check('无法确认权威源 → 503，不将未知状态降级成KV',
       (await snapshot(env)).response.status === 503 && trace.lists === 0 &&
       env._db.prepare('SELECT COUNT(*) AS n FROM bundles').get().n === 0);
@@ -284,10 +292,80 @@ async function checkFolderSnapshots() {
     const { env, trace } = await makeSnapshotEnv({ authoritative: false });
     seedFile(env, { id: 'new-d1', folder: 'docs' });
     await env.img_url.put('r2:legacy', '', { metadata: { fileName: 'old.png', TimeStamp: 1000, folderPath: 'docs' } });
+    check('未接管历史直接helper保留兼容选择',await listAuthoritativeFolderSnapshotKeys(env,'docs',false,100)===null);
+    // The legacy direct no-DB tool retains its original KV result. Unready
+    // ordinary HTTP with a bound DB is rejected by root admission instead.
+    delete env.DB;
     const old = await snapshot(env, { folderPath: 'docs' });
     check('未接管迁移期保留旧 KV 可见成员及原接口',
       old.response.status === 200 && old.body.fileIds?.join(',') === 'r2:legacy' &&
       trace.queries.length === 0 && trace.lists === 1);
+    env._db.close();
+  }
+}
+
+// Ordinary authorized POSTs on a disposable migrated SQLite database. The
+// first request is admitted by root; a second normal request sees the
+// authority marker temporarily hidden by the fixture. No marker or real
+// file is modified, and only synthetic bundle records can be created.
+async function checkBoundFolderSnapshotAfterAdmission() {
+  console.log('[M] 管理已入场固定目录快照：绑定D1不随并发标记读取变化');
+  const folder='A%_中';
+  for (const [label,count,readFault,healthyStatus] of [
+    ['健康D1的固定成员',2,null,200],
+    ['实际空目录',0,null,400],
+    ['实际137条超限',137,null,400],
+    ['D1选择查询抛错',2,()=>{throw Error('fixture snapshot read unavailable')},503],
+    ['D1选择无成功回执',2,r=>({results:r.results}),503],
+  ]) {
+    const {env,trace}=await makeSnapshotEnv();
+    env.BASIC_USER='fixture-admin';env.BASIC_PASS='fixture-pass';env.DISABLE_RATE_LIMIT='true';
+    for(let i=0;i<count;i++)seedFile(env,{id:'fixture-'+String(i).padStart(3,'0'),folder:i%2?folder+'/子':folder});
+    seedFile(env,{id:'outside',folder:'a%_中/子'});
+    await env.img_url.put('r2:old-only','',{metadata:{fileName:'old.txt',TimeStamp:1,folderPath:folder,storageType:'r2'}});
+    const originalFiles=JSON.stringify(env._db.prepare('SELECT * FROM files ORDER BY id').all());
+    let hidden=false,concurrent,admitted=0,oldReads=0;
+    const get=env.img_url.get.bind(env.img_url),getMeta=env.img_url.getWithMetadata.bind(env.img_url);
+    env.img_url.get=async(key,type)=>{
+      if(hidden&&key==='config:d1-authority')return null;
+      if(/^(r2:|folder:|bundle:|bundle_slug:|share_slug:)/.test(key))oldReads++;
+      return get(key,type);
+    };
+    env.img_url.getWithMetadata=async key=>{
+      if(/^(r2:|folder:|bundle:|bundle_slug:|share_slug:)/.test(key))oldReads++;
+      return getMeta(key);
+    };
+    const send=async(slug,transition=false)=>{
+      const request=new Request('https://synthetic.invalid/api/manage/share-bundle',{method:'POST',headers:{Authorization:'Basic '+btoa('fixture-admin:fixture-pass'),'Content-Type':'application/json'},
+        body:JSON.stringify({slug,live:false,folderPath:folder,includeSubfolders:true})});
+      const ctx={env,request,data:{}};ctx.next=()=>manageBundle(ctx);
+      const response=await rootMiddleware({...ctx,next:async()=>{
+        admitted++;if(transition){hidden=true;trace.fault=readFault;concurrent=await send('concurrent-fixture')}
+        return manageMiddleware[0]({...ctx,next:()=>manageMiddleware[1](ctx)});
+      }});
+      return {status:response.status,headers:response.headers,body:await response.json()};
+    };
+    const control=await send('control-fixture');
+    const existing=JSON.stringify(env._db.prepare("SELECT * FROM bundles WHERE slug='control-fixture'").get());
+    const existingMembers=JSON.stringify(persistedSnapshot(env,'control-fixture'));
+    const reads=trace.queries.length;
+    const selected=await send('selected-fixture',true);
+    const row=env._db.prepare("SELECT * FROM bundles WHERE slug='selected-fixture'").get();
+    const expected=['r2:fixture-000','r2:fixture-001'];
+    const ids=persistedSnapshot(env,'selected-fixture');
+    const correct=healthyStatus===200?Boolean(row)&&selected.body.fileIds?.join(',')===expected.join(',')&&
+      selected.body.fileCount===2&&selected.body.scanned===2&&ids.join(',')===expected.join(','):
+      !row&&ids.length===0&&(count!==137||selected.body.messages?.[0]?.includes('137'));
+    check(label+'：真实固定D1选择／上限不变，故障不写新合集，零旧KV读取',
+      control.status===(count===2?200:400)&&concurrent.status===503&&concurrent.body.code==='D1_UNAVAILABLE'&&admitted===2&&
+      selected.status===healthyStatus&&correct&&selected.headers.get('Cache-Control')?.includes('no-store')&&
+      trace.queries.length===reads+1&&trace.lists===0&&oldReads===0&&
+      !env._db.prepare("SELECT 1 FROM bundles WHERE slug='concurrent-fixture'").get()&&
+      JSON.stringify(env._db.prepare("SELECT * FROM bundles WHERE slug='control-fixture'").get())===existing&&
+      JSON.stringify(persistedSnapshot(env,'control-fixture'))===existingMembers&&
+      JSON.stringify(env._db.prepare('SELECT * FROM files ORDER BY id').all())===originalFiles&&
+      env.img_url._map.has('config:d1-authority')&&env.img_url._map.has('r2:old-only'),
+      JSON.stringify({status:selected.status,ids,lists:trace.lists,oldReads,queries:trace.queries.length-reads}));
     env._db.close();
   }
 }
@@ -587,6 +665,7 @@ async function main() {
   }
 
   await checkFolderSnapshots();
+  await checkBoundFolderSnapshotAfterAdmission();
 
   console.log(`\n===== 结果: ${pass} 通过 / ${fail} 失败 =====`);
   process.exit(fail === 0 ? 0 : 1);
