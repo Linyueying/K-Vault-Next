@@ -489,53 +489,78 @@ export async function onRequestPut(context) {
   let updatedFiles = 0;
   let updatedMarkers = 0;
 
+  // KV has no CAS or tree-wide transaction. Earlier acknowledged files can already be at the
+  // destination on a conflict or an unknown receipt; invalidate the view, never replay or roll back.
+  /** @param {409 | 503} status */
+  const incomplete = async (status) => {
+    await invalidateFolderSnapshot(env);
+    return json({ success: false, error: status === 409
+      ? '目录内容已变化或无法安全移动。请刷新核对源目录和目标目录。'
+      : '目录移动结果未全部确认。请刷新核对源目录和目标目录。' }, status);
+  };
+
   for (const item of allKeys) {
-    if (shouldIncludeFileRecord(item)) {
-      const currentFolder = normalizeFolderPath(item.metadata?.folderPath || '');
-      if (!folderStartsWith(currentFolder, sourcePath)) continue;
+    if (!shouldIncludeFileRecord(item)) continue;
+    const currentFolder = normalizeFolderPath(item.metadata.folderPath || '');
+    if (!folderStartsWith(currentFolder, sourcePath)) continue;
 
-      const suffix = currentFolder === sourcePath ? '' : currentFolder.slice(sourcePath.length + 1);
-      const nextFolder = suffix ? `${targetPath}/${suffix}` : targetPath;
-      const metadata = {
-        ...(item.metadata || {}),
-        folderPath: normalizeFolderPath(nextFolder),
-      };
-      await putKvFileMetadata(env, item.name, metadata);
+    // LIST is only a candidate index. An expiring record's current TTL is not returned by
+    // getWithMetadata; never accidentally replace it with a permanent record.
+    if (item.expiration != null) return incomplete(409);
+    try {
+      const raw = await env.img_url.getWithMetadata(item.name, { type: 'arrayBuffer' });
+      const live = raw?.metadata;
+      if (!live || raw.value === null || !shouldIncludeFileRecord({ name: item.name, metadata: live }) ||
+          live.TimeStamp !== item.metadata.TimeStamp || live.fileName !== item.metadata.fileName ||
+          normalizeFolderPath(live.folderPath || '') !== currentFolder) return incomplete(409);
+      if (!(raw.value instanceof ArrayBuffer) && typeof raw.value !== 'string') return incomplete(503);
+      const suffix = currentFolder.slice(sourcePath.length); // empty, or begins with a slash
+      const metadata = { ...live, folderPath: targetPath + suffix };
+      // Keep the exact payload (possibly a large Telegram manifest) OUT of KV's 1 KiB index.
+      if (!await putKvFileMetadata(env, item.name, metadata, raw.value)) return incomplete(503);
       updatedFiles += 1;
-      continue;
-    }
-
-    if (isFolderMarker(item) && !item.metadata?.trashedAt) {
-      const markerPath = normalizeFolderPath(
-        item.metadata?.folderPath
-        || (String(item.name || '').startsWith('folder:') ? String(item.name).slice('folder:'.length) : '')
-      );
-      if (!folderStartsWith(markerPath, sourcePath)) continue;
-
-      const suffix = markerPath === sourcePath ? '' : markerPath.slice(sourcePath.length + 1);
-      const nextFolder = suffix ? `${targetPath}/${suffix}` : targetPath;
-      await env.img_url.put(`folder:${normalizeFolderPath(nextFolder)}`, '', {
-        metadata: {
-          ...(item.metadata || {}),
-          folderMarker: true,
-          folderPath: normalizeFolderPath(nextFolder),
-          TimeStamp: Date.now(),
-        },
-      });
-      if (item.name !== `folder:${normalizeFolderPath(nextFolder)}`) {
-        await env.img_url.delete(item.name);
-      }
-      updatedMarkers += 1;
+    } catch {
+      return incomplete(503);
     }
   }
 
-  await env.img_url.put(`folder:${targetPath}`, '', {
-    metadata: {
-      folderMarker: true,
-      folderPath: targetPath,
-      TimeStamp: Date.now(),
-    },
-  });
+  // Only move directory markers after all listed files have acknowledged their metadata write.
+  try {
+    for (const item of allKeys) {
+      if (isFolderMarker(item) && !item.metadata?.trashedAt) {
+        const markerPath = normalizeFolderPath(
+          item.metadata?.folderPath
+          || (String(item.name || '').startsWith('folder:') ? String(item.name).slice('folder:'.length) : '')
+        );
+        if (!folderStartsWith(markerPath, sourcePath)) continue;
+
+        const suffix = markerPath === sourcePath ? '' : markerPath.slice(sourcePath.length + 1);
+        const nextFolder = suffix ? `${targetPath}/${suffix}` : targetPath;
+        await env.img_url.put(`folder:${normalizeFolderPath(nextFolder)}`, '', {
+          metadata: {
+            ...(item.metadata || {}),
+            folderMarker: true,
+            folderPath: normalizeFolderPath(nextFolder),
+            TimeStamp: Date.now(),
+          },
+        });
+        if (item.name !== `folder:${normalizeFolderPath(nextFolder)}`) {
+          await env.img_url.delete(item.name);
+        }
+        updatedMarkers += 1;
+      }
+    }
+
+    await env.img_url.put(`folder:${targetPath}`, '', {
+      metadata: {
+        folderMarker: true,
+        folderPath: targetPath,
+        TimeStamp: Date.now(),
+      },
+    });
+  } catch {
+    return incomplete(503);
+  }
   await invalidateFolderSnapshot(env);
 
   return json({

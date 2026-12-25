@@ -140,6 +140,7 @@ export const STORAGE_PREFIXES = [
  * @param {any} env
  * @param {string} kvKey
  * @param {object} metadata
+ * @param {string | ArrayBuffer} [value] - 已有记录可传回原始字节，不解码或重建。
  * @returns {Promise<boolean>} 是否真的写了 KV（false = 回滚模式已关闭）
  */
 export async function putKvFileMetadata(env, kvKey, metadata, value = '') {
@@ -171,7 +172,7 @@ export async function putKvFileMetadata(env, kvKey, metadata, value = '') {
     return false;
   }
 
-  const kvValue = typeof value === 'string' ? value : '';
+  const kvValue = typeof value === 'string' || value instanceof ArrayBuffer ? value : '';
   await env.img_url.put(kvKey, kvValue, { metadata });
 
   // 元数据刚变（多为分享设置改动）：作废记录快路径缓存，

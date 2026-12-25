@@ -30,6 +30,7 @@
  * 运行：node scripts/test-folder-kv-guard.mjs
  */
 import { makeMigratedEnv } from './test-utils.mjs';
+import { getRecordWithKey } from '../functions/utils/file-record.js';
 import {
   onRequestGet,
   onRequestPost,
@@ -263,6 +264,96 @@ console.log('[5] 降级态（D1 未绑定）：fresh=1 的写侧语义');
   await get({ img_url: kv3 }, '?storage=r2');
   check('★ storage 筛选 → 不写快照（快照无 storage 维度）',
     kv3._watch.fstatPut === 0, `实际 ${kv3._watch.fstatPut} 次`);
+}
+
+// A KV fixture with separate opaque value bytes, the bounded LIST index and a stale LIST hook.
+function moveKv(entries, { afterList, failRead, losePutReceipt } = {}) {
+  const rows = new Map(entries.map(([key, value, metadata, expiration]) =>
+    [key, { bytes: Buffer.from(value), metadata: { ...metadata }, expiration }]));
+  const writes = [];
+  const kv = {
+    async get() { return null; },
+    async getWithMetadata(key, options) {
+      if (key === failRead) throw Error('fixture read unavailable');
+      const row = rows.get(key);
+      if (!row) return { value: null, metadata: null };
+      const value = options?.type === 'arrayBuffer' ? Uint8Array.from(row.bytes).buffer : row.bytes.toString();
+      return { value, metadata: { ...row.metadata } };
+    },
+    async list() {
+      const keys = [...rows].map(([name, v]) => ({ name, metadata: { ...v.metadata }, expiration: v.expiration }));
+      afterList?.(rows);
+      return { keys, list_complete: true };
+    },
+    async put(key, value, { metadata }) {
+      if (Buffer.byteLength(JSON.stringify(metadata)) > 1024) throw Error('fixture KV index limit');
+      writes.push(key);
+      rows.set(key, { bytes: Buffer.from(value), metadata: { ...metadata } });
+      if (key === losePutReceipt) throw Error('fixture acknowledgement lost after write');
+    },
+    async delete(key) { rows.delete(key); },
+  };
+  return { rows, writes, kv };
+}
+
+console.log('[6] 纯 KV 整树移动不重建文件 value');
+{
+  const key = 'doc:movie.bin', plain = 'r2:opaque.bin';
+  const source = '照片/sub', target = '档案/sub';
+  const m = { fileName: 'movie.bin', folderPath: source, TimeStamp: 7, chunked: true, storageType: 'telegram' };
+  const parts = Array.from({ length: 24 }, (_, i) => ({ i, fileId: 'fixture-' + i + '-'.repeat(56), size: 1024 }));
+  const manifest = Buffer.from(JSON.stringify({ ...m, telegramChunked: true, telegramChunks: parts }));
+  const opaque = Buffer.from([0x00, 0xff, 0xc0, 0x80, 0x41]);
+  const { kv, rows } = moveKv([[key, manifest, m], [plain, opaque, { ...m, fileName: 'opaque.bin', storageType: 'r2' }]], {
+    afterList: data => { data.get(key).metadata.liked = true; },
+  });
+  const res = await put({ img_url: kv }, { sourcePath: '照片', targetPath: '档案' });
+  const receipt = await res.json();
+  check('同一次移动报告两个文件，两个原始键不变', res.status === 200 && receipt.updatedFiles === 2 && rows.has(key) && rows.has(plain));
+  check('多片清单字节完全不变，未灌入 1 KiB KV metadata',
+    manifest.length > 1024 && rows.get(key).bytes.equals(manifest) && !Object.hasOwn(rows.get(key).metadata, 'telegramChunks'));
+  check('保留非 UTF-8 原始 value 和最新 metadata，只移动目录',
+    rows.get(plain).bytes.equals(opaque) && rows.get(key).metadata.liked === true && rows.get(key).metadata.folderPath === target);
+  const record = await getRecordWithKey({ img_url: kv }, key, { fresh: true });
+  check('经真实文件读取路径得到新目录与完整 24 片', record.record?.metadata?.folderPath === target &&
+    JSON.stringify(record.record?.metadata?.telegramChunks) === JSON.stringify(parts));
+}
+
+{
+  const key = 'r2:one.bin', folder = 'src', marker = 'folder:src';
+  const file = [key, 'opaque-body', { fileName: 'one.bin', folderPath: folder, TimeStamp: 8 }];
+  const listed = [marker, '', { folderMarker: true, folderPath: folder, TimeStamp: 1 }];
+  const request = env => put(env, { sourcePath: folder, targetPath: 'dst' });
+  for (const [label, change] of [
+    ['消失', data => data.delete(key)], ['其他目录', data => { data.get(key).metadata.folderPath = 'elsewhere'; }],
+    ['已回收', data => { data.get(key).metadata.trashedAt = 100; }], ['被替换', data => { data.get(key).metadata.TimeStamp = 9; }],
+  ]) {
+    const { kv, rows, writes } = moveKv([listed, file], { afterList: change });
+    const res = await request({ img_url: kv });
+    check('LIST 后记录' + label + '：不重建或覆盖，不删源标记',
+      res.status === 409 && rows.has(marker) && !writes.includes(key) && !writes.includes('folder:dst'));
+  }
+  for (const [label, fault] of [['读取失败', { failRead: key }], ['写入后丢回执', { losePutReceipt: key }]]) {
+    const { kv, rows, writes } = moveKv([listed, file], fault);
+    const res = await request({ img_url: kv }).catch(() => null);
+    const applied = label === '写入后丢回执';
+    check(label + '：不报成功，不重放或回滚；重新读取区分原位置和已移动',
+      res?.status === 503 && (await res.json()).success === false && rows.get(key).bytes.toString() === 'opaque-body' &&
+      rows.get(key).metadata.folderPath === (applied ? 'dst' : folder) && writes.filter(k => k === key).length === Number(applied) &&
+      rows.has(marker) && !writes.includes('folder:dst'));
+  }
+  const markerFault = moveKv([listed, file], { losePutReceipt: 'folder:dst' });
+  const markerResponse = await request({ img_url: markerFault.kv }).catch(() => null);
+  check('标记写入后丢回执：文件已移动，不撤回、不删未确认的源标记',
+    markerResponse?.status === 503 && markerFault.rows.get(key).metadata.folderPath === 'dst' &&
+    markerFault.rows.has(marker) && markerFault.rows.has('folder:dst') && markerFault.writes.filter(k => k === key).length === 1);
+  const expiring = moveKv([listed, [...file, 4102444800]]);
+  check('有过期时间的非常规文件不被改写为永久记录',
+    (await request({ img_url: expiring.kv })).status === 409 && expiring.rows.get(key).expiration === 4102444800);
+  const guarded = moveKv([listed, file]);
+  check('关闭 KV 元数据写入时不伪报移动，不删源标记',
+    (await request({ img_url: guarded.kv, KV_LEGACY_WRITE: 'false' })).status === 503 &&
+    guarded.writes.length === 0 && guarded.rows.has(marker));
 }
 
 console.log(`\n===== ${pass} 通过 / ${fail} 失败 =====`);
