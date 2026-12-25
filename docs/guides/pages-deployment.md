@@ -23,7 +23,7 @@
 
 在 Pages 项目 **设置 → 绑定** 选择已有或专门创建的资源，绑定名称须完全一致，随后重新部署。Git 集成构建成功不代表运行时绑定已正确配置；不能用同名文本变量替代绑定。在 Pages 配置中选择 Functions **Fail closed**，这样额度耗尽时不会绕过 Functions 回落到静态文件。静态 `/assets/*` 无业务数据，可以继续提供。参见 [Cloudflare Pages 绑定](https://developers.cloudflare.com/pages/functions/bindings/) 与 [路由和额度耗尽行为](https://developers.cloudflare.com/pages/functions/routing/)。
 
-仓库中的 `wrangler.toml` 是本地开发示例，不设置 `pages_build_output_dir`，避免覆盖 Pages 控制台的资源配置。需要改为 Wrangler 部署配置时，先核对现存资源的配置和生产、预览环境的独立性，再配置两类绑定；生产配置文件启用后将作为绑定配置真源。参见 [Pages Wrangler 配置](https://developers.cloudflare.com/pages/functions/wrangler-configuration/)。
+仓库中的 `wrangler.toml` 是本地开发示例，不设置 `pages_build_output_dir`，避免覆盖 Pages 控制台的资源配置。需要改为 Wrangler 部署配置时，先核对现存资源的配置和生产、预览环境的独立性，再配置两类绑定；生产配置文件启用后将作为绑定配置真源。参见 [Pages Wrangler 配置](https://developers.cloudflare.com/pages/functions/wrangler-configuration/)。使用原生 R2 时，可按 [R2 绑定排障](storage-backends.md#r2-绑定排障) 用本地检查器只读校验已有 JSONC 或创建新候选。它不会覆盖、替换真实配置，也不能验证 Dashboard 实际绑定或发布结果。
 
 ## 升级已有站点
 
