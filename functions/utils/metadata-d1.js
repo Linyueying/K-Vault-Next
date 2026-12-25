@@ -606,8 +606,37 @@ export async function findByContentSha(env, sha, options = {}) {
   }
 }
 
-/** 列表总数、分页与统计必须使用同一套“真实文件”及精确目录条件。
- * @param {{storage?: string, folderPath?: string}} options
+/**
+ * A file list prefix matches the same public record key d1FileToKey emits.
+ * SQLite text comparison is BINARY: %, _ and Unicode remain literal.
+ * @param {string[]} where
+ * @param {(string|null)[]} params
+ * @param {string} [prefix]
+ */
+function addRecordKeyPrefix(where, params, prefix) {
+  if (!prefix) return;
+  where.push("substr(COALESCE(NULLIF(kv_key,''),id),1,length(?)) = ? COLLATE BINARY");
+  params.push(prefix, prefix);
+}
+
+/**
+ * Legacy prefix lists only returned the bounded KV LIST index, not complete
+ * multi-part manifests. Preserve compact provider metadata for the 1000-row
+ * compatibility page without returning huge JSON values. File delivery still
+ * reads the original complete D1 row; this is only a list projection.
+ */
+const PREFIX_LIST_PROJECTION = `id, kv_key, storage, storage_key, file_name, file_size, mime,
+  folder_path, uploaded_at, list_type, label, liked, file_type, share_slug, share_password_salt,
+  share_password_hash, share_expires_at, share_max_downloads, share_title, share_description, trashed_at,
+  CASE WHEN json_valid(storage_extra) THEN
+    CASE WHEN length(CAST(storage_extra AS BLOB)) <= 1024 THEN storage_extra
+      WHEN json_type(storage_extra,'$.telegramChunks') = 'array'
+        AND length(CAST(json_remove(storage_extra,'$.telegramChunks') AS BLOB)) <= 4096
+      THEN json_remove(storage_extra,'$.telegramChunks') ELSE NULL END
+    ELSE NULL END AS storage_extra`;
+
+/**
+ * @param {{storage?: string, folderPath?: string, prefix?:string}} options
  * @returns {{whereSql: string, params: (string|null)[]}}
  */
 function fileListScope(options) {
@@ -618,9 +647,15 @@ function fileListScope(options) {
   if (storage) { where.push('storage = ?'); params.push(storage); }
   if (options.folderPath !== undefined) {
     // 省略目录表示全部；显式空串表示根目录，其 folder_path 存为 NULL。
-    where.push('folder_path IS ?');
-    params.push(options.folderPath === '' ? null : String(options.folderPath));
+    // Compatibility prefix lists used normalizeFolderPath and included both
+    // persisted root encodings. Keep that behavior for the new prefix path.
+    if (options.prefix && options.folderPath === '') where.push("(folder_path IS NULL OR folder_path = '')");
+    else {
+      where.push('folder_path IS ?');
+      params.push(options.folderPath === '' ? null : String(options.folderPath));
+    }
   }
+  addRecordKeyPrefix(where, params, options.prefix);
   return { whereSql: `WHERE ${where.join(' AND ')}`, params };
 }
 
@@ -636,6 +671,7 @@ function fileListScope(options) {
  * @param {any} env
  * @param {{
  *   storage?: string,
+ *   prefix?: string,
  *   folderPath?: string,
  *   limit?: number,
  *   offset?: number,
@@ -645,10 +681,11 @@ function fileListScope(options) {
  *   `rows` 为原始表行；调用方应经 file-record.js 的 d1FileToKey() 转换。
  */
 export async function listFileRecords(env, options = {}) {
-  await ensureSchema(env);
+  const schema = await ensureSchema(env);
   if (!isD1Enabled(env)) return { rows: [], total: 0, disabled: true };
 
-  const limit = Math.min(Math.max(Number(options.limit) || 50, 1), 200);
+  if (options.prefix && !schema.ok) return { rows: [], total: 0, error: 'File index unavailable' };
+  const limit = Math.min(Math.max(Number(options.limit) || 50, 1), options.prefix ? 1000 : 200);
   const offset = Math.max(Number(options.offset) || 0, 0);
 
   const { whereSql, params } = fileListScope(options);
@@ -660,7 +697,13 @@ export async function listFileRecords(env, options = {}) {
     sizedesc: 'file_size DESC, uploaded_at DESC',
     name: 'file_name ASC',
   };
-  const orderBy = SORTS[String(options.sort || '').toLowerCase()] || 'uploaded_at DESC';
+  const sort = String(options.sort || '').toLowerCase();
+  // Preserve the original prefix route's sizeasc/smallfirst aliases and time-desc default.
+  const orderBy = options.prefix
+    ? (sort === 'sizeasc' || sort === 'smallfirst' ? SORTS.sizeasc : 'uploaded_at DESC') +
+      ", COALESCE(NULLIF(kv_key,''),id) COLLATE BINARY ASC, id ASC"
+    : SORTS[sort] || 'uploaded_at DESC';
+  const projection = options.prefix ? PREFIX_LIST_PROJECTION : '*';
 
   try {
     const countRow = await env.DB.prepare(
@@ -668,9 +711,13 @@ export async function listFileRecords(env, options = {}) {
     ).bind(...params).first();
 
     const rows = await env.DB.prepare(
-      `SELECT * FROM files ${whereSql} ORDER BY ${orderBy} LIMIT ? OFFSET ?`
+      `SELECT ${projection} FROM files ${whereSql} ORDER BY ${orderBy} LIMIT ? OFFSET ?`
     ).bind(...params, limit, offset).all();
 
+    if (options.prefix && (!Number.isSafeInteger(countRow?.n) || countRow.n < 0 ||
+        rows?.success === false || !Array.isArray(rows?.results))) {
+      return { rows: [], total: 0, error: 'File list receipt unavailable' };
+    }
     // 返回**原始行**而非展开后的扁平对象：
     // 形状转换（row → {name, metadata}）集中由 file-record.js 的 d1FileToKey()
     // 完成。若此处先展开一次、调用方再转一次，就会出现"字段名已经变了、
@@ -699,15 +746,16 @@ export async function listFileRecords(env, options = {}) {
  *     （与内存侧 hasOwnProperty 检查保持一致 —— 那边的实现就是忽略未知键）
  *
  * @param {any} env
- * @param {{storage?: string, folderPath?: string}} [options] - 与列表相同的存储及精确目录筛选
+ * @param {{storage?: string, folderPath?: string, prefix?:string}} [options] - 与列表相同的存储及精确目录筛选
  * @returns {Promise<{stats: object|null, disabled?: boolean, error?: string}>}
  *   stats 形状与 computeStats() 完全一致；D1 不可用 / 查询失败时返回
  *   disabled=true，调用方应回落到内存计算。
  */
 export async function aggregateFileStats(env, options = {}) {
-  await ensureSchema(env);
+  const schema = await ensureSchema(env);
   if (!isD1Enabled(env)) return { stats: null, disabled: true };
 
+  if (options.prefix && !schema.ok) return { stats: null, disabled: true, error: 'File index unavailable' };
   const { whereSql, params } = fileListScope(options);
 
   // 一次扫描算完 12 个计数。
@@ -730,7 +778,8 @@ export async function aggregateFileStats(env, options = {}) {
 
   try {
     const row = await env.DB.prepare(sql).bind(...params).first();
-    if (!row) return { stats: null, disabled: true };
+    if (!row || (options.prefix && ['total','image','video','audio','document','telegram','r2','s3','discord','huggingface','webdav','github']
+      .some(field => !Number.isSafeInteger(row[field]) || row[field] < 0))) return { stats: null, disabled: true };
 
     return {
       stats: {
@@ -966,18 +1015,29 @@ export function folderMarkerId(path) {
 /**
  * 列出全部文件夹标记。
  * @param {any} env
+ * @param {{prefix?:string}} [options]
  * @returns {Promise<{folders: Array<{id: string, path: string, kvKey: string}>, disabled?: boolean, error?: string}>}
  */
-export async function listFolderMarkers(env) {
-  await ensureSchema(env);
+export async function listFolderMarkers(env, { prefix = '' } = {}) {
+  const schema = await ensureSchema(env);
   if (!isD1Enabled(env)) return { folders: [], disabled: true };
 
+  if (prefix && !schema.ok) return { folders: [], error: 'Folder index unavailable' };
   try {
-    const rows = await env.DB.prepare(
+    const where = ["is_folder = 1", "trashed_at IS NULL", "folder_path IS NOT NULL AND folder_path != ''"];
+    /** @type {(string|null)[]} */
+    const params = [];
+    addRecordKeyPrefix(where, params, prefix);
+    const statement = env.DB.prepare(
       `SELECT id, folder_path, kv_key FROM files
-        WHERE is_folder = 1 AND trashed_at IS NULL AND folder_path IS NOT NULL AND folder_path != ''
+        WHERE ${where.join(' AND ')}
         ORDER BY folder_path ASC`
-    ).all();
+    );
+    const rows = await (prefix ? statement.bind(...params) : statement).all();
+    if (prefix && (rows?.success === false || !Array.isArray(rows?.results) ||
+        rows.results.some(row => typeof row?.id !== 'string' || typeof row?.folder_path !== 'string'))) {
+      return { folders: [], error: 'Folder marker receipt unavailable' };
+    }
 
     return {
       folders: (rows?.results || []).map((row) => ({
@@ -1017,13 +1077,14 @@ export function normalizeStorageFilter(value) {
  * 差别是这里由 SQL GROUP BY 一次算完，不再全量扫 KV。
  *
  * @param {any} env
- * @param {{storage?: string}} [options] - 可选的存储类型筛选，下推到 SQL
+ * @param {{storage?: string, prefix?:string}} [options] - 可选的存储类型筛选，下推到 SQL
  * @returns {Promise<{folders: Record<string, {count: number, marker: boolean}>, disabled?: boolean, error?: string}>}
  */
 export async function folderFileCounts(env, options = {}) {
-  await ensureSchema(env);
+  const schema = await ensureSchema(env);
   if (!isD1Enabled(env)) return { folders: {}, disabled: true };
 
+  if (options.prefix && !schema.ok) return { folders: {}, error: 'Folder index unavailable' };
   const storage = normalizeStorageFilter(options.storage);
 
   try {
@@ -1032,12 +1093,17 @@ export async function folderFileCounts(env, options = {}) {
       'trashed_at IS NULL',
       "folder_path IS NOT NULL AND folder_path != ''",
     ];
+    /** @type {(string|null)[]} */
     const params = [];
     if (storage) {
       where.push('storage = ?');
       params.push(storage);
     }
 
+    if (options.prefix) {
+      where.push("file_name IS NOT NULL AND file_name != ''");
+      addRecordKeyPrefix(where, params, options.prefix);
+    }
     const rows = await env.DB.prepare(
       `SELECT folder_path AS path, COUNT(*) AS n
          FROM files
@@ -1045,8 +1111,12 @@ export async function folderFileCounts(env, options = {}) {
         GROUP BY folder_path`
     ).bind(...params).all();
 
+    if (options.prefix && (rows?.success === false || !Array.isArray(rows?.results) ||
+          rows.results.some(row => typeof row.path !== 'string' || !Number.isSafeInteger(row.n) || row.n < 0))) {
+      return { folders: {}, error: 'Folder counts unavailable' };
+    }
     /** @type {Record<string, {count: number, marker: boolean}>} */
-    const folders = {};
+    const folders = options.prefix ? Object.create(null) : {};
     const touch = (path) => {
       if (!path) return null;
       if (!folders[path]) folders[path] = { count: 0, marker: false };
@@ -1066,11 +1136,12 @@ export async function folderFileCounts(env, options = {}) {
       if (entry) entry.count += Number(row.n) || 0;
     }
 
-    const markers = await listFolderMarkers(env);
+    const markers = await listFolderMarkers(env, { prefix: options.prefix });
+    if (options.prefix && (markers.disabled || markers.error !== undefined)) return { folders: {}, error: 'Folder markers unavailable' };
     for (const marker of markers.folders || []) {
       const path = String(marker.path || '');
       if (!path) continue;
-      if (storage) {
+      if (storage && !options.prefix) {
         // 筛选模式：标记只给「已由筛选后文件推导出的目录」补 marker 标志，
         // 不凭空造出 count=0 的目录节点。这与 KV 版一致 —— KV 路径里标记行
         // 同样要过 matchStorage()，筛选 r2 时标记是被过滤掉的。

@@ -158,6 +158,10 @@ R2 读取当前绑定的原生对象元数据。S3 仅核对同一已记录节�
 - **提交前缀**：遵循 Conventional Commits（`feat:` / `fix:` / `style:` / `refactor:` / `perf:` / `docs:` / `chore:`）。
 - **开源协议**：本项目遵循 **GNU AGPL-3.0**（详见 [`LICENSE`](../LICENSE) 与 [`NOTICE`](../NOTICE)）。
 
+### 管理文件列表的键前缀
+
+`GET /api/manage/list?prefix=...` 在 D1 完成权威接管后按实际记录键（非空 `kv_key`，否则 `id`）使用 D1 字面前缀筛选，不回落旧 KV 镜像；前缀区分大小写，`%` 与 `_` 是字面字符。保留旧前缀请求的单页上限 1000、`sizeasc`/`smallfirst`、默认时间倒序；分页与统计按相同文件/存储/精确目录范围，目录树按匹配前缀的键及存储筛选，不受当前目录或分页限制。列表沿用轻量索引契约，大分片清单及超大额外数据不随列表返回，下载仍读取完整 D1 记录。D1 查询失败返回不可用而不扫描 KV；尚未完成权威接管的迁移兼容期仍保留旧前缀读取，待迁移范围退出后移除。
+
 ### 原生文件整理接口
 
 已验证管理员在「文件」中创建、改名或移动目录，沿用 `/api/manage/folders` 的 POST/PUT。文件改名和移动使用原管理路由的精确模式：`POST /api/manage/editName/:key` 的 JSON 为 `{exactFile,displayName}`（不带 `newName` 查询），`POST /api/manage/files/move-folder` 的 JSON 为 `{exactFile,targetFolderPath}`（不含 `ids` 或 `files`）。`exactFile` 包含实际列表的 `key/name/folder/time` 和存在时的 D1 `id`；请求不接受上传回执作文件标识。旧服务不认识这两种形状时会拒绝，不按同名文件猜测。旧调用保持原契约。

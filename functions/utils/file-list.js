@@ -14,6 +14,7 @@
  */
 
 import { listAllRecords, listRecordsPage } from './file-record.js';
+import { d1Unavailable, isD1Required } from './d1-authority.js';
 import { inferFileType } from './file-type.js';
 
 // idxt: 为记录索引键、dlc: 为下载计数键 —— 均属内部辅助数据，不得出现在文件列表中。
@@ -227,10 +228,14 @@ export async function listFilesPage(env, options = {}) {
   const offset = Math.max(Number(options.offset) || 0, 0);
   const prefix = options.prefix || '';
 
+  // Prefix was a KV LIST selector before cutover. Do not hide unimported
+  // history until D1 is authoritative, but never consult the old index after cutover.
+  const indexedPrefix = Boolean(prefix) && await isD1Required(env);
   // ---------- 路径 A：D1（SQL 分页） ----------
-  if (!prefix) {
+  if (!prefix || indexedPrefix) {
     const page = await listRecordsPage(env, {
       storage: options.storage,
+      ...(indexedPrefix ? { prefix } : {}),
       folderPath: options.folderPath,
       sort: options.sort,
       limit,
@@ -239,6 +244,8 @@ export async function listFilesPage(env, options = {}) {
 
     if (!page.disabled) {
       const items = page.files.map(normalizeKey);
+      // A changing or unreadable index must not send a non-advancing continuation.
+      if (indexedPrefix && !items.length && offset < page.total) throw d1Unavailable();
       const nextOffset = offset + items.length < page.total ? offset + items.length : null;
       return {
         keys: items,
@@ -248,7 +255,8 @@ export async function listFilesPage(env, options = {}) {
         total: page.total,
       };
     }
-    // disabled / error → 落到 KV 路径
+    if (indexedPrefix) throw d1Unavailable();
+    // 未完成迁移时保留原有 KV 兼容路径。
   }
 
   // ---------- 路径 B：KV 兜底 ----------
