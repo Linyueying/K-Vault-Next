@@ -1,6 +1,8 @@
 ﻿// @ts-check
 import { parseSignedTelegramFileId } from '../../utils/telegram.js';
 import { getRecordWithKey as findRecordWithKey } from '../../utils/file-record.js';
+import { d1Unavailable } from '../../utils/d1-authority.js';
+import { emitOperationalEvent } from '../../utils/operational-events.js';
 import { checkAuthentication, isAuthRequired } from '../../utils/auth.js';
 import { resolveCorsHeaders, handleApiPreflight } from '../../utils/cors.js';
 import { checkFilePassword } from '../../utils/public-share-password.js';
@@ -180,6 +182,12 @@ export async function onRequest(context) {
 
     return jsonResponse(body, 200, cors);
   } catch (error) {
+    if (error?.code === 'D1_UNAVAILABLE') {
+      emitOperationalEvent('d1_unavailable', 'request');
+      return jsonResponse({ error: 'D1_UNAVAILABLE', message: d1Unavailable().message }, 503, {
+        ...cors, 'Retry-After': '30',
+      });
+    }
     // 细节只在服务端留痕。回显 error.message 会把源码路径、KV/D1 内部报错
     // 甚至上游凭据片段递给匿名调用方。
     console.error('Error fetching file info:', error);

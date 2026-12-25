@@ -97,7 +97,8 @@ grep -Fxq 'Local Pages preview: Chromium Vault sync, cloud delete, and encrypted
 # Rehearse the upgrade in a separate workerd/D1/KV/R2 fixture. This uses the
 # same locked Wrangler executable but cannot touch the browser fixture's state.
 echo '::group::Required local Pages D1 migration rehearsal'
-KVAULT_WRANGLER_CLI="$fixture/node_modules/wrangler/bin/wrangler.js" \
+KVAULT_FIRST_PAINT_BROWSER=1 KVAULT_WRANGLER_CLI="$fixture/node_modules/wrangler/bin/wrangler.js" \
   node scripts/test-d1-upgrade-pages.mjs | tee "$fixture/d1.log"
+grep -Fxq 'PASS: Chromium missing-bindings notice on desktop and narrow screen, no application startup' "$fixture/d1.log"
 grep -Fxq 'PASS: initialized wrong D1 cannot bypass the visible maintenance marker' "$fixture/d1.log"
 echo '::endgroup::'
