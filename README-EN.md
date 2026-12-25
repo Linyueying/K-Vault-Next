@@ -48,9 +48,11 @@ First install? **Cloudflare Pages + R2 is the simplest setup.** You don't need a
 
    | Create | Binding name | What it does |
    | :--- | :--- | :--- |
-   | D1 database | `DB` | Keeps track of files, folders, and share links |
-   | KV namespace | `img_url` | Holds site settings and temporary state |
-   | R2 bucket | `R2_BUCKET` | Stores your files; recommended for new installs |
+   | D1 database (required) | `DB` | Keeps track of files, folders, and share links |
+   | KV namespace (required) | `img_url` | Holds site settings and temporary state |
+   | R2 bucket (recommended, replaceable with another file backend) | `R2_BUCKET` | Stores your files |
+
+   **Both D1 and KV are mandatory.** Bind real resources, not text variables with the same names, separately in production and any previews you use. A missing or invalid binding returns HTTP 503 with setup instructions; sign-in, uploads, downloads and management APIs are unavailable. Redeploy after fixing the binding. Do not delete or replace existing resources. Having both bindings is different from completing D1 cutover; finish the one-time verification below.
 
    Under **Settings → Variables and Secrets**, add `BASIC_USER` (your admin username), `BASIC_PASS` (a strong password, stored as a secret), and `KVAULT_REQUIRE_D1=1`. You can use Telegram instead of R2 by setting `TG_BOT_TOKEN` and `TG_CHAT_ID`. For other storage options, see [the configuration examples](.env.example). Then go to **Deployments → Retry deployment** to apply the settings.
 4. **Sign in and try a file.** Open `/admin/files` on your site and sign in with your new credentials. Under **Settings → Database status**, click **Start one-time migration**. New sites need this step too; there is no SQL to run. Once the dashboard confirms D1 has taken over, upload a file on the home page and check that its download link works.
@@ -67,7 +69,7 @@ Before upgrading, back up the data and record the current deployment and binding
 
 After D1 (`DB`) takes over, open **Settings → Devices and sessions** in the admin dashboard to see browser sessions, their sign-in and last activity times, and the current session. You can sign out one session or all other sessions. The session table is created automatically. Sessions expire after 24 hours and last activity updates at most once every five minutes.
 
-After changing `BASIC_PASS` in Cloudflare Pages and redeploying, old sessions fail authentication on the new deployment. The first successful sign-in with the new password removes the account's old session records. Sessions created before this upgrade require a fresh sign-in. KV-only installations still support sign-in. The device list and cross-device revocation require D1.
+After changing `BASIC_PASS` in Cloudflare Pages and redeploying, old sessions fail authentication on the new deployment. The first successful sign-in with the new password removes the account's old session records. Sessions created before this upgrade require a fresh sign-in. This version requires both D1 and KV bindings. The device list and cross-device revocation use D1.
 
 ### Administrator Passkeys
 
