@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 import { onRequest as admin } from '../functions/api/admin/_middleware.js';
 import { onRequest as upgrade } from '../functions/api/admin/d1-upgrade.js';
-import { requireOperationalD1 } from '../functions/utils/d1-authority.js';
+import { requireOperationalD1, readD1Authority, recordD1Authority } from '../functions/utils/d1-authority.js';
 import { prepareFileRecord } from '../functions/utils/metadata-d1.js';
 import { resetSchemaCache } from '../functions/utils/schema.js';
 import { clearShareOptions, patchShareOptions } from '../functions/utils/share-options.js';
@@ -84,7 +84,7 @@ test('manual start, pause, multi-page migration, authority and cleanup', async t
   assert.equal((await request(env, 'start', false)).status, 401);
   const initial = await request(env);
   assert.equal(initial.phase, 'idle');
-  assert.equal(initial.canConfigureLegacyWrite, true);
+  assert.equal(initial.canConfigureLegacyWrite, false);
   assert.equal((await request({ ...env, KVAULT_REQUIRE_D1: '1' })).canConfigureLegacyWrite, false);
   const kvOnly = await request({ ...env, DB: undefined });
   assert.equal(kvOnly.phase, 'kv');
@@ -96,8 +96,8 @@ test('manual start, pause, multi-page migration, authority and cleanup', async t
   await assert.rejects(requireOperationalD1(env), { code: 'D1_UNAVAILABLE' });
   const paused = await request(env, 'pause');
   assert.equal(paused.phase, 'idle');
-  assert.equal(paused.canConfigureLegacyWrite, true);
-  await requireOperationalD1(env);
+  assert.equal(paused.canConfigureLegacyWrite, false);
+  await assert.rejects(requireOperationalD1(env), { code: 'D1_UNAVAILABLE' });
 
   assert.equal((await request(env, 'start')).phase, 'checking');
   const completed = await finishMigration(env);
@@ -138,7 +138,7 @@ test('unknown file origin, changed metadata and conflicting vault block cutover'
   assert.deepEqual(result.conflicts, { file_metadata: 1, file_origin: 1, vault_revision: 2 });
   assert.equal(env._db.prepare('SELECT id FROM files WHERE id = ?').get('missing.txt'), undefined);
   assert.notEqual(await env.img_url.get('r2:old.txt'), null);
-  await requireOperationalD1(env);
+  await assert.rejects(requireOperationalD1(env), { code: 'D1_UNAVAILABLE' });
 });
 
 test('empty D1 bundles keep unproven KV members in review, even with trusted source enabled', async t => {
@@ -184,6 +184,7 @@ test('old pending or staged authority is re-audited; confirmed authority is left
     ['pending v3 batch', false, false],
     ['staged v3 without authority', true, false],
     ['confirmed v3 authority', true, true],
+    ['staged v3 with stale positive authority cache', true, false],
   ]) await t.test(mode, async t => {
     const env = fixture(t);
     const databaseId = 'fixture-database';
@@ -192,7 +193,11 @@ test('old pending or staged authority is re-audited; confirmed authority is left
       metadata: { fileIds: ['old.txt'], createdAt: file.TimeStamp },
     });
     await env.img_url.put('config:d1-migration', databaseId);
-    if (confirmed) await env.img_url.put('config:d1-authority', JSON.stringify({ databaseId }));
+    if (confirmed || mode.includes('stale positive')) await env.img_url.put('config:d1-authority', JSON.stringify({ databaseId }));
+    if (mode.includes('stale positive')) {
+      assert.equal((await readD1Authority(env)).databaseId,databaseId);
+      await env.img_url.delete('config:d1-authority');
+    }
     const pending = [{ type: 'bundle', id: 'ambiguous', key: 'bundle:ambiguous', repairMembers: true }];
     const state = JSON.stringify({
       manual: true, active: !staged, complete: staged, lastPage: true,
@@ -384,14 +389,14 @@ test('upgrade diagnostics give bounded opaque references only through the authen
   assert.doesNotMatch(output, /private-example|private-credential-digest|private-message-body/);
 });
 
-test('D1 outage permits compatibility but blocks an active migration or cutover', async t => {
+test('D1 outage blocks ordinary business before migration, after pause and after cutover', async t => {
   const env = fixture(t);
   const failing = { ...env, DB: { prepare() { throw new Error('simulated D1 outage'); } } };
-  await requireOperationalD1(failing);
+  await assert.rejects(requireOperationalD1(failing), { code: 'D1_UNAVAILABLE' });
   await request(env, 'start');
   await assert.rejects(requireOperationalD1(failing), { code: 'D1_UNAVAILABLE' });
   await request(env, 'pause');
-  await requireOperationalD1(failing);
+  await assert.rejects(requireOperationalD1(failing), { code: 'D1_UNAVAILABLE' });
   await request(env, 'start');
   assert.equal((await finishMigration(env)).phase, 'ready');
   await assert.rejects(requireOperationalD1(failing), { code: 'D1_UNAVAILABLE' });
@@ -430,6 +435,46 @@ test('legacy same-content files preserve independent fingerprints and identity d
   assert.deepEqual(rows.map(row => [row.kv_key,row.share_slug,row.content_sha]), [
     ['r2:duplicate-a','copy-a','fixture-duplicate-sha'], ['r2:duplicate-b','copy-b','fixture-duplicate-sha'],
   ]);
+});
+
+test('authority confirmation reads fresh markers and cannot overwrite or claim with stale cache',async t=>{
+  const id='fixture-original';
+  const marker='config:d1-authority',maintenance='config:d1-migration';
+  const ready=env=>env._db.prepare('INSERT INTO deployment_d1_upgrade(singleton,database_id,ready_at) VALUES (1,?,?)').run(id,file.TimeStamp);
+  {
+    const env=fixture(t);ready(env);
+    await env.img_url.put(marker,JSON.stringify({databaseId:id}));
+    await env.img_url.put(maintenance,id);
+    assert.equal((await readD1Authority(env)).databaseId,id);
+    await env.img_url.delete(marker);
+    // Explicit confirmation must not mistake the old positive cache for an
+    // actually persisted marker. The matching maintenance and ready row prove this owner.
+    await recordD1Authority(env,id);
+    assert.equal((await env.img_url.get(marker,'json')).databaseId,id);
+    const originalMarker=await env.img_url.get(marker);
+    await recordD1Authority(env,id);
+    assert.equal(await env.img_url.get(marker),originalMarker);
+    await requireOperationalD1(env);
+  }
+  {
+    const env=fixture(t);ready(env);
+    assert.equal(await readD1Authority(env),null);
+    await env.img_url.put(maintenance,id);
+    const conflict=JSON.stringify({databaseId:'other-fixture'});
+    await env.img_url.put(marker,conflict);
+    await assert.rejects(recordD1Authority(env,id),{code:'D1_UNAVAILABLE'});
+    assert.equal(await env.img_url.get(marker),conflict);
+  }
+  {
+    const env=fixture(t);ready(env);
+    await assert.rejects(recordD1Authority(env,id),{code:'D1_UNAVAILABLE'});
+    await env.img_url.put(maintenance,'other-fixture');
+    await assert.rejects(recordD1Authority(env,id),{code:'D1_UNAVAILABLE'});
+    await env.img_url.put(maintenance,id);
+    env._db.prepare('UPDATE deployment_d1_upgrade SET ready_at=NULL').run();
+    await assert.rejects(recordD1Authority(env,id),{code:'D1_UNAVAILABLE'});
+    assert.equal(await env.img_url.get(marker),null);
+  }
 });
 
 const telegramFixtureId = character => character.repeat(48);

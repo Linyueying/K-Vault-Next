@@ -33,7 +33,7 @@ npx wrangler pages dev ./ \
 ```
 
 关键说明：
-- KV（`img_url`）和 D1（`DB`）均为必需绑定；R2（`R2_BUCKET`）是可选文件存储。欠缺任一必需绑定的请求由根级中间件返回 HTTP 503、`REQUIRED_BINDINGS_MISSING` 与缺项名称，不进入业务逻辑。已绑定但 D1 尚未就绪或读取异常不属于缺绑定。两绑定存在时仍按现有接管/维护协议运行。
+- KV（`img_url`）和 D1（`DB`）均为必需绑定；R2（`R2_BUCKET`）是可选文件存储。欠缺任一必需绑定的请求由根级中间件返回 HTTP 503、`REQUIRED_BINDINGS_MISSING` 与缺项名称，不进入业务逻辑。已绑定但 D1 尚未就绪或读取异常不属于缺绑定。两绑定存在时，普通业务须先通过 KV 标记与原 D1 身份/接管时间核验；未接管或故障返回 HTTP 503、`D1_UNAVAILABLE`，保留既有受鉴权的恢复、接管和登录路径。
 - 启动参数只为本次本地运行提供凭据。线上 Cloudflare Pages 仍使用控制台变量与绑定。
 - 不传 `BASIC_USER` / `BASIC_PASS` 时，管理接口默认 Fail-Closed 返回 `503`（生产环境必须配置）。
 

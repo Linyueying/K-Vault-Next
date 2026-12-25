@@ -2,7 +2,8 @@
 import { emitOperationalEvent } from './operational-events.js';
 import { changedCount } from './d1-result.js';
 import {
-  beginD1Maintenance, endD1Maintenance, hasD1Binding, isD1Required, readD1Authority, recordD1Authority,
+  beginD1Maintenance, endD1Maintenance, hasD1Binding, isD1Required, recordD1Authority,
+  readCurrentD1Markers, readD1UpgradeIdentity,
 } from './d1-authority.js';
 import { ensureSchema, schemaStatus } from './schema.js';
 import { deriveIndexId, DOWNLOAD_COUNT_PREFIX, hydrateKvRecord } from './file-record.js';
@@ -35,16 +36,37 @@ const TABLES = {
  * @param {{schemaHealthy?:boolean}} [options] - Reuse the caller's read-only schema check when supplied.
  */
 export async function d1UpgradeStatus(env, { schemaHealthy } = {}) {
-  const authority = await readD1Authority(env);
   if (!env?.img_url?.list || !env.img_url.put) return { phase: 'unavailable' };
   if (!hasD1Binding(env)) return { phase: await isD1Required(env) ? 'unavailable' : 'kv' };
+  const { authority, maintenance } = await readCurrentD1Markers(env);
+  if (authority && maintenance !== null && authority.databaseId !== maintenance) return { phase: 'binding_mismatch' };
+  const expected = authority?.databaseId ?? maintenance;
+  const identity = await readD1UpgradeIdentity(env);
+  if (expected !== null && identity?.database_id !== expected) return { phase: 'binding_mismatch' };
+  if (identity) {
+    // A lost/stale pair of markers cannot authorize adopting a database that
+    // has an active or staged/confirmed cutover. A legitimate interrupted
+    // cutover retains the matching maintenance marker. Paused/idle is distinct.
+    if (expected === null && (identity.ready_at !== null || identity.active !== 0)) return { phase: 'binding_mismatch' };
+    if (typeof identity.database_id !== 'string' || !identity.database_id.trim() ||
+        (identity.active !== 0 && identity.active !== 1)) return { phase: 'unavailable' };
+    const ready = typeof identity.ready_at === 'number' &&
+      Number.isSafeInteger(identity.ready_at) && identity.ready_at > 0 && identity.active === 0;
+    if ((authority || identity.ready_at !== null) && !ready) return { phase: 'unavailable' };
+  }
   // db-status already performed a read-only check. Only the upgrade workflow
   // may create its tables when called without a supplied schema result.
   if (!(schemaHealthy ?? (await ensureSchema(env)).ok)) return { phase: 'unavailable' };
   const row = await env.DB.prepare(STATE).first();
-  if (authority && row?.database_id !== authority.databaseId) return { phase: 'binding_mismatch' };
+  if (expected !== null && row?.database_id !== expected) return { phase: 'binding_mismatch' };
   const state = row ? JSON.parse(row.state) : {};
-  if (row?.ready_at && authority) return readyStatus(row.ready_at, state);
+  // Re-check before reporting status if another request advanced the row during
+  // the schema check. Never offer continue/cleanup to re-adopt an unproven DB.
+  if (expected === null && (row?.ready_at != null || state.active)) return { phase: 'binding_mismatch' };
+  if (authority) {
+    if (!Number.isSafeInteger(row.ready_at) || row.ready_at <= 0 || state.active) return { phase: 'unavailable' };
+    return readyStatus(row.ready_at, state);
+  }
   return progressOf(state, row?.ready_at);
 }
 
@@ -663,14 +685,18 @@ export async function advanceD1Upgrade(env, action) {
     const row = await db.prepare(STATE).first();
     let state = JSON.parse(row.state);
     let readyAt = row.ready_at;
-    // Resume an interrupted cutover only after it has used the current checks.
+    const { authority, maintenance } = await readCurrentD1Markers(env);
+    if ((authority && authority.databaseId !== row.database_id) ||
+        (maintenance !== null && maintenance !== row.database_id) ||
+        ((state.active || readyAt) && !authority && maintenance !== row.database_id)) return { phase: 'binding_mismatch' };
+    // Resume an interrupted cutover only after it has used the current checks,
+    // not a stale positive authority cache left by an earlier confirmation.
     if (action === 'continue' && readyAt && state.verificationVersion !== VERIFICATION_VERSION &&
-        !await readD1Authority(env)) {
+        !authority) {
       readyAt = null;
       state = { manual: true, active: true };
     }
     if (cleaning) {
-      const authority = await readD1Authority(env);
       if (!readyAt || authority?.databaseId !== row.database_id) return { phase: 'binding_mismatch' };
       if (action === 'cleanup_restart') {
         if (!state.cleanup?.doneAt || !state.cleanup.retained) return readyStatus(readyAt, state);

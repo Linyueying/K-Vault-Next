@@ -6,7 +6,7 @@ import { ensureSchema } from './schema.js';
  * D1 权威标记：记录当前部署认定的 D1 数据库。
  * @typedef {object} D1Authority
  * @property {string} databaseId
- * @property {number} activatedAt - 标记写入时间（毫秒时间戳）
+ * @property {number} [activatedAt] - 标记写入时间（毫秒时间戳；历史标记可能省略）
  */
 
 /**
@@ -50,8 +50,6 @@ const MIGRATION_KEY = 'config:d1-migration';
 const CACHE_MS = 10_000;
 /** @type {WeakMap<object, {value: D1Authority | null, expires: number}>} */
 const authorityCache = new WeakMap();
-/** @type {WeakMap<object, {databaseId: string, expires: number}>} */
-const databaseCache = new WeakMap();
 
 /**
  * 是否绑定了可用的 D1。
@@ -78,18 +76,28 @@ export async function readD1Authority(env) {
 }
 
 /**
- * 记录 D1 权威标记。已存在且 databaseId 不同时抛错（绑定错配，拒绝覆盖）。
+ * Confirm a verified cutover. Read current markers, never allowing a cached
+ * absent/present marker to overwrite another owner or skip confirmation.
+ * Creating a missing authority requires the original matching maintenance
+ * marker and the verified ready row. KV read+put is not an atomic CAS.
  * @param {D1AuthorityEnv} env
  * @param {string} databaseId
  * @returns {Promise<void>}
  */
 export async function recordD1Authority(env, databaseId) {
-  const current = await readD1Authority(env);
-  if (current && current.databaseId !== databaseId) throw new Error('D1 authority binding mismatch');
-  if (!current) {
-    const value = { databaseId, activatedAt: Date.now() };
-    await env.img_url.put(AUTHORITY_KEY, JSON.stringify(value));
-    authorityCache.set(env.img_url, { value, expires: Date.now() + CACHE_MS });
+  const kv = env.img_url;
+  try {
+    const { authority, maintenance } = await readCurrentD1Markers(env);
+    if ((authority && authority.databaseId !== databaseId) ||
+        (maintenance !== null && maintenance !== databaseId) ||
+        (!authority && maintenance !== databaseId)) throw d1Unavailable();
+    if (!confirmsD1Identity(await readD1UpgradeIdentity(env), databaseId)) throw d1Unavailable();
+    const value = authority || { databaseId, activatedAt: Date.now() };
+    if (!authority) await kv.put(AUTHORITY_KEY, JSON.stringify(value));
+    authorityCache.set(kv, { value, expires: Date.now() + CACHE_MS });
+  } catch {
+    if (kv) authorityCache.delete(kv);
+    throw d1Unavailable();
   }
 }
 
@@ -151,43 +159,105 @@ export function d1Unavailable() {
 }
 
 /**
- * 校验当前 D1 是否可用：无权威标记且未强制要求时，维护标记可见或升级表
- * 已激活都视为不可用；否则要求 D1 绑定存在且与权威标记的 databaseId 一致。
+ * The recovery/auth readers only need raw KV reads and a D1 SELECT. Do not
+ * require the caller's binding type to provide writer methods or generic
+ * result casts; validate the unknown values at this boundary.
+ * @typedef {{img_url?: {get:(key:string,type?:string)=>Promise<unknown>}}} D1MarkerReaderEnv
+ * @typedef {{DB?: {prepare:(sql:string)=>{first:()=>Promise<unknown>}}}} D1IdentityReaderEnv
+ */
+
+/**
+ * Read both deployment markers directly, bypassing the isolate authority cache.
+ * A malformed value or failed read is not equivalent to an absent marker.
+ * @param {D1MarkerReaderEnv} env
+ * @returns {Promise<{authority:D1Authority|null, maintenance:string|null}>}
+ */
+export async function readCurrentD1Markers(env) {
+  const kv = env?.img_url;
+  if (!kv?.get) throw d1Unavailable();
+  const [rawAuthority, maintenance] = await Promise.all([
+    kv.get(AUTHORITY_KEY, 'json'), kv.get(MIGRATION_KEY),
+  ]);
+  /** @type {D1Authority|null} */
+  let authority = null;
+  if (rawAuthority !== null) {
+    if (!rawAuthority || typeof rawAuthority !== 'object' || Array.isArray(rawAuthority) ||
+        !('databaseId' in rawAuthority) || !Object.hasOwn(rawAuthority, 'databaseId') ||
+        typeof rawAuthority.databaseId !== 'string' || !rawAuthority.databaseId.trim()) throw d1Unavailable();
+    authority = { databaseId: rawAuthority.databaseId };
+    // activatedAt is informational and may be absent on historical markers.
+    if ('activatedAt' in rawAuthority && typeof rawAuthority.activatedAt === 'number') {
+      authority.activatedAt = rawAuthority.activatedAt;
+    }
+  }
+  /** @type {string|null} */
+  let currentMaintenance = null;
+  if (maintenance !== null) {
+    if (typeof maintenance !== 'string' || !maintenance.trim()) throw d1Unavailable();
+    currentMaintenance = maintenance;
+  }
+  return { authority, maintenance: currentMaintenance };
+}
+
+/**
+ * Read the identity and readiness of the actual bound database, without
+ * invoking the schema runner. Only a confirmed absent table/row is an empty
+ * identity; a failed query on an existing table is not an empty database.
+ * @param {D1IdentityReaderEnv} env
+ * @returns {Promise<{database_id:unknown,ready_at:unknown,active:unknown}|null>}
+ */
+export async function readD1UpgradeIdentity(env) {
+  const db = env?.DB;
+  if (typeof db?.prepare !== 'function') throw d1Unavailable();
+  let row;
+  try {
+    row = await db.prepare(
+      "SELECT database_id, ready_at, CASE WHEN json_type(state) = 'object' THEN COALESCE(json_extract(state, '$.active'), 0) END AS active FROM deployment_d1_upgrade WHERE singleton = 1"
+    ).first();
+  } catch {
+    // Distinguish an uninitialized/wrong empty binding from an unreachable or
+    // damaged existing database. This fallback is also strictly read-only.
+    const table = await db.prepare(
+      "SELECT 1 AS present FROM sqlite_master WHERE type = 'table' AND name = 'deployment_d1_upgrade'"
+    ).first();
+    if (table === null) return null;
+    throw d1Unavailable();
+  }
+  if (row === null) return null;
+  if (!row || typeof row !== 'object' || Array.isArray(row) ||
+      !('database_id' in row) || !('ready_at' in row) || !('active' in row) ||
+      !['database_id','ready_at','active'].every(field => Object.hasOwn(row, field))) throw d1Unavailable();
+  return { database_id: row.database_id, ready_at: row.ready_at, active: row.active };
+}
+
+/** @param {Awaited<ReturnType<typeof readD1UpgradeIdentity>>} row @param {string} databaseId */
+function confirmsD1Identity(row, databaseId) {
+  return row?.database_id === databaseId && typeof row.ready_at === 'number' &&
+    Number.isSafeInteger(row.ready_at) && row.ready_at > 0 && row.active === 0;
+}
+
+/**
+ * Ordinary business requires an explicitly completed D1 takeover, regardless
+ * of the legacy feature flag. Verify the markers and actual database identity
+ * on every admission. Schema migration may run only on the confirmed owner.
  * @param {D1AuthorityEnv} env
  * @returns {Promise<void>} 校验通过；不可用时抛 d1Unavailable()
  */
 export async function requireOperationalD1(env) {
-  const authority = await readD1Authority(env);
-  if (!authority && !configuredD1Required(env)) {
-    // A stale authority read and a correctly initialized but incorrect D1
-    // binding can both look like a pre-upgrade installation. The maintenance
-    // marker still blocks compatibility when it is visible.
-    if (await env.img_url?.get?.(MIGRATION_KEY)) throw d1Unavailable();
-    let upgrade;
-    try {
-      upgrade = await env.DB?.prepare?.(
-        "SELECT ready_at, json_extract(state, '$.active') AS active FROM deployment_d1_upgrade WHERE singleton = 1"
-      ).first();
-    } catch {
-      // Without a maintenance marker, an installation that has not cut over
-      // may still use its KV compatibility path if D1 is unavailable.
-      return;
-    }
-    if (upgrade?.active || upgrade?.ready_at) throw d1Unavailable();
-    return;
-  }
-  if (!hasD1Binding(env) || !authority) throw d1Unavailable();
-  const cached = databaseCache.get(env.DB);
-  if (cached?.databaseId === authority.databaseId && cached.expires > Date.now()) return;
+  const kv = env?.img_url;
+  if (!hasD1Binding(env) || !kv?.get) throw d1Unavailable();
   try {
+    const { authority, maintenance } = await readCurrentD1Markers(env);
+    if (!authority || (maintenance !== null && maintenance !== authority.databaseId)) throw d1Unavailable();
+    if (!confirmsD1Identity(await readD1UpgradeIdentity(env), authority.databaseId)) throw d1Unavailable();
+    // ensureSchema retains its own successful per-binding cache. A cached
+    // identity must never hide an unreachable D1 or a changed marker.
     const schema = await ensureSchema(env);
     if (!schema.ok) throw d1Unavailable();
-    const row = await env.DB.prepare(
-      'SELECT database_id FROM deployment_d1_upgrade WHERE singleton = 1 AND ready_at IS NOT NULL'
-    ).first();
-    if (row?.database_id !== authority.databaseId) throw d1Unavailable();
-    databaseCache.set(env.DB, { databaseId: row.database_id, expires: Date.now() + CACHE_MS });
+    // Downstream data-layer checks share only the marker just admitted above.
+    authorityCache.set(kv, { value: authority, expires: Date.now() + CACHE_MS });
   } catch {
+    authorityCache.delete(kv);
     throw d1Unavailable();
   }
 }
