@@ -78,6 +78,33 @@ test('empty marker, missing folder, tree outage and cross-category are not inter
   assert.equal(io.mayUpload(),false); assert.equal(io.mayOpen(state.rows[0]),true);
 });
 
+test('a confirmed folder change cannot be acknowledged by an older in-flight directory tree', async t => {
+  t.mock.timers.enable({apis:['setTimeout']});
+  const {io,requests,state}=harness();
+  t.after(io.dispose);
+  const pending=io.sync();
+  const [oldTree,list]=requests;
+  list.reply(page([item('keep.txt')]));
+  io.foldersChanged('新目录');
+  io.foldersChanged(); // An empty-folder receipt shares the same bounded refresh.
+  oldTree.reply(tree); // A late transport may still deliver its old snapshot after cancellation.
+  await pending;
+  assert.equal(state.folderReady,false,'do not re-enable navigation with the pre-receipt tree');
+  assert.equal(io.mayUpload(),false);
+  assert.deepEqual(state.rows.map(r=>r.name),['keep.txt']);
+  t.mock.timers.tick(119);
+  assert.equal(requests.length,2);
+  t.mock.timers.tick(1);
+  assert.deepEqual(requests.slice(2).map(r=>r.url),['/api/manage/folders']);
+  requests[2].reply({success:true,folders:[...tree.folders,{path:'新目录',fileCount:0}]});
+  await tick();
+  assert.equal(io.hasFolder('新目录'),true);
+  assert.equal(io.mayUpload(),true);
+  io.foldersChanged('新目录');
+  t.mock.timers.tick(200);
+  assert.equal(requests.length,3,'an already known uploaded directory needs no extra tree read');
+});
+
 test('a late list cannot overwrite a newer route, an offscreen view or a new principal (including delayed JSON)', async () => {
   const {ws,io,requests,state} = harness({...home(),category:'image'});
   const first=io.sync(); ws.route.category='video'; requests[0].reply(page([row])); await first;

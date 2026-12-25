@@ -290,6 +290,20 @@ async function fetchKvOperations(accountId, apiToken, namespaceId, dateRange) {
 /* ============================================================
  * R2 查询
  * ============================================================ */
+// Pricing class is defined by the operation name, not by fragments like "Put".
+// https://developers.cloudflare.com/r2/pricing/#class-a-operations
+// ListObjectsV1/V2 are the versioned list operations documented in R2 data access logs.
+const R2_CLASS_A = new Set([
+  'CompleteMultipartUpload', 'CopyObject', 'CreateMultipartUpload', 'LifecycleStorageTierTransition',
+  'ListBuckets', 'ListMultipartUploads', 'ListObjects', 'ListObjectsV1', 'ListObjectsV2', 'ListParts', 'PutBucket',
+  'PutBucketCors', 'PutBucketEncryption', 'PutBucketLifecycleConfiguration', 'PutObject', 'UploadPart', 'UploadPartCopy',
+]);
+const R2_CLASS_B = new Set([
+  'GetBucketCors', 'GetBucketEncryption', 'GetBucketLifecycleConfiguration', 'GetBucketLocation',
+  'GetObject', 'HeadBucket', 'HeadObject', 'UsageSummary',
+]);
+const R2_FREE = new Set(['AbortMultipartUpload', 'DeleteBucket', 'DeleteObject']);
+
 async function fetchR2Storage(accountId, apiToken, bucketName, dateRange) {
   const query = `
     query R2Storage($accountTag: string!, $bucketName: string!, $start: Date, $end: Date) {
@@ -325,18 +339,15 @@ async function fetchR2Operations(accountId, apiToken, bucketName, dateRange) {
     }`;
   const groups = await usageGroups(apiToken, query, { accountTag: accountId, bucketName, start: dateRange.start, end: dateRange.end }, 'r2OperationsAdaptiveGroups');
 
-  const classA_actions = ['PutObject', 'CopyObject', 'ListObjects', 'ListObjectsV2', 'ListMultipartUploads', 'CreateMultipartUpload', 'UploadPart', 'CompleteMultipartUpload', 'AbortMultipartUpload'];
-  const classB_actions = ['GetObject', 'HeadObject', 'HeadBucket', 'GetBucketLocation'];
-
-  let classA = 0, classB = 0;
-  groups.forEach(g => {
-    const action = usageAction(g);
-    const count = usageMetric(g.sum?.requests);
-    if (classA_actions.some(a => action.includes(a))) classA += count;
-    else if (classB_actions.some(a => action.includes(a))) classB += count;
-    else classB += count; // 其他未分类的操作统统归为 Class B
-  });
-  return { classA, classB };
+  let classA = 0, classB = 0, unclassified = 0;
+  for (const group of groups) {
+    const action = usageAction(group);
+    const requests = usageMetric(group.sum?.requests);
+    if (R2_CLASS_A.has(action)) classA += requests;
+    else if (R2_CLASS_B.has(action)) classB += requests;
+    else if (!R2_FREE.has(action)) unclassified += requests;
+  }
+  return { classA, classB, unclassified };
 }
 
 /* ============================================================
@@ -506,7 +517,8 @@ export async function onRequestGet(context) {
             totalBytes: r2Limits.storageBytes, 
             usagePercent: r2Limits.storageBytes ? ((r2Storage.payloadSize + r2Storage.metadataSize) / r2Limits.storageBytes) * 100 : null 
           },
-          operations: { 
+          ...(r2Ops.unclassified ? { unclassifiedOperations: r2Ops.unclassified } : {}),
+          operations: r2Ops.unclassified ? null : {
             classA: { used: r2Ops.classA, limit: r2Limits.classA, remaining: r2Limits.classA ? Math.max(0, r2Limits.classA - r2Ops.classA) : null }, 
             classB: { used: r2Ops.classB, limit: r2Limits.classB, remaining: r2Limits.classB ? Math.max(0, r2Limits.classB - r2Ops.classB) : null } 
           }

@@ -146,6 +146,60 @@ for (const c of cases) {
   });
 }
 
+test('ordinary Telegram: a resume with an old validator reads the complete new version', async t => {
+  const key = 'report-versioned.txt';
+  const versions = { first: 'abcd', second: 'WXYZ' };
+  const metadata = { storageType: 'telegram', fileName: key, fileSize: 4, updatedAt, telegramFileId: 'first' };
+  const env = { TG_BOT_TOKEN: 'fixture', img_url: {
+    async getWithMetadata(id) { return id === key ? { value: '', metadata } : { value: null, metadata: null }; },
+    async get(id) { return id === 'tgpath:' + metadata.telegramFileId ? metadata.telegramFileId : null; },
+  } };
+  const reads = [];
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    const version = new URL(url).pathname.split('/').pop();
+    const content = versions[version];
+    assert.ok(content);
+    const outgoing = new Headers(init.headers);
+    assert.equal(outgoing.get('If-Range'), null, 'the local validator is not Telegram’s validator');
+    const range = outgoing.get('Range');
+    assert.ok(!range || range === 'bytes=2-3');
+    reads.push([version, range]);
+    return range ? new Response(content.slice(2), { status: 206, headers: { 'Content-Range': 'bytes 2-3/4' } })
+      : new Response(content, { headers: { 'Content-Length': '4' } });
+  });
+  const read = (headers = {}) => onRequest({
+    request: new Request('https://vault.test/file/' + key, { headers }), params: { path: key }, env,
+  });
+
+  const first = await read();
+  assert.equal(await first.text(), 'abcd');
+  const oldTag = first.headers.get('ETag');
+  const oldDate = first.headers.get('Last-Modified');
+  assert.ok(oldTag && oldDate);
+  metadata.telegramFileId = 'second';
+  metadata.updatedAt += 1000;
+  const range = { Range: 'bytes=2-3' };
+  const changed = await read({ ...range, 'If-Range': oldTag });
+  assert.equal(changed.status, 200);
+  assert.equal(changed.headers.get('Content-Range'), null);
+  assert.equal(await changed.text(), 'WXYZ');
+  const newTag = changed.headers.get('ETag');
+  assert.ok(newTag && newTag !== oldTag);
+  for (const validator of [oldDate, 'W/' + newTag]) {
+    const response = await read({ ...range, 'If-Range': validator });
+    assert.equal(response.status, 200);
+    assert.equal(await response.text(), 'WXYZ');
+  }
+  for (const headers of [range, { ...range, 'If-Range': newTag }, { ...range, 'If-Range': changed.headers.get('Last-Modified') }]) {
+    const response = await read(headers);
+    assert.equal(response.status, 206);
+    assert.equal(response.headers.get('Content-Range'), 'bytes 2-3/4');
+    assert.equal(await response.text(), 'YZ');
+  }
+  assert.deepEqual(reads, [['first', null], ['second', null], ['second', null], ['second', null],
+    ...Array(3).fill(['second', 'bytes=2-3'])]);
+});
+
 test('WebDAV GET: a first terminal error is cancelled, but a failure after auth fallback still supplies the diagnostic', async t => {
   const c = cases.find(row => row.store === 'webdav');
   const metadata = { storageType: c.store, fileName: file, fileSize: bytes.length, updatedAt, ...c.fields };

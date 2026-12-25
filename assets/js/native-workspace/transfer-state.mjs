@@ -517,7 +517,7 @@ export function createWorkspaceTransfers(workspace, hooks = {}) {
         row.detail=task.message || d.url.label(); row.retryable=!task.outcomeUnknown && task.retryable === true;
       } else {
         const result = await owner.client.upload(d.file,{folderPath:row.path,storage:row.storage,metricsQueuedAt:d.queued,
-          signal:abort.signal,shareOptions:d.share,retryOriginal:d.original || undefined,
+          signal:abort.signal,shareOptions:d.share,resumeSlot:d,retryOriginal:d.original || undefined,
           onDispatch:kind => { d.dispatch=kind; row.pauseable=false;
             // Fence an existing retry BEFORE sending, or refuse it when storage is unavailable.
             if(owner.role==='admin'&&d.original&&!recordFile(row,d,'failed',true))throw Error('无法保存原任务的防重发标记。');
@@ -796,6 +796,9 @@ export function createWorkspaceTransfers(workspace, hooks = {}) {
           shareOptions:d.share,retryOriginal:orig,receiptOnly:true,onReceipt:r=>{observed.receipt=r;}});
         check(owner);if(!observed.receipt||receiptURL(observed.receipt.src,origin)!==result.url)throw needReceipt();
         publish(owner,row,observed.receipt,row.storage);recordFile(row,d,'success',false);
+        // The read-only verifier has no write slot. Release the row's original
+        // checkpoint only after its verified receipt was accepted.
+        d.clear?.();
       }
       if(!owns(owner)||row.status!=='done')return false;
       row.detail='已按原任务核实存储回执。';d.file=d.receipt=d.share=d.clear=d.url=null;row.driver=null;
