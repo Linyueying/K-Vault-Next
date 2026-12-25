@@ -67,13 +67,13 @@ Before upgrading, back up the data and record the current deployment and binding
 
 ### Devices and sessions
 
-After D1 (`DB`) takes over, open **Settings → Devices and sessions** in the admin dashboard to see browser sessions, their sign-in and last activity times, and the current session. You can sign out one session or all other sessions. The session table is created automatically. Sessions expire after 24 hours and last activity updates at most once every five minutes.
+After D1 (`DB`) takes over, open **Settings → Access & security → Signed-in devices** in the admin dashboard to see your current and other browser sessions. You can sign out a specific other session or all other sessions. The session table is created automatically. Remembered sessions last for 24 hours by default; you can adjust the duration under **Login sessions**. Session verification does not continuously update the last activity time, so it is not an online-status indicator.
 
-After changing `BASIC_PASS` in Cloudflare Pages and redeploying, old sessions fail authentication on the new deployment. The first successful sign-in with the new password removes the account's old session records. Sessions created before this upgrade require a fresh sign-in. This version requires both D1 and KV bindings. The device list and cross-device revocation use D1.
+After changing `BASIC_PASS` in Cloudflare Pages and redeploying, old sessions fail authentication on the new deployment. The first successful sign-in with the new password removes the account's old session records. Only legacy sessions stored solely in KV require a fresh sign-in after upgrading; existing, unexpired and unrevoked D1 sessions can continue if the original D1 binding and login credentials are retained. This version requires both D1 and KV bindings. The device list and cross-device revocation use D1.
 
 ### Administrator Passkeys
 
-On your usual HTTPS hostname, open **Settings → Passkey** in the admin dashboard. Confirm with the site password or an existing passkey before adding a credential. Each hostname supports up to 20 credentials. Revoking one signs out the sessions it created. Password login remains available for recovery. This uses the existing `DB` binding with automatic schema setup. Local testing works on `http://localhost`.
+On your usual HTTPS hostname, open **Settings → Access & security → Passkeys** in the admin dashboard. Confirm with the site password or an existing passkey before adding a credential. Each hostname supports up to 20 credentials. Revoking one signs out the sessions it created. Password login remains available for recovery. This uses the existing `DB` binding with automatic schema setup. Local testing works on `http://localhost`.
 
 Credential changes, signing out other sessions, D1-backed API token changes, and deleting or recreating the cloud Vault require step-up authentication in the browser. A passkey or the site password can authorize the operation. The grant is specific to the session and operation, expires after two minutes, and works once. The Vault master password and encryption format remain independent.
 

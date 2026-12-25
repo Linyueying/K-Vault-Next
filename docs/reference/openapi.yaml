@@ -129,7 +129,9 @@ paths:
             UPLOAD_RESULT_UNKNOWN sets error.retryable to false.
         '413': { $ref: '#/components/responses/TooLarge' }
         '503':
-          description: DEDUP_INDEX_UNAVAILABLE when current D1 authority or an explicit content lookup cannot be confirmed. No legacy KV lookup or new target provider write; retry the same request key.
+          description: |
+            DEDUP_INDEX_UNAVAILABLE when current D1 authority or an explicit content lookup cannot be confirmed. No legacy KV lookup or new target provider write; retry the same request key.
+            D1_UNAVAILABLE when the operational gate or a D1 idempotency claim cannot be confirmed. A failed claim does not start a target write. If an upload or completion receipt may already have been attempted, keep the original Idempotency-Key and reconcile the file list and target before another send; the idempotency ledger does not fall back to KV.
   /api/v1/import:
     post:
       tags: [Assets]
@@ -355,8 +357,9 @@ paths:
       description: |
         Keep the same owner, uploadId and ordered checksums when recovering.
         A staged claim with no verified physical receipt is not permission to
-        send the file again. D1 can serialize competing claims; KV-only
-        cannot guarantee exactly-once cross-isolate writes.
+        send the file again. D1 can serialize competing claims; historical
+        KV-only compatibility cannot guarantee exactly-once cross-isolate
+        writes and is not a supported ordinary deployment mode.
       security: [{siteSession: []}, {siteBasic: []}]
       requestBody:
         required: true

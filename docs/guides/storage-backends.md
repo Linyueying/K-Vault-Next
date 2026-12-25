@@ -22,7 +22,7 @@ Telegram / R2 / S3 / Discord / HuggingFace / WebDAV / GitHub 七种后端逐一�
 | `PUBLIC_BASE_URL` | Webhook 回链时使用的公网域名（建议填写） | `https://img.example.com` |
 | `TG_WEBHOOK_SECRET` | Webhook 密钥，校验头 `X-Telegram-Bot-Api-Secret-Token` | `your-secret` |
 | `TELEGRAM_LINK_MODE` | Telegram 链接模式，设为 `signed` 启用签名直链 | `signed` |
-| `MINIMIZE_KV_WRITES` | 设为 `true` 时启用低 KV 写入策略（也会启用签名直链） | `true` |
+| `MINIMIZE_KV_WRITES` | 设为 `true` 时启用 Telegram 签名直链及较低频的 v1 Token 用量更新，不自动关闭元数据登记 | `true` |
 | `TELEGRAM_METADATA_MODE` | Telegram 元数据写入策略：`off` 关闭后台索引写入，默认写轻量索引 | `off` |
 | `TG_UPLOAD_NOTIFY` | 网页上传成功后，是否额外发送“直链+File ID”通知消息 | `true` |
 | `FILE_URL_SECRET` | 签名直链密钥（不填则回退到 `TG_Bot_Token`） | `random-long-secret` |
@@ -80,23 +80,23 @@ curl "https://api.telegram.org/bot<YOUR_BOT_TOKEN>/getWebhookInfo"
 当你担心 Cloudflare KV 每日读写额度不够时，可以启用：
 
 - `TELEGRAM_LINK_MODE=signed`（仅 Telegram 文件使用签名直链）
-- 或 `MINIMIZE_KV_WRITES=true`（同时影响分片上传任务写入策略）
+- 或 `MINIMIZE_KV_WRITES=true`（同时延长 v1 Token 用量更新的采样间隔）
 
-启用签名直链后，Telegram 文件默认仍会登记元数据（已接管部署写入 D1 文件索引），供后台列表和管理操作使用。设置 `MINIMIZE_KV_WRITES=true` 时，API Token 鉴权仍需读取 KV，但 `lastUsedAt` 仅在首次使用及之后至少间隔一小时才写回。
+启用签名直链后，Telegram 文件默认仍会登记元数据（已接管部署写入 D1 文件索引），供后台列表和管理操作使用；低写模式本身不会关闭元数据。已接管业务的 API Token 使用 D1 鉴权。设置 `MINIMIZE_KV_WRITES=true` 时，v1 的 `lastUsedAt` 用量更新采用至少一小时的采样间隔，不改变 Token 访问权限。
 
 > **可选取舍：** 若希望使用不登记文件元数据的签名直链，可额外设置 `TELEGRAM_METADATA_MODE=off`（或旧配置 `TELEGRAM_SKIP_METADATA=1`），并配置可用签名直链。此类新文件不创建管理索引，不能使用依赖文件元数据的管理操作。REST `/api/v1/upload` 的无元数据签名回执保留原直链/分享链接、`links.delete: null`；新的 `password`、`expires_in`、`slug` 等需登记的分享设置返回 409，而非忽略。未启用可用签名直链时，新的 REST Telegram 上传在发送文件前返回 409 `TELEGRAM_METADATA_REQUIRED`；请启用元数据或配置签名直链。以前未登记却返回 200 的裸 ID 不代表存在可用的 D1 文件记录。此前已确认的任务回执及显式查重命中的 D1 文件仍可复用；不会清除历史记录，也不会自动改变配置。
 
 网页普通上传（`POST /upload`，含原始正文模式）、单请求 URL 转存（`/api/upload-from-url`）与 REST 图片导入（`/api/v1/import`）在实际选择 Telegram 且关闭元数据时，必须有可用的签名直链。未配置时，发送到 Telegram 前返回 409 `TELEGRAM_METADATA_REQUIRED`（NDJSON 转存查看最后 result 事件）。有意保留 URL 已实际选定 R2/S3 等节点的智能选择与超限回退，以及 REST 导入显式查重直接命中已有 D1 文件；不自动变更存储选项或配置。已有文件和已记录回执不清除。
 
-### KV 存储（图片管理，必需）
+新建 Telegram 虚拟分片任务（即使只有一片）必须登记持久化分片清单，不能用签名直链代替；关闭元数据时新 `init` 返回 409 `TELEGRAM_METADATA_REQUIRED`，不创建任务或申请首片许可。旧未完成任务先保留原上传 ID、已确认分片及待核对回执，恢复元数据配置后再继续，不另开任务或重发已确认分片。
 
-启用图片管理功能需要配置 KV：
+### D1 和 KV 存储（均必需）
 
-1. 进入 Cloudflare Dashboard → `Workers 和 Pages` → `KV`
-2. 点击 `创建命名空间`，命名为 `k-vault`
-3. 进入 Pages 项目 → `设置` → `函数` → `KV 命名空间绑定`
-4. 添加绑定：变量名 `img_url`，选择创建的命名空间
-5. 重新部署项目
+所有部署均需真实 `DB`（D1）和 `img_url`（KV），不是同名环境变量。D1 是接管后的业务索引；KV 仍保存配置、缓存、暂存分片数据、原任务兼容状态和接管标记，旧记录用于迁移及历史核对。
+
+1. 新站在 Cloudflare 控制台创建 D1 数据库与 KV 命名空间；旧站核对并保留原资源，先备份，不替换为空库或新 KV。
+2. 进入 Pages 项目 → `设置` → `绑定`，绑定 D1 为 `DB`，KV 为 `img_url`；实际使用的预览环境同样须独立配置。
+3. 重新部署项目，登录「设置 → 系统维护 → 数据库维护」，完成接管核对后再启用普通业务。详见 [D1 迁移清单](d1-migration-checklist.md)。
 
 ### R2 存储（大文件支持，可选）
 
@@ -377,9 +377,9 @@ Error: Failed to publish your Function. Got error: binding R2_BUCKET of type r2_
 ## 文件删除和存储清理
 
 - 管理页和 K‑Vault 的 WebDAV `DELETE` 将文件移入回收站。WebDAV 目录删除需要 D1。WebDAV 覆盖写把旧对象记录保留在回收站，可恢复到其他路径或由管理员永久清理。
-- API v1 和 MCP 的直接删除先撤销文件访问，再清理远端对象。完成后返回 `deletion: "complete"`。若其他记录仍引用同一对象，`payloadOutcome: "shared"` 表示保留了共享对象。仅存在于旧 KV 索引的文件返回 HTTP 202 和 `deletion: "trashed"`，可在管理页恢复。
+- API v1 和 MCP 的直接删除先撤销文件访问，再清理远端对象。完成后返回 `deletion: "complete"`。若其他记录仍引用同一对象，`payloadOutcome: "shared"` 表示保留了共享对象。当前权威 D1 路径确认没有文件行时返回 404，不从旧 KV 找回文件；仅有旧 KV 记录须先核对迁移来源。HTTP 202 与 `deletion: "trashed"` 是旧未接管版本／历史兼容路径的回收站回执，不能据此认为本版可直接管理旧 KV 文件。
 - 远端失败时，D1 保留清理状态和原始定位信息。管理员可在回收站继续，API 客户端也可重复同一个直接删除请求。Telegram 的部分成功会保留进度。权威 D1 模式下的下载会读取当前记录状态，边缘字节缓存仍可用于有效文件。
 - S3、WebDAV、Hugging Face 和 GitHub 的新记录保存上传时的节点身份。对于缺少原节点信息的旧记录，清理默认停在回收站。只有管理员核对过当前配置确实指向旧对象的原始节点时，才可设置 `ALLOW_UNVERIFIED_LEGACY_PURGE=true` 处理旧记录。此设置也影响没有 chat ID 的旧 Telegram 记录。已记录的节点与当前配置不匹配时，清理始终暂停。
 - 有版本 ID 的 S3 对象按版本删除。旧版本化桶中的记录可能只生成删除标记。GitHub Contents 和 Hugging Face 的删除提交会移除当前路径，历史提交和 LFS 保留按服务端策略处理。Telegram 和 Discord 的确认范围是消息删除。
-- D1 未接管时，旧 KV 仍可能包含引用并受跨区域可见性延迟影响。回滚模式的远端清理会在请求预算内核对旧 KV 引用。大型或分片记录较多的旧部署需要先完成 D1 接管。
+- 历史未接管版本的旧 KV 引用受跨区域可见性延迟影响，其兼容远端清理在请求预算内核对旧引用；本版本普通业务不能回退到该模式，旧记录应先完成迁移核对。
 - 隔空投送进入终态时，已登记的临时对象会在同一个 D1 事务里排队清理。失败任务会在后续投送请求中按批重试。升级前已结束的房间不会自动补删。
