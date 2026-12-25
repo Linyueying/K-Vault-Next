@@ -950,6 +950,52 @@ export async function updateShareOptions(env, id, kvKey, sharePatch) {
 }
 
 /**
+ * Rename the current active D1 file without reading or reconstructing a
+ * previous row. The primary key is the already-resolved historical file ID.
+ * @param {Partial<import('./schema.js').BoundMigrationEnv>} env
+ * @param {string} id Bare file ID.
+ * @param {string} name Validated requested file name.
+ * @returns {Promise<{status:200,key:string,fileName:string}|{status:404}|{status:503,attempted:boolean}>}
+ */
+export async function renameFileD1(env, id, name) {
+  const schema = await ensureSchema(env);
+  if (!schema.ok || !isD1Enabled(env)) return { status: 503, attempted: false };
+  if (!id) return { status: 404 };
+  let attempted = false;
+  try {
+    const statement = env.DB.prepare(
+      `UPDATE files SET file_name = ?, updated_at = ?
+       WHERE id = ? AND is_folder = 0 AND trashed_at IS NULL
+       RETURNING id, kv_key, file_name`
+    ).bind(name, now(), id);
+    attempted = true;
+    /** @type {unknown} */
+    const response = await statement.all();
+    if (!response || typeof response !== 'object' || Array.isArray(response) ||
+        !('success' in response) || response.success !== true ||
+        !('results' in response) || !Array.isArray(response.results) ||
+        !('meta' in response) || !response.meta || typeof response.meta !== 'object' ||
+        Array.isArray(response.meta) || !('changes' in response.meta)) return { status: 503, attempted };
+    const changes = response.meta.changes;
+    /** @type {unknown[]} */
+    const rows = response.results;
+    if (changes === 0 && rows.length === 0) return { status: 404 };
+    if (changes !== 1 || rows.length !== 1) return { status: 503, attempted };
+    const row = rows[0];
+    if (!row || typeof row !== 'object' || Array.isArray(row) ||
+        !('id' in row) || row.id !== id || !('kv_key' in row) ||
+        (row.kv_key !== null && typeof row.kv_key !== 'string') ||
+        !('file_name' in row) || row.file_name !== name) return { status: 503, attempted };
+    const key = typeof row.kv_key === 'string' && row.kv_key ? row.kv_key : id;
+    return { status: 200, fileName: name, key };
+  } catch {
+    // A rejected reply may follow a committed write. Do not infer a miss,
+    // insert an old record, or execute any additional metadata write.
+    return { status: 503, attempted };
+  }
+}
+
+/**
  * 局部更新文件元数据列（改文件名 / 改所在目录等）。
  *
  * ============================================================================
@@ -978,11 +1024,14 @@ export async function updateShareOptions(env, id, kvKey, sharePatch) {
  * @param {any} env
  * @param {string} id - 裸 ID（已剥离存储前缀）
  * @param {{fileName?: string, folderPath?: string|null}} [patch]
- * @param {{expectedLocation?: FileLocation, expectedFile?: {key:string,name:string,folder:string,time:number}, existingFolder?:string}} [options]
+ * @param {{expectedLocation?: FileLocation, expectedFile?: {key:string,name:string,folder:string,time:number}, existingFolder?:string, confirmedFile?:{key:string,time:number}}} [options]
  * @returns {Promise<{ok: boolean, updated?: number, disabled?: boolean, error?: string}>}
  */
-export async function updateFileMetadataFields(env, id, patch = {}, { expectedLocation, expectedFile, existingFolder } = {}) {
-  await ensureSchema(env);
+export async function updateFileMetadataFields(env, id, patch = {}, { expectedLocation, expectedFile, existingFolder, confirmedFile } = {}) {
+  const schema = await ensureSchema(env);
+  if (confirmedFile && (!schema.ok || !confirmedFile.key || !Number.isSafeInteger(confirmedFile.time))) {
+    return { ok: false, error: 'd1-update-unconfirmed' };
+  }
   if (!isD1Enabled(env) || !id) return { ok: false, disabled: true };
 
   const assignments = [];
@@ -1022,11 +1071,20 @@ export async function updateFileMetadataFields(env, id, patch = {}, { expectedLo
       values.push(existingFolder,existingFolder+'/',existingFolder+'0');
     }
   }
+  if (confirmedFile) {
+    // The ordinary authoritative move pinned the actual resolved file
+    // identity, but unrelated metadata changes remain independent.
+    exact += " AND is_folder = 0 AND COALESCE(NULLIF(kv_key, ''), id) = ? AND uploaded_at = ?";
+    values.push(confirmedFile.key, confirmedFile.time);
+  }
   try {
     const res = await env.DB.prepare(
       `UPDATE files SET ${assignments.join(', ')} WHERE id = ? AND trashed_at IS NULL${expectedLocation ?
         ' AND is_folder = 0 AND folder_path IS ? AND file_name = ? AND storage_key IS ?' : ''}${exact}`
     ).bind(...values).run();
+    if (confirmedFile && (res?.success !== true || (res?.meta?.changes !== 0 && res?.meta?.changes !== 1))) {
+      return { ok: false, error: 'd1-update-unconfirmed' };
+    }
     await forgetRecordCache(env, String(id)).catch(() => {});
     return { ok: true, updated: changedCount(res) };
   } catch (error) {
@@ -1251,6 +1309,52 @@ export async function upsertFolderMarker(env, path) {
     folderPath: path,
     TimeStamp: now(),
   });
+}
+
+/**
+ * Confirm the explicit destination marker for an ordinary authoritative move.
+ * An existing marker must keep its original metadata; a coincidentally
+ * occupied ID is never converted into a folder or overwritten.
+ * @param {import('./schema.js').BoundMigrationEnv & Parameters<typeof prepareFileRecord>[0]} env
+ * @param {string} path Normalized, non-root directory path.
+ * @returns {Promise<{ok:boolean}>}
+ */
+export async function ensureConfirmedMoveFolderMarker(env, path) {
+  const schema = await ensureSchema(env);
+  if (!schema.ok || !isD1Enabled(env) || !path) return { ok: false };
+  const id = folderMarkerId(path);
+  try {
+    /** @type {unknown} */
+    const receipt = await prepareFileRecord(env, id, id, {
+      folderMarker: true, folderPath: path, TimeStamp: now(),
+    }, { insertOnly: true }).run();
+    if (!receipt || typeof receipt !== 'object' || !('success' in receipt) ||
+        receipt.success !== true || !('meta' in receipt) || !receipt.meta ||
+        typeof receipt.meta !== 'object' || !('changes' in receipt.meta)) return { ok: false };
+    if (receipt.meta.changes === 1) {
+      await forgetRecordCache(env, id).catch(() => {});
+      return { ok: true };
+    }
+    if (receipt.meta.changes !== 0) return { ok: false };
+
+    // A confirmed no-op insert may mean an already-existing marker. Check
+    // exactly that current row; never retry an uncertain insert or guess
+    // that a conflicting file / tombstone is the desired directory.
+    const db = /** @type {import('./schema.js').BoundMigrationEnv['DB']} */ (env.DB);
+    const existing = await db.prepare(
+      'SELECT id, kv_key, is_folder, folder_path, trashed_at FROM files WHERE id = ?'
+    ).bind(id).all();
+    if (existing?.success !== true || !Array.isArray(existing.results) || existing.results.length !== 1) {
+      return { ok: false };
+    }
+    const row = existing.results[0];
+    return { ok: Boolean(row && row.id === id && row.is_folder === 1 && row.folder_path === path &&
+      row.trashed_at === null && (row.kv_key === null || row.kv_key === '' || row.kv_key === id)) };
+  } catch {
+    // The marker may already be committed. Report uncertainty, no fallback
+    // write, compensation or retry.
+    return { ok: false };
+  }
 }
 
 /**

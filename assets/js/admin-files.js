@@ -1849,7 +1849,9 @@ const fragment = {
       }
       if (response.ok === false || result?.success !== true) {
         const unknown = response.status >= 500 || typeof result?.success !== 'boolean';
-        const detail = KVault.errorMessage(result, '未能确认移动结果');
+        const detail = url === '/api/manage/files/move-folder' && result?.error === 'D1_UNAVAILABLE' &&
+          typeof result.message === 'string' && result.message
+          ? result.message : KVault.errorMessage(result, '未能确认移动结果');
         task?.finish({status: unknown ? 'unknown' : 'failed', detail});
         throw new Error(detail);
       }
@@ -2549,7 +2551,8 @@ const fragment = {
           '/api/manage/editName/' + encodeURIComponent(item.name) + '?newName=' + encodeURIComponent(val),
           { credentials: 'include' }
         ).then(r => r.json());
-        if (!r.success) throw new Error(KVault.errorMessage(r, '重命名失败'));
+        if (!r.success) throw new Error(r.error === 'D1_UNAVAILABLE' && typeof r.message === 'string' && r.message
+          ? r.message : KVault.errorMessage(r, '重命名失败'));
         item.metadata.fileName = val;
         this.showToast('重命名成功', 'success');
       } catch (e) {
