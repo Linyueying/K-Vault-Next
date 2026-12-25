@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { onRequest as middleware } from '../functions/_middleware.js';
 import { onRequest as file } from '../functions/file/[[path]].js';
+import { onRequest as fileInfo } from '../functions/api/file-info/[[path]].js';
 import { onRequest as shareInfo } from '../functions/api/share-info.js';
 import { onRequest as shortlink } from '../functions/s/[slug].js';
 import { onRequestDelete, onRequestGet, onRequestPost } from '../functions/api/manage/settings.js';
@@ -88,7 +89,7 @@ test('rate buckets have independent quotas, window resets and bounded memory', a
   assert.deepEqual(env.writes, []);
 });
 
-test('only wrong passwords count and file and bundle counters span both entry points', async (t) => {
+test('only wrong passwords count and public routes share file and bundle cooldowns', async (t) => {
   let now = 120_000;
   t.mock.method(Date, 'now', () => now);
   const metadata = { fileName: 'locked.png', shareSlug: 'locked', ...(await buildPasswordFields('right')) };
@@ -107,16 +108,30 @@ test('only wrong passwords count and file and bundle counters span both entry po
     params: { path: 'r2:locked.png' },
     request: request('/file/r2%3Alocked.png' + query, ip, { 'X-File-Password': password }),
   });
+  // A bare file ID resolves to the same stored record as the slug and the direct URL.
+  const metadataInfo = (password) => fileInfo({
+    env, params: { path: 'locked.png' },
+    request: request('/api/file-info/locked.png', ip, password ? { 'X-Share-Password': password } : {}),
+  });
+  assert.equal((await metadataInfo()).status, 401);
   for (let i = 0; i < 6; i++) assert.equal((await info('s=locked')).status, 401);
   for (let i = 0; i < 4; i++) assert.equal((await direct('', 'wrong')).status, 403);
   assert.equal((await info('s=locked', 'right')).status, 200);
 
-  for (let i = 0; i < 4; i++) assert.equal((await info('s=locked', 'wrong')).status, 403);
+  assert.equal((await metadataInfo('wrong')).status, 403);
+  for (let i = 0; i < 3; i++) assert.equal((await info('s=locked', 'wrong')).status, 403);
   const limited = await direct('', 'wrong');
   assert.equal(limited.status, 429);
   assert.equal(limited.headers.get('Retry-After'), '60');
   assert.match(limited.headers.get('Cache-Control'), /no-store/);
   assert.equal((await info('s=r2%3Alocked.png', 'right')).status, 429);
+  const lockedMetadata = await metadataInfo('right');
+  assert.equal(lockedMetadata.status, 429);
+  assert.equal(lockedMetadata.headers.get('Retry-After'), '60');
+  assert.match(lockedMetadata.headers.get('Cache-Control'), /no-store/);
+  const lockedBody = await lockedMetadata.json();
+  assert.equal(lockedBody.error, 'SHARE_PASSWORD_RATE_LIMITED');
+  assert.equal(lockedBody.fileName, undefined);
   assert.equal((await info('s=locked')).status, 401);
   assert.equal((await info('s=locked', 'right', '192.0.2.3')).status, 200);
 
@@ -130,6 +145,12 @@ test('only wrong passwords count and file and bundle counters span both entry po
 
   now += 60_000;
   assert.equal((await info('s=locked', 'right')).status, 200);
+  const validMetadata = await metadataInfo('right');
+  assert.equal(validMetadata.status, 200);
+  const publicFields = await validMetadata.json();
+  assert.equal(publicFields.fileName, 'locked.png');
+  assert.equal(publicFields.key, undefined);
+  assert.equal(publicFields.fileId, undefined);
   assert.equal((await info('b=album', 'wrong')).status, 403);
   assert.deepEqual(env.writes, []);
 });
