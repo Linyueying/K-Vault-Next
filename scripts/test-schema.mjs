@@ -11,15 +11,17 @@
  *   [7] 迁移后的库能正常读写（端到端）
  *   [8] schema_migrations 记录了全部版本
  *   [9] 每个数据层导出函数都接入了 ensureSchema（防漏改）
+ *   [15] 手动恢复用的 SQL 与运行时迁移逐份一致
  *
  * 运行：node scripts/test-schema.mjs
  */
 
 import { DatabaseSync } from 'node:sqlite';
-import { wrapAsD1 } from './test-utils.mjs';
+import { migrationFiles, wrapAsD1 } from './test-utils.mjs';
+import { isDeepStrictEqual } from 'node:util';
 import { readFileSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 
 import {
   MIGRATIONS,
@@ -47,6 +49,19 @@ let fail = 0;
 function check(label, cond, detail = '') {
   if (cond) { pass += 1; console.log(`  ✅ ${label}`); }
   else { fail += 1; console.log(`  ❌ ${label}${detail ? ` — ${detail}` : ''}`); }
+}
+
+// Compare SQL tokens, not lines: ignore generated headers, comments and layout,
+// but preserve quoted data, identifier boundaries, operators and statement order.
+const migrationSqlToken = new RegExp([
+  /--[^\n]*|\/\*[\s\S]*?(?:\*\/|$)/,
+  /[xX]?'(?:''|[^'])*'|"(?:""|[^"])*"|`(?:``|[^`])*`|\[[^\]]*\]/,
+  /0[xX][\da-fA-F_]+|(?:\d[\d_]*(?:\.[\d_]*)?|\.\d[\d_]*)(?:[eE][+-]?[\d_]+)?/,
+  /[\w$\u0080-\uFFFF]+|->>|->|<>|[!<>=]=|<<|>>|\|\||[^ \t\r\n\f]/,
+].map(part => part.source).join('|'), 'g');
+
+function migrationSqlTokens(sql) {
+  return (sql.match(migrationSqlToken) ?? []).filter(token => !token.startsWith('--') && !token.startsWith('/*'));
 }
 
 /** 全新空库。 */
@@ -556,6 +571,24 @@ async function main() {
     check('[14e] 只恢复版本号而缺少来源触发器时停止展示', !status.healthy &&
       status.objects.show_source_deleted === false && (await get()).status === 503 && !legacyReads);
     old._db.close();
+  }
+
+  console.log('[15] 手动恢复 SQL 与运行时迁移清单一致');
+  {
+    const files = migrationFiles();
+    const ids = files.map(file => basename(file, '.sql'));
+    const expectedIds = MIGRATIONS.map(m => m.id);
+    check('[15a] 迁移文件和顺序与运行时一致', isDeepStrictEqual(ids, expectedIds),
+      `缺少：${expectedIds.filter(id => !ids.includes(id)).join(', ') || '无'}；` +
+      `多余：${ids.filter(id => !expectedIds.includes(id)).join(', ') || '无'}。也请核对清单顺序。`);
+    const runtime = new Map(MIGRATIONS.map(m => [m.id, m.statements]));
+    const stale = files.filter(file => {
+      const statements = runtime.get(basename(file, '.sql'));
+      return statements && !isDeepStrictEqual(migrationSqlTokens(readFileSync(file, 'utf8')),
+        migrationSqlTokens(statements.map(sql => sql + ';').join('\n')));
+    });
+    check('[15b] 每份 SQL 的语句及顺序与运行时一致', !stale.length,
+      `请运行 npm run d1:migrations 并核对：${stale.map(file => basename(file)).join(', ')}`);
   }
 
   console.log(`\n===== 结果: ${pass} 通过 / ${fail} 失败 =====`);
