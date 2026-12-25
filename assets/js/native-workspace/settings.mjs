@@ -217,7 +217,10 @@ export const SettingsView={
       const rec=store.state.records[g.id];
       if(rec?.phase!=='ready') return [h('div',{class:'ns-card'},[
         h('p',{role:rec?.phase==='error'?'alert':'status'},rec?.message || '正在读取此分组…'),
-        rec?.phase==='error' ? action('重新读取',()=>void store.load(g.id,true)):null]),rec?.phase==='error'?extras:null];
+        rec?.phase==='error' ? action('重新读取',()=>void store.load(g.id,true)):null]),
+        // Maintenance is an authenticated recovery entry, not a dependent
+        // result of ordinary settings. Those reads may be blocked before cutover.
+        rec?.phase==='error'||g.id==='maintenance'?extras:null];
       return [
         g.id==='maintenance' ? h('dl',{class:'ns-bindings'},['d1','kv'].flatMap(k=>[
           h('dt',k.toUpperCase()+' 绑定'),h('dd',rec.meta[k]?'已配置':'未配置')])):null,

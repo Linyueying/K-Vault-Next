@@ -9,6 +9,14 @@ const bytes=n=>n===null?'未核验':n<1024?n+' B':n<1048576?(n/1024).toFixed(1)+
 const outcome={completed:'已完成',uploaded:'已上传',cancelled:'已取消',failed:'失败',expired:'已过期'};
 const date=n=>n?new Date(n).toLocaleString():'未记录';
 const actions={start:'开始或重启迁移',continue:'继续下一批迁移',pause:'暂停迁移',cleanup:'清理下一批旧索引',cleanup_restart:'重新检查并清理旧索引'};
+const upgradeHints={
+  idle:'D1 尚未接管。首次安装也需完成一次迁移；若之前暂停，重启会从头核对，已导入的记录不会自动撤销。所有站点的普通业务都必须等待接管完成。',
+  checking:'迁移期间业务接口暂不可用。选择继续下一批，或单独确认连续推进。离开页面不等于暂停服务端维护。',
+  review:'存在待核对的历史记录。请先处理下方差异，不要清理旧 KV 或替换绑定；核对后可重新开始。',
+  ready:'请保留 DB、img_url 两种绑定，先验证上传、下载与旧链接。旧 KV 索引清理可选，且删除不可撤销。',
+  binding_mismatch:'绑定与迁移记录不一致。请核对并恢复原 DB、img_url 绑定，重新部署后再读取；不要替换为空库或删除迁移标记。',
+  unavailable:'目前无法核对数据库状态。请检查 Cloudflare Pages 的 DB（D1）和 img_url（KV）绑定、数据库健康状况，再重新读取。不要因故障清空原绑定。',
+};
 export const AdvancedSettings={
   name:'AdvancedSettings',props:{workspace:{type:Object,required:true},group:{type:String,required:true},initialPublication:{type:Object,default:null}},emits:['settings-changed','close-focused'],
   setup(props,{emit}) {
@@ -178,7 +186,8 @@ export const AdvancedSettings={
           btn('清空全部投送记录',()=>hub.prepare('clear'),s.busy || !!s.review)] )];
 
       const ops=availableDatabaseActions(d),seriesKind=databaseSeriesKind(d),locked=s.busy||!!s.review;
-      return [h('strong',phaseText[d.phase]||'状态未识别'),hint(d.busy?'服务器正忙，稍后再刷新。':'默认只推进一批；连续推进需要单独确认。离开界面不再提交下一批。'),
+      return [h('strong',d.phase==='idle'?'待开始／已暂停':phaseText[d.phase]||'状态未识别'),upgradeHints[d.phase]?hint(upgradeHints[d.phase]):null,
+        hint(d.busy?'服务器正忙，稍后再刷新。':'默认只推进一批；连续推进需要单独确认。离开界面不再提交下一批。'),
         d.scanned!==null?hint('已扫描 '+d.scanned+'，已导入 '+(d.imported??'未知')):null,
         d.readyAt?hint('切换时间：'+date(d.readyAt)):null,
         d.cleanup?hint('旧索引清理：'+(phaseText[d.cleanup]||'状态未知')+' · 删除 '+n(d.deleted)+' 条，保留 '+n(d.retained)+' 条'):null,

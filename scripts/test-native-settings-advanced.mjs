@@ -194,11 +194,11 @@ test('original D1 upgrade endpoint allows a confirmed start on an isolated empty
   assert.ok(['checking','ready','review'].includes(hub.s.data.phase));assert.equal(calls.filter(([m,p])=>m==='POST'&&p.includes('d1-upgrade')).length,1);
 });
 test('database diagnostics remain available when normal settings are down; no KV write or fake healthy status',async()=>{
-  const ws={auth:{status:'admin',epoch:1},route:{section:'settings',group:'maintenance'},verifiedFetch:async url=>
-    url.includes('d1-upgrade')?json({phase:'binding_mismatch'}):new Response('',{status:503})};
+  const calls=[];const ws={auth:{status:'admin',epoch:1},route:{section:'settings',group:'maintenance'},verifiedFetch:async url=>{
+    calls.push(url);return url.includes('d1-upgrade')?json({phase:'binding_mismatch'}):new Response('',{status:503});}};
   const hub=createAdvancedSettings(ws,'maintenance');await hub.open('database');assert.ok(hub.s.loaded);
   assert.equal(hub.s.data.phase,'binding_mismatch');assert.equal(hub.s.data.kv,false);assert.deepEqual(availableDatabaseActions(hub.s.data),[]);
-  hub.prepare('dual');assert.ok(!hub.s.review);
+  hub.prepare('dual');assert.ok(!hub.s.review);assert.deepEqual(calls,['/api/admin/d1-upgrade']);
 });
 test('original registration target, challenge and one-time verification are scoped to same active panel',async()=>{
   const calls=[],targets=[],g=later();
@@ -263,10 +263,10 @@ test('migration diagnostic samples use the existing first eight SHA-256 bytes lo
   let calls=0;const d={phase:'review',locators:[{locator:hash,kind:'file_origin',raw:secret},{locator:secret,kind:'bad'}, {locator:'0000000000000000',kind:secret}],
     conflicts:{file_origin:2,[secret]:99},error:secret};
   const ws={auth:{status:'admin',epoch:1},route:{section:'settings',group:'maintenance'},verifiedFetch:async u=>{calls++;return json(u.includes('upgrade')?d:{});}};
-  const h=createAdvancedSettings(ws,'maintenance');await h.open('database');assert.equal(calls,2);
+  const h=createAdvancedSettings(ws,'maintenance');await h.open('database');assert.equal(calls,1);
   assert.deepEqual(h.s.data.conflicts,[{label:'文件来源未确认',n:2}]);assert.equal(h.s.data.codes.length,2);assert.ok(!JSON.stringify(h.s).includes(secret));
   await h.matchLocator('not a candidate');assert.match(h.s.locatorResult,/不能据此判断/);
-  await h.matchLocator(secret);assert.ok(h.s.locatorResult.includes(hash));assert.equal(calls,2);assert.ok(!JSON.stringify(h.s).includes(secret));
+  await h.matchLocator(secret);assert.ok(h.s.locatorResult.includes(hash));assert.equal(calls,1);assert.ok(!JSON.stringify(h.s).includes(secret));
   h.conceal();assert.equal(h.s.locatorResult,'');const stale=h.matchLocator(secret);ws.auth.epoch++;await stale;assert.equal(h.s.locatorResult,'');
 });
 
