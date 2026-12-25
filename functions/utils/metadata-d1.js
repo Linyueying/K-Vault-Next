@@ -620,6 +620,56 @@ function addRecordKeyPrefix(where, params, prefix) {
 }
 
 /**
+ * Confirm the projected public record identity before normalizing a prefix row.
+ * @param {unknown} row
+ * @param {string} prefix
+ * @returns {row is Record<string,unknown> & {id:string, kv_key:string|null}}
+ */
+function hasProjectedPrefix(row, prefix) {
+  if (!row || typeof row !== 'object' || Array.isArray(row)) return false;
+  const { id, kv_key } = /** @type {{id?:unknown, kv_key?:unknown}} */ (row);
+  if (typeof id !== 'string' || !id || (kv_key !== null && typeof kv_key !== 'string')) return false;
+  const key = typeof kv_key === 'string' && kv_key ? kv_key : id;
+  return key.startsWith(prefix);
+}
+
+/**
+ * Validate the lightweight SQL row, not d1FileToKey's tolerant legacy defaults.
+ * An incomplete D1 projection must never turn into a synthetic file.
+ * @param {unknown} row
+ * @param {string} prefix
+ * @returns {row is D1FileRow}
+ */
+function isPrefixListRow(row, prefix) {
+  if (!hasProjectedPrefix(row, prefix)) return false;
+  const fields = /** @type {Record<string,unknown>} */ (row);
+  if (typeof fields.file_name !== 'string' || !fields.file_name ||
+      typeof fields.storage !== 'string' || !fields.storage ||
+      typeof fields.file_size !== 'number' || !Number.isSafeInteger(fields.file_size) || fields.file_size < 0 ||
+      typeof fields.uploaded_at !== 'number' || !Number.isSafeInteger(fields.uploaded_at) ||
+      fields.trashed_at !== null || (fields.liked !== 0 && fields.liked !== 1) ||
+      typeof fields.share_max_downloads !== 'number' || !Number.isSafeInteger(fields.share_max_downloads) ||
+      fields.share_max_downloads < 0 ||
+      (fields.share_expires_at !== null && (typeof fields.share_expires_at !== 'number' || !Number.isSafeInteger(fields.share_expires_at)))) {
+    return false;
+  }
+  if (!['list_type','label','file_type'].every(key => typeof fields[key] === 'string') ||
+      !['storage_key','storage_extra','mime','folder_path','share_slug','share_password_salt',
+        'share_password_hash','share_title','share_description']
+        .every(key => fields[key] === null || typeof fields[key] === 'string')) return false;
+  // This projection contains either NULL or a compact JSON object. Do not
+  // let a broken receipt silently drop valid provider/identity metadata.
+  if (typeof fields.storage_extra === 'string') {
+    if (new TextEncoder().encode(fields.storage_extra).length > 4096) return false;
+    try {
+      const extra = /** @type {unknown} */ (JSON.parse(fields.storage_extra));
+      if (!extra || typeof extra !== 'object' || Array.isArray(extra)) return false;
+    } catch { return false; }
+  }
+  return true;
+}
+
+/**
  * Legacy prefix lists only returned the bounded KV LIST index, not complete
  * multi-part manifests. Preserve compact provider metadata for the 1000-row
  * compatibility page without returning huge JSON values. File delivery still
@@ -715,7 +765,9 @@ export async function listFileRecords(env, options = {}) {
     ).bind(...params, limit, offset).all();
 
     if (options.prefix && (!Number.isSafeInteger(countRow?.n) || countRow.n < 0 ||
-        rows?.success === false || !Array.isArray(rows?.results))) {
+        rows?.success !== true || !Array.isArray(rows.results) || rows.results.length > limit ||
+        rows.results.some(row => !isPrefixListRow(row, options.prefix)) ||
+        new Set(rows.results.map(row => row.id)).size !== rows.results.length)) {
       return { rows: [], total: 0, error: 'File list receipt unavailable' };
     }
     // 返回**原始行**而非展开后的扁平对象：
@@ -1034,8 +1086,9 @@ export async function listFolderMarkers(env, { prefix = '' } = {}) {
         ORDER BY folder_path ASC`
     );
     const rows = await (prefix ? statement.bind(...params) : statement).all();
-    if (prefix && (rows?.success === false || !Array.isArray(rows?.results) ||
-        rows.results.some(row => typeof row?.id !== 'string' || typeof row?.folder_path !== 'string'))) {
+    if (prefix && (rows?.success !== true || !Array.isArray(rows.results) ||
+        rows.results.some(row => !hasProjectedPrefix(row, prefix) ||
+          typeof row.folder_path !== 'string' || !row.folder_path))) {
       return { folders: [], error: 'Folder marker receipt unavailable' };
     }
 
@@ -1111,8 +1164,9 @@ export async function folderFileCounts(env, options = {}) {
         GROUP BY folder_path`
     ).bind(...params).all();
 
-    if (options.prefix && (rows?.success === false || !Array.isArray(rows?.results) ||
-          rows.results.some(row => typeof row.path !== 'string' || !Number.isSafeInteger(row.n) || row.n < 0))) {
+    if (options.prefix && (rows?.success !== true || !Array.isArray(rows.results) ||
+          rows.results.some(row => typeof row?.path !== 'string' || !row.path ||
+            !Number.isSafeInteger(row.n) || row.n <= 0))) {
       return { folders: {}, error: 'Folder counts unavailable' };
     }
     /** @type {Record<string, {count: number, marker: boolean}>} */

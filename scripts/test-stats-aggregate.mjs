@@ -288,11 +288,28 @@ console.log('[11] 权威 D1 管理列表：字面 key 前缀与合法分页');
     const kind = /COUNT\(\*\) AS total,/i.test(sql) ? 'stats' :
       /COUNT\(\*\) AS n FROM files WHERE/i.test(sql) ? 'count' :
       /GROUP BY folder_path/i.test(sql) ? 'folders' :
-      /SELECT id, folder_path, kv_key FROM files/i.test(sql) ? 'markers' : '';
+      /SELECT id, folder_path, kv_key FROM files/i.test(sql) ? 'markers' :
+      /ORDER BY.+LIMIT \? OFFSET \?/is.test(sql) ? 'page' : '';
     if (fault && fault === kind) throw Error('fixture D1 read unavailable');
     if (fault === 'countReceipt' && kind === 'count') return {bind:()=>({async first(){return null}})};
     if (fault === 'pageReceipt' && /ORDER BY.+LIMIT \? OFFSET \?/is.test(sql)) return {bind:()=>({async all(){return {success:false,results:[]}}})};
     if (fault === 'statsReceipt' && kind === 'stats') return {bind:()=>({async first(){return {total:0}}})};
+    if (kind && ['NoSuccess','WrongSuccess','MalformedRow','WrongKey'].some(suffix => fault === kind + suffix)) {
+      const statement = prepare(sql);
+      return { bind(...params) {
+        const bound = statement.bind(...params);
+        return { ...bound, async all() {
+          const actual = await bound.all();
+          if (fault.endsWith('NoSuccess')) return { results: actual.results };
+          if (fault.endsWith('WrongSuccess')) return { ...actual, success: 'true' };
+          if (fault.endsWith('WrongKey')) return { ...actual, results: [{ ...actual.results[0], kv_key: 'other:out-of-scope' }] };
+          return { ...actual, results: [kind === 'page'
+            ? { ...actual.results[0], file_size: '12', uploaded_at: null }
+            : kind === 'folders' ? { path: 'fake-folder', n: 0 }
+            : { id: 'folder:bad', folder_path: 'fake-folder', kv_key: 42 }] };
+        }};
+      }};
+    }
     return prepare(sql);
   };
   const read = query => {
@@ -343,6 +360,23 @@ console.log('[11] 权威 D1 管理列表：字面 key 前缀与合法分页');
     check('D1 '+fault+' 故障：503 no-store，不显示陈旧 KV 或伪造空统计',
       response?.status===503 && response.headers.get('Cache-Control')?.includes('no-store'));
   }
+  for (fault of [
+    'pageNoSuccess','pageWrongSuccess','pageMalformedRow','pageWrongKey',
+    'foldersNoSuccess','foldersWrongSuccess','foldersMalformedRow',
+    'markersNoSuccess','markersWrongSuccess','markersMalformedRow','markersWrongKey',
+  ]) {
+    // Use a marker prefix when probing marker rows, so the valid pre-fault
+    // result is nonempty and its key can be checked respectively.
+    const requested = fault.startsWith('markers') ? 'folder:显式' : prefix;
+    const response=await read({prefix:requested,includeStats:'1',includeFolders:'1'}).catch(()=>null);
+    check('D1 '+fault+'：不接受缺失/错误确认或畸形行，返回503',
+      response?.status===503 && response.headers.get('Cache-Control')?.includes('no-store'));
+  }
+  fault='pageNoSuccess';
+  const legacyProjection=await read({});
+  check('空 prefix 沿用既有非前缀 D1 读取规则，不扩大此次回执变更',
+    legacyProjection.status === 200 && (await legacyProjection.json()).total === noPrefix.total);
+  fault='';
   check('权威前缀及错误路径始终零 KV list', scans===0, String(scans));
 }
 {
