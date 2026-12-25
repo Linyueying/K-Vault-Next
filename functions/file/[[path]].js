@@ -1,6 +1,8 @@
 // @ts-check
 import { collectTelegramEnv } from '../utils/collect-telegram-storage.js';
 import { withDownloadLength } from '../utils/download-length.js';
+import { d1Unavailable } from '../utils/d1-authority.js';
+import { emitOperationalEvent } from '../utils/operational-events.js';
 import { getRuntimeConfig } from '../utils/runtime-config.js';
 import { parseSignedTelegramFileId, readTelegramManifest } from '../utils/telegram.js';
 import { getRecordWithKey, verifyBundleAccess, verifyShareAccess } from '../utils/file-delivery/access.js';
@@ -305,6 +307,12 @@ async function handleRequest(context) {
 
     return response;
   } catch (error) {
+    // A fresh authoritative read may fail after the deployment guard passed.
+    // It is a database outage, not a provider error or a missing file.
+    if (error?.code === 'D1_UNAVAILABLE') {
+      emitOperationalEvent('d1_unavailable', 'request');
+      return errorResponse(d1Unavailable().message, 503, { 'Retry-After': '30' });
+    }
     if (isTelegramSubrequestLimit(error)) {
       console.warn('File route subrequest limit reached', { ray: readDownloadRay(request) });
       return errorResponse('Worker request budget exhausted', 503, { 'Retry-After': '2' });
