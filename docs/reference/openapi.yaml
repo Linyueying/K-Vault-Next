@@ -280,7 +280,16 @@ paths:
                       validForMs: {type: integer, minimum: 1, maximum: 15000}
         '400': {description: 'Invalid size, number of chunks or fingerprint contract.'}
         '401': {description: 'A site identity is required.'}
-        '409': {description: 'Outdated protocol, share conflict, incompatible selection, or TG_RESULT_UNKNOWN on a Telegram resume. Do not create a replacement upload for an unknown send.'}
+        '409':
+          description: |
+            Outdated protocol, share conflict, incompatible selection, or
+            TG_RESULT_UNKNOWN on a Telegram resume. Do not create a
+            replacement upload for an unknown send. TELEGRAM_METADATA_REQUIRED
+            rejects a new virtual Telegram plan (even one tiny part) without
+            persisted manifest metadata before creating a task/permit.
+            Signed-only direct links cannot replace its manifest. Restore
+            metadata before continuing an existing incomplete Telegram task;
+            retain original recovered receipts and task IDs.
         '413': {description: 'File exceeds the selected route''s budget.'}
         '503': {description: 'S3_RESUME_RETRY: provider progress or local part receipts could not be confirmed; retry the same uploadId.'}
   /api/chunked-upload/chunk:
