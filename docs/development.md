@@ -164,6 +164,10 @@ R2 读取当前绑定的原生对象元数据。S3 仅核对同一已记录节�
 
 普通 `/api/manage/list`（有无前缀、`view=browser` 及其筛选）在通过根身份门禁后，按实际绑定的 D1 选定本次读取来源。后续兼容标记暂不可见或被并发请求清除读取缓存，不能让已入场请求改读旧 KV；D1 失败返回不可缓存的 503，旧 `k:` 浏览游标在绑定 D1 后需刷新重启，不以 KV 继续翻页。健康 D1 仍按原排序、范围、分页和稀疏页规则返回数据；未入场的新请求保持根门禁拒绝。未绑定 D1 的历史直接 helper 保留兼容测试，不改变普通 HTTP 必须双绑定的要求。回归：`node --test scripts/test-browser-category.mjs`、`node scripts/test-stats-aggregate.mjs`。
 
+### 管理目录列表的数据源
+
+普通 `GET /api/manage/folders` 通过根身份门禁后使用实际绑定 D1 获取目录统计与显式目录标记；即使并发请求清除兼容标记读取缓存，也不切换到旧 KV/fstat: 快照。已确认查询故障返回不可缓存的 503，`fresh=1` 和 storage 筛选仍按原 D1 口径读取，不读写旧快照、不扫描旧文件键。只有未绑定 D1、且不要求接管的历史直接工具保留原缓存兼容；不改变目录创建、移动、清理的写入接口。回归：`node scripts/test-folder-kv-guard.mjs`。
+
 ### 原生文件整理接口
 
 已验证管理员在「文件」中创建、改名或移动目录，沿用 `/api/manage/folders` 的 POST/PUT。文件改名和移动使用原管理路由的精确模式：`POST /api/manage/editName/:key` 的 JSON 为 `{exactFile,displayName}`（不带 `newName` 查询），`POST /api/manage/files/move-folder` 的 JSON 为 `{exactFile,targetFolderPath}`（不含 `ids` 或 `files`）。`exactFile` 包含实际列表的 `key/name/folder/time` 和存在时的 D1 `id`；请求不接受上传回执作文件标识。旧服务不认识这两种形状时会拒绝，不按同名文件猜测。旧调用保持原契约。
