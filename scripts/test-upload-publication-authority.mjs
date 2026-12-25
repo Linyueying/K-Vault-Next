@@ -46,7 +46,7 @@ async function fixture(t) {
   let ready = await advanceD1Upgrade(env, 'start');
   for (let i=0;i<5&&ready.phase==='checking';i++) ready=await advanceD1Upgrade(env,'continue');
   assert.equal(ready.phase,'ready',JSON.stringify(ready));
-  async function call(operation, storageMode='r2') {
+  async function call(operation, storageMode='r2', { historicalDirect = false } = {}) {
     let body = null;
     if (operation==='direct') {
       body = new FormData();
@@ -62,7 +62,10 @@ async function fixture(t) {
         ...(body&&{body}),
       }) };
     const run=i=>{if(i===manage.length)return body?upload(context):options(context);context.next=()=>run(i+1);return manage[i](context);};
-    const res=await root({...context,next:()=>run(0)});
+    // Historical internal compatibility only: exercise the old delegated
+    // handler contract without pretending it passed the current Pages gate.
+    // All ordinary calls (including the independent options check) use root.
+    const res=await (historicalDirect ? run(0) : root({...context,next:()=>run(0)}));
     await Promise.allSettled(jobs);
     return {status:res.status,body:await res.json()};
   }
@@ -132,7 +135,7 @@ test('lost D1 registration receipt must preserve the actually committed object',
   assert.deepEqual(oldMetadata(f.kv),[]);
 });
 
-test('a compatibility mirror rejection occurs only after confirmed D1 registration and cannot delete that object',async t=>{
+test('an explicit historical internal compatibility mirror rejection occurs only after confirmed D1 registration and cannot delete that object',async t=>{
   const f=await fixture(t);
   f.afterProvider(f.invalidateAuthority);
   const put=f.kv.put;
@@ -145,10 +148,37 @@ test('a compatibility mirror rejection occurs only after confirmed D1 registrati
     }
     return put(k,...args);
   });
-  const result=await f.call('direct');
+  const result=await f.call('direct','r2',{historicalDirect:true});
   assert.equal(result.status,500,JSON.stringify(result.body));
   assert.equal(mirrorAttempts,1);
   assert.equal(files(f.db).length,1);
+  assert.equal(f.objects.size,1);
+  assert.deepEqual(f.deleted,[]);
+  assert.deepEqual(oldMetadata(f.kv),[]);
+  f.restore();
+});
+
+test('an admitted ordinary upload keeps confirmed D1 success without a compatibility mirror after marker visibility is lost',async t=>{
+  const f=await fixture(t);
+  f.afterProvider(f.invalidateAuthority);
+  // invalidateAuthority makes a second legitimate root request fail 503
+  // while the original request is still waiting for its provider receipt.
+  const put=f.kv.put;
+  let mirrorAttempts=0;
+  t.mock.method(f.kv,'put',async(k,...args)=>{
+    if(k.startsWith('r2:')){
+      mirrorAttempts++;
+      throw Error('fixture mirror must not be attempted on ordinary routing');
+    }
+    return put(k,...args);
+  });
+  const result=await f.call('direct');
+  assert.equal(result.status,200,JSON.stringify(result.body));
+  assert.equal(mirrorAttempts,0);
+  const rows=files(f.db);
+  assert.equal(rows.length,1);
+  assert.equal(result.body[0].src,'/file/'+rows[0].kv_key);
+  assert.equal(f.writes,1);
   assert.equal(f.objects.size,1);
   assert.deepEqual(f.deleted,[]);
   assert.deepEqual(oldMetadata(f.kv),[]);
