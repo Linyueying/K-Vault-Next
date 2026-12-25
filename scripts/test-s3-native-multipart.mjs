@@ -301,6 +301,76 @@ test('length or signed body digest mismatch never creates a part receipt; stale 
   assert.equal(remote.calls.filter(call => call.method === 'POST' && call.q.has('uploadId')).length, 0);
 });
 
+for (const outage of ['KV read', 'mixed D1/KV read', 'D1 read', 'failed D1 result']) {
+  test(`native S3 receipt outage (${outage}) retries the same task instead of reporting missing parts`, async t => {
+    const { env, image, remote } = setup(t, { d1: outage !== 'KV read' });
+    if (env._db) t.after(() => env._db.close());
+    const parts = standardParts(), { uploadId } = await begin(env, parts);
+    const mixed = outage === 'mixed D1/KV read';
+    if (mixed) {
+      // Optional D1: one interrupted receipt write really falls back to KV.
+      env._db.exec("CREATE TEMP TRIGGER miss_receipt BEFORE INSERT ON upload_parts WHEN NEW.chunk_index=1 BEGIN SELECT RAISE(ABORT,'fixture'); END");
+    }
+    await upload(env, uploadId, parts);
+    if (mixed) {
+      assert.equal(env._db.prepare('SELECT count(*) AS n FROM upload_parts WHERE upload_id=?').get(uploadId).n, 1);
+      assert.ok(image.entries.has(`part-state:${uploadId}:1`));
+    }
+    const uploadedBytes = remote.providerBytes;
+    let offline = true;
+    if (outage === 'KV read' || mixed) {
+      const get = image.get.bind(image);
+      t.mock.method(image, 'get', (key, options) => {
+        if (offline && [key].flat().some(k => k.startsWith(`part-state:${uploadId}:`))) {
+          throw new Error('fixture: part receipts temporarily unavailable');
+        }
+        return get(key, options);
+      });
+    } else {
+      const prepare = env.DB.prepare.bind(env.DB);
+      t.mock.method(env.DB, 'prepare', sql => {
+        if (offline && /SELECT part_number, etag, size, sha256\s+FROM upload_parts/.test(sql)) {
+          return { bind: () => ({ all: async () => {
+            if (outage === 'D1 read') throw new Error('fixture: part receipts temporarily unavailable');
+            return { success: false, results: [] };
+          } }) };
+        }
+        return prepare(sql);
+      });
+    }
+
+    // The storage backend has acknowledged all bytes. A receipt read outage is
+    // not evidence that either piece is absent; never instruct the client to repair.
+    const observed = [];
+    for (const res of [
+      await stateRequest(env, uploadId),
+      await post(init, env, payload(parts, { uploadId })),
+      await finish(env, uploadId, parts),
+    ]) {
+      const data = await res.json();
+      observed.push([res.status, data.code, data.retryable, data.uploadedChunks, data.missingChunks]);
+    }
+    assert.deepEqual(observed, [
+      [503, 'S3_RESUME_RETRY', true, undefined, undefined],
+      [503, 'S3_RESUME_RETRY', true, undefined, undefined],
+      [503, 'S3_COMPLETE_RETRY', true, undefined, undefined],
+    ]);
+    assert.equal(remote.objects.size, 0);
+    assert.equal(remote.sessions.size, 1);
+
+    offline = false;
+    const recovered = await (await stateRequest(env, uploadId)).json();
+    assert.deepEqual(recovered.uploadedChunks, [0, 1]);
+    assert.equal((await finish(env, uploadId, parts)).status, 200);
+    assert.equal(remote.objects.size, 1);
+    assert.equal(remote.providerBytes, uploadedBytes, 'recovery does not resend acknowledged bytes');
+    assert.deepEqual([...remote.objects.values()][0].bytes, Buffer.concat(parts));
+    assert.equal(remote.calls.filter(call => call.method === 'PUT').length, 2);
+    assert.equal(remote.calls.filter(call => call.method === 'POST' && call.q.has('uploadId')).length, 1);
+    assert.ok(!remote.calls.some(call => call.method === 'DELETE'));
+  });
+}
+
 test('HTTP 200 embedded S3 Error does not publish, delete or discard the resumable task', async t => {
   const { env, image, remote } = setup(t);
   const parts = standardParts(), { uploadId } = await begin(env, parts);
