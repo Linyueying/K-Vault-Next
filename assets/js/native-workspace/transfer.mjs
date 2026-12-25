@@ -473,7 +473,13 @@ function transferSurface(inline){return {
               <p class="kv-transfer-card__meta ntx-card__meta">{{meta}}</p>
               <progress v-if="['running','done'].includes(r.status) || r.status==='paused' && card.percent!==null" class="kv-transfer-progress" :class="{'is-done':r.status==='done'}" max="100" :value="card.percent ?? undefined" :aria-label="card.name+'传输进度'"></progress>
               <div class="ntx-card__foot">
-                <p class="kv-transfer-card__detail">{{foot}}</p>
+                <details v-if="r.status==='failed' && foot" class="ntx-options ntx-card__failure">
+                  <summary :aria-label="'失败原因：'+card.name">
+                    <span class="kv-transfer-card__detail">{{foot}}</span><span class="ntx-card__failure-label">失败原因</span>
+                  </summary>
+                  <p class="kv-transfer-card__detail">{{foot}}</p>
+                </details>
+                <p v-else class="kv-transfer-card__detail">{{foot}}</p>
                 <div v-if="r.status==='done' && r.link" class="ntx-card__actions" role="group" aria-label="文件操作">
                   <a class="ntx-card__action" :href="r.link" target="_blank" rel="noopener noreferrer">打开文件</a>
                   <button class="ntx-card__action" type="button" @click="copy(r.link)">复制链接</button>

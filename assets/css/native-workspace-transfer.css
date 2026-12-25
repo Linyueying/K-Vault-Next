@@ -140,7 +140,19 @@ html[data-perf=low] .ntx :is(.kv-transfer-drop,.kv-segment__item,.ui-switch span
 .ntx .ntx-card__meta { flex-wrap:nowrap; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
 .ntx .ntx-list .kv-transfer-progress { height:5px; margin-top:5px }
 .ntx .ntx-card__foot { display:flex; align-items:center; justify-content:space-between; gap:var(--sp-2); min-width:0; margin-top:2px }
-.ntx .ntx-card__foot .kv-transfer-card__detail { flex:1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; overflow-wrap:normal }
+.ntx .ntx-card__foot>.kv-transfer-card__detail,
+.ntx .ntx-card__failure>summary>.kv-transfer-card__detail { display:block; flex:1; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; overflow-wrap:normal }
+/* Keep the collapsed one-line preview. Native details supplies touch, keyboard
+   and screen-reader state without leaving the task or triggering its retry. */
+.ntx .ntx-card__failure { flex:1; min-width:0 }
+.ntx .ntx-card__foot .ntx-card__failure>summary { min-height:24px; font-size:var(--fs-xs) }
+.ntx .ntx-card__failure[open]>summary>.kv-transfer-card__detail,
+.ntx .ntx-card__failure:not([open])>summary>.ntx-card__failure-label { display:none }
+.ntx .ntx-card__failure[open]+.ntx-card__actions { align-self:flex-start }
+.ntx .ntx-card__failure>p { white-space:pre-wrap; overflow-wrap:anywhere }
+@media (pointer:coarse) {
+  .ntx .ntx-card__foot .ntx-card__failure>summary,.ntx .ntx-card__failure+.ntx-card__actions>button { min-height:44px; min-width:44px }
+}
 .ntx .ntx-card__actions { display:flex; flex:none; align-items:center; gap:var(--sp-3) }
 .ntx .ntx-card__action { border:0; background:none; padding:4px 0; margin:0; font:inherit; font-size:var(--fs-sm); font-weight:600;
   color:var(--primary-dark); text-decoration:none; cursor:pointer; white-space:nowrap }
