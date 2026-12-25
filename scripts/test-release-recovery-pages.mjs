@@ -78,6 +78,31 @@ async function expectJson(origin, path, expected, options) {
 }
 
 /**
+ * Activate an empty dual-binding deployment through the actual maintenance
+ * API. Neither source nor empty replacement can use ordinary business routes
+ * before D1 takes over.
+ * @param {string} origin
+ */
+async function activateFresh(origin) {
+  const options = { admin: true };
+  assert.equal((await expectJson(origin, upgradePath, 200, options)).phase, 'idle');
+  for (const path of ['/api/manage/folders?fresh=1', vaultPath]) {
+    assert.equal((await expectJson(origin, path, 503, options)).code, 'D1_UNAVAILABLE');
+  }
+  let state = await expectJson(origin, upgradePath, 200, { ...options, body: { action: 'start' } });
+  assert.equal(state.phase, 'checking');
+  assert.equal((await expectJson(origin, '/api/manage/folders?fresh=1', 503, options)).code, 'D1_UNAVAILABLE');
+  for (let step = 0; step < 25 && state.phase === 'checking'; step += 1) {
+    state = await expectJson(origin, upgradePath, 200, { ...options, body: { action: 'continue' } });
+  }
+  assert.equal(state.phase, 'ready', 'the test state must be D1-authoritative before ordinary operations');
+  assert.equal(state.cleanup.phase, 'idle');
+  const confirmed = await expectJson(origin, upgradePath, 200, options);
+  assert.equal(confirmed.phase, 'ready');
+  assert.equal(confirmed.cleanup.phase, 'idle');
+}
+
+/**
  * Start real Wrangler Pages/workerd against a mutually exclusive persistence directory.
  * @template T
  * @param {string} site
@@ -165,11 +190,40 @@ async function withPages(site, fixture, state, callback) {
 }
 
 /**
+ * Observe the actual encrypted cloud commit; local UI success can precede it.
+ * @param {import('playwright-core').Page} page
+ * @param {string} origin
+ */
+function waitForVaultWrite(page, origin) {
+  return page.waitForResponse(response => {
+    const url = new URL(response.url());
+    return url.origin === origin && url.pathname === vaultPath && response.request().method() === 'PUT';
+  });
+}
+
+/**
+ * @param {import('playwright-core').Page} page
+ * @param {Promise<import('playwright-core').Response>} pending
+ * @returns {Promise<number>}
+ */
+async function committedVaultRevision(page, pending) {
+  const response = await pending;
+  assert.equal(response.status(), 200, await response.text());
+  const receipt = await response.json();
+  assert.equal(receipt.ok, true);
+  assert.ok(Number.isSafeInteger(receipt.revision) && receipt.revision > 0);
+  await page.waitForFunction(revision =>
+    document.querySelector('.sync-trigger')?.getAttribute('title') === '已同步 v' + revision,
+  receipt.revision);
+  return receipt.revision;
+}
+
+/**
  * Set a Vault entry through Chromium or verify it from a new browser context without cached data.
  * @param {import('playwright-core').Browser} browser
  * @param {string} origin
  * @param {boolean} create
- * @returns {Promise<void>}
+ * @returns {Promise<number|null>} Confirmed imported revision, or null when verifying a restored entry
  */
 async function checkVaultBrowser(browser, origin, create) {
   const context = await browser.newContext({ viewport: create ? { width: 1280, height: 900 } : { width: 390, height: 844 } });
@@ -183,10 +237,13 @@ async function checkVaultBrowser(browser, origin, create) {
     await page.locator('#password').fill(sitePassword);
     await page.locator('#loginBtn').click();
     await page.waitForURL(/\/vault(?:\.html)?$/);
+    let revision = null;
     if (create) {
       await page.locator('#setup-master').fill(vaultPassword);
       await page.locator('#setup-confirm').fill(vaultPassword);
+      const creating = waitForVaultWrite(page, origin);
       await page.getByRole('button', { name: '创建密码库' }).click();
+      const createdRevision = await committedVaultRevision(page, creating);
       await page.getByRole('button', { name: '更多', exact: true }).click();
       await page.getByRole('menuitem', { name: '导入导出', exact: true }).click();
       await page.getByRole('button', { name: '导入', exact: true }).click();
@@ -194,10 +251,10 @@ async function checkVaultBrowser(browser, origin, create) {
         name: 'synthetic.csv', mimeType: 'text/csv',
         buffer: Buffer.from('name,login_username,login_password\n' + entryName + ',fixture-user,' + entrySecret + '\n'),
       });
-      const synced = page.waitForResponse(response => new URL(response.url()).pathname === vaultPath &&
-        response.request().method() === 'PUT');
+      const synced = waitForVaultWrite(page, origin);
       await page.getByRole('button', { name: '导入', exact: true }).last().click();
-      assert.equal((await synced).ok(), true);
+      revision = await committedVaultRevision(page, synced);
+      assert.equal(revision, createdRevision + 1, 'the imported entry must be the confirmed next revision');
     } else {
       await page.locator('#unlock-master').fill(vaultPassword);
       await page.getByRole('button', { name: '解锁', exact: true }).click();
@@ -209,6 +266,7 @@ async function checkVaultBrowser(browser, origin, create) {
       await page.getByTitle('显示', { exact: true }).click();
       await page.getByText(entrySecret, { exact: true }).waitFor();
     }
+    return revision;
   } finally {
     await context.close();
   }
@@ -277,7 +335,7 @@ try {
   });
   try {
     const before = await withPages(site, fixture, source, async origin => {
-      assert.equal((await expectJson(origin, upgradePath, 200, { admin: true })).phase, 'idle');
+      await activateFresh(origin);
       for (const path of [folder, emptyFolder]) {
         const result = await expectJson(origin, '/api/manage/folders', 200, { admin: true, body: { path } });
         assert.equal(result.path, path);
@@ -294,18 +352,14 @@ try {
       });
       assert.equal(live.folderPath, folder);
       assert.ok(live.slug);
-      await checkVaultBrowser(browser, origin, true);
-      await expectJson(origin, upgradePath, 200, { admin: true, body: { action: 'start' } });
-      let phase = '';
-      for (let step = 0; step < 25; step += 1) {
-        const state = await expectJson(origin, upgradePath, 200, { admin: true, body: { action: 'continue' } });
-        phase = state.phase;
-        if (phase !== 'checking') break;
-      }
-      assert.equal(phase, 'ready', 'the test state must be D1-authoritative before backup');
+      const importedRevision = await checkVaultBrowser(browser, origin, true);
+      assert.ok(importedRevision);
+      assert.equal((await expectJson(origin, upgradePath, 200, { admin: true })).phase, 'ready',
+        'the test state must remain D1-authoritative before backup');
       await checkFilesAndShares(origin, live.slug);
       const vault = await expectJson(origin, vaultPath, 200, { admin: true });
       assert.equal(vault.exists, true);
+      assert.equal(vault.revision, importedRevision, 'the snapshot must include the confirmed import, not an earlier empty vault');
       assert.equal(vault.envelope.context.purpose, 'sync');
       assert.doesNotMatch(JSON.stringify(vault), new RegExp(entrySecret));
       return { bundleSlug: live.slug, vault };
@@ -313,7 +367,7 @@ try {
     // Offline snapshot of all local bindings as one point in time, not a deployment or a live DB copy.
     await cp(source, snapshot, { recursive: true, errorOnExist: true, force: false });
     await withPages(site, fixture, replacement, async origin => {
-      assert.equal((await expectJson(origin, upgradePath, 200, { admin: true })).phase, 'idle');
+      await activateFresh(origin);
       const folders = await expectJson(origin, '/api/manage/folders?fresh=1', 200, { admin: true });
       assert.deepEqual(folders.folders, []);
       await expectJson(origin, '/api/share-info?s=' + fileSlug, 404);
