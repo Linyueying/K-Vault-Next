@@ -10,6 +10,7 @@ import { onRequest as adminMiddleware } from '../functions/api/admin/_middleware
 import { onRequest as handler } from '../functions/api/admin/db-status.js';
 import { createSession } from '../functions/utils/auth-sessions.js';
 import { makeMigratedEnv, ROOT } from './test-utils.mjs';
+import { unusedKV, unusedD1 } from './fixtures/deployment-binding-shapes.mjs';
 
 const base = 'https://consistency.test/api/admin/db-status';
 const route = base + '?check=consistency';
@@ -28,7 +29,7 @@ function fixture(t, { authority = 'fixture-db', databaseId = 'fixture-db', withR
   const legacy = new Map();
   const rejectWrite = () => { writes++; throw new Error('report attempted write'); };
   const env = { ...migrated, BASIC_USER: 'diagnostics', BASIC_PASS: 'fixture-only',
-    img_url: {
+    img_url: unusedKV({
       async get(key) { return key === 'config:d1-authority' && authority ? { databaseId: authority } : null; },
       async getWithMetadata(key, type) {
         assert.equal(type, 'stream');
@@ -37,7 +38,7 @@ function fixture(t, { authority = 'fixture-db', databaseId = 'fixture-db', withR
           metadata: legacy.get(key) };
       },
       put: rejectWrite, delete: rejectWrite,
-    },
+    }),
     ...(withR2 ? { R2_BUCKET: {
       async head(key) { reads.head.push(key); return objects.get(key) ?? null; },
       async list(query) {
@@ -103,10 +104,10 @@ test('consistency uses the real authenticated, no-store, same-origin GET chain; 
   assert.equal((await response.json()).checks.length, 4);
   assert.equal((await call(f.env)).status, 200, 'explicit admin Basic also works');
   let sawOrdinaryCookieCheck = false;
-  const tracked = { ...f.env, DB: { prepare(sql) {
+  const tracked = { ...f.env, DB: unusedD1({prepare(sql) {
     if (/FROM auth_sessions/.test(sql)) sawOrdinaryCookieCheck = true;
     return f.env.DB.prepare(sql);
-  } } };
+  }}) };
   assert.equal((await call(tracked, '', {extra: {Cookie: 'k_vault_session=' + token}})).status, 200);
   assert.equal(sawOrdinaryCookieCheck, true, 'the consistency report does not use Basic-first recovery');
   assert.equal(f.writes(), 0);
@@ -215,8 +216,14 @@ test('authority mismatch, unavailable providers and changed object versions do n
   assert.equal(unavailable.records.coverage, 'partial');
   const notBound = checksByScope(await (await call({ ...f.env, R2_BUCKET: undefined })).json());
   assert.equal(notBound.objects.reason, 'r2_not_bound');
-  const missingD1 = checksByScope(await (await call({ ...f.env, DB: undefined })).json());
-  assert.equal(missingD1.objects.reason, 'd1_not_bound');
+  const withoutD1 = {...f.env, DB: undefined};
+  const blocked = await call(withoutD1);
+  assert.equal(blocked.status,503);
+  assert.deepEqual((await blocked.json()).missingBindings,['DB']);
+  // The underlying report still distinguishes an absent database when called
+  // in isolation, but the deployed management chain never admits that request.
+  const missingD1 = checksByScope(await (await handler({env:withoutD1,request:new Request(route)})).json());
+  assert.equal(missingD1.objects.reason,'d1_not_bound');
 });
 
 test('rechecks the reference after a concurrent move or publication change', async t => {

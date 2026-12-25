@@ -35,7 +35,7 @@ const oldFile = {
   folderPath: 'rehearsal', shareSlug: 'upgrade-fixture-old-link',
 };
 
-async function withPages(databaseId, callback, persistRoot = localDir) {
+async function withPages(databaseId, callback, persistRoot = localDir, bindKV = true) {
   const worker = new Miniflare({
     modules: true,
     modulesRoot: buildDir,
@@ -44,7 +44,7 @@ async function withPages(databaseId, callback, persistRoot = localDir) {
     compatibilityDate: '2026-05-03',
     compatibilityFlags: ['enable_request_signal'],
     bindings: { BASIC_USER: 'fixture-admin', BASIC_PASS: password },
-    kvNamespaces: { img_url: kvId },
+    kvNamespaces: bindKV ? { img_url: kvId } : {},
     kvPersist: join(persistRoot, 'kv'),
     r2Buckets: { R2_BUCKET: 'kvault-upgrade-rehearsal' },
     r2Persist: join(persistRoot, 'r2'),
@@ -77,6 +77,66 @@ const orphanKey = 'r2:possibly-deleted.txt';
 const emptyBundle = 'unverified-bundle';
 const bundleKey = 'bundle:' + emptyBundle;
 const trash = '/api/manage/trash';
+
+// Invoke the built Pages entry, not the handler directly. Real workerd
+// bindings are either mounted or absent; credentials must not bypass the gate.
+async function verifyMissingBindings(call, missing) {
+  for (const path of ['/', '/login.html', '/admin/files', '/upload.html', '/share.html', '/collect', '/vault.html']) {
+    const res = await call(path);
+    assert.equal(res.status, 503);
+    assert.equal(res.headers.get('cache-control'), 'no-store');
+    assert.equal(res.headers.get('set-cookie'), null);
+    assert.match(res.headers.get('content-type'), /^text\/html/);
+    assert.match(await res.text(), /站点尚未配置完成/);
+    const head = await call(path, {method:'HEAD'});
+    assert.equal(head.status,503);
+    assert.equal(await head.text(),'');
+  }
+  for (const [path,method] of [['/api/auth/check','GET'],['/api/auth/login','POST'],[upgrade,'POST'],[upgrade,'GET'],
+    ['/api/admin/db-status','GET'],[filePath,'GET'],[shareInfo,'GET'],['/api/collect','POST'],['/upload','POST'],
+    ['/api/v1/files','OPTIONS'],['/mcp','POST'],['/dav/fixture','PROPFIND']]) {
+    const res = await call(path,{method,headers:{Authorization:auth,'Content-Type':'application/json'}});
+    assert.equal(res.status,503,path);
+    assert.equal(res.headers.get('cache-control'),'no-store');
+    assert.equal(res.headers.get('set-cookie'),null);
+    const body = await res.json();
+    assert.equal(body.code,'REQUIRED_BINDINGS_MISSING');
+    assert.deepEqual(body.missingBindings,missing);
+  }
+  const head = await call(filePath,{method:'HEAD'});
+  assert.equal(head.status,503);
+  assert.equal(await head.text(),'');
+}
+
+async function verifyMissingBindingsInBrowser(worker) {
+  // The sensitive-browser CI chain supplies the locked Chromium and module.
+  // Running only the Workerd rehearsal locally does not require a browser.
+  if (!process.env.KVAULT_FIRST_PAINT_BROWSER) return;
+  const {chromium} = await import(process.env.KVAULT_PLAYWRIGHT_MODULE || 'playwright-core');
+  const browser = await chromium.launch({executablePath:process.env.CHROME_PATH,args:['--no-sandbox','--disable-dev-shm-usage']});
+  const url = (await worker.ready).origin;
+  try {
+    for (const width of [320,1440]) {
+      const page=await browser.newPage({viewport:{width,height:780}});
+      try {
+        const api=[],errors=[];
+        page.on('request',req=>{if(new URL(req.url()).pathname.startsWith('/api/'))api.push(req.url());});
+        page.on('pageerror',error=>errors.push(error.message));
+        await page.route('**/*',route=>new URL(route.request().url()).origin===url?route.continue():route.abort());
+        const res=await page.goto(url+'/admin/files');
+        assert.equal(res.status(),503);
+        await page.getByRole('heading',{name:'站点尚未配置完成',exact:true}).waitFor();
+        assert.ok(await page.getByText('Site setup incomplete',{exact:true}).isVisible());
+        assert.match(await page.locator('main').innerText(),/DB、?[^\n]*img_url|DB, img_url/);
+        assert.equal(await page.locator('script,form').count(),0);
+        assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+        assert.deepEqual(api,[]);
+        assert.deepEqual(errors,[]);
+      }finally{await page.close();}
+    }
+    console.log('PASS: Chromium missing-bindings notice on desktop and narrow screen, no application startup');
+  }finally{await browser.close();}
+}
 
 async function verifyDownload(call, path) {
   const response = await call(path);
@@ -177,10 +237,26 @@ try {
     await prepareFileRecord(env, oldFile.r2Key, 'r2:' + oldFile.r2Key, oldFile).run();
   });
   await withPages(null, async call => {
-    assert.equal((await admin(call, upgrade)).phase, 'kv');
-    await verifyFile(call);
-    console.log('PASS: KV-only serves the legacy file and share before cutover');
+    await verifyMissingBindings(call,['DB']);
+    console.log('PASS: KV-only deployment blocks even existing legacy file, login and setup before cutover');
   });
+  await withPages(originalId, async (call, worker) => {
+    const db = (await worker.getBindings()).DB;
+    const before = await db.prepare('SELECT id,kv_key FROM files ORDER BY id').all();
+    await verifyMissingBindings(call,['img_url']);
+    const after = await db.prepare('SELECT id,kv_key FROM files ORDER BY id').all();
+    // D1 reports execution timing in meta; compare successful read results,
+    // not nondeterministic query duration, to establish the index is unchanged.
+    assert.equal(before.success,true);
+    assert.equal(after.success,true);
+    assert.deepEqual(after.results,before.results);
+    console.log('PASS: D1-only deployment cannot read or change an existing database');
+  },localDir,false);
+  await withPages(null, async (call, worker) => {
+    await verifyMissingBindings(call,['DB','img_url']);
+    await verifyMissingBindingsInBrowser(worker);
+    console.log('PASS: deployment with neither binding exposes only the setup notice');
+  },localDir,false);
   await withPages(originalId, async (call, worker) => {
     const env = await worker.getBindings();
     await env.img_url.put(orphanKey, '', { metadata: { ...oldFile, fileName: 'possibly-deleted.txt',
@@ -241,8 +317,7 @@ try {
     console.log('PASS: wrong D1 blocks file and share instead of reading old KV');
   });
   await withPages(null, async call => {
-    assert.equal((await admin(call, upgrade)).phase, 'unavailable');
-    assert.equal((await call(filePath)).status, 503);
+    await verifyMissingBindings(call,['DB']);
     console.log('PASS: removed D1 binding remains blocked after cutover');
   });
   await withPages(originalId, async call => {
