@@ -202,7 +202,7 @@ export const AdvancedSettings={
         s.series?h('div',{class:'ns-review kv-feedback'},[hint('本次续跑已收到 '+s.series.done+' / '+DB_SERIES_LIMIT+' 次批次回执。停止只阻止后续请求；服务端在途批次不能撤回。'),
           btn(s.series.stopped?'已停止续跑':'停止后续请求',hub.stopSeries,s.series.stopped)]):null,
         d.canConfigure && !d.busy && d.kv && d.d1 && typeof d.dual==='boolean'?
-          h('div',{class:'ns-actions'},[btn((d.dual?'关闭':'启用')+'旧 KV 双写',()=>hub.prepare('dual'),locked),d.dualSource==='kv'?btn('恢复部署的双写策略',()=>hub.prepare('dual-default'),locked):null]):hint('当前迁移状态不允许改动 KV 双写。')];
+          h('div',{class:'ns-actions'},[btn((d.dual?'关闭':'启用')+'旧 KV 双写',()=>hub.prepare('dual'),locked),d.dualSource==='kv'?btn('恢复部署的双写策略',()=>hub.prepare('dual-default'),locked):null]):hint('旧 KV 索引双写已退役。完成 D1 接管后仅使用 D1 权威文件索引。')];
     }
     function receipt() {
       if(!s.issued)return null;

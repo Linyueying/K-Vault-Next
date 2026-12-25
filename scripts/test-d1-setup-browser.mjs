@@ -67,6 +67,60 @@ try {
   assert.equal(after.cleanup.phase,'idle');
   assert.ok(operations.includes('continue'));
   assert.ok(operations.every(action=>['start','continue'].includes(action)));
+  // The compatibility field remains readable/savable for older clients; it
+  // is not an authority switch. Exercise normal settings through the actual
+  // authenticated Pages endpoint, not a mocked response.
+  const getSettings=async()=>{
+    const response=await api.get('/api/manage/settings');
+    assert.equal(response.status(),200);
+    return response.json();
+  };
+  const saveSettings=async (body)=>{
+    const response=await api.post('/api/manage/settings',{data:body,headers:{Origin:origin}});
+    assert.equal(response.status(),200,await response.text());
+    const view=await response.json();assert.equal(view.success,true);
+    return view;
+  };
+  const resetSettings=async group=>{
+    const response=await api.delete('/api/manage/settings?group='+group,{headers:{Origin:origin}});
+    assert.equal(response.status(),200,await response.text());
+    const view=await response.json();assert.equal(view.success,true);
+    return view;
+  };
+  const baseSettings=await getSettings();
+  assert.deepEqual(baseSettings.storage,{source:'env',writeKvLegacy:true});
+  const enabled=await saveSettings({storage:{writeKvLegacy:true}});
+  assert.deepEqual(enabled.storage,{source:'kv',writeKvLegacy:true});
+  const disabled=await saveSettings({storage:{writeKvLegacy:false},upload:{chunkBackend:'kv'}});
+  assert.deepEqual(disabled.storage,{source:'kv',writeKvLegacy:false});
+  assert.equal(disabled.upload.chunkBackend,'kv');
+  assert.deepEqual((await getSettings()).storage,disabled.storage);
+  const reset=await resetSettings('storage');
+  assert.deepEqual(reset.storage,baseSettings.storage);
+  assert.equal(reset.upload.chunkBackend,'kv');
+  await resetSettings('upload');
+  const restored=await getSettings();
+  assert.deepEqual(restored.upload,baseSettings.upload);
+  assert.equal((await state()).canConfigureLegacyWrite,false);
+
+  // Both obsolete boolean values must be shown as history, never as a
+  // running double-write switch. The narrow viewport is the real workspace.
+  for(const saved of [true,false]){
+    if(!saved)await saveSettings({storage:{writeKvLegacy:false}});
+    await page.reload();
+    const card=settings.locator('[data-settings-card=storage]');
+    await card.waitFor();
+    assert.equal(await card.getByRole('switch').count(),0,'retired policy must not appear as a running switch');
+    await card.getByText('旧 KV 索引双写已退役',{exact:true}).waitFor();
+    await card.getByText('历史配置值：'+(saved?'开启':'关闭'),{exact:true}).waitFor();
+    await card.getByText('来源：'+(saved?'部署配置或默认值':'后台 KV 设置'),{exact:true}).waitFor();
+    await button(settings,'数据库维护').click();
+    await db.getByText('D1 已接管',{exact:true}).waitFor();
+    assert.equal(await db.getByRole('button',{name:/旧 KV 双写|恢复部署的双写策略/}).count(),0);
+    await db.getByText('旧 KV 索引双写已退役。完成 D1 接管后仅使用 D1 权威文件索引。',{exact:true}).waitFor();
+    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),true);
+  }
+  await resetSettings('storage');
   await page.locator('a[data-section=files]').click();
   const files=page.locator('[data-native-view=files]');
   await files.locator('.nf-sheet[aria-busy="false"]').waitFor({state:'attached'});

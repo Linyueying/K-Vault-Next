@@ -51,7 +51,9 @@ import {
 } from '../functions/utils/runtime-config.js';
 import { putKvFileMetadata, putRecordIndex, getRecordWithKey } from '../functions/utils/file-record.js';
 import { onRequest as editNameHandler } from '../functions/api/manage/editName/[id].js';
-import { onRequestGet as settingsGet, onRequestPost as settingsPost } from '../functions/api/manage/settings.js';
+import { onRequestGet as settingsGet, onRequestPost as settingsPost, onRequestDelete as settingsDelete } from '../functions/api/manage/settings.js';
+import { onRequest as rootGate } from '../functions/_middleware.js';
+import { onRequest as manageGate } from '../functions/api/manage/_middleware.js';
 import { makeMigratedEnv } from './test-utils.mjs';
 
 let pass = 0;
@@ -102,7 +104,7 @@ function makeKv() {
       stats.get += 1;
       if (!values.has(key)) return null;
       const raw = values.get(key);
-      return opts?.type === 'json' ? JSON.parse(raw) : raw;
+      return opts === 'json' || opts?.type === 'json' ? JSON.parse(raw) : raw;
     },
     async getWithMetadata(key) {
       stats.getWithMetadata += 1;
@@ -398,6 +400,62 @@ console.log('\n[11] ★ 关闭后整条上传链路：KV 写为 0 而 D1 记录�
     const bare = key.slice(key.indexOf(':') + 1);
     const hit = await getRecordWithKey(env, key);
     check(`读侧命中 ${bare}`, hit?.record?.metadata?.fileName === bare, JSON.stringify(hit?.record?.metadata));
+  }
+}
+
+// ============================================================================
+console.log('\n[12] 已接管后的历史配置仍兼容读写，但不能启用旧文件索引');
+{
+  freshCache();
+  const env = {...makeEnv(), BASIC_USER:'isolated-user', BASIC_PASS:'synthetic-setting-fixture'};
+  env._db.prepare('INSERT INTO deployment_d1_upgrade(singleton,database_id,state,ready_at) VALUES(1,?,?,?)')
+    .run('isolated-db','{}',1700000000000);
+  await env.img_url.put('config:d1-authority',JSON.stringify({databaseId:'isolated-db'}));
+  const origin='https://managed-legacy-setting.test';
+  const route=async(method,group='',body=undefined)=>{
+    const request=new Request(origin+'/api/manage/settings'+group,{
+      method,headers:{Authorization:'Basic '+btoa(env.BASIC_USER+':'+env.BASIC_PASS),Origin:origin,'Content-Type':'application/json'},
+      ...(body===undefined?{}:{body:JSON.stringify(body)})
+    });
+    const handler=method==='POST'?settingsPost:method==='DELETE'?settingsDelete:settingsGet;
+    const ctx={request,env,data:{},waitUntil(){}};
+    const invoke=(i)=>i===manageGate.length?handler(ctx):manageGate[i]({...ctx,next:()=>invoke(i+1)});
+    return rootGate({...ctx,next:()=>invoke(0)});
+  };
+  try{
+    const assertView=async(method,group,body,expected,source)=>{
+      const response=await route(method,group,body);
+      const view=await response.json();
+      check(method+' 授权管理设置返回 200',response.status===200,JSON.stringify(view.error||view.code||''));
+      check(method+' 保留历史布尔及来源',view.storage?.writeKvLegacy===expected&&view.storage?.source===source);
+      return view;
+    };
+    let i=0;
+    const assertNoLegacyWrite=async()=>{
+      const kvKey='r2:retired-setting-'+(++i)+'.png';
+      const metadata={fileName:'fixture-'+i+'.png',fileSize:2048,TimeStamp:1700000000000,storageType:'r2',r2Key:'isolated/'+i};
+      const prior=env._kv._putKeys.filter(key=>key===kvKey).length;
+      const wrote=await putKvFileMetadata(env,kvKey,metadata);
+      await putRecordIndex(env,kvKey,{metadata});
+      check('真实元数据写入闸门保持关闭',wrote===false&&env._kv._putKeys.filter(key=>key===kvKey).length===prior);
+      const hit=await getRecordWithKey(env,kvKey);
+      check('文件记录仍从权威 D1 读取',hit?.record?.metadata?.fileName===metadata.fileName);
+    };
+    await assertView('GET','',undefined,true,'env');
+    await assertNoLegacyWrite();
+    await assertView('POST','',{storage:{writeKvLegacy:true}},true,'kv');
+    check('历史 true 原值保留于 KV',JSON.parse(env._kv._store.get('config:storage')).writeKvLegacy===true);
+    await assertNoLegacyWrite();
+    const combined=await assertView('POST','',{storage:{writeKvLegacy:false},upload:{chunkBackend:'kv'}},false,'kv');
+    check('组合请求仍保存有效的暂存后端配置',combined.upload?.chunkBackend==='kv');
+    check('历史 false 原值保留于 KV',JSON.parse(env._kv._store.get('config:storage')).writeKvLegacy===false);
+    await assertNoLegacyWrite();
+    const restored=await assertView('DELETE','?group=storage',undefined,true,'env');
+    check('只恢复历史配置组，暂存配置不变',!env._kv._store.has('config:storage')&&restored.upload?.chunkBackend==='kv');
+    await assertNoLegacyWrite();
+    check('四次文件元数据仍完整',env._db.prepare('SELECT count(*) n FROM files').get().n===4);
+  } finally{
+    env._db.close();
   }
 }
 
