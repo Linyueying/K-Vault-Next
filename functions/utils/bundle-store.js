@@ -233,6 +233,26 @@ export async function deleteBundleRecord(env, slug) {
   }
 }
 
+/** @param {unknown} value @returns {value is BundleRow} */
+function isBundleListingRow(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const row = /** @type {Record<string,unknown>} */ (value);
+  return typeof row.slug === 'string' && !!row.slug && (row.type === 'files' || row.type === 'folder') &&
+    (row.include_subfolders === 0 || row.include_subfolders === 1) &&
+    typeof row.created_at === 'number' && Number.isSafeInteger(row.created_at) &&
+    typeof row.expires_at === 'number' && Number.isSafeInteger(row.expires_at) &&
+    ['folder_path','password_salt','password_hash','label','title','description'].every(key =>
+      row[key] === null || typeof row[key] === 'string');
+}
+
+/** @param {unknown} value @returns {value is {bundle_slug:string,file_id:string}} */
+function isBundleListingMember(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const row = /** @type {Record<string,unknown>} */ (value);
+  return typeof row.bundle_slug === 'string' && !!row.bundle_slug &&
+    typeof row.file_id === 'string' && !!row.file_id;
+}
+
 /**
  * 列出全部合集（含各自成员）。
  *
@@ -241,16 +261,23 @@ export async function deleteBundleRecord(env, slug) {
  * 一条取全部合集，一条取全部成员后按 slug 分组。
  *
  * @param {any} env
+ * @param {{confirmed?:boolean}} [options] Require complete, well-shaped query receipts for management listing.
  * @returns {Promise<{bundles: BundleRecord[], disabled?: boolean, error?: string}>}
  */
-export async function listBundleRecords(env) {
-  await ensureSchema(env);
+export async function listBundleRecords(env, { confirmed = false } = {}) {
+  const schema = await ensureSchema(env);
   if (!isD1Enabled(env)) return { bundles: [], disabled: true };
+  if (confirmed && !schema.ok) return { bundles: [], error: 'Bundle index unavailable' };
 
   try {
     const rows = await env.DB.prepare(
       'SELECT * FROM bundles ORDER BY created_at DESC'
     ).all();
+    if (confirmed && (rows?.success !== true || !Array.isArray(rows.results) ||
+        rows.results.some(row => !isBundleListingRow(row)) ||
+        new Set(rows.results.map(row => row.slug)).size !== rows.results.length)) {
+      return { bundles: [], error: 'Bundle index unavailable' };
+    }
     const all = rows?.results || [];
     if (!all.length) return { bundles: [] };
 
@@ -259,6 +286,11 @@ export async function listBundleRecords(env) {
       'SELECT bundle_slug, file_id FROM bundle_files ORDER BY bundle_slug ASC, position ASC, file_id ASC'
     ).all();
 
+    if (confirmed && (memberRows?.success !== true || !Array.isArray(memberRows.results) ||
+        memberRows.results.some(row => !isBundleListingMember(row)) ||
+        new Set(memberRows.results.map(row => JSON.stringify([row.bundle_slug,row.file_id]))).size !== memberRows.results.length)) {
+      return { bundles: [], error: 'Bundle members unavailable' };
+    }
     const bySlug = new Map();
     for (const m of memberRows?.results || []) {
       const key = String(m.bundle_slug || '');
@@ -275,6 +307,7 @@ export async function listBundleRecords(env) {
 
     return { bundles };
   } catch (error) {
+    if (confirmed) return { bundles: [], error: 'Bundle index unavailable' };
     console.warn('D1 listBundleRecords failed:', error?.message || error);
     return { bundles: [], error: error?.message };
   }
