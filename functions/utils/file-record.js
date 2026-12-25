@@ -882,6 +882,19 @@ export async function listSharedRecords(env) {
   }
 }
 
+/** Validate the real administrative folder-member projection, before its display defaults.
+ * @param {unknown} value @returns {value is D1FileRow} */
+function isFolderListingRow(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const row = /** @type {Record<string,unknown>} */ (value);
+  return typeof row.id === 'string' && !!row.id && typeof row.file_name === 'string' && !!row.file_name &&
+    typeof row.storage === 'string' && !!row.storage && typeof row.file_size === 'number' &&
+    Number.isSafeInteger(row.file_size) && row.file_size >= 0 && typeof row.uploaded_at === 'number' &&
+    Number.isSafeInteger(row.uploaded_at) && row.is_folder === 0 && row.trashed_at === null &&
+    ['kv_key','mime','storage_key','storage_extra','folder_path'].every(key =>
+      row[key] === null || typeof row[key] === 'string');
+}
+
 /**
  * 【新函数】按目录列举文件（D1 版，供「实时文件夹分享」使用）。
  *
@@ -896,10 +909,14 @@ export async function listSharedRecords(env) {
  * @param {any} env
  * @param {string} folderPath - 已归一化的目录路径（'' 表示根目录）
  * @param {boolean} includeSubfolders
+ * @param {{confirmed?:boolean}} [options] Strict receipts only when the management listing opts in.
  * @returns {Promise<{files: ListedFile[], disabled?: boolean, error?: string}>}
  */
-export async function listRecordsInFolder(env, folderPath, includeSubfolders = false) {
-  if (!isD1Enabled(env)) return { files: [], disabled: true };
+export async function listRecordsInFolder(env, folderPath, includeSubfolders = false, { confirmed = false } = {}) {
+  if (!isD1Enabled(env)) {
+    if (confirmed) throw d1Unavailable();
+    return { files: [], disabled: true };
+  }
 
   const normalized = String(folderPath || '');
   let sql = `SELECT * FROM files
@@ -925,9 +942,12 @@ export async function listRecordsInFolder(env, folderPath, includeSubfolders = f
 
   try {
     const rows = await env.DB.prepare(sql).bind(...params).all();
+    if (confirmed && (rows?.success !== true || !Array.isArray(rows.results) ||
+        rows.results.some(row => !isFolderListingRow(row)) ||
+        new Set(rows.results.map(row => row.id)).size !== rows.results.length)) throw d1Unavailable();
     return { files: (rows?.results || []).map(d1FileToKey) };
   } catch (error) {
-    if (await isD1Required(env)) throw d1Unavailable();
+    if (confirmed || await isD1Required(env)) throw d1Unavailable();
     console.warn('D1 listRecordsInFolder failed:', error?.message || error);
     return { files: [], disabled: true, error: error?.message };
   }

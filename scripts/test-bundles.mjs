@@ -36,6 +36,7 @@ import { makeMigratedEnv } from './test-utils.mjs';
 import { onRequest as readShareInfo } from '../functions/api/share-info.js';
 import { onRequest as manageBundle } from '../functions/api/manage/share-bundle.js';
 import { onRequest as rootMiddleware } from '../functions/_middleware.js';
+import { onRequest as listManagementBundles } from '../functions/api/manage/share-bundles.js';
 import { onRequest as manageMiddleware } from '../functions/api/manage/_middleware.js';
 import { invalidateFileList } from '../functions/utils/file-list.js';
 import { recordD1Authority, requireOperationalD1 } from '../functions/utils/d1-authority.js';
@@ -370,6 +371,108 @@ async function checkBoundFolderSnapshotAfterAdmission() {
   }
 }
 
+// Only ordinary, authorized management GETs with synthetic rows; never query
+// the public sharing route, any actual account, or storage provider here.
+async function managementBundleList(env, path = '/api/manage/share-bundles', confirmed = true) {
+  env.BASIC_USER = 'fixture-admin'; env.BASIC_PASS = 'fixture-pass'; env.DISABLE_RATE_LIMIT = 'true';
+  if (confirmed) await requireOperationalD1(env);
+  const request = new Request('https://synthetic.invalid' + path, {
+    headers: { Authorization: 'Basic ' + btoa('fixture-admin:fixture-pass') },
+  });
+  const ctx = { env, request, data: {} };
+  ctx.next = () => listManagementBundles(ctx);
+  const response = await manageMiddleware[0]({ ...ctx, next: () => manageMiddleware[1](ctx) });
+  return { status: response.status, headers: response.headers, body: await response.json() };
+}
+
+async function checkConfirmedManagementBundleList() {
+  console.log('[M] 权威管理合集列表：主行、固定成员、实时成员与逐项读明确确认');
+  const { env, trace } = await makeSnapshotEnv();
+  seedFile(env, { id: 'one', folder: 'docs', name: 'one.txt' });
+  seedFile(env, { id: 'two', folder: 'docs', name: 'two.txt' });
+  await writeBundle(env, { slug: 'fixed-admin', type: 'files', fileIds: ['r2:two','missing','r2:one'], title: '固定', createdAt: 10 });
+  await writeBundle(env, { slug: 'live-admin', type: 'folder', folderPath: 'docs', includeSubfolders: false, createdAt: 20 });
+  await writeBundle(env, { slug: 'empty-live', type: 'folder', folderPath: 'not-found', createdAt: 30 });
+  // Historical shell/orphan rows were already omitted from the list. They
+  // are not cleaned up or reinterpreted as successful members by this repair.
+  env._db.prepare("INSERT INTO bundles (slug,type,created_at) VALUES('legacy-shell','files',40)").run();
+  env._db.prepare("INSERT INTO bundle_files (bundle_slug,file_id,position) VALUES('legacy-orphan','old-id',0)").run();
+  const persisted = () => JSON.stringify({ headers: env._db.prepare('SELECT * FROM bundles ORDER BY slug').all(),
+    members: env._db.prepare('SELECT * FROM bundle_files ORDER BY bundle_slug,position,file_id').all(),
+    files: env._db.prepare('SELECT * FROM files ORDER BY id').all() });
+  const before = persisted();
+  let stage = '', fault = null;
+  const prepare = env.DB.prepare.bind(env.DB);
+  env.DB.prepare = sql => {
+    const base = prepare(sql);
+    const kind = sql.includes('SELECT * FROM bundles ORDER BY') ? 'headers'
+      : sql.includes('SELECT bundle_slug, file_id FROM bundle_files') ? 'members'
+      : sql.includes('SELECT * FROM files') && sql.includes('folder_path = ?') ? 'live'
+      : sql.startsWith('SELECT * FROM files WHERE id = ? LIMIT 1') ? 'fixed' : '';
+    if (!stage || stage !== kind) return base;
+    const wrap = stmt => ({ ...stmt, async all() { return fault(await stmt.all()); },
+      async first() { const row = await stmt.first(); return row ? fault(row) : row; } });
+    return { ...wrap(base), bind(...args) { return wrap(base.bind(...args)); } };
+  };
+  const list = () => managementBundleList(env);
+  const normal = await list();
+  const fixed = normal.body.bundles?.find(b => b.slug === 'fixed-admin');
+  const live = normal.body.bundles?.find(b => b.slug === 'live-admin');
+  const empty = normal.body.bundles?.find(b => b.slug === 'empty-live');
+  check('正常明确响应保持固定顺序、真实缺失、实时成员、空目录及历史空壳排除',
+    normal.status === 200 && normal.body.source === 'd1' && normal.body.count === 3 &&
+    normal.body.bundles.map(b => b.slug).join(',') === 'empty-live,live-admin,fixed-admin' &&
+    fixed?.files.map(f => f.fileName).join(',') === 'two.txt,one.txt' && fixed.missingCount === 1 &&
+    live?.fileCount === 2 && empty?.fileCount === 0 && normal.body.stats?.totalFiles === 4 &&
+    normal.body.stats?.missingFiles === 1 && trace.lists === 0 && persisted() === before);
+  const noStats = await managementBundleList(env, '/api/manage/share-bundles?includeStats=0');
+  check('原 includeStats=0、无公开成员标识及无写入',noStats.status===200 &&
+    noStats.body.count===3 && !Object.hasOwn(noStats.body,'stats') &&
+    Object.keys(fixed.files[0]).sort().join(',')==='fileName,fileSize,fileType,storageType' && persisted()===before);
+  const standardFaults = [
+    ['负回执', r => ({ success: false, results: [] })],
+    ['缺成功确认', r => ({ results: r.results })],
+    ['错误成功类型', r => ({ ...r, success: 'true' })],
+    ['缺结果数组', r => ({ success: true })],
+    ['查询异常', () => { throw Error('fixture read unavailable'); }],
+  ];
+  const bad = {
+    headers: ['畸形合集主行', r => ({ ...r, results: [{ ...r.results[0], slug: null }] })],
+    members: ['畸形成员标识', r => ({ ...r, results: [{ ...r.results[0], file_id: 17 }] })],
+    live: ['畸形实时成员行', r => ({ ...r, results: [{ ...r.results[0], file_name: 42 }] })],
+  };
+  for (const section of ['headers','members','live']) {
+    stage = section;
+    for (const [label, fn] of [...standardFaults, bad[section], ['重复行', r => ({ ...r, results: [r.results[0], r.results[0]] })]]) {
+      fault = fn;
+      const failed = await list();
+      check(section + ' ' + label + ' → 503/no-store、不报空/部分成功、不回退KV或写记录',
+        failed.status === 503 && failed.body.code === 'D1_UNAVAILABLE' && failed.body.success === false &&
+        !Object.hasOwn(failed.body,'bundles') && failed.headers.get('Cache-Control')?.includes('no-store') &&
+        trace.lists === 0 && persisted() === before, JSON.stringify({status:failed.status,count:failed.body.count}));
+    }
+  }
+  stage = 'fixed'; fault = () => { throw Error('fixture existing member read unavailable'); };
+  const unknownMember = await list();
+  check('固定集合现存成员读取异常不伪装不存在，整次管理列表503', unknownMember.status === 503 &&
+    unknownMember.body.code === 'D1_UNAVAILABLE' && trace.lists===0 && persisted()===before);
+  stage = ''; fault = null;
+  const recovered = await list();
+  check('故障后正常读恢复原列表与真实缺失计数，未误改任何记录',
+    recovered.status===200 && JSON.stringify(recovered.body)===JSON.stringify(normal.body) && persisted()===before);
+  env._db.close();
+  const emptyFixture = await makeSnapshotEnv();
+  const confirmedEmpty = await managementBundleList(emptyFixture.env);
+  check('明确成功的空合集列表仍200 count0', confirmedEmpty.status===200 && confirmedEmpty.body.count===0 &&
+    confirmedEmpty.body.bundles.length===0&&emptyFixture.trace.lists===0);
+  emptyFixture.env._db.close();
+  const legacy = { img_url: makeKV() };
+  await writeBundle(legacy, { slug: 'legacy-live', type: 'folder', folderPath: 'old' });
+  const old = await managementBundleList(legacy, '/api/manage/share-bundles', false);
+  check('历史直接工具未接管KV兼容路径仍可读', old.status===200 && old.body.source==='kv' &&
+    old.body.bundles?.[0]?.slug==='legacy-live');
+}
+
 async function main() {
   // ==========================================================================
   console.log('[A] 快照型合集 round-trip');
@@ -666,6 +769,7 @@ async function main() {
 
   await checkFolderSnapshots();
   await checkBoundFolderSnapshotAfterAdmission();
+  await checkConfirmedManagementBundleList();
 
   console.log(`\n===== 结果: ${pass} 通过 / ${fail} 失败 =====`);
   process.exit(fail === 0 ? 0 : 1);

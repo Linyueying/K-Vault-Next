@@ -28,6 +28,7 @@
  */
 
 import { getRecordWithKey } from '../../utils/file-record.js';
+import { d1Unavailable, isD1Required } from '../../utils/d1-authority.js';
 import {
   BUNDLE_SLUG_KEY_PREFIX,
   isBundleActive,
@@ -94,6 +95,7 @@ export async function onRequest(context) {
   );
 
   try {
+    const required = await isD1Required(env).catch(() => { throw d1Unavailable(); });
     // D1 优先：两条 SQL 取回全部合集 + 全部成员（避免 N+1 次读）
     const d1 = await listAllBundles(env);
     let bundles;
@@ -102,6 +104,7 @@ export async function onRequest(context) {
       bundles = d1.bundles;
       source = 'd1';
     } else {
+      if (required) throw d1Unavailable();
       // KV 兜底：枚举 bundle_slug: 前缀再逐个读本体
       const slugs = await listBundleSlugs(env);
       bundles = [];
@@ -117,7 +120,7 @@ export async function onRequest(context) {
     const rows = [];
     for (let i = 0; i < bundles.length; i += MEMBER_BATCH_SIZE) {
       const batch = bundles.slice(i, i + MEMBER_BATCH_SIZE);
-      const built = await Promise.all(batch.map((bundle) => buildBundleRecord(env, bundle)));
+      const built = await Promise.all(batch.map((bundle) => buildBundleRecord(env, bundle, required)));
       for (const row of built) rows.push(row);
     }
 
@@ -128,6 +131,9 @@ export async function onRequest(context) {
 
     return jsonResponse(payload);
   } catch (error) {
+    if (error?.code === 'D1_UNAVAILABLE') {
+      return jsonResponse({ success: false, code: 'D1_UNAVAILABLE', error: '合集索引暂时不可用，请重新加载。' }, 503);
+    }
     console.error('Failed to list share bundles:', error);
     return jsonResponse({ success: false, error: error?.message || 'Unknown error' }, 500);
   }
@@ -175,9 +181,10 @@ async function listBundleSlugs(env) {
  *
  * @param {any} env - Pages 环境
  * @param {BundleRecord} bundle - 合集本体（D1 或 KV 读回的同形对象）
+ * @param {boolean} confirmed - Ordinary authority requires confirmed member results.
  * @returns {Promise<BundleRow>}
  */
-async function buildBundleRecord(env, bundle) {
+async function buildBundleRecord(env, bundle, confirmed) {
   const isFolder = bundle.type === 'folder';
   const folderPath = isFolder ? (bundle.folderPath || '') : '';
   const includeSubfolders = isFolder ? Boolean(bundle.includeSubfolders) : false;
@@ -187,7 +194,7 @@ async function buildBundleRecord(env, bundle) {
 
   if (isFolder) {
     // 实时文件夹分享：按目录实时列举，反映当前真实成员数（分享管理同步更新）。
-    const members = await listFolderMembersLive(env, folderPath, includeSubfolders);
+    const members = await listFolderMembersLive(env, folderPath, includeSubfolders, { confirmed });
     for (const m of members) {
       resolved.push({
         fileId: '',
@@ -222,6 +229,7 @@ async function buildBundleRecord(env, bundle) {
               storageType: record.metadata.storageType || record.metadata.storage || 'telegram',
             };
           } catch {
+            if (confirmed) throw d1Unavailable();
             return { fileId, ok: false };
           }
         })
