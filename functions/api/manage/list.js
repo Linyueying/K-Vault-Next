@@ -248,10 +248,13 @@ export async function onRequest(context) {
 
     if (includeFolders) {
       const { listFolderStats, listMarkers } = await import('../../utils/file-record.js');
-      const folderOptions = { storage: scope.storage, prefix };
-      const folderStats = prefix
+      const folderOptions = { storage: scope.storage, prefix, requireConfirmed: requireD1 && !prefix };
+      const folderStats = prefix || requireD1
         ? await listFolderStats(env, folderOptions).catch(() => ({ disabled: true, folders: {}, error: 'Folder counts unavailable' }))
         : await listFolderStats(env, folderOptions);
+      if (requireD1 && (folderStats.disabled || folderStats.error !== undefined)) {
+        return jsonResponse({ error: '目录统计暂时不可用，请重试。' }, 503);
+      }
       if (prefix) {
         // Matching explicit markers and their ancestors already belong to this
         // prefix-scoped map. Do not append the unfiltered marker list.
@@ -260,7 +263,13 @@ export async function onRequest(context) {
         }
         payload.folders = nodesFromFolderMap(folderStats.folders);
       } else if (!folderStats.disabled) {
-        const markers = await listMarkers(env);
+        const markers = await listMarkers(env, { requireConfirmed: requireD1 }).catch(error => {
+          if (!requireD1) throw error;
+          return { folders: [], disabled: true, error: 'Folder markers unavailable' };
+        });
+        if (requireD1 && (markers.disabled || markers.error !== undefined)) {
+          return jsonResponse({ error: '目录统计暂时不可用，请重试。' }, 503);
+        }
         payload.folders = nodesFromFolderMap(folderStats.folders, markers.folders || []);
       } else {
         const files = await loadFallbackFiles();
