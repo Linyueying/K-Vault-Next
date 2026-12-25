@@ -2548,6 +2548,85 @@ test('browser: share edits resume only after a fresh matching list, without repl
   }finally{await browser.close();}
 });
 
+test('browser: D1 onboarding and migration remain actionable without ordinary settings',
+  {skip:!enabled,timeout:65_000},async()=>{
+  const browser=await createBrowser();
+  try {
+    for(const width of [320,1440]){
+      const {page,ctx,errors}=await pageFixture(browser,{width,theme:'light',hasTouch:width<960});
+      const ordinary=Promise.withResolvers(),started=Promise.withResolvers();
+      try {
+        page.setDefaultTimeout(7000);
+        const idle=(scanned=0,imported=0)=>({phase:'idle',canPause:false,scanned,imported,conflicts:{},locators:[],retryAfter:750,canConfigureLegacyWrite:false});
+        const checking=(scanned=0,imported=0)=>({...idle(scanned,imported),phase:'checking',canPause:true});
+        const ready={phase:'ready',readyAt:123456,cleanup:{phase:'idle',deleted:0,retained:0},canConfigureLegacyWrite:false};
+        let phase=idle(),settingsReads=0;
+        const operations=[];
+        await page.route('**/api/manage/settings',async r=>{
+          assert.equal(r.request().method(),'GET');settingsReads++;started.resolve();
+          if(phase.phase==='ready')return r.fulfill({json:{success:true,hasKvBinding:true,hasD1Binding:true,storage:{source:'env',writeKvLegacy:false}}});
+          await ordinary.promise;
+          return r.fulfill({status:503,json:{success:false,code:'D1_UNAVAILABLE',error:'站点数据库暂不可用。'}});
+        });
+        await page.route('**/api/admin/d1-upgrade',r=>{
+          if(r.request().method()==='POST'){
+            const {action}=r.request().postDataJSON();operations.push(action);
+            if(action==='start'&&phase.phase==='idle')phase=checking();
+            else if(action==='pause'&&phase.phase==='checking')phase=idle(phase.scanned,phase.imported);
+            else if(action==='continue'&&phase.phase==='checking')phase=operations.includes('pause')?ready:checking(20,4);
+            else return r.fulfill({status:409,json:{phase:'unavailable'}});
+          }
+          return r.fulfill({json:phase});
+        });
+        await page.goto(origin+'/?view=settings&group=maintenance',{waitUntil:'domcontentloaded',timeout:12000});
+        await started.promise;
+        const maintenance=page.locator('.native-settings');
+        const database=maintenance.getByRole('button',{name:'数据库维护',exact:true});
+        // The ordinary settings response is deliberately unresolved. The
+        // distinct authenticated maintenance endpoint must remain accessible.
+        await database.waitFor({timeout:2500});
+        await database.click();
+        const panel=maintenance.locator('[data-settings-panel="database"]');
+        await panel.getByRole('button',{name:'开始或重启迁移',exact:true}).waitFor({timeout:2500});
+        assert.equal(settingsReads,1,'a non-configurable upgrade phase does not depend on the ordinary settings API');
+        await panel.getByText(/首次安装也需.*所有站点的普通业务都必须等待接管完成/).waitFor();
+        assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+        assert.deepEqual(operations,[]);
+        ordinary.resolve();
+        const submit=async(name,next)=>{
+          await panel.getByRole('button',{name,exact:true}).click();
+          await panel.getByRole('button',{name:'确认操作',exact:true}).click();
+          await panel.getByText(next,{exact:true}).waitFor();
+          await panel.getByRole('button',{name:'重新读取',exact:true}).waitFor();
+        };
+        await submit('开始或重启迁移','正在迁移或核对');
+        assert.ok(await panel.getByText(/迁移期间业务接口暂不可用/).isVisible());
+        await submit('继续下一批迁移','正在迁移或核对');
+        await panel.getByText('已扫描 20，已导入 4',{exact:true}).waitFor();
+        await submit('暂停迁移','待开始／已暂停');
+        assert.ok(await panel.getByText(/重启会从头核对.*不会自动撤销/).isVisible());
+        assert.equal(await panel.getByRole('button',{name:'继续下一批迁移',exact:true}).count(),0);
+        await submit('开始或重启迁移','正在迁移或核对');
+        await submit('继续下一批迁移','D1 已接管');
+        assert.ok(await panel.getByText(/保留 DB、img_url.*旧 KV 索引清理可选/).isVisible());
+        assert.equal(settingsReads,1,'none of the strict migration phases requests blocked general settings');
+        assert.deepEqual(operations,['start','continue','pause','start','continue']);
+        // The normal settings group becomes readable after cutover. Reloading
+        // it must not unmount the still-open diagnostic or lose its review.
+        await panel.getByRole('button',{name:'清理下一批旧索引',exact:true}).click();
+        await panel.getByText('确认以下操作？',{exact:true}).waitFor();
+        await maintenance.getByRole('button',{name:'重新读取',exact:true}).first().click();
+        await maintenance.getByText('D1 绑定',{exact:true}).waitFor();
+        assert.equal(await panel.getByText('确认以下操作？',{exact:true}).count(),1,'loading ordinary settings must preserve the maintenance panel');
+        await panel.getByRole('button',{name:'取消',exact:true}).click();
+        assert.equal(settingsReads,2);
+        assert.deepEqual(operations,['start','continue','pause','start','continue'],'no cleanup without its own confirmation');
+        assert.deepEqual(errors,[]);
+      }finally{ordinary.resolve();await ctx.close();}
+    }
+  }finally{await browser.close();}
+});
+
 test('browser: native file dialogs, sharing and site settings use one capsule per confirmed action',
   {skip:!enabled,timeout:45_000},async()=>{
   const browser=await createBrowser();

@@ -265,8 +265,12 @@ export function createAdvancedSettings(ws,group,{reactive=x=>x,passkey=()=>globa
     if(panel==='tokens')return tokenView(await json(rev,'/api/admin/tokens'));
     if(panel==='webdav')return davView(...await Promise.all([json(rev,'/api/manage/settings'),json(rev,'/api/manage/webdav-root')]));
     if(panel==='database'){
-      const [d,cfg]=await Promise.all([json(rev,'/api/admin/d1-upgrade'),json(rev,'/api/manage/settings').catch(()=>null)]);
-      return {...databaseView(d),dual:cfg?.storage?.writeKvLegacy,dualSource:cfg?.storage?.source==='kv'?'kv':'env',kv:cfg?.hasKvBinding===true,d1:cfg?.hasD1Binding===true};
+      // The upgrade endpoint remains available before cutover, while ordinary
+      // settings are deliberately blocked. Only the legacy-write editor needs
+      // those settings, and only when the fresh diagnostic permits an edit.
+      const d=databaseView(await json(rev,'/api/admin/d1-upgrade'));
+      const cfg=d.canConfigure?await json(rev,'/api/manage/settings').catch(()=>null):null;
+      return {...d,dual:cfg?.storage?.writeKvLegacy,dualSource:cfg?.storage?.source==='kv'?'kv':'env',kv:cfg?.hasKvBinding===true,d1:cfg?.hasD1Binding===true};
     }
     if(panel==='show')return {...await readShow(rev,showBefore),canBack:showPast.length>0};
     if(panel==='usage')return usageReport(await json(rev,'/api/manage/usage'));
