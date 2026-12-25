@@ -51,6 +51,7 @@ import {
 } from '../../utils/share-bundle.js';
 import { listAllKeys, shouldIncludeKey, normalizeKey, normalizeFolderPath } from '../../utils/file-list.js';
 import { handleApiPreflight } from '../../utils/cors.js';
+import { listAuthoritativeFolderSnapshotKeys } from '../../utils/file-record.js';
 
 const VALID_ACTIONS = new Set(['create', 'update', 'revoke']);
 
@@ -181,7 +182,7 @@ async function handleWrite(env, body, action) {
   //   c) folderPath（且无 fileIds）→ 分享整个目录：服务端按 folderPath 批量解析成员（新增）。
   //
   // 来源 (c) 的意义：目录下的文件可能远多于前端已加载的列表，让前端先拉全再回传
-  // fileIds 既不可靠（分页/截断）也无必要 —— 服务端直接扫 KV 解析是最权威的来源。
+  // fileIds 既不可靠（分页/截断）也无必要 —— 由服务端按当前权威数据源解析。
   const rawFileIds = readBundleFileIds(body);
   const folderSource = Object.prototype.hasOwnProperty.call(body, 'folderPath')
     ? normalizeFolderPath(String(body.folderPath ?? ''))
@@ -233,25 +234,38 @@ async function handleWrite(env, body, action) {
         scanned = 0;
         capped = false;
       } else {
-        // 快照模式（旧行为）：扫 KV 把命中文件写死进 fileIds。
+        // 快照模式：成员必须来自已确认的 D1 目录；迁移接管前保留旧 KV 视图。
         bundleType = BUNDLE_TYPE_FILES;
         folderPathValue = '';
-        const all = await listAllKeys(env);
-        const matched = all
-          .filter(shouldIncludeKey)
-          .map(normalizeKey)
-          .filter((entry) => {
-            const fp = entry.metadata.folderPath || '';
-            if (folderSource === '') {
-              // 根目录：folderPath 为空的文件；勾选「包含子目录」时涵盖全部文件。
-              // 注意不能写成 fp.startsWith('') —— 空串 startsWith 恒为真，会误吞所有文件。
-              return includeSubfoldersValue ? true : fp === '';
-            }
-            return includeSubfoldersValue
-              ? fp === folderSource || fp.startsWith(`${folderSource}/`)
-              : fp === folderSource;
-          });
-        scanned = matched.length;
+        let snapshot;
+        try {
+          snapshot = await listAuthoritativeFolderSnapshotKeys(
+            env, folderSource, includeSubfoldersValue, MAX_BUNDLE_FILES
+          );
+        } catch (error) {
+          if (error?.code !== 'D1_UNAVAILABLE') throw error;
+          return jsonResponse({ success: false, error: error.code, message: error.message }, 503);
+        }
+        if (snapshot) {
+          scanned = snapshot.total;
+          fileIds = snapshot.fileIds;
+        } else {
+          const all = await listAllKeys(env);
+          const matched = all
+            .filter(shouldIncludeKey)
+            .map(normalizeKey)
+            .filter((entry) => {
+              const fp = entry.metadata.folderPath || '';
+              if (folderSource === '') {
+                return includeSubfoldersValue ? true : fp === '';
+              }
+              return includeSubfoldersValue
+                ? fp === folderSource || fp.startsWith(`${folderSource}/`)
+                : fp === folderSource;
+            });
+          scanned = matched.length;
+          fileIds = matched.map((entry) => String(entry.name));
+        }
         if (scanned === 0) {
           return jsonResponse(
             {
@@ -272,7 +286,6 @@ async function handleWrite(env, body, action) {
             400
           );
         }
-        fileIds = matched.map((entry) => String(entry.name));
         missing = [];
       }
     } else {
