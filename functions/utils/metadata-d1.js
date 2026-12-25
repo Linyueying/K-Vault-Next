@@ -912,6 +912,48 @@ export async function updateFileMetadataFields(env, id, patch = {}, { expectedLo
   }
 }
 
+/**
+ * Toggle the live D1 file row in one statement. A whole-record upsert
+ * would overwrite unrelated metadata and lose simultaneous toggles.
+ * @param {Partial<import('./schema.js').BoundMigrationEnv>} env
+ * @param {string} id Bare file ID, including the existing alias resolution.
+ * @returns {Promise<{status:200,key:string,liked:boolean}|{status:404|503}>}
+ */
+export async function toggleFileLikeD1(env, id) {
+  const schema = await ensureSchema(env);
+  if (!schema.ok || !isD1Enabled(env)) return { status: 503 };
+  if (!id) return { status: 404 };
+  try {
+    /** @type {unknown} */
+    const response = await env.DB.prepare(
+      `UPDATE files SET liked = CASE WHEN liked = 0 THEN 1 ELSE 0 END, updated_at = ?
+       WHERE id = ? AND is_folder = 0 AND trashed_at IS NULL
+       RETURNING id, kv_key, liked`
+    ).bind(now(), id).all();
+    if (!response || typeof response !== 'object' || Array.isArray(response) ||
+        !('success' in response) || response.success !== true ||
+        !('results' in response) || !Array.isArray(response.results) ||
+        !('meta' in response) || !response.meta || typeof response.meta !== 'object' ||
+        Array.isArray(response.meta) || !('changes' in response.meta)) return { status: 503 };
+    const changes = response.meta.changes;
+    /** @type {unknown[]} */
+    const rows = response.results;
+    if (changes === 0 && rows.length === 0) return { status: 404 };
+    if (changes !== 1 || rows.length !== 1) return { status: 503 };
+    const row = rows[0];
+    if (!row || typeof row !== 'object' || Array.isArray(row) ||
+        !('id' in row) || row.id !== id || !('kv_key' in row) ||
+        (row.kv_key !== null && typeof row.kv_key !== 'string') ||
+        !('liked' in row) || (row.liked !== 0 && row.liked !== 1)) return { status: 503 };
+    const key = typeof row.kv_key === 'string' && row.kv_key ? row.kv_key : id;
+    await forgetRecordCache(env, [id, key]).catch(() => {});
+    return { status: 200, key, liked: row.liked === 1 };
+  } catch {
+    // The toggle may already have committed: never infer a miss or replay it.
+    return { status: 503 };
+  }
+}
+
 // ============================================================================
 // 文件夹操作（0002 迁移引入 is_folder 列后启用）
 // ============================================================================
