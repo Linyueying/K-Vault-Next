@@ -331,47 +331,55 @@ export async function onRequestPost(context) {
 
     // Content dedup (requirement #11).
     if (deduplicate) {
+      /** @type {Awaited<ReturnType<typeof findDuplicate>>} */
+      let hit;
       try {
         // D1 优先（content_sha 查询索引 + 90 天窗口）；兼容模式可回落 KV。
         // 命中后还原成 `existing` 的原形状：
         //   · directId = kvKey（/file/<kvKey> 直接可用）
         //   · fileId   = 剥离存储前缀后的裸 ID（与 dispatcher 的返回一致）
-        const hit = await findDuplicate(env, sha256, {
+        hit = await findDuplicate(env, sha256, {
           ttlSeconds: DEDUP_TTL_SECONDS,
+          strictD1: true,
           folderPath: token?.policies?.folderPrefix ? folderPath : undefined,
         });
-        const existing = hit?.kvKey
-          ? {
-              fileId: deriveIndexId(hit.kvKey),
-              directId: hit.kvKey,
-              fileName: hit.fileName,
-              size: hit.size,
-              mime: hit.mime,
-              storage: hit.storage,
-            }
-          : null;
-        if (existing?.directId) {
-          const origin = new URL(request.url).origin;
-          return apiSuccess({
-            data: {
-              file: {
-                id: existing.fileId,
-                name: existing.fileName,
-                size: Number(existing.size || sizeBytes),
-                mime: existing.mime || mime,
-                sha256,
-                storage: existing.storage || storage,
-              },
-              links: {
-                download: `${origin}/file/${encodeURIComponent(existing.directId)}`,
-                share: null,
-              },
-              source: { url: fetched.finalUrl.href },
-              deduplicated: true,
+      } catch {
+        // The source has been read to compute its digest, but no target
+        // provider write has started. A failed lookup is not a miss.
+        return apiError('DEDUP_INDEX_UNAVAILABLE', 'Content deduplication is temporarily unavailable. Retry the same request.', 503,
+          { retryable: true }, { 'Retry-After': '1' });
+      }
+      const existing = hit?.kvKey
+        ? {
+            fileId: deriveIndexId(hit.kvKey),
+            directId: hit.kvKey,
+            fileName: hit.fileName,
+            size: hit.size,
+            mime: hit.mime,
+            storage: hit.storage,
+          }
+        : null;
+      if (existing?.directId) {
+        const origin = new URL(request.url).origin;
+        return apiSuccess({
+          data: {
+            file: {
+              id: existing.fileId,
+              name: existing.fileName,
+              size: Number(existing.size || sizeBytes),
+              mime: existing.mime || mime,
+              sha256,
+              storage: existing.storage || storage,
             },
-          });
-        }
-      } catch { /* dedup index read failure is non-fatal */ }
+            links: {
+              download: `${origin}/file/${encodeURIComponent(existing.directId)}`,
+              share: null,
+            },
+            source: { url: fetched.finalUrl.href },
+            deduplicated: true,
+          },
+        });
+      }
     }
 
     // File name: custom > upstream basename.

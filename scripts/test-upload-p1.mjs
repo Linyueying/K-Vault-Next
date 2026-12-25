@@ -1334,6 +1334,172 @@ test('v1 ordinary duplicates retain independent records and optional dedup hits 
   }
 });
 
+// Full Pages -> v1 Token middleware -> handler, with a matching authoritative
+// D1 identity and real SQLite rows. Only the content lookup is faulted.
+async function dedupAuthorityFixture(t, kind) {
+  const { onRequest: site } = await import('../functions/_middleware.js');
+  const { onRequest: v1 } = await import('../functions/api/v1/_middleware.js');
+  const { createApiToken } = await import('../functions/utils/api-token.js');
+  const { onRequestPost: importImage } = await import('../functions/api/v1/import.js');
+  const migrated = makeMigratedEnv();
+  t.after(() => migrated._db.close());
+  const kv=makeKv(), stored=new Map();
+  let mode='healthy', puts=0, deletes=0, queries=0, legacyReads=0, origins=0, faultAfterPut=false;
+  const lookup=/SELECT \* FROM files WHERE content_sha = \?/i;
+  const originalGet=kv.get.bind(kv);
+  kv.get=async (key, options) => {
+    if (String(key).startsWith('sha_dup:')) legacyReads++;
+    return originalGet(key, typeof options==='string' ? {type:options} : options);
+  };
+  const dbId='dedup-fixture-db';
+  migrated._db.prepare('INSERT INTO deployment_d1_upgrade(singleton,database_id,ready_at) VALUES (1,?,?)').run(dbId,Date.now());
+  await kv.put('config:d1-authority',JSON.stringify({databaseId:dbId,activatedAt:Date.now()}));
+  const bytes=kind==='import' ? Uint8Array.of(137,80,78,71,13,10,26,10,0,0,0,0) : Buffer.from('test data');
+  const sha=createHash('sha256').update(bytes).digest('hex');
+  const env={...migrated, img_url:kv, KVAULT_REQUIRE_D1:'1', KV_LEGACY_WRITE:'false',
+    DB:{...migrated.DB,prepare(sql){
+      const statement=migrated.DB.prepare(sql);
+      if (!lookup.test(sql)) return statement;
+      queries++;
+      return {...statement,bind(...params){
+        const bound=statement.bind(...params);
+        return {...bound,async first(){
+          if (mode==='error') {
+            // SQLite itself raises a read error; unrelated writes and Token
+            // verification still succeed, like a scoped query outage.
+            migrated._db.prepare('SELECT * FROM fixture_missing_content_index').get();
+          }
+          if (mode==='undefined') return undefined;
+          if (mode==='malformed') return {success:false};
+          const row=await bound.first();
+          if (mode==='wrong-row' && row) return {...row,content_sha:'wrong-content'};
+          return row;
+        }};
+      }};
+    }},
+    R2_BUCKET:{
+      async put(key, body) {
+        const actual=new Uint8Array(await new Response(body).arrayBuffer());
+        assert.deepEqual(actual,new Uint8Array(bytes));
+        stored.set(key,actual); puts++;
+        if (faultAfterPut) mode='error';
+      },
+      async delete(key) { deletes++; stored.delete(key); },
+    },
+  };
+  if (kind==='import') t.mock.method(globalThis,'fetch',async url=>{
+    assert.equal(new URL(url).hostname,'origin.example');
+    origins++;
+    return new Response(bytes,{headers:{'Content-Type':'image/png','Content-Length':String(bytes.length)}});
+  });
+  const {token,record}=await createApiToken({name:'dedup-fixture',scopes:['upload'],
+    policies:{folderPrefix:'docs',allowedStorages:['r2']}},env);
+  // This old witness must not be used by an authoritative lookup failure or
+  // a genuine scoped miss.
+  await kv.put('sha_dup:'+sha,JSON.stringify({publicId:'r2:stale-decoy',size:bytes.length,storage:'r2'}));
+  const send=async ({deduplicate=true,folder='docs/one',key,extra={}}={})=>{
+    let request;
+    if(kind==='upload') {
+      request=uploadRequest({storage:'r2',folder,...(deduplicate?{deduplicate:'true'}:{}),...extra});
+      if(key) request.headers.set('Idempotency-Key',key);
+    } else {
+      request=new Request('https://example.test/api/v1/import',{method:'POST',
+        headers:{'Content-Type':'application/json'},body:JSON.stringify({storage:'r2',folder,deduplicate,
+          url:'https://origin.example/photo.png',...extra})});
+    }
+    request.headers.set('Authorization','Bearer '+token);
+    const pending=[];
+    const context={request,env,data:{},waitUntil(job){pending.push(Promise.resolve(job));}};
+    const handler=kind==='upload'?upload:importImage;
+    context.next=()=>v1({...context,next:()=>handler(context)});
+    // v1 shares and fills data on the context, never inject a fake token.
+    const response=await site(context);
+    await Promise.allSettled(pending);
+    return {response,body:await response.json()};
+  };
+  const lease=key=>migrated._db.prepare('SELECT state,status,response_json FROM api_idempotency WHERE token_id=? AND idem_key=?').get(record.id,key);
+  return {env,send,stored,sha,lease,setMode(value){mode=value;},setAfterPut(value){faultAfterPut=value;},
+    rowCount:()=>migrated._db.prepare('SELECT count(*) AS n FROM files WHERE is_folder=0').get().n,
+    counters:()=>({puts,deletes,queries,legacyReads,origins})};
+}
+
+for (const kind of ['upload','import']) {
+  test('v1 '+kind+' explicit dedup D1 outage is not a healthy miss or permission to publish another object', async t => {
+    const f=await dedupAuthorityFixture(t,kind);
+    const idempotencyKey=kind==='upload'?'confirmed-original':undefined;
+    const seed=await f.send({key:idempotencyKey});
+    assert.equal(seed.response.status,kind==='upload'?200:201,JSON.stringify(seed.body));
+    const firstId=kind==='upload'?seed.body.file.id:seed.body.data.file.id;
+    const providerKey=kind==='upload'?firstId.slice('r2:'.length):firstId;
+    assert.ok(f.stored.has(providerKey));
+    assert.equal(f.rowCount(),1);
+    assert.equal(f.counters().puts,1);
+    const saved=kind==='upload'?f.lease(idempotencyKey):undefined;
+    f.setMode('error');
+    if(kind==='upload'){
+      const before=f.counters().queries;
+      const replay=await f.send({key:idempotencyKey});
+      assert.equal(replay.response.status,200);
+      assert.equal(replay.response.headers.get('Idempotency-Replayed'),'true');
+      assert.deepEqual(replay.body,seed.body);
+      assert.equal(f.counters().queries,before);
+    }
+    for(const fault of ['error','undefined','malformed','wrong-row']){
+      f.setMode(fault);
+      const beforeOrigins=f.counters().origins;
+      const rejected=await f.send({key:kind==='upload'?'retry-original':undefined});
+      assert.equal(rejected.response.status,503,JSON.stringify({body:rejected.body,counts:f.counters(),rows:f.rowCount()}));
+      assert.equal(rejected.response.headers.get('Cache-Control'),'no-store');
+      assert.equal(rejected.response.headers.get('Retry-After'),'1');
+      assert.equal(rejected.body.error.code,'DEDUP_INDEX_UNAVAILABLE');
+      assert.equal(rejected.body.error.retryable,true);
+      assert.equal(f.counters().puts,1);
+      assert.equal(f.counters().deletes,0);
+      assert.equal(f.counters().legacyReads,0);
+      assert.equal(f.counters().origins,beforeOrigins+(kind==='import'?1:0));
+      assert.equal(f.stored.size,1);
+      assert.ok(f.stored.has(providerKey));
+      assert.equal(f.rowCount(),1);
+      if(kind==='upload'){
+        assert.equal(f.lease('retry-original'),undefined);
+        assert.deepEqual(f.lease(idempotencyKey),saved);
+      }
+    }
+    // Ordinary duplicates are deliberately separate logical files and do
+    // not depend on this optional index. No query even when the index fails.
+    const beforeOrdinary=f.counters().queries;
+    const independent=await f.send({deduplicate:false});
+    assert.equal(independent.response.status,kind==='upload'?200:201,JSON.stringify(independent.body));
+    assert.notEqual(kind==='upload'?independent.body.file.id:independent.body.data.file.id,firstId);
+    assert.equal(f.counters().queries,beforeOrdinary);
+    assert.equal(f.counters().puts,2);
+    assert.equal(f.rowCount(),2);
+    f.setMode('healthy');
+    const recovered=await f.send({key:kind==='upload'?'retry-original':undefined});
+    assert.equal(recovered.response.status,200);
+    assert.equal((kind==='upload'?recovered.body:recovered.body.data).deduplicated,true);
+    assert.equal(f.counters().puts,2);
+    if(kind==='upload') assert.equal(f.lease('retry-original').state,'completed');
+    // A real miss in another policy-authorized directory is allowed. If
+    // the index becomes unavailable only after dispatch, the existing
+    // publication/receipt path still completes; no fallback resend/delete.
+    f.setAfterPut(true);
+    const miss=await f.send({folder:'docs/two',key:kind==='upload'?'new-folder-task':undefined});
+    assert.equal(miss.response.status,kind==='upload'?200:201,JSON.stringify(miss.body));
+    assert.equal(f.counters().puts,3);
+    assert.equal(f.counters().deletes,0);
+    assert.equal(f.counters().legacyReads,0);
+    assert.equal(f.rowCount(),3);
+    if(kind==='upload'){
+      assert.equal(f.lease('new-folder-task').state,'completed');
+      const replay=await f.send({folder:'docs/two',key:'new-folder-task'});
+      assert.equal(replay.response.headers.get('Idempotency-Replayed'),'true');
+      assert.deepEqual(replay.body,miss.body);
+      assert.equal(f.counters().puts,3);
+    }
+  });
+}
+
 test('v1 real metadata failure never becomes a confirmed receipt or an undeclared durable duplicate', async t => {
   for (const authoritative of [true,false]) {
     const migrated = makeMigratedEnv();

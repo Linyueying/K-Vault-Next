@@ -259,6 +259,8 @@ console.log('[5] 0040 → 0041: active nonunique lookup 🔍');
   check('文件夹范围下推，时间相同时按 id 升序，排除回收站', (await findDuplicate(env, 'shared', { folderPath: 'target' }))?.kvKey === 'r2:same-a');
   check('根目录范围只匹配根中记录', (await findDuplicate(env, 'shared', { folderPath: '' }))?.kvKey === 'r2:old');
   check('TTL 超期不复用', (await findDuplicate(env, 'shared', { folderPath: 'outdated', ttlSeconds: TTL })) === null);
+  check('strict 查询保留目标目录和选取顺序',(await findDuplicate(env,'shared',{folderPath:'target',ttlSeconds:TTL,strictD1:true}))?.kvKey==='r2:same-a');
+  check('strict TTL 超期仍是真缺失',(await findDuplicate(env,'shared',{folderPath:'outdated',ttlSeconds:TTL,strictD1:true}))===null);
   db.prepare("UPDATE files SET trashed_at = ? WHERE id='same-a'").run(ts + 100);
   check('回收目标后可复用其他有效副本', (await findDuplicate(env, 'shared', { folderPath: 'target' }))?.kvKey === 'r2:same-b');
   check('权威 D1 不复用陈旧 KV 回执', (await findDuplicate({ ...env, KVAULT_REQUIRE_D1:'1', img_url:makeKv({
@@ -274,6 +276,68 @@ console.log('[5] 0040 → 0041: active nonunique lookup 🔍');
     catch { return true; }
   })());
   db.close();
+}
+
+// The v1 explicit-preflight opt-in must reject unusable schema/authority,
+// not merely thrown SELECT errors. The default lookup remains compatible.
+console.log('[6] 显式预检区分 D1 健康缺失、schema/权威标记故障');
+{
+  const migrated=makeMigratedEnv();
+  const kv=makeKv({[DEDUP_KEY_PREFIX+'legacy']: {publicId:'r2:legacy',size:1,storage:'r2'}});
+  let legacyReads=0, failMarker=false, contentQueries=0, failSelect=false;
+  const oldGet=kv.get.bind(kv);
+  kv.get=async (key,options)=>{
+    if(String(key).startsWith(DEDUP_KEY_PREFIX)) legacyReads++;
+    if(failMarker && key==='config:d1-authority') throw new Error('fixture: authority marker unavailable');
+    return oldGet(key,options);
+  };
+  const env={...migrated,img_url:kv, DB:{...migrated.DB,prepare(sql){
+    if (/SELECT \* FROM files WHERE content_sha = \?/i.test(sql)) {
+      contentQueries++;
+      if(failSelect) throw new Error('fixture: content query unavailable');
+    }
+    return migrated.DB.prepare(sql);
+  }}};
+  async function rejects(fn) {
+    try { await fn(); return false; } catch { return true; }
+  }
+  // New strict mode with a bound, healthy pre-cutover D1 may still reconcile
+  // the explicitly retained compatibility index on a definite empty query.
+  const legacy=await findDuplicate(env,'legacy',{strictD1:true});
+  check('健康兼容 D1 真未命中仍能查询历史 KV', legacy?.source==='kv' && legacy.kvKey==='r2:legacy' && legacyReads===1);
+  failSelect=true;
+  check('兼容 D1 查询异常不是回落许可',await rejects(()=>findDuplicate(env,'legacy',{strictD1:true})));
+  check('D1 故障不读取历史查重索引',legacyReads===1);
+  check('非 strict 的原调用仍保留旧兼容语义',(await findDuplicate(env,'legacy'))?.kvKey==='r2:legacy');
+  check('非 strict 原调用仍读取旧索引',legacyReads===2);
+  failSelect=false;
+  const brokenSchema={...env,DB:{...env.DB,prepare(sql){
+    if (/CREATE TABLE IF NOT EXISTS schema_migrations/i.test(sql)) throw new Error('fixture: migration unavailable');
+    return env.DB.prepare(sql);
+  }}};
+  const before=contentQueries;
+  check('schema.ok=false 时拒绝显式查重',await rejects(()=>findDuplicate(brokenSchema,'legacy',{strictD1:true})));
+  check('schema 故障后既不查内容表也不读旧索引',contentQueries===before&&legacyReads===2);
+  check('无绑定但要求 D1 时拒绝显式查重',await rejects(()=>findDuplicate({img_url:kv,KVAULT_REQUIRE_D1:'1'},'legacy',{strictD1:true})));
+  check('权威态真未命中不回落遗留 KV',(await findDuplicate({...env,KVAULT_REQUIRE_D1:'1'},'legacy',{strictD1:true}))===null);
+  check('权威态拒绝路径未读旧索引',legacyReads===2);
+  // Fresh KV binding object avoids the normal 10s authority cache. A
+  // marker read error after a healthy D1 miss is not authority absence.
+  failMarker=true;
+  check('权威标记读取故障不是兼容态',await rejects(()=>findDuplicate({...env,img_url:{...kv}},'legacy',{strictD1:true})));
+  check('标记读取故障未访问历史查重键',legacyReads===2);
+  // A legacy witness may require a second D1 lookup to validate the file
+  // identity/trash state. That read failure also cannot permit stale reuse.
+  let metadataReads=0;
+  const witness=makeKv({[DEDUP_KEY_PREFIX+'legacy']:{publicId:'r2:legacy',size:1,storage:'r2'}});
+  witness.getWithMetadata=async()=>{metadataReads++;return {metadata:{fileName:'stale',fileSize:1},value:''};};
+  const witnessEnv={...env,img_url:witness,DB:{...env.DB,prepare(sql){
+    if (/SELECT \* FROM files WHERE id = \? LIMIT 1/i.test(sql)) throw new Error('fixture: witness file lookup unavailable');
+    return env.DB.prepare(sql);
+  }}};
+  check('健康内容 miss 后的 witness D1 核对异常仍拒绝复用',await rejects(()=>findDuplicate(witnessEnv,'legacy',{strictD1:true})));
+  check('witness D1 核对失败不读陈旧 KV 文件记录',metadataReads===0);
+  migrated._db.close();
 }
 
 console.log(`\n===== ${pass} 通过 / ${fail} 失败 =====`);

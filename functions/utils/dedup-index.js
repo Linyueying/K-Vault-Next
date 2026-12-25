@@ -43,7 +43,7 @@ export const DEDUP_KEY_PREFIX = 'sha_dup:';
  *
  * @param {any} env
  * @param {string} sha - 内容 SHA-256 十六进制
- * @param {{ttlSeconds?: number, folderPath?: string}} options - 去重窗口及可选的目标目录
+ * @param {{ttlSeconds?: number, folderPath?: string, strictD1?: boolean}} options - 去重窗口及可选的目标目录；显式上传预检拒绝 D1 查询不明
  * @returns {Promise<null|{
  *   source: 'd1'|'kv',
  *   kvKey: string,
@@ -59,10 +59,14 @@ export async function findDuplicate(env, sha, options = {}) {
   if (!sha) return null;
 
   const ttlSeconds = Number(options.ttlSeconds) || 0;
-  const { folderPath } = options;
+  const { folderPath, strictD1 = false } = options;
 
   // ---------- 路径 A：D1 ----------
-  const hit = await findByContentSha(env, sha, { ttlSeconds, folderPath });
+  // Explicit dedup may create an external object only after a definitive
+  // lookup. Bound D1 errors are not a reason to read a legacy witness.
+  // Unbound pre-cutover internal callers retain the old compatibility path.
+  const requireD1 = strictD1 && (isD1Enabled(env) || await isD1Required(env));
+  const hit = await findByContentSha(env, sha, { ttlSeconds, folderPath, strict: requireD1 });
   if (hit?.record?.metadata &&
       (folderPath === undefined || normalizeFolderPath(hit.record.metadata.folderPath) === folderPath)) {
     const m = hit.record.metadata;
@@ -79,18 +83,23 @@ export async function findDuplicate(env, sha, options = {}) {
     };
   }
 
+  if (requireD1 && hit) throw new Error('Invalid content index candidate');
+
   // ---------- 路径 B：KV 兜底 ----------
   // 两个用途：D1 未绑定（回滚态），以及迁移前写入的存量 `sha_dup:` 键。
   if (!env?.img_url) return null;
+  // In strict mode even inability to establish the authority marker is a
+  // preflight failure, not permission to try the old metadata index.
+  if (strictD1 && await isD1Required(env)) return null;
   try {
     // An authoritative D1 miss must not be replaced by a stale legacy receipt.
-    if (await isD1Required(env)) return null;
+    if (!strictD1 && await isD1Required(env)) return null;
     const raw = await env.img_url.get(`${DEDUP_KEY_PREFIX}${sha}`, { type: 'json' });
     if (!raw || typeof raw !== 'object') return null;
     const kvKey = String(raw.publicId || raw.directId || '');
     if (!kvKey) return null;
     const located = typeof env.img_url.getWithMetadata === 'function'
-      ? await getRecordWithKey(env, kvKey, { fresh: true })
+      ? await getRecordWithKey(env, kvKey, { fresh: true, strictIndex: requireD1 })
       : null;
     if (located?.trashedAt) return null;
     if (folderPath !== undefined) {
@@ -110,6 +119,7 @@ export async function findDuplicate(env, sha, options = {}) {
       raw,
     };
   } catch (error) {
+    if (strictD1) throw error;
     console.warn('dedup index read failed:', error?.message || error);
     return null;
   }

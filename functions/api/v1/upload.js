@@ -434,53 +434,62 @@ export async function onRequestPost(context) {
 
     // 去重预检：只有显式要求时才查（查重本身很便宜，但语义上该由调用方决定）。
     if (deduplicate && contentSha256) {
+      /** @type {Awaited<ReturnType<typeof findDuplicate>>} */
+      let hit;
       try {
         // D1 优先（content_sha 查询索引 + 90 天窗口）；兼容模式可回落 KV。
         // 命中后统一成 `existing` 的原形状，下面拼响应的代码无需改动。
-        const hit = await findDuplicate(env, contentSha256, {
+        hit = await findDuplicate(env, contentSha256, {
           ttlSeconds: DEDUP_TTL_SECONDS,
+          strictD1: true,
           folderPath: apiToken?.policies?.folderPrefix ? folderPath : undefined,
         });
-        const existing = hit?.kvKey
-          ? {
-              publicId: hit.kvKey,
-              fileName: hit.fileName,
-              size: hit.size,
-              mime: hit.mime,
-              storage: hit.storage,
-              uploadedAt: hit.uploadedAt,
-            }
-          : null;
-        if (existing?.publicId) {
-          const dedupBody = {
-            success: true,
-            file: {
-              id: existing.publicId,
-              name: existing.fileName || file.name,
-              size: Number(existing.size || file.size),
-              type: existing.mime || file.type || mapMimeType(file.name, 'application/octet-stream'),
-              storage: existing.storage || storage || 'telegram',
-              uploadedAt: existing.uploadedAt || new Date().toISOString(),
-              sha256: contentSha256,
-            },
-            links: {
-              download: buildAbsoluteUrl(request, `/file/${encodeURIComponent(existing.publicId)}`),
-              share: buildAbsoluteUrl(request, `/s/${encodeURIComponent(existing.publicId)}`),
-              delete: buildAbsoluteUrl(request, `/api/v1/file/${encodeURIComponent(existing.publicId)}`),
-            },
-            deduplicated: true,
-          };
-          if (idempotency?.state === 'acquired') {
-            await completeIdempotency(env, {
-              ...idempotencyContext,
-              lease: idempotency.lease,
-              body: dedupBody,
-            });
-            idempotencySettled = true;
+      } catch {
+        // No provider has been dispatched. The outer finally releases only
+        // this request's acquired idempotency lease; completed replays above
+        // never perform this lookup.
+        return apiError('DEDUP_INDEX_UNAVAILABLE', '内容查重暂不可用，请稍后重试同一请求。', 503,
+          { retryable: true }, { 'Retry-After': '1' });
+      }
+      const existing = hit?.kvKey
+        ? {
+            publicId: hit.kvKey,
+            fileName: hit.fileName,
+            size: hit.size,
+            mime: hit.mime,
+            storage: hit.storage,
+            uploadedAt: hit.uploadedAt,
           }
-          return uploadJsonResponse(dedupBody);
+        : null;
+      if (existing?.publicId) {
+        const dedupBody = {
+          success: true,
+          file: {
+            id: existing.publicId,
+            name: existing.fileName || file.name,
+            size: Number(existing.size || file.size),
+            type: existing.mime || file.type || mapMimeType(file.name, 'application/octet-stream'),
+            storage: existing.storage || storage || 'telegram',
+            uploadedAt: existing.uploadedAt || new Date().toISOString(),
+            sha256: contentSha256,
+          },
+          links: {
+            download: buildAbsoluteUrl(request, `/file/${encodeURIComponent(existing.publicId)}`),
+            share: buildAbsoluteUrl(request, `/s/${encodeURIComponent(existing.publicId)}`),
+            delete: buildAbsoluteUrl(request, `/api/v1/file/${encodeURIComponent(existing.publicId)}`),
+          },
+          deduplicated: true,
+        };
+        if (idempotency?.state === 'acquired') {
+          await completeIdempotency(env, {
+            ...idempotencyContext,
+            lease: idempotency.lease,
+            body: dedupBody,
+          });
+          idempotencySettled = true;
         }
-      } catch { /* dedup failures fall through to a normal upload */ }
+        return uploadJsonResponse(dedupBody);
+      }
     }
 
     formData.set('storageMode', storage);
