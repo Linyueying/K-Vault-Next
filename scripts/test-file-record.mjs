@@ -54,7 +54,7 @@ console.log('\n[场景3] D1 未绑定，回落 KV');
   const kv = makeKV();
   await kv.put('r2:xyz.png', '', { metadata: { fileName: 'xyz.png', fileSize: 50, storageType: 'r2' } });
   const env = { img_url: kv };   // 无 DB
-  await putRecordIndex(env, 'r2:xyz.png'); // D1 未绑定应安全 no-op
+  await putRecordIndex(env, 'r2:xyz.png', { metadata: { fileName: 'xyz.png', fileSize: 50, storageType: 'r2' } }); // 旧兼容模式仍是 no-op
   const r = await getRecordWithKey(env, 'r2:xyz.png');
   check('KV 命中', r.record?.metadata?.fileName === 'xyz.png');
   const r2 = await getRecordWithKey(env, 'xyz.png');  // 裸 ID 前缀探测
@@ -71,20 +71,46 @@ console.log('\n[场景4] D1 绑定但记录只在 KV（写失败兜底）');
   check('D1 miss 后 KV 兜住', r.record?.metadata?.fileName === 'only-kv.bin');
 }
 
-// ===== 场景 5：putRecordIndex 兼容无 metadata（从 KV 自动补登记 / 缺失静默跳过）=====
-console.log('\n[场景5] putRecordIndex 兼容无 metadata 路径');
-{
+// ===== 场景 5：缺少显式 metadata 不得从历史 KV 副本恢复 D1 记录 =====
+console.log('\n[场景5] 隐式登记必须拒绝且不读取 KV 元数据');
+for (const [name, required] of [['兼容期', false], ['权威期', true]]) {
+  const tag = required ? 'required' : 'compat';
   const kv = makeKV();
-  await kv.put('r2:up1.png', '', {
-    metadata: { TimeStamp: 1, fileName: 'up1.png', fileSize: 10, storageType: 'r2', r2Key: 'up1.png', ListType: 'None', Label: 'None', liked: false },
-  });
-  const env = { DB, img_url: kv };
-  await putRecordIndex(env, 'r2:up1.png');
-  const r = await getRecordWithKey(env, 'r2:up1.png');
-  check('KV 有元数据时自动登记 D1', r.record?.metadata?.fileName === 'up1.png' && r.record?.metadata?.r2Key === 'up1.png');
-  await putRecordIndex(env, 'r2:missing.png');            // KV 无 metadata → 静默 no-op
-  await deleteRecordIndex(env, 'r2:missing.png');         // no-op
-  check('缺失元数据及 deleteRecordIndex 均不抛错', true);
+  const fresh = `r2:implicit-${tag}-new.png`;
+  const protectedKey = `r2:implicit-${tag}-protected.png`;
+  const absent = `r2:implicit-${tag}-absent.png`;
+  const trusted = { fileName: 'D1-only-protected.png', fileSize: 10, storageType: 'r2',
+    TimeStamp: Date.UTC(2026, 1, 1), sharePasswordHash: 'fixture-protected-hash', sharePasswordSalt: 'fixture-salt' };
+  const stale = { fileName: 'Stale KV copy.png', fileSize: 10, storageType: 'r2' };
+  await kv.put(fresh, '', { metadata: stale });
+  await kv.put(protectedKey, '', { metadata: stale });
+  await registerFileRecord({ DB, img_url: kv }, protectedKey, trusted);
+  const readRow = key => DB.prepare('SELECT file_name, share_password_hash FROM files WHERE id = ?').bind(key.slice(3)).first();
+  const old = await readRow(protectedKey);
+  check(name + '：先有受保护的权威记录', old?.share_password_hash === trusted.sharePasswordHash);
+  let kvReads = 0;
+  const getWithMetadata = kv.getWithMetadata;
+  kv.getWithMetadata = async key => { kvReads++; return getWithMetadata(key); };
+  let writes = 0;
+  const env = { img_url: kv, DB: { ...DB, prepare(sql) {
+    if (/^\s*(?:INSERT|UPDATE|DELETE|REPLACE)\b/i.test(sql)) writes++;
+    return DB.prepare(sql);
+  } }, ...(required ? { KVAULT_REQUIRE_D1: '1' } : {}) };
+  let rejected = 0;
+  for (const [key, options] of [[fresh, undefined], [protectedKey, {}], [absent, { metadata: null }]]) {
+    try { await putRecordIndex(env, key, options); }
+    catch (error) { if (error instanceof TypeError && /metadata/i.test(error.message)) rejected++; }
+  }
+  check(name + '：无 metadata / 空 options / null metadata 全部明确拒绝', rejected === 3);
+  check(name + '：零 KV 元数据读取', kvReads === 0);
+  check(name + '：零 D1 写入', writes === 0);
+  check(name + '：旧 KV 未复活为新 D1 记录', (await readRow(fresh)) === null);
+  const after = await readRow(protectedKey);
+  check(name + '：旧 KV 未覆盖 D1 文件名和分享密码',
+    after?.file_name === old.file_name && after?.share_password_hash === old.share_password_hash);
+  const writesBeforeDelete = writes;
+  await deleteRecordIndex(env, absent);
+  check(name + '：deleteRecordIndex 仍是安全 no-op', writes === writesBeforeDelete);
 }
 
 // ===== 场景 6：putRecordIndex 带 metadata 时顺手写 D1 =====
@@ -94,6 +120,34 @@ console.log('\n[场景6] putRecordIndex 传 metadata → 写 D1');
   await putRecordIndex(env, 'r2:viaput.png', { metadata: { fileName: 'viaput.png', storageType: 'r2', TimeStamp: 3000 } });
   const r = await getRecordWithKey(env, 'r2:viaput.png');
   check('通过 putRecordIndex 写入 D1 成功', r.record?.metadata?.fileName === 'viaput.png');
+}
+
+// Explicit registration still uses its complete provider metadata, never a stale KV
+// record or compact Telegram mirror. A registration failure keeps its existing result/throw contract.
+{
+  const kv = makeKV();
+  const key = 'telegram:explicit-manifest-fixture.bin';
+  const env = { DB, img_url: kv, KVAULT_REQUIRE_D1: '1' };
+  const metadata = { fileName: 'complete-manifest.bin', storageType: 'telegram', fileSize: 8,
+    TimeStamp: Date.UTC(2026, 1, 1), telegramChunked: true, telegramFileId: 'part-a',
+    telegramChunks: [{ i: 0, fileId: 'part-a', size: 4 }, { i: 1, fileId: 'part-b', size: 4 }],
+    shareSlug: 'explicit-index-slug' };
+  await kv.put(key, '', { metadata: { fileName: 'old-compact-record.bin' } });
+  let reads = 0;
+  const getWithMetadata = kv.getWithMetadata;
+  kv.getWithMetadata = async id => { reads++; return getWithMetadata(id); };
+  const result = await putRecordIndex(env, key, { metadata });
+  const { record } = await getRecordWithKey(env, key);
+  check('显式登记仍返回 ok 回执并保留完整 Telegram 清单',
+    result?.ok === true && JSON.stringify(record?.metadata?.telegramChunks) === JSON.stringify(metadata.telegramChunks));
+  check('显式登记及权威读取不读取旧 KV 元数据', reads === 0);
+  const collision = { metadata: { ...metadata, fileName: 'other-file.bin' } };
+  const failed = await putRecordIndex({ DB, img_url: kv }, 'telegram:explicit-duplicate-compat.bin', collision);
+  check('兼容期显式写入失败仍返回非 ok 回执', failed?.ok === false);
+  let unavailable = false;
+  try { await putRecordIndex(env, 'telegram:explicit-duplicate-required.bin', collision); }
+  catch (error) { unavailable = error?.code === 'D1_UNAVAILABLE'; }
+  check('权威期显式写入失败仍抛 D1_UNAVAILABLE 且不回读 KV', unavailable && reads === 0);
 }
 
 // ===== 场景 7：metadata 缺 storageKey 字段 → 从 kvKey 兜底推导 =====
