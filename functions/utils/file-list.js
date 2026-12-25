@@ -163,16 +163,21 @@ export async function listAllKeys(env, prefix = '') {
  */
 async function scanKeys(env, prefix) {
   const allKeys = [];
+  const cursors = new Set();
   let cursor;
-  let guard = 0;
-  do {
+  // A legitimate empty page may still have a continuation. A missing or
+  // already visited opaque cursor cannot prove that the enumeration finished.
+  for (let guard = 0; guard < 10000; guard++) {
     const page = await env.img_url.list({ limit: 1000, cursor, prefix: prefix || undefined });
-    allKeys.push(...(page.keys || []));
-    cursor = page.list_complete ? undefined : page.cursor;
-    guard += 1;
-  } while (cursor && guard < 10000);
-  if (cursor) throw new Error('文件列表扫描尚未完成');
-  return allKeys;
+    if (!Array.isArray(page?.keys) || typeof page.list_complete !== 'boolean') break;
+    allKeys.push(...page.keys);
+    if (page.list_complete) return allKeys;
+    const next = page.cursor;
+    if (typeof next !== 'string' || !next || cursors.has(next)) break;
+    cursors.add(next);
+    cursor = next;
+  }
+  throw Object.assign(new Error('文件列表扫描尚未完成，请重试。'), { code: 'KV_LIST_INCOMPLETE' });
 }
 
 /**
