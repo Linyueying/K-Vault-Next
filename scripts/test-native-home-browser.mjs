@@ -3127,3 +3127,46 @@ test('browser: login cools down only the limited method and retries session conf
     assert.deepEqual(errors,[]);
   }finally{await ctx.close();await browser.close();}
 });
+
+test('browser: incomplete password login receipts can be checked without resending credentials',
+  {skip:!enabled,timeout:30_000},async()=>{
+  const browser=await createBrowser();
+  try {
+    for(const withCookie of [true,false]){
+      const {ctx,page,errors}=await pageFixture(browser,{width:withCookie?390:1280,hasTouch:withCookie});
+      page.setDefaultTimeout(4000);
+      try {
+        let posts=0,checks=0;
+        await page.route('**/api/auth/check',async route=>{
+          const req=route.request();
+          assert.equal(req.method(),'GET');assert.equal(req.postData(),null);
+          assert.equal(req.headers()['x-kvault-session-only'],'1');
+          const authenticated=(await req.headerValue('cookie')||'').split('; ').includes('receipt_fixture=accepted');
+          checks++;
+          return route.fulfill({json:{authenticated,authRequired:true}});
+        });
+        await page.route('**/api/auth/login',route=>{
+          assert.equal(route.request().method(),'POST');posts++;
+          return route.fulfill({status:200,contentType:'application/json',
+            headers:withCookie?{'Set-Cookie':'receipt_fixture=accepted; Path=/; Secure; HttpOnly; SameSite=Strict'}:{},
+            body:withCookie?'{"success":':'{}'});
+        });
+        await page.route(origin+'/confirmed-login',r=>r.fulfill({contentType:'text/html',body:'confirmed'}));
+        await page.goto(origin+'/login.html?redirect=/confirmed-login');
+        await page.locator('#username').fill('fixture');await page.locator('#password').fill('fixture');
+        await page.locator('#loginBtn').click();
+        await page.locator('#errorMessage.show').waitFor();
+        assert.equal(await page.locator('#retryCheck').isVisible(),true,'an unreadable receipt must offer a cookie-only check');
+        assert.equal(new URL(page.url()).pathname,'/login.html');
+        assert.equal(checks,1,'the user chooses when to check');
+        await page.getByRole('button',{name:'重新检查登录状态'}).click();
+        if(withCookie)await page.waitForURL(origin+'/confirmed-login');
+        else {
+          await page.getByText(/此浏览器未建立会话/).waitFor();
+          assert.equal(new URL(page.url()).pathname,'/login.html');
+        }
+        assert.equal(checks,2);assert.equal(posts,1);assert.deepEqual(errors,[]);
+      }finally{await ctx.close();}
+    }
+  }finally{await browser.close();}
+});
