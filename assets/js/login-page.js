@@ -57,6 +57,10 @@
       retry.hidden = !canRetry;
     }
 
+    function showUnconfirmedLogin() {
+      showError('暂时无法确认登录结果。请先检查登录状态，再决定是否重新登录。', true);
+    }
+
     function updateButtons() {
       clearTimeout(timer);
       const now = Date.now();
@@ -147,6 +151,11 @@
             showError('密码登录尝试过于频繁，请等倒计时结束后再试。');
             return;
           }
+          // A 2xx response can set the session cookie even if the body is cut short.
+          if (response.ok && typeof data?.success !== 'boolean') {
+            showUnconfirmedLogin();
+            return;
+          }
           if (!response.ok || data?.success !== true) {
             showError(responseError(response, data) || data?.message || '登录服务返回异常，请稍后重试。');
             if (response.status === 401) {
@@ -168,7 +177,7 @@
         } else if (method === 'passkey' && error.status) {
           showError(error.message || 'Passkey 登录失败，请重试。');
         } else {
-          showError('登录请求未完成。请先检查登录状态，再决定是否重新登录。', true);
+          showUnconfirmedLogin();
         }
       } finally {
         busy = '';
