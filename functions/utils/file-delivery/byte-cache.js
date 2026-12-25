@@ -1,6 +1,7 @@
 // @ts-check
 // Public byte cache only. The route must validate the current record and share before lookup.
 import { BYTE_CACHE_MAX_BYTES, BYTE_CACHE_TTL_SECONDS, buildByteCacheKey } from '../byte-cache.js';
+import { parseByteLength } from '../download-length.js';
 import { isNotModifiedSince, matchesIfRange, notModifiedResponse, parseETagList } from './conditions.js';
 import { ensureBackground, requestFileId } from './context.js';
 
@@ -148,8 +149,8 @@ export async function storeByteCache(context, response) {
   if (Number(response?.status) !== 200) return response;
   if (!response.body) return response;
 
-  const declared = Number(response.headers.get('Content-Length'));
-  if (Number.isFinite(declared) && declared > BYTE_CACHE_MAX_BYTES) return response;
+  const declared = parseByteLength(response.headers.get('Content-Length'));
+  if (declared !== null && declared > BYTE_CACHE_MAX_BYTES) return response;
 
   const cacheKey = buildByteCacheKey(request.url, requestFileId(context), context.__kvFileMetadata?.contentVersion);
   const cacheUrl = cacheKey.url;
@@ -159,7 +160,7 @@ export async function storeByteCache(context, response) {
   // 若已有其他大文件占用较多缓冲且当前声明体积会突破并发预算，直接透传保稳定
   if (
     inflightByteCacheBytes > 0 &&
-    Number.isFinite(declared) &&
+    declared !== null &&
     declared > 0 &&
     inflightByteCacheBytes + declared > BYTE_CACHE_INFLIGHT_BUDGET
   ) {
@@ -195,7 +196,7 @@ export async function storeByteCache(context, response) {
       const otherInflight = inflightByteCacheBytes - total;
       const exceedsSoloCap = nextTotal > BYTE_CACHE_MAX_BYTES;
       const exceedsConcurrentCap = otherInflight > 0 && otherInflight + nextTotal > BYTE_CACHE_INFLIGHT_BUDGET;
-      if (exceedsSoloCap || exceedsConcurrentCap) {
+      if (exceedsSoloCap || exceedsConcurrentCap || (declared !== null && nextTotal > declared)) {
         overflow = true;
         releaseAccounting();
         return;
@@ -205,7 +206,10 @@ export async function storeByteCache(context, response) {
       chunks.push(chunk);
     },
     flush() {
-      if (overflow || total <= 0) {
+      // A clean EOF does not guarantee the promised byte count. The wire
+      // FixedLengthStream is downstream of this tap: publishing here would
+      // otherwise turn an interrupted download into a successful, truncated cache hit.
+      if (overflow || total <= 0 || (declared !== null && total !== declared)) {
         releaseAccounting();
         return;
       }
