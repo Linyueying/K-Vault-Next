@@ -8,7 +8,7 @@ import { d1Unavailable, isD1Required } from '../../../utils/d1-authority.js';
   deriveIndexId,
   STORAGE_PREFIXES as SHARED_STORAGE_PREFIXES,
 } from '../../../utils/file-record.js';
-import { updateFileMetadataFields, upsertFolderMarker } from '../../../utils/metadata-d1.js';
+import { getFileRecord, updateFileMetadataFields, upsertFolderMarker, ensureConfirmedMoveFolderMarker } from '../../../utils/metadata-d1.js';
 
 /** D1 是否可用（绑定名 DB）。
  * @param {any} env - Pages 运行时绑定
@@ -144,6 +144,114 @@ async function getRecordWithKey(env, fileId) {
 }
 
 /**
+ * Resolve an ordinary legacy identifier against the authoritative database
+ * alone. Preserve the old unique-file-name fallback, but require its full
+ * D1 result before using an alias. Do not enter the historical KV probes.
+ * @param {Parameters<typeof getFileRecord>[0]} env
+ * @param {string} identifier
+ * @returns {Promise<(import('../../../utils/metadata-d1.js').D1FileLookup & {id:string})|null>}
+ */
+async function resolveAuthoritativeMoveFile(env, identifier) {
+  const normalized = normalizeFileIdentifier(identifier);
+  const id = deriveIndexId(normalized);
+  const located = await getFileRecord(env, id, { strict: true });
+  if (located) return { ...located, id };
+  const receipt = await env.DB.prepare(
+    'SELECT id FROM files WHERE is_folder = 0 AND trashed_at IS NULL AND file_name = ? LIMIT 2'
+  ).bind(normalized).all();
+  if (receipt?.success !== true || !Array.isArray(receipt.results) || receipt.results.length > 2 ||
+      receipt.results.some(row => !row || typeof row.id !== 'string' || !row.id) ||
+      new Set(receipt.results.map(row => row.id)).size !== receipt.results.length) throw d1Unavailable();
+  if (receipt.results.length !== 1) return null;
+  const exactId = receipt.results[0].id;
+  const exact = await getFileRecord(env, exactId, { strict: true });
+  return exact ? { ...exact, id: exactId } : null;
+}
+
+/**
+ * @param {string[]} ids
+ * @param {string} targetFolderPath
+ * @param {number} moved
+ * @param {string[]} notFound
+ * @param {'file'|'marker'} stage
+ * @param {string} [id]
+ * @param {boolean} [changed]
+ */
+function unconfirmedMove(ids, targetFolderPath, moved, notFound, stage, id, changed = false) {
+  const detail = stage === 'marker'
+    ? '目标目录标记未确认。'
+    : (changed ? '当前文件状态已变化，后续移动已停止。' : '当前文件移动结果未确认，后续移动已停止。') +
+      (targetFolderPath ? '目标目录标记尚未确认。' : '');
+  return new Response(JSON.stringify({
+    success: false,
+    error: 'D1_UNAVAILABLE',
+    message: `已确认移动 ${moved} 个文件。${detail}请刷新文件列表核对后再操作，不要直接重复移动。`,
+    targetFolderPath,
+    requested: ids.length,
+    moved,
+    notFound,
+    stage,
+    ...(id ? (changed ? { changedId: id } : { unconfirmedId: id }) : {}),
+    folderMarkerConfirmed: targetFolderPath ? false : null,
+  }), { status: 503, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } });
+}
+
+/**
+ * Ordinary D1 moves are ordered single-row changes, not one cross-item
+ * transaction. Count only confirmed changes; a later unknown receipt must
+ * not undo or replay an earlier successful move.
+ * @param {Parameters<typeof ensureConfirmedMoveFolderMarker>[0]} env
+ * @param {string[]} ids
+ * @param {string} targetFolderPath
+ * @returns {Promise<Response>}
+ */
+async function moveAuthoritativeFiles(env, ids, targetFolderPath) {
+  let moved = 0;
+  /** @type {string[]} */
+  const notFound = [];
+  for (const id of ids) {
+    try {
+      const located = await resolveAuthoritativeMoveFile(env, id);
+      if (!located?.record?.metadata || located.trashedAt) {
+        notFound.push(id);
+        continue;
+      }
+      const time = located.record.metadata.TimeStamp;
+      if (deriveIndexId(located.kvKey) !== located.id || typeof time !== 'number' || !Number.isSafeInteger(time)) {
+        return unconfirmedMove(ids, targetFolderPath, moved, notFound, 'file', id);
+      }
+      const result = await updateFileMetadataFields(env, located.id, { folderPath: targetFolderPath }, {
+        confirmedFile: { key: located.kvKey, time },
+      });
+      if (!result.ok) return unconfirmedMove(ids, targetFolderPath, moved, notFound, 'file', id);
+      if (result.updated !== 1) return unconfirmedMove(ids, targetFolderPath, moved, notFound, 'file', id, true);
+      moved += 1;
+    } catch {
+      return unconfirmedMove(ids, targetFolderPath, moved, notFound, 'file', id);
+    }
+  }
+
+  if (moved === 0) {
+    return jsonResponse({
+      success: false,
+      error: '没有找到可移动的文件，目录未变更。请刷新文件列表后重试。',
+      targetFolderPath, requested: ids.length, moved, notFound,
+    }, 404);
+  }
+
+  if (targetFolderPath) {
+    try {
+      if (!(await ensureConfirmedMoveFolderMarker(env, targetFolderPath)).ok) {
+        return unconfirmedMove(ids, targetFolderPath, moved, notFound, 'marker');
+      }
+    } catch {
+      return unconfirmedMove(ids, targetFolderPath, moved, notFound, 'marker');
+    }
+  }
+  return jsonResponse({ success: true, targetFolderPath, requested: ids.length, moved, notFound });
+}
+
+/**
  * POST /api/manage/files/move-folder —— 把一批文件移到目标目录（D1 优先，KV 兜底）。
  * @param {{request: Request, env: any}} context - Pages Function 上下文
  * @returns {Promise<Response>}
@@ -168,7 +276,12 @@ export async function onRequestPost(context) {
     return jsonResponse({ success: false, error: '缺少要移动的文件 ID。' }, 400);
   }
 
-  const required = await isD1Required(env);
+  let required;
+  try { required = await isD1Required(env); }
+  catch { return unconfirmedMove(ids, targetFolderPath, 0, [], 'file'); }
+  if (required) return moveAuthoritativeFiles(env, ids, targetFolderPath);
+
+  // The pre-takeover path retains its historical compatibility semantics.
   let moved = 0;
   /** @type {string[]} */
   const notFound = [];
