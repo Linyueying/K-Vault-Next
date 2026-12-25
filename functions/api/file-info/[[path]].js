@@ -3,7 +3,8 @@ import { parseSignedTelegramFileId } from '../../utils/telegram.js';
 import { getRecordWithKey as findRecordWithKey } from '../../utils/file-record.js';
 import { checkAuthentication, isAuthRequired } from '../../utils/auth.js';
 import { resolveCorsHeaders, handleApiPreflight } from '../../utils/cors.js';
-import { buildShareRecord, hasActiveShare, verifySharePassword } from '../../utils/share-options.js';
+import { checkFilePassword } from '../../utils/public-share-password.js';
+import { buildShareRecord, hasActiveShare } from '../../utils/share-options.js';
 
 /** @typedef {import('../../utils/metadata-d1.js').FileMetadata} FileMetadata */
 
@@ -219,7 +220,15 @@ async function evaluateShareAccess(env, metadata, kvKey, request, cors = {}) {
     password = request.headers.get('X-Share-Password') || '';
   }
 
-  const passwordState = await verifySharePassword(metadata, password);
+  // Use the resolved record key, not the incoming ID: public entry points share one cooldown.
+  const { state: passwordState, retryAfter } = await checkFilePassword(request, kvKey, metadata, password);
+  if (passwordState === 'locked') {
+    return jsonResponse({
+      error: 'SHARE_PASSWORD_RATE_LIMITED',
+      message: '密码错误次数过多，请稍后重试。',
+      passwordProtected: true,
+    }, 429, { ...cors, 'Retry-After': retryAfter });
+  }
   if (passwordState === 'missing') {
     return jsonResponse({ error: 'SHARE_PASSWORD_REQUIRED', passwordProtected: true }, 401, cors);
   }
