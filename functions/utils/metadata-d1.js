@@ -112,6 +112,7 @@ import { inferFileType } from './file-type.js';
  * @property {boolean} [preserveShare]
  * @property {boolean} [preserveContentSha]
  * @property {boolean} [requireAbsent]
+ * @property {boolean} [requireConfirmed] - Explicit ordinary registration needs a successful one-row D1 receipt.
  * @property {boolean} [atomic]
  * @property {boolean} [insertOnly]
  * @property {number|null} [initialTrash]
@@ -122,7 +123,7 @@ import { inferFileType } from './file-type.js';
  * Some callers run it individually; others pass the same statement to DB.batch.
  * @typedef {object} PreparedFileWrite
  * @property {(...values: (string | number | null)[]) => PreparedFileWrite} bind
- * @property {() => Promise<{meta?: {changes?: number}, changes?: number}>} run
+ * @property {() => Promise<{success?: boolean, meta?: {changes?: number}, changes?: number}>} run
  */
 
 /** @typedef {{record: {metadata: FileMetadata}, kvKey: string, trashedAt?: number}} D1FileLookup */
@@ -407,11 +408,15 @@ export function prepareFileRecord(env, id, kvKey, metadata, {
  * @returns {Promise<{ok: boolean, error?: string}>}
  */
 export async function putFileRecord(env, id, kvKey, metadata, options = {}) {
-  await ensureSchema(env);
+  const schema = await ensureSchema(env);
   if (!isD1Enabled(env) || !id) return { ok: false, error: 'd1-disabled' };
-  const { expectedLocation, expectedMount, requireAbsent } = options;
+  const { expectedLocation, expectedMount, requireAbsent, requireConfirmed } = options;
+  if (requireConfirmed && !schema.ok) return { ok: false, error: 'd1-schema-unavailable' };
   try {
     const result = await prepareFileRecord(env, id, kvKey, metadata, options).run();
+    if (requireConfirmed && (result?.success !== true || result.meta?.changes !== 1)) {
+      return { ok: false, error: 'd1-registration-unconfirmed' };
+    }
     if ((expectedLocation || expectedMount || requireAbsent) && !changedCount(result)) return { ok: false, error: 'file-changed' };
 
     // 记录内容刚被整体重写（可能是改名、换存储键、改分享设置）→
