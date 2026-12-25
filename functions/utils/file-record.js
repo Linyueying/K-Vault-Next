@@ -797,19 +797,20 @@ export async function folderHasContent(env, path) {
   if (!isD1Enabled(env) || !path) return { disabled: true };
 
   try {
-    const likePattern = escapeLikePath(path) + '/%';
+    // 与 KV 的 startsWith 及 D1 的目录标记删除一致：大小写、% 和 _ 均按字面量匹配。
+    const prefix = path + '/';
 
     const files = await env.DB.prepare(
       `SELECT COUNT(*) AS n FROM files
         WHERE is_folder = 0 AND trashed_at IS NULL
-          AND (folder_path = ? OR folder_path LIKE ? ESCAPE '\\')`
-    ).bind(path, likePattern).first();
+          AND (folder_path = ? OR instr(folder_path, ?) = 1)`
+    ).bind(path, prefix).first();
 
     const childMarkers = await env.DB.prepare(
       `SELECT COUNT(*) AS n FROM files
         WHERE is_folder = 1 AND trashed_at IS NULL
-          AND folder_path LIKE ? ESCAPE '\\'`
-    ).bind(likePattern).first();
+          AND instr(folder_path, ?) = 1`
+    ).bind(prefix).first();
 
     return {
       hasFiles: (files?.n || 0) > 0,
@@ -821,7 +822,7 @@ export async function folderHasContent(env, path) {
   }
 }
 
-/** 转义 LIKE 特殊字符（与 metadata-d1.js 中的实现保持一致）。 */
+/** 转义 LIKE 特殊字符。 */
 function escapeLikePath(value) {
   return String(value).replace(/[\\%_]/g, (ch) => '\\' + ch);
 }
