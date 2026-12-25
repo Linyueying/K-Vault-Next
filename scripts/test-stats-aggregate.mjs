@@ -25,7 +25,7 @@
 
 import { onRequest } from '../functions/api/manage/list.js';
 import { aggregateFileStats } from '../functions/utils/metadata-d1.js';
-import { computeStats, normalizeKey, inferFileType, invalidateFileList } from '../functions/utils/file-list.js';
+import { computeStats, normalizeKey, inferFileType, invalidateFileList, listFilesPage } from '../functions/utils/file-list.js';
 import { listAllRecords } from '../functions/utils/file-record.js';
 import { makeMigratedEnv } from './test-utils.mjs';
 
@@ -385,10 +385,14 @@ console.log('[11] 权威 D1 管理列表：字面 key 前缀与合法分页');
     {name:'r2:pre-cutover',metadata:{fileName:'legacy.txt',TimeStamp:1,storageType:'r2'}},
   ]}}};
   invalidateFileList();
-  const r=await onRequest({env,request:new Request('https://fixture.invalid/api/manage/list?prefix=r2:pre-')});
-  const body=await r.json();
-  check('尚未完成迁移接管时，旧 prefix 的可读历史 KV 条目暂不隐藏',r.status===200 &&
+  // Explicit historical internal-tool helper. Ordinary HTTP would not be
+  // admitted before takeover; its bound query never selects these old keys.
+  const body=await listFilesPage(env,{prefix:'r2:pre-'});
+  check('尚未完成迁移接管时，旧 prefix 的可读历史 KV 条目暂不隐藏',
     body.source==='kv' && body.keys[0].name==='r2:pre-cutover');
+  const r=await onRequest({env,request:new Request('https://fixture.invalid/api/manage/list?prefix=r2:pre-')});
+  const bound=await r.json();
+  check('普通列表handler有DB时绑定D1，不以旧兼容缓存决定来源',r.status===200&&bound.source==='d1'&&bound.keys.length===0);
 }
 {
   const env=makeEnv(), prefix='r2:many-prefix/';

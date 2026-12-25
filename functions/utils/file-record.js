@@ -306,16 +306,20 @@ export function d1FileToKey(row) {
  *   folderPath?: string,
  *   limit?: number,
  *   offset?: number,
- *   sort?: string
+ *   sort?: string,
+ *   requireD1?: boolean
  * }} options
  * @returns {Promise<{files: ListedFile[], total: number, disabled?: boolean, error?: string}>}
  */
 export async function listRecordsPage(env, options = {}) {
-  if (!isD1Enabled(env)) return { files: [], total: 0, disabled: true };
+  if (!isD1Enabled(env)) {
+    if (options.requireD1) throw d1Unavailable();
+    return { files: [], total: 0, disabled: true };
+  }
 
   const page = await listFileRecords(env, options);
   if (page.error !== undefined || page.disabled) {
-    if (await isD1Required(env)) throw d1Unavailable();
+    if (options.requireD1 || await isD1Required(env)) throw d1Unavailable();
     // 查询失败也回落 KV —— 宁可慢一点列出文件，也不能让面板空白
     return { files: [], total: 0, disabled: true, error: page.error };
   }
@@ -333,11 +337,14 @@ export async function listRecordsPage(env, options = {}) {
  * D1 未绑定时返回 `{ disabled: true }`，调用方回落 `listAllKeys`。
  *
  * @param {any} env
- * @param {{storage?: string, folderPath?: string, sort?: string, batchSize?: number}} options
+ * @param {{storage?: string, folderPath?: string, sort?: string, batchSize?: number, requireD1?: boolean}} options
  * @returns {Promise<{files: ListedFile[], total: number, disabled?: boolean, error?: string}>}
  */
 export async function listAllRecords(env, options = {}) {
-  if (!isD1Enabled(env)) return { files: [], total: 0, disabled: true };
+  if (!isD1Enabled(env)) {
+    if (options.requireD1) throw d1Unavailable();
+    return { files: [], total: 0, disabled: true };
+  }
 
   const batchSize = Math.min(Math.max(Number(options.batchSize) || 200, 1), 200);
   const files = [];
@@ -350,7 +357,7 @@ export async function listAllRecords(env, options = {}) {
     // 后者也会转换形状，套两层会让 offset 推进与 raw 行数脱钩。
     const page = await listFileRecords(env, { ...options, limit: batchSize, offset });
     if (page.error !== undefined || page.disabled) {
-      if (await isD1Required(env)) throw d1Unavailable();
+      if (options.requireD1 || await isD1Required(env)) throw d1Unavailable();
       return { files: [], total: 0, disabled: true, error: page.error };
     }
     if (total === null) total = page.total || 0;
