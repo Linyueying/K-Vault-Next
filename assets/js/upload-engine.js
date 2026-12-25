@@ -912,7 +912,8 @@
       },
       write(fileId, state) {
         if (!fileId) return;
-        const storage = getStorage();
+        let storage;
+        try { storage = getStorage(); } catch { return; }
         if (!storage) return;
         const payload = JSON.stringify(Object.assign({ ts: nowFn() }, state));
         try { storage.setItem(keyOf(fileId), payload); }
@@ -1426,7 +1427,7 @@
       const integrity = item.fileId.startsWith("sha256-sample-v1-");
       const checksumsBySize = new Map();
       let forceFreshSession = false;
-      const protectOriginal = () => Boolean(item.pendingComplete || item.reconcileOnly);
+      const protectOriginal = () => Boolean(ctx.pinSession || item.pendingComplete || item.reconcileOnly);
       /** @type {number[]|null} */
       let repairMissingChunks = null;
 
@@ -1920,7 +1921,7 @@
               if (isUnknownResult(err)) return;
               if (isRateLimitError(err)) getMetrics()?.add?.(item, "rateLimitCount");
               if (isTransientUploadError(err) && err.status !== 429) ambiguousComplete = true;
-              if ((ambiguousComplete || item.reconcileOnly) &&
+              if ((ambiguousComplete || item.reconcileOnly || ctx.pinSession) &&
                   (isUploadExpiredError(err) || err.code === "UPLOAD_CONTENT_CHANGED")) {
                 Object.assign(err, { code: "UPLOAD_RESULT_UNKNOWN", retryable: false, message: unknownCompletion().message });
                 return;
@@ -2026,6 +2027,11 @@
     const uploader = binding.protocol || createFileUploader({ env: scope, fetch: fetcher });
     let configured = null;
     let pendingOptions = null;
+    // An open workbench row owns its checkpoint, not just a fingerprint in
+    // localStorage shared by other tabs. Never serialize the row or the File.
+    /** @type {WeakMap<object, {file:File, folderPath:string, fileId:string, uploadId:string, chunkSize:number,
+     * state:NonNullable<ReturnType<typeof uploader.pausedChunkCheckpoint>>}>} */
+    const liveResumes = new WeakMap();
 
     function fetchOptionsOnce(signal) {
       return (async () => {
@@ -2126,17 +2132,18 @@
       return matchesNativeS3Resume(saved, file, fileId) ? { ...saved, fileId } : null;
     }
 
-    /** @typedef {{ folderPath: string, storage: KVaultAdminUploadStorage, signal?: AbortSignal, onProgress?: (update: KVaultAdminUploadProgress) => void, metricsQueuedAt?: number, shareOptions?: Record<string, unknown>, onDispatch?: (kind:string) => void, onSession?: (uploadId:string, clear:()=>void, checkpoint?:{fileId:string,chunkSize:number}) => void, receiptOnly?:boolean, retryOriginal?: {name:string,size:number,lastModified:number,mode:string,folderPath:string,fileId?:string,uploadId?:string,chunkSize?:number}, onReceipt?: (result:Record<string,unknown>) => void }} AdminFilesUploadOptions */
+    /** @typedef {{ folderPath: string, storage: KVaultAdminUploadStorage, signal?: AbortSignal, onProgress?: (update: KVaultAdminUploadProgress) => void, metricsQueuedAt?: number, resumeSlot?: object, shareOptions?: Record<string, unknown>, onDispatch?: (kind:string) => void, onSession?: (uploadId:string, clear:()=>void, checkpoint?:{fileId:string,chunkSize:number}) => void, receiptOnly?:boolean, retryOriginal?: {name:string,size:number,lastModified:number,mode:string,folderPath:string,fileId?:string,uploadId?:string,chunkSize?:number}, onReceipt?: (result:Record<string,unknown>) => void }} AdminFilesUploadOptions */
     /** @overload @param {File} file @param {AdminFilesUploadOptions} options @returns {Promise<KVaultAdminUploadResult>} */
     /**
      * Resolves only once the storage receipt has been verified. Cancellation
      * rejects; an uncertain result also rejects (with outcomeUnknown) and
-     * must not be blindly replayed.
+     * must not be blindly replayed. Supply a stable, private resumeSlot per queue
+     * row to preserve its same-page multipart checkpoint across pause/retry.
      * @param {File} file
      * @param {Partial<AdminFilesUploadOptions>} [options]
      * @returns {Promise<KVaultAdminUploadResult>}
      */
-    async function upload(file, { folderPath, storage, signal, onProgress, metricsQueuedAt, shareOptions, onDispatch, onSession, onReceipt,retryOriginal,receiptOnly } = {}) {
+    async function upload(file, { folderPath, storage, signal, onProgress, metricsQueuedAt, resumeSlot, shareOptions, onDispatch, onSession, onReceipt,retryOriginal,receiptOnly } = {}) {
       binding.assertAllowed?.();
       signal?.throwIfAborted();
       if (!configured) await getOptions({ signal });
@@ -2171,8 +2178,13 @@
         }
       }
       if(receiptOnly&&!original)throw unknownCompletion();
-      const known = retryOriginal ? original : oversize ? await findNativeResume(file, folderPath) : null;
-      if(oversize && retryOriginal && !matchesNativeS3Resume({mode:storage,fileName:file.name,size:file.size,uploadId:known?.uploadId},file,known?.fileId))throw new Error("原记录不满足原生 S3 核对条件");
+      // A persisted bookmark still has its own admission rules. A live row
+      // can only use a checkpoint issued by this client for the same File.
+      const slot = !binding.publicNodes && !retryOriginal ? resumeSlot : null;
+      const live = slot && liveResumes.get(slot);
+      if (live && (live.file !== file || live.folderPath !== folderPath || live.state.mode !== storage)) throw unknownCompletion();
+      const known = retryOriginal ? original : live || (oversize ? await findNativeResume(file, folderPath) : null);
+      if(oversize && (retryOriginal || live) && !matchesNativeS3Resume({mode:storage,fileName:file.name,size:file.size,uploadId:known?.uploadId},file,known?.fileId))throw new Error("原记录不满足原生 S3 核对条件");
       if (oversize && !known) throw new Error("文件大小超出此存储节点的允许范围");
       // Direct uploads never touch a checkpoint. Hashing a folder for each
       // file would needlessly delay and potentially reorder queued sends.
@@ -2184,6 +2196,7 @@
       // name/file collision in another folder is never admission to that upload.
       const legacyStore=original ? createResumeStore("chunkResume:") : null;
       const readCheckpoint=id=>{
+        if (live && live.fileId === id) return live.state;
         const own=resumeStore.read(id);
         if(!original || !legacyStore || id!==original.fileId || own?.uploadId===original.uploadId)return own;
         const saved=legacyStore.read(id);
@@ -2211,7 +2224,7 @@
         directStarted: false,
         directBodySent: false,
         completionUncertain: false,
-        ...(known ? { fileId: known.fileId, uploadId: known.uploadId, reconcileOnly: true, chunkSize: known.chunkSize } : {}),
+        ...(known ? { fileId: known.fileId, uploadId: known.uploadId, reconcileOnly: !live, chunkSize: known.chunkSize } : {}),
       };
 
       const metrics = scope.KVaultUploadMetrics;
@@ -2450,7 +2463,8 @@
           directThreshold: node.directThreshold,
           strictNoReplay: true,
           disableResumeLookup: Boolean(retryOriginal),
-          pinStorage: Boolean(retryOriginal),
+          pinStorage: Boolean(retryOriginal || live),
+          pinSession: Boolean(live),
           receiptOnly: receiptOnly===true,
           endpoint,
           isActive,
@@ -2460,8 +2474,12 @@
           fetchControl,
           readResume: readCheckpoint,
           writeResume: (id, state) => {
-            resumeStore.write(id, state);
+            const pinnedId = (slot && liveResumes.get(slot)?.uploadId) || original?.uploadId;
+            const durable = pinnedId && resumeStore.read(id);
+            if (!durable || durable.uploadId === pinnedId) resumeStore.write(id, state);
+            if (slot) liveResumes.set(slot, { file, folderPath, fileId:id, uploadId:state.uploadId, chunkSize:state.chunkSize, state });
             if (state?.uploadId) onSession?.(state.uploadId, () => {
+              if (slot && liveResumes.get(slot)?.uploadId === state.uploadId) liveResumes.delete(slot);
               // A different tab or a later session may own a newer checkpoint.
               if (resumeStore.read(id)?.uploadId === state.uploadId) resumeStore.clear(id);
             }, {fileId:id,chunkSize:state.chunkSize});
@@ -2518,7 +2536,8 @@
           },
           onComplete: result => {
             if (!result?.src) throw new Error("存储回执无效");
-            if (resumeStore && (!original || !resumeStore.read(task.fileId) || resumeStore.read(task.fileId)?.uploadId === original.uploadId)) {
+            if (slot) liveResumes.delete(slot);
+            if (resumeStore && resumeStore.read(task.fileId)?.uploadId === task.uploadId) {
               resumeStore.clear(task.fileId);
             }
             if(legacyStore && legacyStore.read(task.fileId)?.uploadId===original.uploadId)legacyStore.clear(task.fileId);
