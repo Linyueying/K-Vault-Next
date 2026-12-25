@@ -168,6 +168,10 @@ R2 读取当前绑定的原生对象元数据。S3 仅核对同一已记录节�
 
 普通 `GET /api/manage/folders` 通过根身份门禁后使用实际绑定 D1 获取目录统计与显式目录标记；即使并发请求清除兼容标记读取缓存，也不切换到旧 KV/fstat: 快照。已确认查询故障返回不可缓存的 503，`fresh=1` 和 storage 筛选仍按原 D1 口径读取，不读写旧快照、不扫描旧文件键。只有未绑定 D1、且不要求接管的历史直接工具保留原缓存兼容；不改变目录创建、移动、清理的写入接口。回归：`node scripts/test-folder-kv-guard.mjs`。
 
+### 管理分享列表的读取确认
+
+`GET /api/manage/shares` 继续使用现有分享范围、有效期状态与统计口径（包括历史仅设置下载配额的分享），但 D1 返回明确成功并带有合法文件行时才返回成功列表；已完成权威接管后，查询错误、缺失回执、畸形或不属于该查询范围的行统一返回 503 / `D1_UNAVAILABLE`，不显示虚构空列表、不回落旧 KV。迁移兼容期保留原读取路径；公开分享访问规则不变。
+
 ### 原生文件整理接口
 
 已验证管理员在「文件」中创建、改名或移动目录，沿用 `/api/manage/folders` 的 POST/PUT。文件改名和移动使用原管理路由的精确模式：`POST /api/manage/editName/:key` 的 JSON 为 `{exactFile,displayName}`（不带 `newName` 查询），`POST /api/manage/files/move-folder` 的 JSON 为 `{exactFile,targetFolderPath}`（不含 `ids` 或 `files`）。`exactFile` 包含实际列表的 `key/name/folder/time` 和存在时的 D1 `id`；请求不接受上传回执作文件标识。旧服务不认识这两种形状时会拒绝，不按同名文件猜测。旧调用保持原契约。

@@ -814,13 +814,44 @@ function escapeLikePath(value) {
 }
 
 /**
- * 【新函数】列出所有「已开启分享」的文件记录（D1 版）。
- *
+ * Verify the authoritative share-list row before d1FileToKey applies its
+ * tolerant legacy defaults. A broken receipt may not become a new/empty share.
+ * @param {unknown} value
+ * @returns {value is D1FileRow}
+ */
+function isSharedRecordRow(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const row = /** @type {Record<string, unknown>} */ (value);
+  if (typeof row.id !== 'string' || !row.id ||
+      typeof row.file_name !== 'string' || !row.file_name ||
+      typeof row.storage !== 'string' || !row.storage ||
+      typeof row.file_size !== 'number' || !Number.isSafeInteger(row.file_size) || row.file_size < 0 ||
+      typeof row.uploaded_at !== 'number' || !Number.isSafeInteger(row.uploaded_at) ||
+      row.is_folder !== 0 || row.trashed_at !== null ||
+      typeof row.share_max_downloads !== 'number' || !Number.isSafeInteger(row.share_max_downloads) || row.share_max_downloads < 0 ||
+      (row.share_expires_at !== null && (typeof row.share_expires_at !== 'number' || !Number.isSafeInteger(row.share_expires_at)))) {
+    return false;
+  }
+  if (!['kv_key','storage_key','storage_extra','folder_path','share_slug','share_password_salt',
+    'share_password_hash','share_title','share_description'].every(key => row[key] === null || typeof row[key] === 'string')) {
+    return false;
+  }
+  // Retain the existing SQL scope including historical quota-only shares.
+  return row.share_slug !== null || row.share_password_hash !== null ||
+    (typeof row.share_expires_at === 'number' && row.share_expires_at > 0) || row.share_max_downloads > 0;
+}
+
+/**
+ * 列出所有「已开启分享」的文件记录（D1 版）。
  * @param {any} env
  * @returns {Promise<{files: ListedFile[], disabled?: boolean, error?: string}>}
  */
 export async function listSharedRecords(env) {
-  if (!isD1Enabled(env)) return { files: [], disabled: true };
+  const required = await isD1Required(env).catch(() => { throw d1Unavailable(); });
+  if (!isD1Enabled(env)) {
+    if (required) throw d1Unavailable();
+    return { files: [], disabled: true };
+  }
 
   try {
     // 与 share-options.js 的 hasActiveShare 语义保持一致：
@@ -838,11 +869,16 @@ export async function listSharedRecords(env) {
         ORDER BY uploaded_at DESC`
     ).all();
 
-    return { files: (rows?.results || []).map(d1FileToKey) };
+    if (rows?.success !== true || !Array.isArray(rows.results) ||
+        rows.results.some(row => !isSharedRecordRow(row)) ||
+        new Set(rows.results.map(row => row.id)).size !== rows.results.length) {
+      throw d1Unavailable();
+    }
+    return { files: rows.results.map(d1FileToKey) };
   } catch (error) {
-    if (await isD1Required(env)) throw d1Unavailable();
-    console.warn('D1 listSharedRecords failed:', error?.message || error);
-    return { files: [], disabled: true, error: error?.message };
+    if (required || await isD1Required(env).catch(() => { throw d1Unavailable(); })) throw d1Unavailable();
+    console.warn('D1 listSharedRecords unavailable before cutover');
+    return { files: [], disabled: true, error: 'Share index unavailable' };
   }
 }
 
