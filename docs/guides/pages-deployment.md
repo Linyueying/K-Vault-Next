@@ -19,7 +19,7 @@
 
 ## 必需的运行时绑定
 
-所有实际运行的 Pages 部署均须绑定 D1 数据库（`DB`）和 KV 命名空间（`img_url`），生产与预览分别配置，预览不要复用生产资源。登录前即可出现站点配置指引；任一缺少或类型错误时，所有业务请求返回 HTTP 503，API 使用 `REQUIRED_BINDINGS_MISSING` 及 `missingBindings`。绑定存在但 D1 尚未接管、库身份不匹配或服务暂不可用时，走原先授权的诊断和迁移流程，不被误判为缺绑定。
+所有实际运行的 Pages 部署均须绑定 D1 数据库（`DB`）和 KV 命名空间（`img_url`），生产与预览分别配置，预览不要复用生产资源。登录前即可出现站点配置指引；任一缺少或类型错误时，所有业务请求返回 HTTP 503，API 使用 `REQUIRED_BINDINGS_MISSING` 及 `missingBindings`。绑定存在但 D1 尚未接管、库身份不匹配或服务暂不可用时，普通业务返回 HTTP 503、`D1_UNAVAILABLE`，不是缺绑定。管理员仍可登录和使用已鉴权的诊断与接管流程。
 
 在 Pages 项目 **设置 → 绑定** 选择已有或专门创建的资源，绑定名称须完全一致，随后重新部署。Git 集成构建成功不代表运行时绑定已正确配置；不能用同名文本变量替代绑定。在 Pages 配置中选择 Functions **Fail closed**，这样额度耗尽时不会绕过 Functions 回落到静态文件。静态 `/assets/*` 无业务数据，可以继续提供。参见 [Cloudflare Pages 绑定](https://developers.cloudflare.com/pages/functions/bindings/) 与 [路由和额度耗尽行为](https://developers.cloudflare.com/pages/functions/routing/)。
 

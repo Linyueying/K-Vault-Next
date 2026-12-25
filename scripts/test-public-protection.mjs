@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { onRequest as middleware } from '../functions/_middleware.js';
-import { uninitializedD1, unusedKV } from './fixtures/deployment-binding-shapes.mjs';
+import { unusedKV } from './fixtures/deployment-binding-shapes.mjs';
+import { makeMigratedEnv } from './test-utils.mjs';
 import { onRequest as file } from '../functions/file/[[path]].js';
 import { onRequest as fileInfo } from '../functions/api/file-info/[[path]].js';
 import { onRequest as shareInfo } from '../functions/api/share-info.js';
@@ -41,6 +42,16 @@ function makeEnv(data = {}, metadata = {}) {
   };
 }
 
+function rootFixture(t, options = {}) {
+  const { DB, _db } = makeMigratedEnv();
+  t.after(() => _db.close());
+  const databaseId = 'public-protection-fixture';
+  _db.prepare('INSERT INTO deployment_d1_upgrade(singleton,database_id,ready_at) VALUES (1,?,?)')
+    .run(databaseId, 1700000000000);
+  const env = {...makeEnv({'config:d1-authority':{databaseId}}), ...options};
+  return {env, DB};
+}
+
 function setEdgeCache(t, cache) {
   const previous = Object.getOwnPropertyDescriptor(globalThis, 'caches');
   Object.defineProperty(globalThis, 'caches', { configurable: true, value: { default: cache } });
@@ -53,9 +64,9 @@ function setEdgeCache(t, cache) {
 test('rate buckets have independent quotas, window resets and bounded memory', async (t) => {
   let now = 120_000;
   t.mock.method(Date, 'now', () => now);
-  const env = { ...makeEnv(), RATE_LIMIT_GLOBAL_MAX: '1' };
+  const { env, DB } = rootFixture(t,{ RATE_LIMIT_GLOBAL_MAX:'1' });
   const hit = (path) => middleware({
-    env: {...env, DB:uninitializedD1()},
+    env: {...env, DB},
     request: request(path, '192.0.2.1'),
     next: () => new Response(null, { status: 200 }),
   });
@@ -156,8 +167,8 @@ test('only wrong passwords count and public routes share file and bundle cooldow
   assert.deepEqual(env.writes, []);
 });
 
-test('hotlink settings apply immediately to file and thumbnail deliveries', async () => {
-  const env = makeEnv();
+test('hotlink settings apply immediately to file and thumbnail deliveries', async t => {
+  const { env, DB } = rootFixture(t);
   const ip = '192.0.2.4';
   const settingsPath = '/api/manage/settings';
   const save = (hotlink) => onRequestPost({
@@ -166,7 +177,7 @@ test('hotlink settings apply immediately to file and thumbnail deliveries', asyn
   });
   let delivered = 0;
   const hit = (path, headers, method) => middleware({
-    env: {...env, DB:uninitializedD1()},
+    env: {...env, DB},
     request: request(path, ip, headers, { method }),
     next: () => {
       delivered++;
@@ -207,11 +218,11 @@ test('hotlink settings apply immediately to file and thumbnail deliveries', asyn
 test('consecutive public 404s open an IP cooldown without affecting management', async (t) => {
   let now = 120_000;
   t.mock.method(Date, 'now', () => now);
-  const env = makeEnv();
+  const {env,DB} = rootFixture(t);
   let calls = 0;
   const ip = '192.0.2.5';
   const hit = (path, status = 404, from = ip) => middleware({
-    env: {...env, DB:uninitializedD1()},
+    env: {...env, DB},
     request: request(path, from),
     next: () => {
       calls++;

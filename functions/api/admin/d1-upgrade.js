@@ -1,6 +1,5 @@
 // @ts-check
 import { emitOperationalEvent } from '../../utils/operational-events.js';
-import { isD1Required } from '../../utils/d1-authority.js';
 import { advanceD1Upgrade, d1UpgradeStatus } from '../../utils/d1-upgrade.js';
 
 /**
@@ -19,14 +18,13 @@ function json(body, status = 200) {
 }
 
 /**
- * @param {any} env - Pages 环境
  * @param {D1UpgradeStatusView} status - d1UpgradeStatus / advanceD1Upgrade 的返回
- * @returns {Promise<Response>}
+ * @returns {Response}
  */
-async function upgradeResponse(env, status) {
-  const canConfigureLegacyWrite = !status.busy &&
-    ['idle', 'review'].includes(status.phase) && !await isD1Required(env);
-  return json({ ...status, canConfigureLegacyWrite });
+function upgradeResponse(status) {
+  // Keep the response field for existing clients; pre-takeover business
+  // settings writes are no longer admitted.
+  return json({ ...status, canConfigureLegacyWrite: false });
 }
 
 /**
@@ -36,7 +34,7 @@ async function upgradeResponse(env, status) {
  */
 export async function onRequest({ request, env }) {
   try {
-    if (request.method === 'GET') return await upgradeResponse(env, await d1UpgradeStatus(env));
+    if (request.method === 'GET') return upgradeResponse(await d1UpgradeStatus(env));
     if (request.method !== 'POST') return json({ error: 'Method not allowed' }, 405);
 
     const origin = request.headers.get('Origin');
@@ -49,7 +47,7 @@ export async function onRequest({ request, env }) {
     if (!['start', 'continue', 'pause', 'cleanup', 'cleanup_restart'].includes(body.action)) {
       return json({ error: '请选择迁移操作。' }, 400);
     }
-    return await upgradeResponse(env, await advanceD1Upgrade(env, body.action));
+    return upgradeResponse(await advanceD1Upgrade(env, body.action));
   } catch {
     if (request.method === 'POST') emitOperationalEvent('migration_failure', 'upgrade');
     else emitOperationalEvent('d1_unavailable', 'admin_status');

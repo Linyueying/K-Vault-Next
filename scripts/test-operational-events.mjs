@@ -154,7 +154,7 @@ test('authority and migration errors produce fixed events even when the thrown n
   const failedUpgrade = await upgrade({
     request:new Request('https://vault.example.test/api/admin/d1-upgrade', {
       method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'continue'}),
-    }),env:{img_url:{get:fail}},
+    }),env:{DB:unusedD1(),img_url:unusedKV({get:fail})},
   });
   assert.equal(failedUpgrade.status,503);
   assert.equal((await failedUpgrade.json()).phase,'unavailable');

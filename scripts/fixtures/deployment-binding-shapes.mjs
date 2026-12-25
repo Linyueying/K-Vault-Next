@@ -10,12 +10,3 @@ export function unusedKV(overrides = {}) {
 export function unusedD1(overrides = {}) {
   return { prepare: unexpectedBindingIO, batch: unexpectedBindingIO, ...overrides };
 }
-
-// Only the existing pre-cutover authority lookup is needed by the root rate,
-// CORS and hotlink isolation tests. Do not provide an always-successful SQL stub.
-export function uninitializedD1() {
-  return unusedD1({prepare(sql) {
-    assert.match(sql, /^SELECT ready_at, json_extract\(state, '\$\.active'\) AS active FROM deployment_d1_upgrade WHERE singleton = 1$/);
-    return {first: async () => null};
-  }});
-}
