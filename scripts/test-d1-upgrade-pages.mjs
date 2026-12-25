@@ -1,7 +1,7 @@
 // Local Pages/workerd rehearsal. Uses disposable bindings, no Cloudflare account.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -29,6 +29,16 @@ const originalId = '52914303-ab7c-4eeb-843b-56844c780331';
 const wrongId = '56c8bcdb-52b4-45be-b7f7-eaa85486496b';
 const body = 'K-Vault local upgrade rehearsal\n';
 const digest = value => createHash('sha256').update(value).digest('hex');
+// An old session from the same disposable site. Do not migrate, refresh, or
+// remove this historical KV value; a legitimate sign-in must issue a D1 row.
+const legacyToken = 'c'.repeat(64);
+const sessionDigest = token => createHmac('sha256', password)
+  .update(JSON.stringify(['k-vault-session', 'fixture-admin', token])).digest('hex');
+const legacyDigest = sessionDigest(legacyToken);
+const legacyKey = 'session:v2:' + legacyDigest;
+const legacyCookie = 'k_vault_session=' + legacyToken;
+const legacyValue = JSON.stringify({ user: 'fixture-admin', method: 'password',
+  createdAt: Date.now(), expiresAt: Date.now() + 3600_000 });
 const oldFile = {
   fileName: 'upgrade-fixture.txt', fileSize: Buffer.byteLength(body), fileType: 'text/plain',
   TimeStamp: 1700000000000, storageType: 'r2', r2Key: 'upgrade-fixture.txt',
@@ -82,6 +92,54 @@ const orphanKey = 'r2:possibly-deleted.txt';
 const emptyBundle = 'unverified-bundle';
 const bundleKey = 'bundle:' + emptyBundle;
 const trash = '/api/manage/trash';
+
+async function verifySession(call, cookie, authenticated, status = 200) {
+  const response = await call('/api/auth/check', { headers: {
+    Cookie: cookie, 'X-KVault-Session-Only': '1',
+  } });
+  const state = await response.json();
+  assert.equal(response.status, status);
+  assert.equal(response.headers.get('cache-control'), 'no-store');
+  assert.equal(response.headers.get('set-cookie'), null);
+  assert.equal(state.authRequired, true);
+  assert.equal(state.authenticated, authenticated);
+  if (status === 503) assert.equal(state.code, 'SESSION_UNAVAILABLE');
+}
+const sessionRow = (env, digest) => env.DB.prepare(
+  'SELECT id,username,auth_method FROM auth_sessions WHERE token_digest = ?'
+).bind(digest).first();
+
+async function reloginLegacySession(call, env) {
+  assert.equal(await env.img_url.get(legacyKey), legacyValue);
+  assert.equal(await sessionRow(env, legacyDigest), null, 'migration must not import a historical KV session');
+  await verifySession(call, legacyCookie, false);
+  // The browser still has the old cookie when the ordinary administrator
+  // explicitly enters the correct credentials. No automatic login or Basic
+  // fallback: normal POST login supplies a new primary D1-backed cookie.
+  const response = await call('/api/auth/login', { method: 'POST', headers: {
+    Origin: origin, Cookie: legacyCookie, 'Content-Type': 'application/json',
+  }, body: JSON.stringify({ username: 'fixture-admin', password, remember: true }) });
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).success, true);
+  const cookie = response.headers.get('set-cookie')?.split(';', 1)[0] ?? '';
+  assert.match(cookie, /^k_vault_session=[a-f0-9]{64}$/);
+  assert.notEqual(cookie, legacyCookie);
+  const digest = sessionDigest(cookie.split('=')[1]);
+  const row = await sessionRow(env, digest);
+  assert.ok(row?.id);
+  assert.equal(row.username, 'fixture-admin');
+  assert.equal(row.auth_method, 'password');
+  assert.equal(await sessionRow(env, legacyDigest), null);
+  assert.equal(await env.img_url.get(legacyKey), legacyValue);
+  await verifySession(call, cookie, true);
+  return { cookie, digest, id: row.id };
+}
+
+async function verifyRecoveredSession(call, env, session) {
+  await verifySession(call, session.cookie, true);
+  assert.equal((await sessionRow(env, session.digest))?.id, session.id);
+  assert.equal(await env.img_url.get(legacyKey), legacyValue);
+}
 
 // Invoke the built Pages entry, not the handler directly. Real workerd
 // bindings are either mounted or absent; credentials must not bypass the gate.
@@ -280,6 +338,7 @@ try {
     await env.img_url.put('r2:' + oldFile.r2Key, '', { metadata: oldFile });
     await env.img_url.put('share_slug:' + oldFile.shareSlug, 'r2:' + oldFile.r2Key);
     await env.img_url.put('config:legacy-fixture', 'preserve');
+    await env.img_url.put(legacyKey, legacyValue, { expirationTtl: 3600 });
     await prepareFileRecord(env, oldFile.r2Key, 'r2:' + oldFile.r2Key, oldFile).run();
   });
   await withPages(null, async call => {
@@ -303,6 +362,7 @@ try {
     await verifyMissingBindingsInBrowser(worker);
     console.log('PASS: deployment with neither binding exposes only the setup notice');
   },localDir,false);
+  let session;
   await withPages(originalId, async (call, worker) => {
     const env = await worker.getBindings();
     await env.img_url.put(orphanKey, '', { metadata: { ...oldFile, fileName: 'possibly-deleted.txt',
@@ -363,6 +423,7 @@ try {
       trashedAt: removed.entry.trashedAt, action: 'restore' });
     assert.equal(restored.restoredPath, 'rehearsal');
     await verifyFile(call);
+    session = await reloginLegacySession(call, env);
     console.log('PASS: dual-binding cutover, pause/restart, old link and directory restore');
   });
   await withPages(wrongId, async (call,worker) => {
@@ -375,6 +436,9 @@ try {
     assert.equal((await admin(call, upgrade,{action:'start'})).phase, 'binding_mismatch');
     assert.equal((await call(filePath)).status, 503);
     assert.equal((await call(shareInfo)).status, 503);
+    // The same genuinely signed-in user's cookie cannot confirm a session
+    // while that deployment points at a wrong database. Do not clear it.
+    await verifySession(call, session.cookie, false, 503);
     assert.deepEqual((await tables()).results,before);
     console.log('PASS: wrong D1 blocks file and share, authorized upgrade cannot initialize wrong database');
   });
@@ -382,9 +446,10 @@ try {
     await verifyMissingBindings(call,['DB']);
     console.log('PASS: removed D1 binding remains blocked after cutover');
   });
-  await withPages(originalId, async call => {
+  await withPages(originalId, async (call, worker) => {
     assert.equal((await admin(call, upgrade)).phase, 'ready');
     await verifyFile(call);
+    await verifyRecoveredSession(call, await worker.getBindings(), session);
     console.log('PASS: restoring the original D1 binding recovers the old file and share');
   });
   const authorityKey = 'config:d1-authority';
@@ -423,9 +488,21 @@ try {
     assert.ok((await env.img_url.getWithMetadata('r2:' + oldFile.r2Key)).metadata);
     console.log('PASS: invisible authority AND maintenance cannot re-adopt a ready D1 via recovery');
   });
-  await withPages(originalId, async call => {
+  await withPages(originalId, async (call, worker) => {
     assert.equal((await admin(call, upgrade)).phase,'ready');
     await verifyFile(call);
+    const env = await worker.getBindings();
+    await verifyRecoveredSession(call, env, session);
+    const response = await call('/api/auth/logout', { method: 'POST', headers: {
+      Cookie: session.cookie, Origin: origin,
+    } });
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).success, true);
+    assert.match(response.headers.get('set-cookie') ?? '', /Max-Age=0/i);
+    assert.equal(await sessionRow(env, session.digest), null);
+    await verifySession(call, session.cookie, false);
+    assert.equal(await env.img_url.get(legacyKey), legacyValue);
+    console.log('PASS: legacy KV session requires explicit D1 sign-in; original session recovers after wrong-binding restart and logs out');
   });
 } finally {
   await rm(localDir, { recursive: true, force: true });
