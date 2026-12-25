@@ -23,6 +23,7 @@ read -rs -p '设置本地开发密码: ' BASIC_PASS; echo
 ```bash
 npx wrangler pages dev ./ \
   --kv "img_url" \
+  --d1 DB \
   --r2=R2_BUCKET \
   --compatibility-date=2026-05-03 \
   --port 8099 \
@@ -32,12 +33,12 @@ npx wrangler pages dev ./ \
 ```
 
 关键说明：
-- KV 绑定名必须为 `img_url`，R2 绑定名必须为 `R2_BUCKET`，D1 绑定名（可选）必须为 `DB`。
+- KV（`img_url`）和 D1（`DB`）均为必需绑定；R2（`R2_BUCKET`）是可选文件存储。欠缺任一必需绑定的请求由根级中间件返回 HTTP 503、`REQUIRED_BINDINGS_MISSING` 与缺项名称，不进入业务逻辑。已绑定但 D1 尚未就绪或读取异常不属于缺绑定。两绑定存在时，普通业务须先通过 KV 标记与原 D1 身份/接管时间核验；未接管或故障返回 HTTP 503、`D1_UNAVAILABLE`，保留既有受鉴权的恢复、接管和登录路径。
 - 启动参数只为本次本地运行提供凭据。线上 Cloudflare Pages 仍使用控制台变量与绑定。
 - 不传 `BASIC_USER` / `BASIC_PASS` 时，管理接口默认 Fail-Closed 返回 `503`（生产环境必须配置）。
 
-Telegram 虚拟分片只有在保存分片凭据后才确认成功。绑定 D1 时通过自动迁移的
-`telegram_upload_guards` 表协调分片、完成和取消；仅用 KV 时，完成链接仍固定，
+Telegram 虚拟分片只有在保存分片凭据后才确认成功。D1 通过自动迁移的
+`telegram_upload_guards` 表协调分片、完成和取消；旧版 KV 兼容协议中，完成链接仍固定，
 但跨节点状态传播依赖 KV 最终一致性，取消后延迟清理。过期与待重试的消息清理
 由后续分片初始化请求触发，空闲的 Pages 实例不会按时自行执行。
 

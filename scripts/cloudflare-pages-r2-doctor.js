@@ -6,6 +6,19 @@ const path = require('node:path');
 const repoRoot = path.resolve(__dirname, '..');
 const defaultConfigPath = path.join(repoRoot, 'wrangler.jsonc');
 const allowedJurisdictions = new Set(['eu', 'fedramp']);
+const kvIdPattern = /^[0-9a-f]{32}$/i;
+const databaseIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+// Pages (unlike Workers) permits only production and preview. If one
+// non-inheritable key is overridden, the other top-level non-inheritable
+// keys must be declared in that environment as well.
+// https://developers.cloudflare.com/pages/functions/wrangler-configuration/#non-inheritable-keys
+const nonInheritable = ['vars', 'd1_databases', 'durable_objects', 'hyperdrive', 'kv_namespaces',
+  'queues', 'r2_buckets', 'vectorize', 'services', 'analytics_engine_datasets', 'ai',
+  // Also supported non-inheritable Pages binding types in the pinned Wrangler.
+  'version_metadata', 'mtls_certificates', 'browser'];
+const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+const nonempty = value => typeof value === 'string' && value.length > 0 &&
+  value === value.trim() && !/[\x00-\x1f\x7f]/u.test(value);
 const invalidJurisdictionHints = new Set(['auto', 'automatic', 'default', 'global', 'none', 'wnam', 'enam', 'weur', 'eeur', 'apac', 'oc']);
 
 function usage() {
@@ -13,22 +26,29 @@ function usage() {
   node scripts/cloudflare-pages-r2-doctor.js [--check] [--write]
 
 Options:
-  --check                         Validate an existing wrangler.jsonc.
-  --write                         Write a wrangler.jsonc from environment or CLI values.
+  --check                         Check required binding declarations in an existing JSONC file (read-only).
+  --write                         Create a NEW configuration file; never overwrite an existing path.
+                                  Without either flag, print a new candidate to stdout.
   --config <path>                 Config path. Defaults to ./wrangler.jsonc.
   --project-name <name>           Cloudflare Pages project name. Defaults to k-vault.
   --output-dir <path>             Pages build output directory. Defaults to ".".
   --compatibility-date <date>     Workers compatibility date. Defaults to today.
-  --kv-id <id>                    KV namespace id for binding img_url.
+  --kv-id <id>                    Required KV namespace id for binding img_url (32 hexadecimal digits).
+  --d1-id <uuid>                  Required D1 database id for binding DB (UUID).
+  --d1-name <name>                Required D1 database name for binding DB.
   --r2-bucket <name>              R2 bucket name for binding R2_BUCKET.
   --r2-jurisdiction <value>       Optional R2 jurisdiction. Valid values: eu, fedramp.
-  --allow-missing-kv              Allow --write without the img_url KV binding.
 
 Environment fallbacks:
   CF_PAGES_PROJECT / PAGES_PROJECT_NAME
   KV_NAMESPACE_ID / IMG_URL_KV_NAMESPACE_ID
+  D1_DATABASE_ID
+  D1_DATABASE_NAME
   R2_BUCKET_NAME / R2_BUCKET
-  R2_BUCKET_JURISDICTION`);
+  R2_BUCKET_JURISDICTION
+
+Local validation only: no Cloudflare account/resource lookup or deployment.
+A new candidate is not a replacement for your existing production/preview configuration.`);
 }
 
 function todayUtc() {
@@ -51,9 +71,10 @@ function parseArgs(argv) {
     outputDir: process.env.PAGES_BUILD_OUTPUT_DIR || '.',
     compatibilityDate: process.env.PAGES_COMPATIBILITY_DATE || todayUtc(),
     kvId: process.env.KV_NAMESPACE_ID || process.env.IMG_URL_KV_NAMESPACE_ID || '',
+    d1Id: process.env.D1_DATABASE_ID || '',
+    d1Name: process.env.D1_DATABASE_NAME || '',
     r2Bucket: process.env.R2_BUCKET_NAME || process.env.R2_BUCKET || 'k-vault-files',
     r2Jurisdiction: process.env.R2_BUCKET_JURISDICTION || '',
-    allowMissingKv: false,
   };
 
   for (let i = 2; i < argv.length; i += 1) {
@@ -62,17 +83,16 @@ function parseArgs(argv) {
       options.help = true;
       continue;
     }
-    if (arg === '--check') {
-      options.mode = 'check';
-      continue;
-    }
-    if (arg === '--write') {
-      options.mode = 'write';
+    if (arg === '--check' || arg === '--write') {
+      const mode = arg.slice(2);
+      if (options.mode !== 'print' && options.mode !== mode) {
+        throw new Error('Choose either --check or --write, not both.');
+      }
+      options.mode = mode;
       continue;
     }
     if (arg === '--allow-missing-kv') {
-      options.allowMissingKv = true;
-      continue;
+      throw new Error('--allow-missing-kv was removed. Provide --kv-id and --d1-id / --d1-name; both bindings are required.');
     }
 
     const valueOptions = new Map([
@@ -81,6 +101,8 @@ function parseArgs(argv) {
       ['--output-dir', 'outputDir'],
       ['--compatibility-date', 'compatibilityDate'],
       ['--kv-id', 'kvId'],
+      ['--d1-id', 'd1Id'],
+      ['--d1-name', 'd1Name'],
       ['--r2-bucket', 'r2Bucket'],
       ['--r2-jurisdiction', 'r2Jurisdiction'],
     ]);
@@ -94,7 +116,7 @@ function parseArgs(argv) {
       continue;
     }
 
-    throw new Error(`Unknown argument: ${arg}`);
+    throw new Error('Unknown argument. Run with --help for supported options.');
   }
 
   options.configPath = path.resolve(repoRoot, options.configPath);
@@ -109,158 +131,226 @@ function validateJurisdiction(value) {
   const hint = invalidJurisdictionHints.has(value)
     ? 'This value is a location hint or automatic placement marker, not an R2 jurisdiction.'
     : 'Only eu and fedramp are valid R2 jurisdiction values.';
-  return [`Invalid R2 jurisdiction "${value}". ${hint}`];
+  return [`Invalid R2 jurisdiction. ${hint}`];
 }
 
 function buildConfig(options) {
-  const errors = [
-    ...validateJurisdiction(options.r2Jurisdiction),
-  ];
+  const errors = [];
+  if (!kvIdPattern.test(options.kvId)) errors.push('Required img_url KV namespace id: provide --kv-id <32 hexadecimal digits> or KV_NAMESPACE_ID.');
+  if (!databaseIdPattern.test(options.d1Id)) errors.push('Required DB D1 database id: provide --d1-id <UUID> or D1_DATABASE_ID.');
+  if (!nonempty(options.d1Name)) errors.push('Required DB D1 database name: provide --d1-name or D1_DATABASE_NAME.');
+  if (errors.length) throw new Error(errors.join('\n'));
 
-  if (!options.projectName) errors.push('Missing Pages project name.');
-  if (!options.outputDir) errors.push('Missing pages_build_output_dir.');
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(options.compatibilityDate)) {
-    errors.push('compatibility_date must use YYYY-MM-DD format.');
-  }
-  if (!options.r2Bucket) errors.push('Missing R2 bucket name.');
-
-  if (errors.length) {
-    const error = new Error(errors.join('\n'));
-    error.validationErrors = errors;
-    throw error;
-  }
-
+  const r2Bucket = { binding: 'R2_BUCKET', bucket_name: options.r2Bucket };
+  if (options.r2Jurisdiction) r2Bucket.jurisdiction = options.r2Jurisdiction;
   const config = {
     $schema: './node_modules/wrangler/config-schema.json',
     name: options.projectName,
     pages_build_output_dir: options.outputDir,
     compatibility_date: options.compatibilityDate,
+    kv_namespaces: [{binding: 'img_url', id: options.kvId}],
+    d1_databases: [{binding: 'DB', database_id: options.d1Id, database_name: options.d1Name}],
+    r2_buckets: [r2Bucket],
   };
-
-  if (options.kvId) {
-    config.kv_namespaces = [
-      {
-        binding: 'img_url',
-        id: options.kvId,
-      },
-    ];
-  }
-
-  const r2Bucket = {
-    binding: 'R2_BUCKET',
-    bucket_name: options.r2Bucket,
-  };
-
-  if (options.r2Jurisdiction) {
-    r2Bucket.jurisdiction = options.r2Jurisdiction;
-  }
-
-  config.r2_buckets = [r2Bucket];
-
+  const issues = validateConfig(config);
+  if (issues.length) throw new Error(issues.join('\n'));
   return config;
 }
 
 function renderJsonc(config, options) {
-  const warnings = [];
-  if (!options.kvId) {
-    warnings.push('KV_NAMESPACE_ID was not provided, so the img_url KV binding is not included.');
-  }
-  if (!options.r2Jurisdiction) {
-    warnings.push('No R2 jurisdiction will be written. This is correct for normal buckets created with Automatic placement.');
-  }
-
   const lines = [
-    '// Cloudflare Pages configuration for K-Vault.',
-    '// Keep this file in sync with the Pages dashboard. When present, it becomes the source of truth for these settings.',
+    '// Cloudflare Pages configuration candidate for K-Vault-Next (local validation only).',
+    '// When enabled as a deployment configuration this file becomes the source of truth.',
+    '// Preserve the existing settings and resource identities; do not overwrite another configuration.',
+    '// These default bindings apply to production and preview unless explicitly overridden.',
+    '// For an active preview, configure separate KV, D1 and R2 resources in env.preview.',
   ];
-
-  for (const warning of warnings) {
-    lines.push(`// WARNING: ${warning}`);
+  if (!options.r2Jurisdiction) {
+    lines.push('// No R2 jurisdiction: appropriate for a standard bucket using automatic placement.');
   }
-
-  lines.push(JSON.stringify(config, null, 2));
-  lines.push('');
+  lines.push(JSON.stringify(config, null, 2), '');
   return lines.join('\n');
 }
 
 function stripJsonComments(input) {
   let output = '';
   let inString = false;
-  let stringQuote = '';
   let escaped = false;
-
-  for (let i = 0; i < input.length; i += 1) {
-    const char = input[i];
-    const next = input[i + 1];
-
+  for (let i = 0; i < input.length; i++) {
+    const char = input[i], next = input[i + 1];
     if (inString) {
       output += char;
-      if (escaped) {
-        escaped = false;
-      } else if (char === '\\') {
-        escaped = true;
-      } else if (char === stringQuote) {
-        inString = false;
-        stringQuote = '';
-      }
+      if (escaped) escaped = false;
+      else if (char === '\\') escaped = true;
+      else if (char === '"') inString = false;
       continue;
     }
-
-    if (char === '"' || char === "'") {
+    if (char === '"') {
       inString = true;
-      stringQuote = char;
       output += char;
       continue;
     }
-
     if (char === '/' && next === '/') {
-      while (i < input.length && input[i] !== '\n') i += 1;
-      output += '\n';
+      while (i < input.length && input[i] !== '\n' && input[i] !== '\r') i++;
+      output += input[i] || ' ';
       continue;
     }
-
     if (char === '/' && next === '*') {
-      i += 2;
-      while (i < input.length && !(input[i] === '*' && input[i + 1] === '/')) i += 1;
-      i += 1;
+      const close = input.indexOf('*/', i + 2);
+      if (close < 0) throw new Error('Unterminated JSONC comment.');
+      i = close + 1;
+      // A comment can separate tokens, but must not concatenate them.
+      output += ' ';
       continue;
     }
-
     output += char;
   }
-
-  return output.replace(/,\s*([}\]])/g, '$1');
+  // Strip trailing commas only outside quoted strings. Config values such
+  // as a URL or a literal ",}" must never be silently rewritten.
+  let json = '';
+  inString = escaped = false;
+  for (let i = 0; i < output.length; i++) {
+    const char = output[i];
+    if (inString) {
+      json += char;
+      if (escaped) escaped = false;
+      else if (char === '\\') escaped = true;
+      else if (char === '"') inString = false;
+      continue;
+    }
+    if (char === '"') inString = true;
+    if (char === ',') {
+      let next = i + 1;
+      while (/\s/u.test(output[next] || '')) next++;
+      if (output[next] === ']' || output[next] === '}') continue;
+    }
+    json += char;
+  }
+  return json;
 }
 
 function parseJsonc(filePath) {
-  const content = fs.readFileSync(filePath, 'utf8');
-  return JSON.parse(stripJsonComments(content));
+  try {
+    const content = fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/u, '');
+    return JSON.parse(stripJsonComments(content));
+  } catch {
+    // JSON.parse can quote portions of the input, including variable values.
+    throw new Error('Cannot read a valid JSON/JSONC configuration. Check the --config path and file syntax.');
+  }
+}
+
+function validateBindingSet(config, label) {
+  const issues = [];
+  function required(list, name, type) {
+    const entries = Array.isArray(config[list]) ? config[list] : [];
+    const matches = entries.filter(item => object(item) && item.binding === name);
+    if (matches.length !== 1) {
+      issues.push(`${label}: declare exactly one ${type} binding named ${name} in ${list}.`);
+      return null;
+    }
+    return matches[0];
+  }
+  const kv = required('kv_namespaces', 'img_url', 'KV namespace');
+  if (kv && (typeof kv.id !== 'string' || !kvIdPattern.test(kv.id))) {
+    issues.push(`${label}: img_url requires a valid 32-hexadecimal-digit namespace id.`);
+  }
+  const d1 = required('d1_databases', 'DB', 'D1 database');
+  if (d1) {
+    if (typeof d1.database_id !== 'string' || !databaseIdPattern.test(d1.database_id)) {
+      issues.push(`${label}: DB requires a valid UUID database_id.`);
+    }
+    if (!nonempty(d1.database_name)) issues.push(`${label}: DB requires a database_name.`);
+  }
+  const r2 = required('r2_buckets', 'R2_BUCKET', 'R2 bucket');
+  if (r2) {
+    if (!nonempty(r2.bucket_name)) issues.push(`${label}: R2_BUCKET requires a bucket_name.`);
+    if (Object.hasOwn(r2, 'jurisdiction')) {
+      if (!nonempty(r2.jurisdiction)) issues.push(`${label}: R2_BUCKET jurisdiction must be omitted or a supported value.`);
+      else issues.push(...validateJurisdiction(r2.jurisdiction.toLowerCase()).map(issue => `${label}: ${issue}`));
+    }
+  }
+  // Reject a conflicting variable or resource declaration under one of the
+  // required names rather than letting it hide the intended binding.
+  const requiredNames = [['DB', 'd1_databases'], ['img_url', 'kv_namespaces'], ['R2_BUCKET', 'r2_buckets']];
+  const inventories = nonInheritable.flatMap(key => {
+    const value = config[key];
+    if (key === 'vars') return object(value) ? Object.keys(value).map(name => ({name,key})) : [];
+    const items = Array.isArray(value) ? value : Array.isArray(value?.bindings) ? value.bindings :
+      Array.isArray(value?.producers) ? value.producers : object(value) && value.binding ? [value] : [];
+    return items.filter(object).map(item => ({name:item.binding || item.name,key}));
+  });
+  for (const [name,own] of requiredNames) {
+    if (inventories.some(entry => entry.name === name && entry.key !== own)) {
+      issues.push(`${label}: ${name} conflicts with another binding or text variable; only declare it in ${own}.`);
+    }
+  }
+  return issues;
 }
 
 function validateConfig(config) {
+  if (!object(config)) return ['Config is not a JSON object.'];
   const issues = [];
-  if (!config || typeof config !== 'object') {
-    return ['Config is not a JSON object.'];
+  if (!nonempty(config.name)) issues.push('Missing or invalid "name".');
+  if (!nonempty(config.pages_build_output_dir)) issues.push('Missing or invalid "pages_build_output_dir".');
+  if (typeof config.compatibility_date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(config.compatibility_date)) {
+    issues.push('compatibility_date must use YYYY-MM-DD format.');
   }
-  if (!config.name) issues.push('Missing required "name".');
-  if (!config.pages_build_output_dir) issues.push('Missing required "pages_build_output_dir".');
-  if (!config.compatibility_date) issues.push('Missing required "compatibility_date".');
+  issues.push(...validateBindingSet(config, 'default'));
 
-  const r2Bindings = Array.isArray(config.r2_buckets) ? config.r2_buckets : [];
-  const nativeR2 = r2Bindings.find((binding) => binding && binding.binding === 'R2_BUCKET');
-  if (!nativeR2) {
-    issues.push('Missing r2_buckets binding named R2_BUCKET.');
-  } else {
-    if (!nativeR2.bucket_name) issues.push('R2_BUCKET binding is missing bucket_name.');
-    issues.push(...validateJurisdiction(String(nativeR2.jurisdiction || '').trim().toLowerCase()));
+  if (Object.hasOwn(config, 'env') && !object(config.env)) {
+    issues.push('env must be an object containing optional production and preview configurations.');
+  } else if (object(config.env)) {
+    if (Object.keys(config.env).some(key => !['production', 'preview'].includes(key))) {
+      issues.push('Pages supports only env.production and env.preview.');
+    }
+    for (const name of ['production', 'preview']) {
+      if (!Object.hasOwn(config.env, name)) continue;
+      const env = config.env[name], label = 'env.' + name;
+      if (!object(env)) {
+        issues.push(`${label} must be a configuration object.`);
+        continue;
+      }
+      if (!nonInheritable.some(key => Object.hasOwn(env, key))) continue;
+      for (const key of nonInheritable) {
+        if (Object.hasOwn(config, key) && !Object.hasOwn(env, key)) {
+          issues.push(`${label}: Pages non-inheritable settings must be explicitly overridden; missing ${key}.`);
+        }
+      }
+      issues.push(...validateBindingSet(env, label));
+    }
   }
-
-  const kvBindings = Array.isArray(config.kv_namespaces) ? config.kv_namespaces : [];
-  if (!kvBindings.some((binding) => binding && binding.binding === 'img_url')) {
-    issues.push('img_url KV binding is not present. K-Vault image metadata and UI config need this binding.');
-  }
-
   return issues;
+}
+
+function pathPresent(pathname) {
+  try {
+    // lstat also recognizes a dangling symbolic link.
+    fs.lstatSync(pathname);
+    return true;
+  } catch (error) {
+    if (error?.code === 'ENOENT') return false;
+    throw new Error('Unable to inspect the requested configuration path.');
+  }
+}
+
+function rejectExisting(pathname) {
+  if (pathPresent(pathname)) {
+    throw new Error('Refusing to overwrite or regenerate an existing configuration. Use --check, or --config with a new output path.');
+  }
+}
+
+function rejectAlternateConfig(pathname) {
+  // Adding another auto-discovered Wrangler config alongside one that already
+  // exists could change which bindings are deployed, even without overwriting
+  // its bytes. Write a named candidate instead and let the owner review it.
+  const canonical = ['wrangler.jsonc', 'wrangler.json', 'wrangler.toml'];
+  const basename = path.basename(pathname).toLowerCase();
+  if (!canonical.includes(basename)) return;
+  for (const name of canonical) {
+    if (name !== basename && pathPresent(path.join(path.dirname(pathname), name))) {
+      throw new Error('An existing Wrangler config already uses this directory. Use --config with a new non-default candidate filename; never shadow an existing configuration.');
+    }
+  }
 }
 
 function main() {
@@ -272,7 +362,7 @@ function main() {
 
   if (options.mode === 'check') {
     if (!fs.existsSync(options.configPath)) {
-      throw new Error(`Config file not found: ${options.configPath}`);
+      throw new Error('Config file not found. Use --config <path> for an existing JSON/JSONC config.');
     }
     const config = parseJsonc(options.configPath);
     const issues = validateConfig(config);
@@ -282,20 +372,26 @@ function main() {
       process.exitCode = 1;
       return;
     }
-    console.log('Cloudflare Pages R2 config check passed.');
+    console.log('Cloudflare Pages R2 config check passed (local binding declarations only).');
+    console.log('Actual resource existence, access, deployment settings and D1 readiness were not verified.');
     return;
   }
 
+  rejectExisting(options.configPath);
   const config = buildConfig(options);
   const rendered = renderJsonc(config, options);
 
   if (options.mode === 'write') {
-    if (!options.kvId && !options.allowMissingKv) {
-      throw new Error('Refusing to write wrangler.jsonc without img_url KV binding. Provide --kv-id <id> or pass --allow-missing-kv intentionally.');
+    rejectAlternateConfig(options.configPath);
+    try {
+      // Exclusive creation also protects against a path appearing after lstat.
+      fs.writeFileSync(options.configPath, rendered, {encoding:'utf8', flag:'wx', mode:0o600});
+    } catch (error) {
+      if (error?.code === 'EEXIST') throw new Error('Refusing to overwrite an existing configuration.');
+      throw new Error('Could not create the new configuration file.');
     }
-    fs.writeFileSync(options.configPath, rendered, 'utf8');
-    console.log(`Wrote ${path.relative(repoRoot, options.configPath)}`);
-    console.log('Review the file before committing. Cloudflare Pages will use it as the source of truth for these settings.');
+    console.log(`Created ${path.relative(repoRoot, options.configPath)}`);
+    console.log('Review before deploying: Pages will use an enabled config as the source of truth. Preserve original bindings and isolate previews.');
     return;
   }
 

@@ -374,7 +374,7 @@ async function main() {
 
     // 11c 旧的 GET 仍不写入，只有显式、同源 JSON POST 才建表
     resetSchemaCache();
-    const fresh = emptyEnv();
+    const fresh = { ...emptyEnv(), img_url: blank.img_url };
     const oldGet = await call(fresh, '?apply=1', 'GET');
     check('[11c] 旧 GET apply 返回 405 且不写入', oldGet.status === 405 && tables(fresh).length === 0);
     const crossed = await call(fresh, '?apply=1', 'POST', {
@@ -521,7 +521,7 @@ async function main() {
     const env = { ...prior, BASIC_USER: 'schema-test', BASIC_PASS: 'synthetic-only', img_url: {
       async get() { return null; }, list() {}, put() { throw new Error('unexpected KV write'); },
     } };
-    const full = { ...emptyEnv(), BASIC_USER: env.BASIC_USER, BASIC_PASS: env.BASIC_PASS };
+    const full = { ...emptyEnv(), BASIC_USER: env.BASIC_USER, BASIC_PASS: env.BASIC_PASS, img_url: env.img_url };
     const token = await createSession(full.BASIC_USER, full, new Request('https://example.test'), { durationMs: 60_000 });
     const row = full._db.prepare('SELECT * FROM auth_sessions').get();
     const fields = Object.keys(row);

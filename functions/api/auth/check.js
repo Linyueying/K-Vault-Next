@@ -167,7 +167,7 @@ export async function onRequestGet(context) {
     }
 
     if (authResult.reason === 'session-unavailable') {
-      return jsonResponse({ authenticated: false, authRequired: true, error: 'Session verification unavailable' }, 503);
+      return jsonResponse({ authenticated: false, authRequired: true, code: 'SESSION_UNAVAILABLE', error: 'Session verification unavailable' }, 503);
     }
 
     // 未登录响应只留「能不能进」的判定依据。
