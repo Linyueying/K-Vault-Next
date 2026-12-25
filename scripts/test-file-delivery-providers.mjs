@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { onRequest } from '../functions/file/[[path]].js';
+import { uploadToGitHub } from '../functions/utils/github.js';
 import { STORAGE_CAPABILITIES, STORAGE_MODES } from '../functions/utils/storage-capabilities.js';
 
 // Exercise the public entry and the real adapter. Only KV and the provider's
@@ -194,4 +195,97 @@ test('WebDAV GET: a first terminal error is cancelled, but a failure after auth 
   assert.equal(budget.headers.get('Retry-After'), '2');
   assert.match(budget.headers.get('Cache-Control'), /no-store/);
   assert.deepEqual(auth, ['Bearer', 'Basic']);
+});
+
+
+for (const tag of ['', 'configured-release']) {
+  test('GitHub legacy file GET and HEAD cannot create a missing ' + (tag || 'latest release'), async t => {
+    const key = 'github:legacy.bin';
+    const metadata = { storageType: 'github', githubMode: 'releases', githubAssetName: 'legacy.bin',
+      fileName: 'legacy.bin', fileSize: 4 };
+    const env = { GITHUB_API_BASE: 'https://github.fixture.invalid', GITHUB_REPO: 'fixture/repo',
+      GITHUB_TOKEN: 'fixture', GITHUB_RELEASE_TAG: tag, img_url: {
+        async getWithMetadata(id) { return id === key ? { value: '', metadata } : { value: null, metadata: null }; },
+      } };
+    const lookup = '/repos/fixture/repo/releases/' + (tag ? 'tags/' + tag : 'latest');
+    const listed = '/repos/fixture/repo/releases/77/assets';
+    const binary = '/repos/fixture/repo/releases/assets/88';
+    const calls = [];
+    let status;
+    t.mock.method(console, 'error', () => {});
+    t.mock.method(globalThis, 'fetch', async (url, init = {}) => {
+      const req = new Request(url, init);
+      const path = new URL(req.url).pathname;
+      calls.push([req.method, path]);
+      assert.equal(new URL(req.url).origin, env.GITHUB_API_BASE);
+      assert.equal(req.headers.get('Authorization'), 'Bearer fixture');
+      if (path === lookup) return status === 200
+        ? Response.json({ id: 77 }) : new Response('fixture upstream fault', { status });
+      // Model the old write path without creating anything outside the test.
+      if (req.method === 'POST') return Response.json({ id: 77 });
+      if (path === listed) return Response.json(status === 200 ? [{ id: 88, name: 'legacy.bin', size: 4 }] : []);
+      if (path === binary) {
+        assert.equal(req.headers.get('Accept'), 'application/octet-stream');
+        return new Response('abcd', { headers: { 'Content-Length': '4' } });
+      }
+      assert.fail('unexpected fixture path: ' + path);
+    });
+    for (const method of ['GET', 'HEAD']) {
+      for (status of [404, 200, 401, 403, 503]) {
+        calls.length = 0;
+        const response = await onRequest({
+          request: new Request('https://vault.test/file/' + key, { method }), params: { path: key }, env,
+        });
+        assert.equal(response.status, status === 200 || status === 404 ? status : 502);
+        if (method === 'HEAD') assert.equal(response.body, null);
+        else if (status === 200) assert.equal(await response.text(), 'abcd');
+        else if (status !== 404) assert.equal(await response.text(), 'File proxy error');
+        assert.deepEqual(calls, status === 200 ? [['GET', lookup], ['GET', listed], ['GET', binary]]
+          : [['GET', lookup]], 'only successful lookup may open an asset; reads never create a release');
+      }
+    }
+    // A recorded release ID must still resolve its own asset without consulting the latest tag.
+    metadata.githubReleaseId = 77;
+    status = 200;
+    calls.length = 0;
+    const direct = await onRequest({
+      request: new Request('https://vault.test/file/' + key), params: { path: key }, env,
+    });
+    assert.equal(await direct.text(), 'abcd');
+    assert.deepEqual(calls, [['GET', listed], ['GET', binary]]);
+  });
+}
+
+test('GitHub upload may still create its configured release before writing a new asset', async t => {
+  const origin = 'https://github.fixture.invalid';
+  const env = { GITHUB_API_BASE: origin, GITHUB_REPO: 'fixture/repo', GITHUB_TOKEN: 'fixture',
+    GITHUB_RELEASE_TAG: 'upload-release' };
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (input, init = {}) => {
+    const req = new Request(input, init);
+    const url = new URL(req.url);
+    assert.equal(url.origin, origin);
+    calls.push([req.method, url.pathname]);
+    if (url.pathname.endsWith('/tags/upload-release')) return new Response(null, { status: 404 });
+    if (url.pathname.endsWith('/repos/fixture/repo/releases')) {
+      assert.equal(req.method, 'POST');
+      assert.equal((await req.json()).tag_name, 'upload-release');
+      return Response.json({ id: 99, upload_url: origin + '/fixture-upload{?name}' });
+    }
+    if (url.pathname.endsWith('/releases/99/assets')) return Response.json([]);
+    assert.equal(url.pathname, '/fixture-upload');
+    assert.equal(url.searchParams.get('name'), 'new.bin');
+    assert.equal(req.method, 'POST');
+    assert.equal(await req.text(), 'test');
+    return Response.json({ id: 102, name: 'new.bin' });
+  });
+  const result = await uploadToGitHub(new TextEncoder().encode('test').buffer, 'new.bin', 'new.bin', 'application/octet-stream', env);
+  assert.equal(result.metadata.githubReleaseId, 99);
+  assert.equal(result.metadata.githubAssetId, 102);
+  assert.deepEqual(calls, [
+    ['GET', '/repos/fixture/repo/releases/tags/upload-release'],
+    ['POST', '/repos/fixture/repo/releases'],
+    ['GET', '/repos/fixture/repo/releases/99/assets'],
+    ['POST', '/fixture-upload'],
+  ]);
 });
