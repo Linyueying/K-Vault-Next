@@ -182,8 +182,6 @@
     {"rule":"sensitive-log","path":"functions/utils/file-record.js","key":"ea7f2bee3b9e58188db96099","count":1},
     {"rule":"sensitive-log","path":"functions/utils/file-trash.js","key":"7f29407543c99a56884f505b","count":1},
     {"rule":"sensitive-log","path":"functions/utils/file-trash.js","key":"fda9f5ff328412289fc055ea","count":1},
-    {"rule":"sensitive-log","path":"functions/utils/guest.js","key":"8cc2a920048c9a4574d77328","count":1},
-    {"rule":"sensitive-log","path":"functions/utils/guest.js","key":"bf8aa060d3dcf4a9f42de8c0","count":1},
     {"rule":"sensitive-log","path":"functions/utils/huggingface.js","key":"d9ac25b9fda39ab815f48c25","count":1},
     {"rule":"sensitive-log","path":"functions/utils/idempotency.js","key":"0e4c811006bbb93a5ddc7d78","count":1},
     {"rule":"sensitive-log","path":"functions/utils/idempotency.js","key":"2d5828becb6b55eb5448c2b1","count":1},

@@ -26,7 +26,7 @@ import {
   SIGNED_LINK_SECRET_MISSING_MESSAGE,
 } from "../utils/telegram.js";
 import { checkAuthentication, isAuthRequired } from "../utils/auth.js";
-import { checkGuestUpload, incrementGuestCount } from "../utils/guest.js";
+import { checkGuestUpload, createGuestAdmission, GuestAdmissionDenied } from "../utils/guest.js";
 import { canDiscardUncommittedFile } from "../utils/file-record.js";
 import {
   buildShareSummary,
@@ -566,13 +566,14 @@ async function mirrorUrl(context, body, { signal, report, guestLimit, shareOptio
       },
     });
 
+    const admission = isAdmin ? null : createGuestAdmission(request, env);
     const commit = uploadRecordWriter(shareOptions, persistMirrorMetadata);
     let response;
     if (storage === "r2") {
       response = await uploadToR2(chunks, fileName, extension, contentType, totalBytes, env, folderPath, signal, commit, {
         report,
         details,
-      }, wholeBody);
+      }, wholeBody, admission);
     } else if (useTelegramChunked) {
       response = await uploadToTelegramChunked(
         chunks,
@@ -585,7 +586,7 @@ async function mirrorUrl(context, body, { signal, report, guestLimit, shareOptio
         folderPath,
         context,
         signal,
-        commit, { report, details }
+        commit, { report, details }, admission
       );
     } else {
       const content = await bufferRemoteFile(chunks, Math.min(maxBytes, guestLimit), totalBytes, {
@@ -595,10 +596,11 @@ async function mirrorUrl(context, body, { signal, report, guestLimit, shareOptio
       signal.throwIfAborted();
       if (storage === 'telegram') {
         response = await uploadToTelegram(content, fileName, extension, contentType, content.byteLength,
-          env, new URL(request.url).origin, folderPath, context, signal, commit);
+          env, new URL(request.url).origin, folderPath, context, signal, commit, admission);
       } else {
         // A missed response can hide a successful message, commit or versioned PUT.
         // Keep retry of the source GET independent from the destination write.
+        if (admission) await admission.beforeWrite(content.byteLength);
         try {
           const item = await saveBufferedUpload(env, storage, content, { fileName, extension, contentType, folderPath }, commit);
           response = jsonResponse([{ ...item, fileName, name: fileName, size: content.byteLength }]);
@@ -611,10 +613,11 @@ async function mirrorUrl(context, body, { signal, report, guestLimit, shareOptio
 
     if (response.ok) {
       report({ type: "phase", phase: "finalizing", ...details });
-      if (response.ok && !isAdmin) await incrementGuestCount(request, env);
+      if (admission) await admission.afterSuccess();
     }
     return response;
   } catch (error) {
+    if (error instanceof GuestAdmissionDenied) return error.toResponse();
     if (error instanceof UploadShareError) return jsonResponse({ error: error.message }, 409);
     if (error instanceof RemoteUploadError || error instanceof RangeFetchError) {
       if (error.code === 'TG_RATE_LIMITED') {
@@ -855,7 +858,7 @@ function appendCommonMetadata(metadata, folderPath) {
   };
 }
 
-async function postTelegramUpload(env, chatId, apiUrl, buildFormData, signal) {
+async function postTelegramUpload(env, chatId, apiUrl, buildFormData, signal, admission, knownSize) {
   const startedAt = Date.now();
   for (let attempt = 0; attempt < 2; attempt += 1) {
     if (signal?.aborted) {
@@ -866,6 +869,7 @@ async function postTelegramUpload(env, chatId, apiUrl, buildFormData, signal) {
     if (remaining > 0) {
       return { response: telegramRateLimitResponse(remaining, true) };
     }
+    if (admission) await admission.beforeWrite(knownSize);
     const controller = new AbortController();
     const onParentAbort = () => controller.abort();
     if (signal) signal.addEventListener("abort", onParentAbort, { once: true });
@@ -926,7 +930,7 @@ function formatTelegramUploadFailure(result) {
   return jsonResponse({ error: description }, status >= 500 ? 502 : 500);
 }
 
-async function uploadToTelegram(bytes, fileName, fileExtension, contentType, fileSize, env, fallbackOrigin = "", folderPath, context, signal, commit) {
+async function uploadToTelegram(bytes, fileName, fileExtension, contentType, fileSize, env, fallbackOrigin = "", folderPath, context, signal, commit, admission) {
   const blob = new Blob([bytes], { type: contentType });
   const file = new File([blob], fileName, { type: contentType });
   const chatId = envValue(env, 'TG_CHAT_ID');
@@ -944,7 +948,7 @@ async function uploadToTelegram(bytes, fileName, fileExtension, contentType, fil
       formData.append(field, file);
       return formData;
     },
-    signal
+    signal, admission, fileSize
   );
 
   if (primary.response?.ok) {
@@ -962,7 +966,7 @@ async function uploadToTelegram(bytes, fileName, fileExtension, contentType, fil
         docFormData.append("document", file);
         return docFormData;
       },
-      signal
+      signal, admission, fileSize
     );
     if (fallback.response?.ok) {
       return processTelegramSuccess(fallback.data, fileName, fileExtension, contentType, fileSize, env, fallbackOrigin, folderPath, context, commit);
@@ -1069,7 +1073,8 @@ async function uploadToTelegramChunked(
   context = null,
   signal = null,
   commit,
-  progressCtx = null
+  progressCtx = null,
+  admission = null
 ) {
   const chatId = envValue(env, "TG_CHAT_ID");
   const apiUrl = buildTelegramBotApiUrl(env, "sendDocument");
@@ -1112,7 +1117,7 @@ async function uploadToTelegramChunked(
         formData.append("document", partFile);
         return formData;
       },
-      signal
+      signal, admission, declaredTotalBytes || 0
     );
 
     if (!res.response?.ok) {
@@ -1185,7 +1190,7 @@ async function uploadToTelegramChunked(
         fallbackOrigin,
         folderPath,
         context,
-        signal, commit
+        signal, commit, admission
       );
     }
 
@@ -1259,6 +1264,7 @@ async function uploadToTelegramChunked(
       totalChunks: telegramChunks.length,
     }]);
   } catch (error) {
+    if (error instanceof GuestAdmissionDenied) throw error;
     if (!metadataKey || await canDiscardUncommittedFile(env, metadataKey)) await rollbackUploadedChunks();
     if (error instanceof UploadShareError) throw error;
     if (error instanceof RemoteUploadError) throw error;
@@ -1268,7 +1274,7 @@ async function uploadToTelegramChunked(
   }
 }
 
-async function writeRemoteR2Object(bucket, objectKey, chunks, options, totalBytes, signal, progressCtx, wholeBody) {
+async function writeRemoteR2Object(bucket, objectKey, chunks, options, totalBytes, signal, progressCtx, wholeBody, admission) {
   // readRemoteChunks rejects excess identity bytes before yielding them. Other
   // sources have no trustworthy remaining length, so keep the full part buffer.
   const allocatePart = (start) => new Uint8Array(
@@ -1321,10 +1327,13 @@ async function writeRemoteR2Object(bucket, objectKey, chunks, options, totalByte
       while (offset < chunk.byteLength) {
         if (buffered === buffer.byteLength) {
           signal.throwIfAborted();
-          multipart ??= await retryR2Op(
-            () => bucket.createMultipartUpload(objectKey, options),
-            { maxAttempts: 3, baseDelayMs: 200, maxDelayMs: 1200, signal }
-          );
+          if (!multipart) {
+            if (admission) await admission.beforeWrite(totalBytes || 0);
+            multipart = await retryR2Op(
+              () => bucket.createMultipartUpload(objectKey, options),
+              { maxAttempts: 3, baseDelayMs: 200, maxDelayMs: 1200, signal }
+            );
+          }
           const partNumber = nextPartNumber++;
           await enqueuePartUpload(partNumber, buffer);
           buffer = allocatePart(size + offset);
@@ -1355,6 +1364,7 @@ async function writeRemoteR2Object(bucket, objectKey, chunks, options, totalByte
       completionDispatched = true;
       await confirmR2MirrorWrite(bucket, objectKey, size, options.customMetadata.transferId, () => multipart.complete(parts));
     } else {
+      if (admission) await admission.beforeWrite(size);
       await confirmR2MirrorWrite(bucket, objectKey, size, options.customMetadata.transferId, () => bucket.put(objectKey, lastPart, options));
     }
     return size;
@@ -1384,7 +1394,7 @@ function unknownR2Mirror(key, reference) {
   });
 }
 
-async function uploadToR2(chunks, fileName, fileExtension, contentType, totalBytes, env, folderPath, signal, commit, progressCtx, wholeBody) {
+async function uploadToR2(chunks, fileName, fileExtension, contentType, totalBytes, env, folderPath, signal, commit, progressCtx, wholeBody, admission) {
   let objectKey = null;
   let objectWritten = false;
   let fileSize;
@@ -1403,7 +1413,8 @@ async function uploadToR2(chunks, fileName, fileExtension, contentType, totalByt
       totalBytes,
       signal,
       progressCtx,
-      wholeBody
+      wholeBody,
+      admission
     );
     objectWritten = true;
 
@@ -1433,6 +1444,7 @@ async function uploadToR2(chunks, fileName, fileExtension, contentType, totalByt
       size: fileSize,
     }]);
   } catch (error) {
+    if (error instanceof GuestAdmissionDenied) throw error;
     if (objectWritten && objectKey) {
       // The index write can also succeed and lose its response. Reuse the
       // current record (including protection) instead of deleting or rewriting it.
