@@ -431,3 +431,148 @@ test('legacy same-content files preserve independent fingerprints and identity d
     ['r2:duplicate-a','copy-a','fixture-duplicate-sha'], ['r2:duplicate-b','copy-b','fixture-duplicate-sha'],
   ]);
 });
+
+const telegramFixtureId = character => character.repeat(48);
+const telegramIndex = (extra = {}) => ({
+  storageType: 'telegram', fileName: 'clip.bin', fileSize: 48,
+  chunked: true, TimeStamp: 1700000000000, folderPath: 'photos', ...extra,
+});
+
+test('Telegram migration admits complete long value manifests and independently readable ordinary legacy IDs', async t => {
+  const env = fixture(t);
+  env.KVAULT_LEGACY_KV_IMPORT = '1';
+  const index = telegramIndex({fileSize: 192});
+  const telegramChunks = Array.from({length: 48}, (_, i) => ({
+    i, size: 4, fileId: telegramFixtureId(String(i % 10)) + i,
+  }));
+  const complete = {
+    ...index, telegramChunked: true, telegramChunks, telegramChunkSize: 4,
+    telegramFileId: telegramChunks[0].fileId,
+  };
+  const serialized = JSON.stringify(complete);
+  assert.ok(Buffer.byteLength(serialized) > 1024);
+  await env.img_url.put('telegram:tg_fixture.bin', serialized, {metadata: index});
+  // Old ordinary direct link and an assembled (not virtual) chunk upload.
+  // Neither needs a message ID that would make it deletable.
+  const ordinary = telegramIndex();
+  const ordinaryKey = telegramFixtureId('A') + '.bin';
+  await env.img_url.put(ordinaryKey, '', {metadata: ordinary});
+  const explicitOrdinaryKey = telegramFixtureId('Z') + '.bin';
+  await env.img_url.put(explicitOrdinaryKey, '', {metadata: {...ordinary, telegramChunked:false}});
+  const providerFileId = 'tg_' + 'L'.repeat(45);
+  const providerKey = providerFileId + '.bin';
+  await env.img_url.put(providerKey, '', {
+    metadata:{...ordinary, telegramChunked:false, telegramFileId:providerFileId},
+  });
+  await env.img_url.put('doc:assembled.bin', '', {
+    metadata: telegramIndex({telegramFileId: telegramFixtureId('B')}),
+  });
+  assert.equal((await request(env, 'start')).phase, 'checking');
+  const completed = await finishMigration(env);
+  assert.equal(completed.phase, 'ready');
+  const row = env._db.prepare("SELECT storage_extra FROM files WHERE id='tg_fixture.bin'").get();
+  assert.deepEqual(JSON.parse(row.storage_extra).telegramChunks, telegramChunks);
+  assert.equal(env._db.prepare('SELECT kv_key FROM files WHERE id=?').get(ordinaryKey).kv_key, ordinaryKey);
+  assert.equal(JSON.parse(env._db.prepare("SELECT storage_extra FROM files WHERE id='assembled.bin'").get().storage_extra).telegramFileId,
+    telegramFixtureId('B'));
+  assert.equal(JSON.parse(env._db.prepare('SELECT storage_extra FROM files WHERE id=?')
+    .get(explicitOrdinaryKey).storage_extra).telegramChunked, false, 'validate a copy; preserve the recorded false marker');
+  assert.equal(JSON.parse(env._db.prepare('SELECT storage_extra FROM files WHERE id=?')
+    .get(providerKey).storage_extra).telegramFileId, providerFileId,
+    'a real ordinary locator may start with tg_ without having a generated virtual ID shape');
+  const cleanup = await finishCleanup(env);
+  assert.deepEqual([cleanup.cleanup.deleted, cleanup.cleanup.retained], [5, 0]);
+});
+
+test('Telegram migration cannot promote erased manifests, virtual first-part locators or invalid manifests', async t => {
+  const env = fixture(t);
+  env.KVAULT_LEGACY_KV_IMPORT = '1';
+  const index = telegramIndex();
+  const bad = [
+    ['doc:fixture-chunk.bin', '', index],
+    ['telegram:tg_erased.bin', '', {...index, telegramFileId: telegramFixtureId('C')}],
+    ['telegram:tg_wrong-size.bin', JSON.stringify({...index, telegramChunked: true,
+      telegramChunks: [{i: 0, size: 32, fileId: telegramFixtureId('D')}]}), index],
+    ['telegram:tg_bad-index.bin', JSON.stringify({...index, telegramChunked: true,
+      telegramChunks: [{i: 1, size: 48, fileId: telegramFixtureId('E')}]}), index],
+    ['telegram:tg_false.bin', '', {...index, telegramChunked:false, telegramFileId:telegramFixtureId('I')}],
+    ['doc:tg_' + 'a'.repeat(32) + '.bin', '', {...index, telegramChunked:false, telegramFileId:telegramFixtureId('M')}],
+    ['doc:tg_1700000000000_abcdef.bin', '', {...index, telegramFileId:telegramFixtureId('N')}],
+    [telegramFixtureId('J') + '.bin', JSON.stringify({...index, telegramChunked:false,
+      telegramChunks:[{i:0,size:48,fileId:telegramFixtureId('J')}]}), index],
+    [telegramFixtureId('K') + '.bin', '', {...index, telegramChunked:false, telegramChunkSize:48,
+      telegramFileId:telegramFixtureId('K')}],
+  ];
+  for (const [key, value, metadata] of bad) await env.img_url.put(key, value, {metadata});
+  await request(env, 'start');
+  const completed = await finishMigration(env);
+  assert.equal(completed.phase, 'review');
+  assert.equal(completed.conflicts.file_metadata, bad.length);
+  assert.equal(env._db.prepare('SELECT ready_at FROM deployment_d1_upgrade').get().ready_at, null);
+  assert.equal(env._db.prepare('SELECT COUNT(*) AS n FROM files').get().n, 0);
+  assert.equal(await env.img_url.get('config:d1-authority'), null);
+  assert.equal((await request(env, 'cleanup')).phase, 'review');
+  for (const [key, value, metadata] of bad)
+    assert.deepEqual(await env.img_url.getWithMetadata(key), {value, metadata});
+});
+
+test('v4 interrupted Telegram verification is rechecked before publishing authority', async t => {
+  for (const staged of [false, true]) await t.test(staged ? 'ready timestamp without authority' : 'already scanned but incomplete', async t => {
+    const env = fixture(t);
+    const databaseId = 'telegram-fixture-db';
+    const key = 'doc:fixture-chunk.bin', metadata = telegramIndex();
+    // Old implementation had already accepted this incomplete row: a
+    // pending batch or a lost authority publication must not skip rechecking.
+    await prepareFileRecord(env, 'fixture-chunk.bin', key, metadata).run();
+    await env.img_url.put(key, '', {metadata});
+    await env.img_url.put('config:d1-migration', databaseId);
+    env._db.prepare(
+      'INSERT INTO deployment_d1_upgrade(singleton,database_id,state,ready_at) VALUES(1,?,?,?)'
+    ).run(databaseId, JSON.stringify({
+      manual:true, active:!staged, complete:true, lastPage:true,
+      pending:[], verificationVersion:4,
+    }), staged ? file.TimeStamp : null);
+    const result = await finishMigration(env);
+    assert.equal(result.phase, 'review');
+    assert.deepEqual(result.conflicts, {file_metadata:1});
+    assert.equal(await env.img_url.get('config:d1-authority'), null);
+    assert.equal(env._db.prepare('SELECT ready_at FROM deployment_d1_upgrade').get().ready_at, null);
+    assert.deepEqual(await env.img_url.getWithMetadata(key), {value:'',metadata});
+  });
+});
+
+test('already-ready cleanup retains damaged Telegram sources and an unequal D1 locator without changing readiness', async t => {
+  const env = fixture(t);
+  // Reproduce an old version that had already accepted the damaged mirror.
+  // This does not restart or rewrite the established cutover state.
+  assert.equal((await request(env, 'start')).phase, 'checking');
+  const ready = await finishMigration(env);
+  assert.equal(ready.phase, 'ready');
+  const damaged = telegramIndex({shareSlug:'legacy-source'});
+  const damagedKey = 'doc:fixture-chunk.bin';
+  await prepareFileRecord(env, 'fixture-chunk.bin', damagedKey, damaged).run();
+  await env.img_url.put(damagedKey, '', {metadata: damaged});
+  await env.img_url.put('share_slug:legacy-source', damagedKey);
+  await env.img_url.put('dlc:'+damagedKey, '3');
+  const ordinaryKey = telegramFixtureId('F') + '.bin';
+  const ordinary = telegramIndex({chunked:false});
+  await prepareFileRecord(env, ordinaryKey, ordinaryKey,
+    {...ordinary, telegramFileId: telegramFixtureId('G')}).run();
+  await env.img_url.put(ordinaryKey, '', {metadata: ordinary});
+  // The same Telegram file_id, but different provider scoping (an added
+  // Collect pin that the ordinary legacy source does not contain).
+  const pinnedKey = telegramFixtureId('H') + '.bin';
+  const pinned = telegramIndex({telegramFileId: telegramFixtureId('H'), chunked:false});
+  await prepareFileRecord(env, pinnedKey, pinnedKey,
+    {...pinned, collectTelegram:{botId:'123456',chatId:'-999999'}}).run();
+  await env.img_url.put(pinnedKey, '', {metadata:pinned});
+  const final = await finishCleanup(env);
+  assert.equal(final.phase, 'ready');
+  assert.equal(final.readyAt, ready.readyAt);
+  assert.deepEqual([final.cleanup.deleted, final.cleanup.retained], [0, 3]);
+  assert.deepEqual(await env.img_url.getWithMetadata(damagedKey), {value:'', metadata:damaged});
+  assert.equal(await env.img_url.get('share_slug:legacy-source'), damagedKey);
+  assert.equal(await env.img_url.get('dlc:'+damagedKey), '3');
+  assert.deepEqual(await env.img_url.getWithMetadata(ordinaryKey), {value:'', metadata:ordinary});
+  assert.deepEqual(await env.img_url.getWithMetadata(pinnedKey), {value:'', metadata:pinned});
+});
