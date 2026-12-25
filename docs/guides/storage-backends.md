@@ -86,6 +86,8 @@ curl "https://api.telegram.org/bot<YOUR_BOT_TOKEN>/getWebhookInfo"
 
 > **可选取舍：** 若希望使用不登记文件元数据的签名直链，可额外设置 `TELEGRAM_METADATA_MODE=off`（或旧配置 `TELEGRAM_SKIP_METADATA=1`），并配置可用签名直链。此类新文件不创建管理索引，不能使用依赖文件元数据的管理操作。REST `/api/v1/upload` 的无元数据签名回执保留原直链/分享链接、`links.delete: null`；新的 `password`、`expires_in`、`slug` 等需登记的分享设置返回 409，而非忽略。未启用可用签名直链时，新的 REST Telegram 上传在发送文件前返回 409 `TELEGRAM_METADATA_REQUIRED`；请启用元数据或配置签名直链。以前未登记却返回 200 的裸 ID 不代表存在可用的 D1 文件记录。此前已确认的任务回执及显式查重命中的 D1 文件仍可复用；不会清除历史记录，也不会自动改变配置。
 
+网页普通上传（`POST /upload`，含原始正文模式）、单请求 URL 转存（`/api/upload-from-url`）与 REST 图片导入（`/api/v1/import`）在实际选择 Telegram 且关闭元数据时，必须有可用的签名直链。未配置时，发送到 Telegram 前返回 409 `TELEGRAM_METADATA_REQUIRED`（NDJSON 转存查看最后 result 事件）。有意保留 URL 已实际选定 R2/S3 等节点的智能选择与超限回退，以及 REST 导入显式查重直接命中已有 D1 文件；不自动变更存储选项或配置。已有文件和已记录回执不清除。
+
 ### KV 存储（图片管理，必需）
 
 启用图片管理功能需要配置 KV：

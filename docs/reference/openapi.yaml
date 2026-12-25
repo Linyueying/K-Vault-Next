@@ -169,6 +169,12 @@ paths:
         '400': { description: 'Missing or invalid source, including a blocked redirect.' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/PolicyDenied' }
+        '409':
+          description: |
+            TELEGRAM_METADATA_REQUIRED: a new Telegram import requires
+            either file metadata registration or usable signed links. An
+            explicit existing D1 content hit can still return; source
+            bytes may have been read, but no new Telegram send occurs.
         '413': { $ref: '#/components/responses/TooLarge' }
         '415':
           description: Unsupported media type (e.g. SVG) or MIME mismatch
@@ -216,7 +222,13 @@ paths:
       responses:
         '200': {description: 'An array containing the published item and its src.'}
         '403': {description: 'Guest upload disabled or restricted.'}
-        '409': {description: 'Share conflict, or UPLOAD_RESULT_UNKNOWN after an unconfirmed write. Do not replay or switch to multipart on an unknown result.'}
+        '409':
+          description: |
+            Share conflict; TELEGRAM_METADATA_REQUIRED refuses a new
+            Telegram upload without metadata or usable signed links before
+            any target send (multipart and raw); UPLOAD_RESULT_UNKNOWN
+            after an unconfirmed write requires reconciliation, not replay
+            or switching to multipart.
         '413': {description: 'File exceeds the selected limit or multipart body exceeds 41 MiB including framing.'}
         '415': {description: 'Unsupported representation. Only a pre-write USE_MULTIPART code authorizes resending as multipart.'}
         '429': {description: 'Rate or guest quota limit.'}
@@ -406,6 +418,13 @@ paths:
       responses:
         '200': {description: Probe result or mirror result (or an NDJSON stream; inspect the terminal event).}
         '403': {description: Guest access or protected sharing denied.}
+        '409':
+          description: |
+            TELEGRAM_METADATA_REQUIRED: the selected destination is Telegram
+            without metadata or usable signed links. No new Telegram send;
+            the source body is canceled. For NDJSON inspect the terminal
+            result event (outer HTTP 200). Already selected non-Telegram
+            storage/fallbacks retain their normal behavior.
         '413': {description: Source exceeds the policy or target limit.}
         '500': {description: 'UPLOAD_RESULT_UNKNOWN: an unconfirmed buffered target write must not be resent automatically.'}
   /api/chunked-upload/url-chunk:

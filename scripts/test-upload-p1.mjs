@@ -1965,3 +1965,223 @@ test('v1 genuine Telegram unknown result retains its existing replay contract',a
 });
 
 import './test-v1-idempotency-authority.mjs';
+
+
+let ordinaryTelegramFixtureNumber = 0;
+const ordinaryTelegramImage = Uint8Array.of(137,80,78,71,13,10,26,10,1,2,3,4);
+
+// The public site's required bindings and real authenticated entry are used.
+// All origin and provider bodies are synthetic, with no external fetch.
+async function ordinaryTelegramEntryFixture(t,{mode='off',signed=false,bytes=ordinaryTelegramImage}={}) {
+  const [{onRequest:site},{onRequest:v1},{onRequestPost:importImage},{createApiToken},{parseSignedTelegramFileId:parseSigned}] =
+    await Promise.all([import('../functions/_middleware.js'),import('../functions/api/v1/_middleware.js'),
+      import('../functions/api/v1/import.js'),import('../functions/utils/api-token.js'),import('../functions/utils/telegram.js')]);
+  const m=makeMigratedEnv();
+  t.after(()=>m._db.close());
+  const n=++ordinaryTelegramFixtureNumber, marker='ordinary-tg-mode-'+n, kv=makeKv();
+  const get=kv.get.bind(kv),put=kv.put.bind(kv);
+  const fileWrites=[];
+  kv.get=(key,options)=>get(key,options==='json'?{type:'json'}:options);
+  kv.put=async(key,value,options)=>{
+    if(options?.metadata?.storageType||key.startsWith('sha_dup:'))fileWrites.push(key);
+    return put(key,value,options);
+  };
+  m._db.prepare('INSERT INTO deployment_d1_upgrade(singleton,database_id,ready_at) VALUES(1,?,?)').run(marker,Date.now());
+  await kv.put('config:d1-authority',JSON.stringify({databaseId:marker,activatedAt:Date.now()}));
+  const observed={telegram:0,r2:0,s3:0,origins:0,readBytes:0,cancels:0,rawReadBytes:0};
+  const tgId='ordinary-tg-mode-file-'+n;
+  const env={...m,img_url:kv,KV_LEGACY_WRITE:'false',BASIC_USER:'local-admin',BASIC_PASS:'fixture',
+    TG_BOT_TOKEN:'fixture',TG_CHAT_ID:'fixture',CUSTOM_BOT_API_URL:'https://telegram.example',TG_UPLOAD_NOTIFY:'false',
+    FILE_URL_SECRET:'fixture-only-link-secret',TELEGRAM_METADATA_MODE:mode,TELEGRAM_LINK_MODE:signed?'signed':'plain',
+    R2_BUCKET:{async put(key,body){
+      assert.deepEqual(new Uint8Array(await new Response(body).arrayBuffer()),bytes);observed.r2++;
+    }},
+    S3_ENDPOINT:'https://s3.example',S3_BUCKET:'fixture',S3_REGION:'us-east-1',
+    S3_ACCESS_KEY_ID:'fixture-id',S3_SECRET_ACCESS_KEY:'fixture-secret'};
+  const {token}=await createApiToken({name:'ordinary local import fixture',scopes:['upload'],
+    policies:{folderPrefix:'docs',allowedStorages:['telegram','r2','s3']}},env);
+  t.mock.method(globalThis,'fetch',async(url,init)=>{
+    const host=new URL(url).hostname;
+    if(host==='origin.example'){
+      observed.origins++;
+      let offset=0;
+      return new Response(new ReadableStream({
+        pull(controller){
+          if(offset===bytes.length){controller.close();return;}
+          const part=bytes.subarray(offset,offset+512*1024);
+          offset+=part.length;observed.readBytes+=part.length;controller.enqueue(part);
+        },
+        cancel(){observed.cancels++;}
+      },{highWaterMark:0}),{headers:{'Content-Type':'image/png','Content-Length':String(bytes.length)}});
+    }
+    if(host==='s3.example'){
+      assert.equal(init.method,'PUT');
+      assert.equal(await new Response(init.body).arrayBuffer().then(x=>createHash('sha256').update(Buffer.from(x)).digest('hex')),
+        createHash('sha256').update(bytes).digest('hex'));
+      observed.s3++;
+      return new Response(null,{headers:{'x-amz-version-id':'ordinary-fixture-version'}});
+    }
+    assert.equal(host,'telegram.example');
+    assert.ok(String(url).endsWith('/sendDocument'));
+    const form=init.body instanceof FormData?init.body:await new Response(init.body,{headers:init.headers}).formData();
+    const file=form.get('document');
+    assert.deepEqual(new Uint8Array(await file.arrayBuffer()),bytes);
+    observed.telegram++;
+    return Response.json({ok:true,result:{message_id:observed.telegram,document:{file_id:tgId,file_size:bytes.length}}});
+  });
+  async function send(route,{fields={},progress=false,raw=false}={}){
+    const headers={Authorization:route==='import'?'Bearer '+token:'Basic '+btoa('local-admin:fixture'),
+      'CF-Connecting-IP':`203.0.113.${50+n}`,Accept:progress?'application/x-ndjson':'application/json'};
+    const path={direct:'/upload',mirror:'/api/upload-from-url',import:'/api/v1/import'}[route];
+    let body, duplex;
+    if(raw){
+      assert.equal(route,'direct');
+      headers['Content-Type']='application/octet-stream';
+      headers['Content-Length']=String(bytes.length);
+      headers['X-Telegram-File']=encodeURIComponent(JSON.stringify({
+        name:'photo.png',size:bytes.length,type:'image/png',fields:{folderPath:'docs'},
+      }));
+      let sent=false;
+      body=new ReadableStream({pull(controller){
+        if(sent){controller.close();return;}sent=true;
+        observed.rawReadBytes+=bytes.length;controller.enqueue(bytes);
+      }},{highWaterMark:0});
+      duplex='half';
+    }else if(route==='direct'){
+      body=new FormData();body.set('file',new File([bytes],'photo.png',{type:'image/png'}));
+      body.set('storageMode','telegram');body.set('folderPath','docs');
+      for(const [key,value] of Object.entries(fields))body.set(key,value);
+    }else{
+      headers['Content-Type']='application/json';
+      body=JSON.stringify({url:'https://origin.example/photo.png',storage:'telegram',storageMode:'telegram',folderPath:'docs',...fields});
+    }
+    const request=new Request('https://example.test'+path,{method:'POST',headers,body,...(duplex?{duplex}:{})});
+    const pending=[],ctx={request,env,data:{},waitUntil(p){pending.push(Promise.resolve(p));}};
+    const handler={direct:directUpload,mirror,import:importImage}[route];
+    ctx.next=route==='import'?()=>v1({...ctx,next:()=>handler(ctx)}):()=>handler(ctx);
+    const response=await site(ctx);
+    const data=progress?(await response.text()).trim().split('\n').map(line=>JSON.parse(line)):await response.json();
+    await Promise.allSettled(pending);
+    return {response,data};
+  }
+  return {env,send,parseSigned,tgId,observed,fileWrites,
+    rows:()=>m._db.prepare('SELECT * FROM files WHERE is_folder=0 ORDER BY kv_key').all()};
+}
+
+test('ordinary Telegram entries require a usable file-reference mode before a new provider send',async t=>{
+  for(const route of ['direct','mirror','import']){
+    await t.test(route,async t=>{
+      for(const mode of ['on','off-unsigned','off-signed']) await t.test(mode,async t=>{
+        const f=await ordinaryTelegramEntryFixture(t,{mode:mode==='on'?'on':'off',signed:mode==='off-signed'});
+        const result=await f.send(route);
+        if(mode==='off-unsigned'){
+          assert.equal(result.response.status,409,JSON.stringify(result.data));
+          assert.equal(result.response.headers.get('Cache-Control'),'no-store');
+          const err=result.data.error;
+          assert.equal(typeof err==='object'?err.code:result.data.code,'TELEGRAM_METADATA_REQUIRED');
+          assert.equal(f.observed.telegram,0);
+          assert.equal(f.rows().length,0);
+          assert.equal(f.fileWrites.length,0);
+          if(route==='mirror'){
+            assert.equal(f.observed.origins,1);
+            assert.equal(f.observed.readBytes,0);
+            assert.equal(f.observed.cancels,1);
+          }
+        }else{
+          assert.equal(result.response.status,route==='import'?201:200,JSON.stringify(result.data));
+          assert.equal(f.observed.telegram,1);
+          const src=result.data[0]?.src||result.data.data.links.download;
+          const directId=decodeURIComponent(new URL(src,'https://example.test').pathname.slice('/file/'.length));
+          if(mode==='off-signed'){
+            assert.equal((await f.parseSigned(directId,f.env)).fileId,f.tgId);
+            assert.equal(f.rows().length,0);
+            assert.equal(f.fileWrites.length,0);
+          }else{
+            assert.equal(directId,f.tgId+'.png');
+            assert.equal(f.rows().length,1);
+            assert.equal(f.rows()[0].kv_key,directId);
+            assert.equal(f.rows()[0].file_size,ordinaryTelegramImage.length);
+          }
+        }
+      });
+    });
+  }
+});
+
+test('raw direct Telegram configuration error does not consume the body or fall back to another send',async t=>{
+  const {installFixedLengthStream}=await import('./test-utils.mjs');
+  const original=globalThis.FixedLengthStream;
+  installFixedLengthStream();
+  t.after(()=>{if(original)globalThis.FixedLengthStream=original;else delete globalThis.FixedLengthStream;});
+  const f=await ordinaryTelegramEntryFixture(t);
+  // Only the configuration gate is in scope; no provider send or stream pump
+  // is allowed. The normal raw descriptor and declared length are supplied.
+  const result=await f.send('direct',{raw:true});
+  assert.equal(result.response.status,409);
+  assert.equal(result.data.code,'TELEGRAM_METADATA_REQUIRED');
+  assert.equal(f.observed.rawReadBytes,0);
+  assert.equal(f.observed.telegram,0);
+  assert.equal(f.rows().length,0);
+});
+
+test('URL mirror auto selected Telegram refusal keeps the terminal NDJSON result and cancels source',async t=>{
+  const f=await ordinaryTelegramEntryFixture(t);
+  const result=await f.send('mirror',{fields:{storageMode:'auto'},progress:true});
+  assert.equal(result.response.status,200,'the progress stream retains its outer HTTP contract');
+  assert.match(result.response.headers.get('Cache-Control'),/no-store/);
+  const terminal=result.data.at(-1);
+  assert.equal(terminal.type,'result');
+  assert.equal(terminal.status,409);
+  assert.equal(terminal.data.code,'TELEGRAM_METADATA_REQUIRED');
+  assert.equal(terminal.data.retryable,false);
+  assert.equal(f.observed.readBytes,0);
+  assert.equal(f.observed.cancels,1);
+  assert.equal(f.observed.telegram,0);
+  assert.equal(f.rows().length,0);
+});
+
+test('Telegram configuration is not applied to the actual R2 or S3 target selected by the ordinary route',async t=>{
+  for(const [route,fields,target] of [
+    ['direct',{storageMode:'r2'},'r2'],
+    ['mirror',{storageMode:'auto',smartLargeMode:'r2',smartThreshold:1},'r2'],
+    ['import',{storage:'s3'},'s3'],
+  ]) await t.test(`${route} -> ${target}`,async t=>{
+    const f=await ordinaryTelegramEntryFixture(t);
+    const result=await f.send(route,{fields});
+    assert.equal(result.response.status,route==='import'?201:200,JSON.stringify(result.data));
+    assert.equal(f.observed.telegram,0);
+    assert.equal(f.observed[target],1);
+    assert.equal(f.rows().length,1);
+    assert.equal(f.rows()[0].storage,target);
+    assert.equal(f.rows()[0].file_size,ordinaryTelegramImage.length);
+  });
+  await t.test('explicit oversized Telegram mirror with configured S3 overflow',async t=>{
+    const bytes=new Uint8Array(21*MB);
+    bytes.set(ordinaryTelegramImage);bytes[bytes.length-1]=23;
+    const f=await ordinaryTelegramEntryFixture(t,{bytes});
+    const result=await f.send('mirror',{fields:{storageMode:'telegram',overflowFallback:true,overflowFallbackMode:'s3'}});
+    assert.equal(result.response.status,200,JSON.stringify(result.data));
+    assert.equal(f.observed.telegram,0);
+    assert.equal(f.observed.s3,1);
+    assert.equal(f.observed.readBytes,bytes.length);
+    assert.equal(f.rows()[0].storage,'s3');
+    assert.equal(f.rows()[0].file_size,bytes.length);
+  });
+});
+
+test('v1 import explicit existing D1 content hit is preserved before unsigned metadata-off new-send rejection',async t=>{
+  const f=await ordinaryTelegramEntryFixture(t,{mode:'on'});
+  const seed=await f.send('import',{fields:{deduplicate:true}});
+  assert.equal(seed.response.status,201,JSON.stringify(seed.data));
+  const saved=f.rows();
+  f.env.TELEGRAM_METADATA_MODE='off';
+  const hit=await f.send('import',{fields:{deduplicate:true}});
+  assert.equal(hit.response.status,200,JSON.stringify(hit.data));
+  assert.equal(hit.data.data.deduplicated,true);
+  assert.equal(hit.data.data.links.download,seed.data.data.links.download);
+  const denied=await f.send('import');
+  assert.equal(denied.response.status,409);
+  assert.equal(denied.data.error.code,'TELEGRAM_METADATA_REQUIRED');
+  assert.equal(f.observed.telegram,1);
+  assert.deepEqual(f.rows(),saved);
+});

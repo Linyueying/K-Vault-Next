@@ -17,6 +17,8 @@ import {
   buildTelegramDirectLink,
   buildTelegramBotApiUrl,
   buildTelegramDirectId,
+  canPublishTelegramDirectUpload,
+  TELEGRAM_DIRECT_METADATA_REQUIRED_MESSAGE,
   getTelegramUploadMethodAndField,
   pickTelegramFileId,
   sendTelegramUploadNotice,
@@ -227,6 +229,16 @@ async function handleDirectUpload(context, timing, /** @type {DirectUploadOption
           409
         );
       }
+    }
+
+    // A new unsigned Telegram file with no metadata would have no managed
+    // record to identify its bytes. Reject the actual Telegram target before
+    // either raw streaming or multipart sends anything to the provider.
+    if (storageMode === "telegram" && !canPublishTelegramDirectUpload(env)) {
+      return Response.json({ error: TELEGRAM_DIRECT_METADATA_REQUIRED_MESSAGE,
+        code: 'TELEGRAM_METADATA_REQUIRED', retryable: false }, {
+        status: 409, headers: { 'Cache-Control': 'no-store' },
+      });
     }
 
     const commit = uploadRecordWriter(shareOptions, writeMetadata);
