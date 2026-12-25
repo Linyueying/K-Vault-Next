@@ -126,6 +126,19 @@ async function browseFiles(env, after) {
 }
 
 export async function onRequest(context) {
+  try {
+    return await readList(context);
+  } catch (error) {
+    // A partial compatibility scan must not publish a successful list or
+    // stats. Keep D1 authority errors and unrelated error paths unchanged.
+    if (error?.code === 'KV_LIST_INCOMPLETE') {
+      return jsonResponse({ error: '文件列表扫描尚未完成，请重试。' }, 503);
+    }
+    throw error;
+  }
+}
+
+async function readList(context) {
   const { request, env } = context;
   const url = new URL(request.url);
 

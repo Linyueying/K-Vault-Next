@@ -66,6 +66,8 @@ Telegram 虚拟分片只有在保存分片凭据后才确认成功。绑定 D1 �
 
 兼容管理列表 `GET /api/manage/list?includeStats=1` 的 `stats` 统计所有匹配文件，不受当前页的 `limit` 或 `cursor` 限制。省略 `folderPath` 表示所有目录；显式传空值只统计根目录；传路径只统计该目录直属文件，可与 `storage` 组合。`folder` 是 `folderPath` 的兼容别名。
 
+兼容 KV 全量清单只在 `list_complete=true` 时结束；非末页即使为空，仍需有效续页游标。缺少、重复或循环游标时，管理列表返回 `503`，不返回部分清单或统计，也不缓存失败结果；客户端可重试完整读取。
+
 管理员文件区访问 `GET /api/manage/list?view=browser&scope=folder` 或 `scope=all` 时，可在一轮读取的首个请求携带 `X-KVault-Skip-Empty: 1`。仅 D1 在当前扫描页没有匹配项时继续，最多跨过两个空页，第一个非空页立即整页返回。响应仍为 `{keys, after}`，仅跨页时附 `skipped`（依次经过的 D1 续页游标，最多两个）。客户端按 `1 + skipped.length` 扣减本轮三页预算，每页仍筛选最多 200 条候选，跨页仍无匹配且有 `after` 时不代表目录已空。中途失败不切换到 KV，保留已显示的记录，从本次请求起点重试。未带该头、旧服务端与 KV 均保留单页协议。无需改绑定或迁移数据。
 
 ### 云服务用量
