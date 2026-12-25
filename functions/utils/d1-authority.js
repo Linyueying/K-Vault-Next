@@ -51,6 +51,14 @@ const CACHE_MS = 10_000;
 /** @type {WeakMap<object, {value: D1Authority | null, expires: number}>} */
 const authorityCache = new WeakMap();
 
+// A successful operational gate pins ordinary data routing to D1 for this
+// local KV binding for the rest of the isolate. This is NOT evidence of current identity or
+// readiness: every admission still performs its fresh checks below. Never
+// clear this fact when the short-lived marker cache expires or another
+// operation fails admission. A derived env can retain the same binding.
+/** @type {WeakSet<object>} */
+const operationalDataBindings = new WeakSet();
+
 /**
  * 是否绑定了可用的 D1。
  * @param {D1AuthorityEnv} env
@@ -151,12 +159,25 @@ function configuredD1Required(env) {
 }
 
 /**
- * 是否要求 D1：环境变量强制，或已记录权威标记。
+ * Historical/configuration diagnostic only: distinguish a recorded or
+ * configured authority from a legacy deployment. Not a readiness proof.
+ * @param {D1AuthorityEnv} env
+ * @returns {Promise<boolean>}
+ */
+export async function isD1ConfiguredOrRecorded(env) {
+  return configuredD1Required(env) || Boolean(await readD1Authority(env));
+}
+
+/**
+ * Ordinary data routing: once this binding has passed the operational gate,
+ * require D1 even if a later marker read temporarily fails or returns null.
+ * Explicit migration reads and historical direct fixtures are separate.
  * @param {D1AuthorityEnv} env
  * @returns {Promise<boolean>}
  */
 export async function isD1Required(env) {
-  return configuredD1Required(env) || Boolean(await readD1Authority(env));
+  const kv = env?.img_url;
+  return Boolean(kv && operationalDataBindings.has(kv)) || await isD1ConfiguredOrRecorded(env);
 }
 
 /**
@@ -267,6 +288,7 @@ export async function requireOperationalD1(env) {
     if (!schema.ok) throw d1Unavailable();
     // Downstream data-layer checks share only the marker just admitted above.
     authorityCache.set(kv, { value: authority, expires: Date.now() + CACHE_MS });
+    operationalDataBindings.add(kv);
   } catch {
     authorityCache.delete(kv);
     throw d1Unavailable();

@@ -5,8 +5,11 @@ import { onRequest } from '../functions/_middleware.js';
 import { onRequest as admin } from '../functions/api/admin/_middleware.js';
 import { onRequest as upgrade } from '../functions/api/admin/d1-upgrade.js';
 import { onRequest as collect } from '../functions/api/collect.js';
-import { readCurrentD1Markers, readD1UpgradeIdentity, recordD1Authority, beginD1Maintenance, endD1Maintenance } from '../functions/utils/d1-authority.js';
+import { readCurrentD1Markers, readD1UpgradeIdentity, readD1Authority, isD1ConfiguredOrRecorded, recordD1Authority, beginD1Maintenance, endD1Maintenance } from '../functions/utils/d1-authority.js';
 import { makeMigratedEnv, wrapAsD1 } from './test-utils.mjs';
+import { getRecordWithKey, putKvFileMetadata, putRecordIndex } from '../functions/utils/file-record.js';
+import { prepareFileRecord } from '../functions/utils/metadata-d1.js';
+import { d1UpgradeStatus } from '../functions/utils/d1-upgrade.js';
 import { unusedKV } from './fixtures/deployment-binding-shapes.mjs';
 
 const authorityKey = 'config:d1-authority';
@@ -182,6 +185,76 @@ test('warm isolate rechecks both markers and actual D1 identity, faults and stal
   await assertBlocked(f.env);
   f.records.set(maintenanceKey, original);
   assert.equal((await request(f.env)).status, 200);
+});
+
+test('an admitted ordinary file operation keeps D1 routing after cache expiry and another request fails admission', async t => {
+  const f = fixture(t);
+  f.setAuthority(); f.ready(); f.records.set(maintenanceKey, original);
+  const active = 'r2:ordinary-live.bin', old = 'r2:ordinary-legacy-only.bin';
+  const live = { fileName:'current-d1.bin', fileSize:11, storageType:'r2', r2Key:'ordinary-live.bin', TimeStamp:1700000000000 };
+  const legacy = { ...live, fileName:'old-kv.bin', r2Key:'ordinary-legacy-only.bin' };
+  await prepareFileRecord(f.env, 'ordinary-live.bin', active, live).run();
+  const legacyReads = [], legacyWrites = [];
+  f.kv.getWithMetadata = async key => {
+    legacyReads.push(key);
+    return [active,old].includes(key) ? { value:'', metadata:legacy } : null;
+  };
+  f.kv.put = async key => { legacyWrites.push(key); };
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  // Enter through the existing real root middleware; nested helpers (like
+  // per-provider environment copies) retain the same KV binding reference.
+  const response = await request(f.env, '/api/manage/list', 'GET', async () => {
+    const env = { ...f.env };
+    assert.equal((await getRecordWithKey(env, active, { fresh:true })).record?.metadata?.fileName, live.fileName);
+    now += 11_000;
+    f.records.delete(authorityKey); f.records.delete(maintenanceKey);
+    assert.equal(await readD1Authority(env), null, 'availability marker really disappeared after the TTL');
+    assert.equal(await isD1ConfiguredOrRecorded(env),false,'diagnostic remains about current recorded/configured authority, not the routing pin');
+    const miss = await getRecordWithKey(env, old, { fresh:true });
+    assert.equal(miss.record, null, 'an admitted D1 miss cannot revive old KV metadata');
+    // An independent request arrives while this admitted operation is still
+    // running. Admission must still revalidate; its failure clears the
+    // marker cache, not the rule never to fall back for ordinary operations.
+    await assertBlocked(f.env, '/api/manage/list');
+    assert.equal((await d1UpgradeStatus(f.env)).phase,'binding_mismatch');
+    assert.equal((await getRecordWithKey(env, active, { fresh:true })).record?.metadata?.fileName, live.fileName);
+    f.outage(true);
+    await assert.rejects(() => getRecordWithKey(env, old, { fresh:true }), { code:'D1_UNAVAILABLE' });
+    assert.equal(await putKvFileMetadata(env, old, legacy),false);
+    await assert.rejects(() => putRecordIndex(env, old, { metadata:legacy }), { code:'D1_UNAVAILABLE' });
+    f.outage(false);
+    assert.deepEqual(legacyReads, []);
+    assert.deepEqual(legacyWrites, []);
+    assert.equal(f.sqlite.prepare('SELECT 1 FROM files WHERE id=?').get('ordinary-legacy-only.bin'),undefined);
+    return new Response('ordinary D1 routing preserved');
+  });
+  assert.equal(response.status,200);
+  assert.equal(await response.text(),'ordinary D1 routing preserved');
+  await assertBlocked(f.env, '/api/manage/list');
+  f.setAuthority();
+  assert.equal((await request(f.env, '/api/manage/list')).status,200);
+});
+
+test('reading an authority marker without operational admission does not change direct historical fixture routing', async t => {
+  const f = fixture(t);
+  const key = 'r2:historical-direct.bin';
+  const metadata = { fileName:'historical-direct.bin', fileSize:1, storageType:'r2', r2Key:'historical-direct.bin' };
+  const reads = [];
+  f.kv.getWithMetadata = async value => { reads.push(value); return value===key ? { value:'', metadata } : null; };
+  let now = Date.now();
+  t.mock.method(Date,'now',()=>now);
+  // Reading a marker alone cannot mark a binding as admitted (the D1 ready
+  // singleton is absent, and no ordinary route passed its operational gate).
+  f.setAuthority(); assert.equal((await readD1Authority(f.env)).databaseId,original);
+  await assertBlocked(f.env,'/api/manage/list');
+  now += 11_000; f.records.delete(authorityKey);
+  assert.equal(await readD1Authority(f.env),null);
+  assert.equal((await getRecordWithKey(f.env,key,{fresh:true})).record?.metadata?.fileName,metadata.fileName);
+  const legacy = { img_url:f.kv };
+  assert.equal((await d1UpgradeStatus(legacy)).phase,'kv');
+  assert.equal((await getRecordWithKey(legacy,key,{fresh:true})).record?.metadata?.fileName,metadata.fileName);
+  assert.deepEqual(reads,[key,key]);
 });
 
 test('admin recovery with authority or maintenance marker cannot initialize wrong empty DB', async t => {

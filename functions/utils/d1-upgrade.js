@@ -2,7 +2,7 @@
 import { emitOperationalEvent } from './operational-events.js';
 import { changedCount } from './d1-result.js';
 import {
-  beginD1Maintenance, endD1Maintenance, hasD1Binding, isD1Required, recordD1Authority,
+  beginD1Maintenance, endD1Maintenance, hasD1Binding, isD1ConfiguredOrRecorded, recordD1Authority,
   readCurrentD1Markers, readD1UpgradeIdentity,
 } from './d1-authority.js';
 import { ensureSchema, schemaStatus } from './schema.js';
@@ -37,7 +37,7 @@ const TABLES = {
  */
 export async function d1UpgradeStatus(env, { schemaHealthy } = {}) {
   if (!env?.img_url?.list || !env.img_url.put) return { phase: 'unavailable' };
-  if (!hasD1Binding(env)) return { phase: await isD1Required(env) ? 'unavailable' : 'kv' };
+  if (!hasD1Binding(env)) return { phase: await isD1ConfiguredOrRecorded(env) ? 'unavailable' : 'kv' };
   const { authority, maintenance } = await readCurrentD1Markers(env);
   if (authority && maintenance !== null && authority.databaseId !== maintenance) return { phase: 'binding_mismatch' };
   const expected = authority?.databaseId ?? maintenance;
