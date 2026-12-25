@@ -796,6 +796,9 @@ export function createWorkspaceTransfers(workspace, hooks = {}) {
           shareOptions:d.share,retryOriginal:orig,receiptOnly:true,onReceipt:r=>{observed.receipt=r;}});
         check(owner);if(!observed.receipt||receiptURL(observed.receipt.src,origin)!==result.url)throw needReceipt();
         publish(owner,row,observed.receipt,row.storage);recordFile(row,d,'success',false);
+        // The read-only verifier has no write slot. Release the row's original
+        // checkpoint only after its verified receipt was accepted.
+        d.clear?.();
       }
       if(!owns(owner)||row.status!=='done')return false;
       row.detail='已按原任务核实存储回执。';d.file=d.receipt=d.share=d.clear=d.url=null;row.driver=null;

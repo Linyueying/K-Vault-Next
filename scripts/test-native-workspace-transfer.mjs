@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
 import test from 'node:test';
 import vm from 'node:vm';
 import fs from 'node:fs';
@@ -18,7 +19,7 @@ async function wait(test,label='predicate') {
   for(let i=0;i<200;i++){if(test())return;await delay(2);}
   assert.fail('Timed out: '+label);
 }
-function rig({role='admin',handle,write,existing={},options=nodes}={}) {
+function rig({role='admin',handle,write,existing={},options=nodes,wrapClient}={}) {
   const calls=[],xhrs=[],receipts=[],prefs=new Map(Object.entries(existing)),reads=[],events=[];
   const storage={get length(){return prefs.size;},key:i=>[...prefs.keys()][i],getItem:k=>(reads.push(k),prefs.get(k)??null),setItem:(k,v)=>prefs.set(k,v),removeItem:k=>prefs.delete(k)};
   const ws={auth:auth(role),route:{section:'home',path:''},verifiedFetch:(u,i)=>net(u,i,true),
@@ -42,7 +43,9 @@ function rig({role='admin',handle,write,existing={},options=nodes}={}) {
   };
   const win={location:{origin},document:{},localStorage:storage,KVaultUploadEngine:globalThis.KVaultUploadEngine,
     KVaultUploadUrlTransfer:globalThis.KVaultUploadUrlTransfer,dispatchEvent:e=>events.push(e),fetch:(u,i)=>net(u,i,false)};
-  const tx=installWorkspaceTransfers(ws,{win,reactive:x=>x});
+  const engine=win.KVaultUploadEngine;
+  const tx=installWorkspaceTransfers(ws,{win,reactive:x=>x,...(wrapClient&&{engine:{
+    ...engine, createAdminFilesUploader:binding=>wrapClient(engine.createAdminFilesUploader(binding))}})});
   return {tx,ws,calls,xhrs,prefs,reads,receipts,events,win};
 }
 
@@ -421,6 +424,56 @@ test('same-page resume pins the paused multipart, even when its persisted checkp
       if(scenario==='replaced')assert.equal(JSON.parse(f.prefs.get(key)).uploadId,other);
     }
   });
+});
+
+test('ambiguous cancellation and unsuccessful inspection retain the live slot; a verified receipt releases it',async()=>{
+  const id='c'.repeat(32), bytes=Buffer.alloc(1024**2+11,9),file=new File([bytes],'pending.bin');
+  const hash=b=>createHash('sha256').update(b).digest('hex'),digest=hash(hash(bytes));
+  const active={uploadId:id,chunkSize:5*1024**2,totalChunks:1,storageMode:'r2'};
+  let confirmed=false,slot,adapter;
+  const f=rig({wrapClient(client){adapter=client;return {...client,upload(file,opts){
+    if(opts.resumeSlot)slot=opts.resumeSlot;
+    return client.upload(file,opts);
+  }};},handle(path,body){
+    if(path.endsWith('/abort'))return Response.json({ok:true,alreadyCompleted:true});
+    assert.ok(path.endsWith('/init'));
+    if(!body.resumeOnly)return Response.json(active);
+    assert.equal(body.uploadId,id);
+    return Response.json(confirmed?{completed:true,result:{src:'/file/confirmed',size:file.size},
+      completionSha256:digest,chunkSize:active.chunkSize}:active);
+  },write(xhr){if(xhr.url.pathname.endsWith('/direct'))xhr.reply([{src:'/file/next'}]);}});
+  await f.tx.drop([file],'');await wait(()=>f.xhrs.length===1);
+  const row=f.tx.state.tasks[0];
+  assert.equal(await f.tx.cancel(row),false);await f.tx.idle();
+  assert.equal(row.status,'unknown');assert.equal(f.tx.retry(row),false);
+  // A different File in this same opaque slot is inadmissible while the old
+  // outcome is unresolved. A different queue row would have its own slot.
+  const next=()=>adapter.upload(new File(['x'],'next.bin'),{folderPath:'',storage:'r2',resumeSlot:slot});
+  await assert.rejects(next(),{code:'UPLOAD_RESULT_UNKNOWN'});
+  assert.equal(await f.tx.inspect(row),false);await assert.rejects(next(),{code:'UPLOAD_RESULT_UNKNOWN'});
+  assert.equal(f.xhrs.length,1);
+  confirmed=true;assert.equal(await f.tx.inspect(row),true);assert.equal(row.status,'done');
+  assert.equal(f.receipts.length,1);assert.equal(f.xhrs.length,1);
+  assert.equal((await next()).url,origin+'/file/next');assert.equal(f.xhrs.length,2);
+});
+
+test('a new login epoch cannot resume another owner’s in-memory queue session',async()=>{
+  const file=new File([new Uint8Array(1024**2+1)],'accounts.bin'), ids=['d'.repeat(32),'e'.repeat(32)],inits=[];
+  const f=rig({handle(path,body){
+    if(path.endsWith('/init')){
+      inits.push(body);return Response.json({uploadId:ids[inits.length-1],chunkSize:5*1024**2,totalChunks:1,storageMode:'r2'});
+    }
+    assert.ok(path.endsWith('/complete'));assert.equal(body.uploadId,ids[1]);return Response.json({src:'/file/new-owner'});
+  }});
+  await f.tx.drop([file],'');await wait(()=>f.xhrs.length===1);
+  const old=f.tx.state.tasks[0];assert.equal(f.tx.pause(old),true);await f.tx.idle();
+  const key=[...f.prefs.keys()].find(k=>k.startsWith('adminChunkResume:'));assert.ok(key);f.prefs.delete(key);
+  f.ws.auth=auth('admin',2);f.tx.syncSession();
+  assert.equal(f.tx.state.tasks.length,0);assert.equal(f.tx.retry(old),false);
+  await f.tx.drop([file],'');await wait(()=>f.xhrs.length===2);
+  const xhr=f.xhrs[1];assert.equal(xhr.url.searchParams.get('uploadId'),ids[1]);
+  xhr.reply({success:true,partNumber:1,etag:'new',sha256:xhr.headers.get('X-Chunk-SHA256')});await f.tx.idle();
+  assert.deepEqual(inits.map(b=>b.uploadId),[undefined,undefined]);assert.equal(f.receipts.length,1);
 });
 
 test('URL private probes and data stay with authenticated endpoint; only NDJSON result counts',async()=>{
