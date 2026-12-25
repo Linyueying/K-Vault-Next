@@ -1173,18 +1173,18 @@ function confirmedFolderWriteCount(result) {
  * @returns {Promise<{status:200, clearedFiles:number, deletedMarkers:number}|{status:404|409|503,error:string}>}
  */
 export async function clearFolderTreeConfirmed(env, path, recursive) {
+  const schema = path && typeof env?.DB?.batch === 'function' ? await ensureSchema(env).catch(() => ({ ok: false })) : null;
   /** @type {{status:503,error:string}} */
   const unconfirmed = { status: 503, error: '目录清理结果未确认，请刷新核对原目录和根目录。' };
   /** @type {{status:404,error:string}} */
   const missing = { status: 404, error: '找不到该目录。' };
-  if (!isD1Enabled(env) || typeof env.DB.batch !== 'function' || !path) return unconfirmed;
+  if (!schema?.ok) return unconfirmed;
   // SQLite's BINARY range covers precisely the path + "/" prefix, not LIKE
   // wildcards or case variants. The same scope is used for files and markers.
   const subtree = '(folder_path = ? OR (folder_path >= ? AND folder_path < ?))';
   const bounds = [path, path + '/', path + '0'];
 
   try {
-    if (!(await ensureSchema(env)).ok) return unconfirmed;
     if (recursive) {
       const receipts = await env.DB.batch([
         env.DB.prepare(
