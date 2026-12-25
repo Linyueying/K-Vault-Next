@@ -334,7 +334,7 @@ export async function onRequestPost(context) {
       /** @type {Awaited<ReturnType<typeof findDuplicate>>} */
       let hit;
       try {
-        // D1 优先（content_sha 查询索引 + 90 天窗口）；兼容模式可回落 KV。
+        // 源读取后重新核对当前 D1 权威，查询 content_sha（90 天窗口），不回落旧 KV。
         // 命中后还原成 `existing` 的原形状：
         //   · directId = kvKey（/file/<kvKey> 直接可用）
         //   · fileId   = 剥离存储前缀后的裸 ID（与 dispatcher 的返回一致）

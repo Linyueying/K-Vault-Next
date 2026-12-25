@@ -119,7 +119,7 @@ paths:
           description: Conflicting/in-flight idempotency key, share conflict, or TG_RESULT_UNKNOWN. Check the target before another send.
         '413': { $ref: '#/components/responses/TooLarge' }
         '503':
-          description: DEDUP_INDEX_UNAVAILABLE when an explicit content lookup cannot be confirmed. No new target provider write; retry the same request key.
+          description: DEDUP_INDEX_UNAVAILABLE when current D1 authority or an explicit content lookup cannot be confirmed. No legacy KV lookup or new target provider write; retry the same request key.
   /api/v1/import:
     post:
       tags: [Assets]
@@ -165,7 +165,7 @@ paths:
         '502':
           description: Upstream transfer failed or source response was unusable
         '503':
-          description: DEDUP_INDEX_UNAVAILABLE when an explicit content lookup cannot be confirmed. Source bytes may have been fetched; no new target provider write.
+          description: DEDUP_INDEX_UNAVAILABLE when current D1 authority or an explicit content lookup cannot be confirmed after reading the source. Source bytes may have been fetched; no legacy KV lookup or new target provider write.
   /upload:
     post:
       tags: [Workbench uploads]

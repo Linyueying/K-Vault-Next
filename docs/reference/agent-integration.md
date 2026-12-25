@@ -498,7 +498,7 @@ curl -X POST "https://your-kvault-domain/api/v1/upload" \
 
 默认不查重：相同指纹可以登记多个独立文件 ID，不合并存储对象；Telegram 若返回同一文件 ID 和扩展名，仍沿用其既有文件标识。显式查重只复用 90 天内未回收的候选，按最近上传时间、再按文件 ID 选取；有目录范围策略时只查目标目录；新的分享设置不复用已有文件。查重不预占物理对象，不保证不同请求同时查重时只发生一次写入。请求重放使用同一 `Idempotency-Key`，并遵循前述请求键约束，不等于按内容自动合并任务。
 
-已绑定 D1 时，显式查重预检若索引迁移/查询结果不可用（包括预检中的权威状态不明），在目标存储写入前返回 503 `DEDUP_INDEX_UNAVAILABLE`（`Retry-After`、`Cache-Control: no-store`），不会把故障当成未命中、回退到陈旧 KV 或多存一份。按原请求键重试；已记录的请求键成功回执仍优先重放。真正未命中与默认不查重行为不变。
+显式查重预检重新核对当前 D1+KV 权威标记、实际数据库身份及索引；若权威状态、索引迁移或查询结果不可用，在目标存储写入前返回 503 `DEDUP_INDEX_UNAVAILABLE`（`Retry-After`、`Cache-Control: no-store`），不会把故障当成未命中、回退到陈旧 KV 或多存一份。按原请求键重试；已记录的请求键成功回执仍优先重放。仅成功的 D1 查询明确未命中才允许继续写入；默认不查重行为不变。
 
 ### 4.4 kvault_import_url
 
@@ -518,7 +518,7 @@ curl -X POST "https://your-kvault-domain/api/v1/import" \
 
 返回 `data.file`（含 `sha256`）、`data.links.download / share`、`data.source.url`、`data.deduplicated`。导入全局上限仍是 100 MiB。GitHub Contents 实际写入最多 20 MiB：不查重的超限请求直接返回 413 `IMPORT_TOO_LARGE`；显式查重可在有效导入上限内查找已有文件，未命中仍不能写超大对象。未编码来源若实读长度与声明不一致，返回 502 `IMPORT_UPSTREAM_ERROR`，而非登记部分文件；编码后的传输长度不拿来和解码后的文件字节硬比。
 
-显式查重遇 D1 查询故障时，同样返回 503 `DEDUP_INDEX_UNAVAILABLE`；此时可能已读取源图计算摘要，但尚未写入目标存储。重试仍是内容查重，不提供请求键重放。
+源图读取及摘要完成后，显式查重重新核对当前 D1 权威；标记缺失、数据库变化或索引故障时同样返回 503 `DEDUP_INDEX_UNAVAILABLE`。此时可能已读取源图，但尚未写入目标存储，也不会读取旧 KV 查重回执。重试仍是内容查重，不提供请求键重放。
 
 SSRF 防护：仅允许 http/https；端口白名单 80 / 443 / 8080 / 8443；内网、环回、链路本地、CGNAT、云厂商 metadata 主机与字面 IP 一律拒绝（Docker 侧对每个 DNS 解析结果复检）；每一跳重定向都重新校验。
 

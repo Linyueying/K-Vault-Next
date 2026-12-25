@@ -437,7 +437,7 @@ export async function onRequestPost(context) {
       /** @type {Awaited<ReturnType<typeof findDuplicate>>} */
       let hit;
       try {
-        // D1 优先（content_sha 查询索引 + 90 天窗口）；兼容模式可回落 KV。
+        // 重新核对当前 D1 权威后查询 content_sha（90 天窗口），不回落旧 KV。
         // 命中后统一成 `existing` 的原形状，下面拼响应的代码无需改动。
         hit = await findDuplicate(env, contentSha256, {
           ttlSeconds: DEDUP_TTL_SECONDS,

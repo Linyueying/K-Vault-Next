@@ -10,6 +10,9 @@ import { onRequestPost as completeChunks } from '../functions/api/chunked-upload
 import { writeBufferedObject } from '../functions/utils/buffered-upload.js';
 import { checkUploadPolicy } from '../functions/utils/policy-enforce.js';
 import { makeMigratedEnv } from './test-utils.mjs';
+import { seedExplicitDedupAuthority } from './fixtures/explicit-dedup-authority.mjs';
+import { getRecordWithKey } from '../functions/utils/file-record.js';
+import { findDuplicate } from '../functions/utils/dedup-index.js';
 
 const MB = 1024 * 1024;
 
@@ -19,7 +22,7 @@ function makeKv() {
     entries,
     async get(key, options) {
       const value = entries.get(key)?.value ?? null;
-      return options?.type === 'json' && value ? JSON.parse(value) : value;
+      return (options === 'json' || options?.type === 'json') && value ? JSON.parse(value) : value;
     },
     async getWithMetadata(key) {
       return entries.get(key) ?? { value: null, metadata: null };
@@ -138,6 +141,8 @@ function observeS3Upload(t, bytes, { rejectFirstHash = false } = {}) {
 
 test('v1 S3 signs the original bytes once and never uses a request-supplied fingerprint', async t => {
   const { env, counters, sha256 } = observeS3Upload(t, Buffer.from('test data'));
+  const migrated=makeMigratedEnv();t.after(()=>migrated._db.close());Object.assign(env,migrated);
+  await seedExplicitDedupAuthority(migrated._db,env.img_url);
   const data = { apiToken: { id: 'fixture' } };
   const wrong = '0'.repeat(64);
   const req = fields => {
@@ -151,8 +156,8 @@ test('v1 S3 signs the original bytes once and never uses a request-supplied fing
   assert.equal(response.status, 200);
   const { file } = await response.json();
   assert.deepEqual(counters, { fileHashes: 1, puts: 1 });
-  const { metadata } = await env.img_url.getWithMetadata(file.id);
-  assert.equal(metadata.contentSha, sha256);
+  const {record:{metadata}} = await getRecordWithKey(env,file.id,{fresh:true});
+  assert.equal(migrated._db.prepare('SELECT content_sha FROM files WHERE kv_key=?').get(file.id).content_sha,sha256);
   assert.equal(metadata.s3VersionId, 'fixture-version');
   const replayRequest = req({});
   replayRequest.headers.set('Idempotency-Key', 'once');
@@ -1277,6 +1282,7 @@ test('v1 ordinary duplicates retain independent records and optional dedup hits 
       t.after(() => migrated._db.close());
       const env = { ...migrated, img_url: makeKv(), KVAULT_REQUIRE_D1: '1',
         KV_LEGACY_WRITE: 'false' };
+      await seedExplicitDedupAuthority(migrated._db,env.img_url);
       let puts = 0;
       if (storage === 'r2') env.R2_BUCKET = { async put(key, file) {
         assert.equal(await file.text(), 'test data'); puts++;
@@ -1345,12 +1351,17 @@ async function dedupAuthorityFixture(t, kind) {
   t.after(() => migrated._db.close());
   const kv=makeKv(), stored=new Map();
   let mode='healthy', puts=0, deletes=0, queries=0, legacyReads=0, origins=0, faultAfterPut=false;
+  let originTransition=null,failMarker=false,markerReads=0,identityReads=0,legacyMetadataReads=0;
   const lookup=/SELECT \* FROM files WHERE content_sha = \?/i;
   const originalGet=kv.get.bind(kv);
   kv.get=async (key, options) => {
     if (String(key).startsWith('sha_dup:')) legacyReads++;
+    if(key==='config:d1-authority'||key==='config:d1-migration')markerReads++;
+    if(failMarker&&key==='config:d1-authority')throw new Error('fixture: current authority unreadable');
     return originalGet(key, typeof options==='string' ? {type:options} : options);
   };
+  const originalMetadata=kv.getWithMetadata.bind(kv);
+  kv.getWithMetadata=async key=>{if(key==='r2:stale-decoy')legacyMetadataReads++;return originalMetadata(key);};
   const dbId='dedup-fixture-db';
   migrated._db.prepare('INSERT INTO deployment_d1_upgrade(singleton,database_id,ready_at) VALUES (1,?,?)').run(dbId,Date.now());
   await kv.put('config:d1-authority',JSON.stringify({databaseId:dbId,activatedAt:Date.now()}));
@@ -1358,6 +1369,7 @@ async function dedupAuthorityFixture(t, kind) {
   const sha=createHash('sha256').update(bytes).digest('hex');
   const env={...migrated, img_url:kv, KVAULT_REQUIRE_D1:'1', KV_LEGACY_WRITE:'false',
     DB:{...migrated.DB,prepare(sql){
+      if(/SELECT database_id, ready_at, CASE WHEN json_type/i.test(sql))identityReads++;
       const statement=migrated.DB.prepare(sql);
       if (!lookup.test(sql)) return statement;
       queries++;
@@ -1390,6 +1402,7 @@ async function dedupAuthorityFixture(t, kind) {
   if (kind==='import') t.mock.method(globalThis,'fetch',async url=>{
     assert.equal(new URL(url).hostname,'origin.example');
     origins++;
+    if(originTransition)await originTransition();
     return new Response(bytes,{headers:{'Content-Type':'image/png','Content-Length':String(bytes.length)}});
   });
   const {token,record}=await createApiToken({name:'dedup-fixture',scopes:['upload'],
@@ -1419,8 +1432,9 @@ async function dedupAuthorityFixture(t, kind) {
   };
   const lease=key=>migrated._db.prepare('SELECT state,status,response_json FROM api_idempotency WHERE token_id=? AND idem_key=?').get(record.id,key);
   return {env,send,stored,sha,lease,setMode(value){mode=value;},setAfterPut(value){faultAfterPut=value;},
+    setOriginTransition(fn){originTransition=fn;},setMarkerFailure(value){failMarker=value;},
     rowCount:()=>migrated._db.prepare('SELECT count(*) AS n FROM files WHERE is_folder=0').get().n,
-    counters:()=>({puts,deletes,queries,legacyReads,origins})};
+    counters:()=>({puts,deletes,queries,legacyReads,origins,markerReads,identityReads,legacyMetadataReads})};
 }
 
 for (const kind of ['upload','import']) {
@@ -1500,6 +1514,46 @@ for (const kind of ['upload','import']) {
   });
 }
 
+// A source may take longer than the isolated authority-cache lifetime. The
+// root admission was legal when it began; test only normal D1 consistency if
+// deployment configuration becomes unavailable/changes during that read.
+for(const mode of ['stable','missing','changed','unreadable']) {
+  for(const result of ['hit','miss'])test('v1 explicit import dedup rechecks current D1 after a long source read: '+mode+' '+result,async t=>{
+    let now=Date.now();t.mock.method(Date,'now',()=>now);
+    const f=await dedupAuthorityFixture(t,'import');delete f.env.KVAULT_REQUIRE_D1;
+    const seed=await f.send({folder:'docs/one'});assert.equal(seed.response.status,201);
+    const initialId=seed.body.data.file.id;assert.ok(f.stored.has(initialId));assert.equal(f.rowCount(),1);
+    await f.env.img_url.put('r2:stale-decoy','',{metadata:{folderPath:'docs/two',fileName:'stale.png',storageType:'r2',fileSize:12,TimeStamp:now}});
+    f.setOriginTransition(async()=>{
+      now+=11000;
+      if(mode==='missing')await f.env.img_url.delete('config:d1-authority');
+      if(mode==='changed')await f.env.img_url.put('config:d1-authority',JSON.stringify({databaseId:'different-fixture-db',activatedAt:now}));
+      if(mode==='unreadable')f.setMarkerFailure(true);
+    });
+    const before=f.counters(),final=await f.send({folder:result==='hit'?'docs/one':'docs/two'}),after=f.counters();
+    assert.equal(after.origins-before.origins,1,'the authorized handler actually read its synthetic source');
+    assert.equal(after.deletes,before.deletes);assert.equal(after.legacyReads,before.legacyReads);
+    assert.equal(after.legacyMetadataReads,before.legacyMetadataReads);assert.ok(f.stored.has(initialId));
+    assert.equal(final.response.headers.get('Cache-Control'),'no-store');
+    if(mode==='stable') {
+      assert.equal(final.response.status,result==='hit'?200:201,JSON.stringify(final.body));
+      assert.equal(final.body.data.deduplicated,result==='hit');
+      if(result==='hit')assert.equal(final.body.data.file.id,initialId);
+      assert.equal(after.puts-before.puts,result==='hit'?0:1);
+      assert.equal(f.rowCount(),result==='hit'?1:2);
+      assert.equal(after.markerReads-before.markerReads,4,'root admission plus one fresh parallel pair');
+      assert.equal(after.identityReads-before.identityReads,2,'root admission plus one fresh identity SELECT');
+      assert.equal(after.queries-before.queries,1);
+    } else {
+      assert.equal(final.response.status,503,JSON.stringify(final.body));assert.equal(final.body.error.code,'DEDUP_INDEX_UNAVAILABLE');
+      assert.equal(final.body.error.retryable,true);assert.equal(final.response.headers.get('Retry-After'),'1');
+      assert.equal(after.puts,before.puts);assert.equal(after.queries,before.queries);
+      assert.equal(f.rowCount(),1);assert.equal(f.stored.size,1);
+    }
+  });
+}
+
+
 test('v1 real metadata failure never becomes a confirmed receipt or an undeclared durable duplicate', async t => {
   for (const authoritative of [true,false]) {
     const migrated = makeMigratedEnv();
@@ -1522,7 +1576,7 @@ test('v1 real metadata failure never becomes a confirmed receipt or an undeclare
   }
 });
 
-test('v1 KV rollback retains ordinary duplicates and optional reuse', async t => {
+test('legacy internal v1 invocation preserves independent records but explicit dedup requires operational D1', async t => {
   const migrated = makeMigratedEnv();
   t.after(() => migrated._db.close());
   for (const DB of [undefined, migrated.DB]) {
@@ -1538,8 +1592,13 @@ test('v1 KV rollback retains ordinary duplicates and optional reuse', async t =>
     const first = await send({}), second = await send({});
     assert.notEqual(first.file.id, second.file.id);
     assert.equal(puts, 2);
-    assert.equal((await send({deduplicate:'true'})).deduplicated, true);
-    assert.equal(puts, 2);
+    const rejected=await upload({request:uploadRequest({storage:'r2',deduplicate:'true'}),env,data});
+    assert.equal(rejected.status,503);assert.equal((await rejected.json()).error.code,'DEDUP_INDEX_UNAVAILABLE');
+    assert.equal(puts,2);
+    // Old compatibility-only index callers are retained, but the ordinary
+    // v1 header/body opt-in cannot enter that path.
+    const legacy=await findDuplicate(env,createHash('sha256').update('test data').digest('hex'));
+    assert.ok([first.file.id,second.file.id].includes(legacy?.kvKey));
     assert.equal((await kv.getWithMetadata(first.file.id)).metadata.contentSha,
       (await kv.getWithMetadata(second.file.id)).metadata.contentSha);
   }
@@ -1573,6 +1632,7 @@ test('v1 D1 idempotency lease rejects simultaneous same-key calls; distinct conc
   const env={...migrated,img_url:makeKv(),KVAULT_REQUIRE_D1:'1',R2_BUCKET:{async put(){
     puts++; if(puts===1){entered();await paused;}
   }}};
+  await seedExplicitDedupAuthority(migrated._db,env.img_url);
   const send=key=>{
     const request=uploadRequest({storage:'r2',deduplicate:'true'});
     request.headers.set('Idempotency-Key',key);

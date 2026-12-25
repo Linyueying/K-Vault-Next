@@ -31,7 +31,7 @@
 import { findByContentSha, isD1Enabled } from './metadata-d1.js';
 import { getRecordWithKey } from './file-record.js';
 import { normalizeFolderPath } from './file-list.js';
-import { isD1Required } from './d1-authority.js';
+import { isD1Required, requireOperationalD1 } from './d1-authority.js';
 
 /** KV 去重索引键前缀（D1 可用时不再写入，仅为兜底保留）。 */
 export const DEDUP_KEY_PREFIX = 'sha_dup:';
@@ -39,11 +39,11 @@ export const DEDUP_KEY_PREFIX = 'sha_dup:';
 /**
  * 按内容 SHA 查重。
  *
- * D1 优先；仅兼容模式未命中时回落 KV。两条路返回统一形状。
+ * 显式上传查重仅接受当前已接管 D1 的确认结果；非 strict 的历史兼容查询才可回落 KV。
  *
  * @param {any} env
  * @param {string} sha - 内容 SHA-256 十六进制
- * @param {{ttlSeconds?: number, folderPath?: string, strictD1?: boolean}} options - 去重窗口及可选的目标目录；显式上传预检拒绝 D1 查询不明
+ * @param {{ttlSeconds?: number, folderPath?: string, strictD1?: boolean}} options - 去重窗口及可选的目标目录；显式上传预检要求当前已接管 D1，不使用旧 KV 索引
  * @returns {Promise<null|{
  *   source: 'd1'|'kv',
  *   kvKey: string,
@@ -62,11 +62,12 @@ export async function findDuplicate(env, sha, options = {}) {
   const { folderPath, strictD1 = false } = options;
 
   // ---------- 路径 A：D1 ----------
-  // Explicit dedup may create an external object only after a definitive
-  // lookup. Bound D1 errors are not a reason to read a legacy witness.
-  // Unbound pre-cutover internal callers retain the old compatibility path.
-  const requireD1 = strictD1 && (isD1Enabled(env) || await isD1Required(env));
-  const hit = await findByContentSha(env, sha, { ttlSeconds, folderPath, strict: requireD1 });
+  // The ordinary root admission may precede a long source read/digest.
+  // Confirm fresh deployment markers and the identity of the actual bound
+  // database at the explicit preflight; never use the old authority cache
+  // or a legacy KV index to authorize a hit or a new provider write.
+  if (strictD1) await requireOperationalD1(env);
+  const hit = await findByContentSha(env, sha, { ttlSeconds, folderPath, strict: strictD1 });
   if (hit?.record?.metadata &&
       (folderPath === undefined || normalizeFolderPath(hit.record.metadata.folderPath) === folderPath)) {
     const m = hit.record.metadata;
@@ -83,23 +84,25 @@ export async function findDuplicate(env, sha, options = {}) {
     };
   }
 
-  if (requireD1 && hit) throw new Error('Invalid content index candidate');
+  if (strictD1) {
+    if (hit) throw new Error('Invalid content index candidate');
+    // An actual D1 null is the only miss accepted by the strict reader. It
+    // must not be filled by an obsolete witness even if a marker later moves.
+    return null;
+  }
 
-  // ---------- 路径 B：KV 兜底 ----------
-  // 两个用途：D1 未绑定（回滚态），以及迁移前写入的存量 `sha_dup:` 键。
+  // ---------- 路径 B：历史兼容查询 ----------
+  // 仅供非 strict 的旧兼容/迁移调用；不用于普通 v1 显式查重。
   if (!env?.img_url) return null;
-  // In strict mode even inability to establish the authority marker is a
-  // preflight failure, not permission to try the old metadata index.
-  if (strictD1 && await isD1Required(env)) return null;
   try {
     // An authoritative D1 miss must not be replaced by a stale legacy receipt.
-    if (!strictD1 && await isD1Required(env)) return null;
+    if (await isD1Required(env)) return null;
     const raw = await env.img_url.get(`${DEDUP_KEY_PREFIX}${sha}`, { type: 'json' });
     if (!raw || typeof raw !== 'object') return null;
     const kvKey = String(raw.publicId || raw.directId || '');
     if (!kvKey) return null;
     const located = typeof env.img_url.getWithMetadata === 'function'
-      ? await getRecordWithKey(env, kvKey, { fresh: true, strictIndex: requireD1 })
+      ? await getRecordWithKey(env, kvKey, { fresh: true })
       : null;
     if (located?.trashedAt) return null;
     if (folderPath !== undefined) {
@@ -119,7 +122,6 @@ export async function findDuplicate(env, sha, options = {}) {
       raw,
     };
   } catch (error) {
-    if (strictD1) throw error;
     console.warn('dedup index read failed:', error?.message || error);
     return null;
   }
