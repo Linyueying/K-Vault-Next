@@ -61,6 +61,9 @@ export async function onRequest(context) {
     return apiError('RATE_LIMITED', 'Too many authentication attempts. Try again later.', 429,
       {}, authFailureHeaders(authResult.retryAfterMs));
   }
+  if (authResult.reason === 'session-unavailable') {
+    return apiError('SESSION_UNAVAILABLE', '暂时无法校验会话，请稍后重试。', 503);
+  }
   if (!authResult.authenticated) {
     return apiError('UNAUTHORIZED', 'Admin authentication required.', 401);
   }

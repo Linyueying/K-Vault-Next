@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
+import { createHmac } from 'node:crypto';
 import { wrapAsD1 } from './test-utils.mjs';
 import { onRequest as middleware } from '../functions/_middleware.js';
 import { unusedKV, unusedD1 } from './fixtures/deployment-binding-shapes.mjs';
@@ -147,11 +148,7 @@ test('protected password entries share a cooldown without blocking established s
   assert.equal((await admin(make('/api/admin/tokens', { method: 'OPTIONS' }))).status, 204);
 
   const unavailableEnv = {
-    ...env, DB: undefined,
-    img_url: { ...env.img_url, get: async key => {
-      if (key.startsWith('session:v2:')) throw new Error('Synthetic session-store outage');
-      return null;
-    } },
+    ...env, DB: { prepare() { throw new Error('Synthetic session-store outage'); } },
   };
   const upgrade = make('/api/admin/d1-upgrade', { cookie, headers: { Authorization: wrong } });
   const unavailable = await admin({ ...upgrade, env: unavailableEnv });
@@ -493,17 +490,125 @@ test('D1 login, read-only verify, remember-me, configurable TTL, API denial and 
   assert.equal((await protectedRequest(final)).status, 401);
   assert.equal(db.prepare('SELECT count(*) AS n FROM auth_sessions').get().n, 0);
 
-  // KV-only installations can log in, but adding D1 or losing its service cannot use KV as an auth fallback.
-  const kvEnv = { ...env, DB: undefined };
-  const kvCookie = await signIn(kvEnv, 'KV device');
-  assert.equal((await checkAuthentication(context(kvEnv, vault, kvCookie))).authenticated, true);
-  assert.equal((await list(context(kvEnv, sessions, kvCookie))).status, 503);
-  assert.equal((await protectedRequest(kvCookie)).status, 401);
-  const outageEnv = { ...env, DB: { prepare() { throw new Error('simulated D1 outage'); } } };
-  assert.equal((await manage[1](context(outageEnv, vault, kvCookie))).status, 503);
-  assert.equal((await logout(context(kvEnv, '/api/auth/logout', kvCookie, { method: 'POST' }))).status, 200);
-  assert.equal((await checkAuthentication(context(kvEnv, vault, kvCookie))).authenticated, false);
   assert.equal((await protectedRequest('katelya_session=' + 'a'.repeat(64))).status, 401);
+});
+
+test('only D1 owns sessions: a legacy KV cookie stays invalid and database outages preserve cookies', async t => {
+  invalidateRuntimeConfigCache();
+  const db = new DatabaseSync(':memory:');
+  t.after(() => { invalidateRuntimeConfigCache(); db.close(); });
+  // Seed a historical session using exclusively synthetic site credentials.
+  const legacyToken = 'c'.repeat(64);
+  const digest = createHmac('sha256', password)
+    .update(JSON.stringify(['k-vault-session', username, legacyToken])).digest('hex');
+  const legacyKey = 'session:v2:' + digest;
+  const legacyValue = JSON.stringify({ user: username, method: 'password', createdAt: Date.now(), expiresAt: Date.now() + 60_000 });
+  const store = new Map([[legacyKey, legacyValue]]);
+  const sessionIO = [];
+  function observe(method, key) { if (key.startsWith('session:v2:')) sessionIO.push([method, key]); }
+  const binding = wrapAsD1(db);
+  const env = {
+    DB: binding, BASIC_USER: username, BASIC_PASS: password, DISABLE_RATE_LIMIT: 'true',
+    img_url: {
+      get: async (key, options) => { observe('get', key); return options?.type === 'json' ? JSON.parse(store.get(key) ?? 'null') : store.get(key) ?? null; },
+      put: async (key, value) => { observe('put', key); store.set(key, value); },
+      delete: async key => { observe('delete', key); store.delete(key); },
+    },
+  };
+  const legacy = 'k_vault_session=' + legacyToken;
+  const current = await signIn(env, 'Healthy D1');
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM auth_sessions').get().n, 1);
+  const logoutContext = (target, cookie) => context(target, '/api/auth/logout', cookie, { method: 'POST' });
+  const proof = { 'X-KVault-Session-Only': '1' };
+  assert.equal((await checkAuthentication(context(env, '/api/manage/list', legacy))).reason, 'session-invalid');
+  assert.equal((await manage[1](context(env, '/api/manage/list', legacy))).status, 401);
+  assert.equal((await admin(context(env, '/api/admin/db-status', legacy))).status, 401);
+  assert.equal((await (await check(context(env, '/api/auth/check', legacy, { headers: proof }))).json()).authenticated, false);
+  assert.equal((await logout(logoutContext(env, legacy))).status, 200);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM auth_sessions').get().n, 1);
+
+  // Distinguish a genuinely absent row (401) from either an absent or broken D1 binding (503).
+  for (const target of [
+    { ...env, DB: undefined },
+    { ...env, DB: { ...binding, prepare() { throw new Error('synthetic D1 failure'); } } },
+  ]) {
+    const attempted = await login(context(target, '/api/auth/login', current, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username, password }),
+    }));
+    assert.equal(attempted.status, 503, 'missing or unavailable D1 cannot issue a KV session');
+    assert.equal((await attempted.json()).code, 'SESSION_UNAVAILABLE');
+    assert.equal(attempted.headers.get('Set-Cookie'), null);
+    for (const cookie of [legacy, current]) {
+      assert.equal((await checkAuthentication(context(target, '/', cookie))).reason, 'session-unavailable');
+      for (const headers of [proof, {}]) {
+        const response = await check(context(target, '/api/auth/check', cookie, { headers }));
+        assert.equal(response.status, 503);
+        assert.equal((await response.json()).authenticated, false);
+      }
+      for (const response of [
+        await manage[1](context(target, '/api/manage/list', cookie)),
+        await admin(context(target, '/api/admin/db-status', cookie)),
+        await list(context(target, '/api/auth/sessions', cookie)),
+        await logout(logoutContext(target, cookie)),
+      ]) {
+        assert.equal(response.status, 503);
+        assert.equal(response.headers.get('Cache-Control'), 'no-store');
+        assert.equal(response.headers.get('Set-Cookie'), null);
+      }
+    }
+    const recovered = await admin(context(target, '/api/admin/db-status', current, {
+      headers: { Authorization: 'Basic ' + btoa(username + ':' + password) },
+    }));
+    assert.equal(recovered.status, 200, 'authenticated Basic-first operator recovery stays available');
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM auth_sessions').get().n, 1);
+  }
+  assert.equal((await checkAuthentication(context(env, '/', current))).authenticated, true);
+  assert.equal((await logout(logoutContext(env, current))).status, 200);
+  assert.equal((await manage[1](context(env, '/api/manage/list', current))).status, 401);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM auth_sessions').get().n, 0);
+  assert.deepEqual(sessionIO, []);
+  assert.deepEqual([...store.entries()].filter(([key])=>key.startsWith('session:v2:')), [[legacyKey, legacyValue]]);
+});
+
+test('logout needs a confirmed D1 delete receipt, including an acknowledged zero-row result', async t => {
+  invalidateRuntimeConfigCache();
+  const db = new DatabaseSync(':memory:');
+  t.after(() => { invalidateRuntimeConfigCache(); db.close(); });
+  const binding = wrapAsD1(db);
+  const env = { DB: binding, BASIC_USER: username, BASIC_PASS: password, DISABLE_RATE_LIMIT: 'true' };
+  const cookie = await signIn(env, 'Logout receipt');
+  const quit = target => logout(context(target, '/api/auth/logout', cookie, { method: 'POST' }));
+  for (const receipt of [
+    {success:false,meta:{changes:0}},
+    undefined,
+    {meta:{changes:0}},
+    {success:true,meta:{}},
+    {success:true,meta:{changes:-1}},
+  ]) {
+    let attempted = 0;
+    const target = { ...env, DB: { ...binding, prepare(sql) {
+      const stmt = binding.prepare(sql);
+      if (sql !== 'DELETE FROM auth_sessions WHERE token_digest = ?') return stmt;
+      return { ...stmt, bind(...args) {
+        return { ...stmt.bind(...args), run: async () => { attempted++; return receipt; } };
+      }};
+    } } };
+    const response = await quit(target);
+    assert.equal(attempted,1);
+    assert.equal(response.status,503,'unconfirmed deletion must not be treated as successful logout');
+    assert.equal((await response.json()).code,'SESSION_UNAVAILABLE');
+    assert.equal(response.headers.get('Cache-Control'),'no-store');
+    assert.equal(response.headers.get('Set-Cookie'),null);
+    assert.equal((await checkAuthentication(context(env, '/', cookie))).authenticated,true);
+  }
+  const confirmed = await quit(env);
+  assert.equal(confirmed.status,200);
+  assert.match(confirmed.headers.get('Set-Cookie'),/k_vault_session=;/);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM auth_sessions').get().n,0);
+  const alreadyRevoked = await quit(env); // D1 acknowledges success with 0 changed rows.
+  assert.equal(alreadyRevoked.status,200);
+  assert.match(alreadyRevoked.headers.get('Set-Cookie'),/k_vault_session=;/);
 });
 
 test('Vault stops future requests and cancels ongoing sync when a protected request returns 401', async () => {
@@ -723,7 +828,8 @@ test('workspace continuity is opt-in, per verified cookie and never authenticate
     return response.json();
   };
   assert.equal('viewerTag' in await read({},null),false);
-  for (const env of [local, {...local,DB:wrapAsD1(db)}]) {
+  {
+    const env = {...local,DB:wrapAsD1(db)};
     const first = await signIn(env,'first');
     const second = await signIn(env,'second');
     const ordinary = await read(env,first,{});
@@ -746,12 +852,12 @@ test('workspace continuity is opt-in, per verified cookie and never authenticate
     const denied = await read(env,'k_vault_session='+viewerTag);
     assert.equal(denied.authenticated,false);
     assert.equal('viewerTag' in denied,false);
-    if (env.DB) {
-      const rows = db.prepare('SELECT id, token_digest, credential_tag FROM auth_sessions').all();
-      for (const row of rows) for (const value of Object.values(row)) assert.ok(!JSON.stringify(tagged).includes(value));
-    } else {
-      for(const key of records.keys())assert.ok(!key.includes(viewerTag));
-    }
+    const rows = db.prepare('SELECT id, token_digest, credential_tag FROM auth_sessions').all();
+    for (const row of rows) for (const value of Object.values(row)) assert.ok(!JSON.stringify(tagged).includes(value));
+    const current = db.prepare("SELECT id FROM auth_sessions WHERE user_agent = 'first'").get();
+    const expected = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(['k-vault/workspace-continuity/v1', 'd1', current.id])));
+    assert.equal(viewerTag, Buffer.from(expected).toString('hex'), 'existing D1 continuity tag format is preserved');
+    assert.ok([...records.keys()].every(key=>!key.startsWith('session:v2:')));
   }
 });
 

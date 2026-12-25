@@ -4,7 +4,7 @@ import { getSessionConfig, DEFAULT_SESSION_REMEMBER_HOURS } from './runtime-conf
 
 /** @typedef {import('./core-contracts.js').SessionMethod} SessionMethod */
 /** @typedef {string|number|null} AuthSqlValue */
-/** @typedef {{meta: {changes: number}}} AuthDbWriteResult */
+/** @typedef {{success: boolean, meta: {changes: number}}} AuthDbWriteResult */
 /**
  * Minimal D1 adapter used by the auth owners. Query rows are unknown at the
  * binding boundary and the SQL projection owns each assertion below.
@@ -34,18 +34,17 @@ import { getSessionConfig, DEFAULT_SESSION_REMEMBER_HOURS } from './runtime-conf
  *   img_url?: AuthKvBinding
  * }} AuthEnv
  */
-/** @typedef {AuthEnv & ({DB: AuthDatabase} | {img_url: AuthKvBinding})} SessionIssueEnv */
 /** @typedef {{method?: Extract<SessionMethod, 'password'>, passkeyId?: null} | {method: Extract<SessionMethod, 'passkey'>, passkeyId: string}} SessionCredential */
 /** @typedef {SessionCredential & {remember?: boolean, durationMs?: number|null}} SessionIssueOptions */
 /** @typedef {{durationMs: number, maxAge: number|null}} SessionPolicy */
-/** @typedef {{user: string, createdAt: number, expiresAt: number, method?: string}} KvSession */
 /**
- * The persisted method remains a string: historical data isn't a newly
- * issued SessionMethod. SQL always supplies the additional D1 fields.
- * @typedef {KvSession & {id: string, method: string, passkeyId: string|null, lastSeenAt: number, credentialTag: string}} D1Session
+ * Only the D1 row is an authoritative session. The persisted method remains
+ * a string: historical D1 data isn't a newly issued SessionMethod.
+ * @typedef {{
+ *   id: string, user: string, createdAt: number, expiresAt: number, method: string,
+ *   passkeyId: string|null, lastSeenAt: number, credentialTag: string
+ * }} D1Session
  */
-/** @typedef {KvSession & {id?: never, passkeyId?: never, credentialTag?: never}} LegacySession */
-/** @typedef {D1Session|LegacySession} VerifiedSession */
 /** @typedef {{user: string, credentialTag: string, sessionId: string}} SessionActor */
 /** @typedef {{id: string, method: string, userAgent: string, createdAt: number, lastSeenAt: number, expiresAt: number}} DeviceRow */
 /** @typedef {DeviceRow & {current: boolean}} SessionDevice */
@@ -82,11 +81,18 @@ export async function resolveSessionPolicy(env, { remember = true } = {}) {
   return { durationMs: rememberMs, maxAge: Math.floor(rememberMs / 1000) };
 }
 
+/** @param {AuthEnv} env @returns {AuthDatabase} */
+function requireSessionDatabase(env) {
+  if (!hasSessionDatabase(env)) throw new Error('Session database unavailable');
+  return env.DB;
+}
+
 /** @param {AuthEnv} env @returns {Promise<AuthDatabase>} */
 async function sessionDatabase(env) {
+  const db = requireSessionDatabase(env);
   if (!await ensureAuthSchema(env)) throw new Error('Session schema unavailable');
   // These operations use the primary binding directly, without replica bookmarks.
-  return /** @type {AuthDatabase} */ (env.DB);
+  return db;
 }
 
 /** @param {string} token @param {AuthEnv} env @returns {Promise<string>} */
@@ -111,7 +117,7 @@ async function credentialTag(env) {
 
 /**
  * @param {string} user
- * @param {SessionIssueEnv} env
+ * @param {AuthEnv} env
  * @param {Request|null|undefined} request
  * @param {SessionIssueOptions} [options]
  * @returns {Promise<string|null>} The token, or null if the D1 insert did not take effect.
@@ -119,9 +125,10 @@ async function credentialTag(env) {
 export async function createSession(user, env, request, { method = 'password', passkeyId = null, remember = true, durationMs = null } = {}) {
   if (user !== env.BASIC_USER || !env.BASIC_PASS) throw new Error('Invalid session account');
 
-  if (method === 'passkey' && (!passkeyId || !hasSessionDatabase(env))) {
+  if (method === 'passkey' && !passkeyId) {
     throw new Error('Passkey sessions require an active credential');
   }
+  const db = await sessionDatabase(env);
 
   const ttlMs = (typeof durationMs === 'number' && Number.isFinite(durationMs) && durationMs >= 60_000)
     ? Math.round(durationMs)
@@ -132,14 +139,6 @@ export async function createSession(user, env, request, { method = 'password', p
   const now = Date.now();
   const expiresAt = now + ttlMs;
 
-  if (!hasSessionDatabase(env)) {
-    await env.img_url.put(`session:v2:${digest}`, JSON.stringify({ user, createdAt: now, expiresAt, method }), {
-      expirationTtl: Math.max(60, Math.floor(ttlMs / 1000)),
-    });
-    return token;
-  }
-
-  const db = await sessionDatabase(env);
   const tag = await credentialTag(env);
   const agent = (request?.headers.get('User-Agent') || '').slice(0, 512);
   const [, , created] = await db.batch([
@@ -161,18 +160,13 @@ export async function createSession(user, env, request, { method = 'password', p
  * @param {string} token
  * @param {AuthEnv} env
  * @param {{readOnly?: boolean}} [options]
- * @returns {Promise<VerifiedSession|null>}
+ * @returns {Promise<D1Session|null>}
  */
 export async function verifySession(token, env, { readOnly = false } = {}) {
   if (!tokenPattern.test(token) || !env.BASIC_USER || !env.BASIC_PASS) return null;
+  const db = readOnly ? requireSessionDatabase(env) : await sessionDatabase(env);
   const now = Date.now();
   const digest = await tokenDigest(token, env);
-  if (!hasSessionDatabase(env)) {
-    const session = /** @type {LegacySession|null|undefined} */ (await env.img_url?.get(`session:v2:${digest}`, { type: 'json' }));
-    return session?.user === env.BASIC_USER && session.expiresAt > now ? session : null;
-  }
-
-  const db = readOnly ? env.DB : await sessionDatabase(env);
   // 只读校验：不再周期性 UPDATE last_seen_at，减少 D1 写入额度消耗。
   return /** @type {D1Session|null} */ (await db.prepare(`SELECT id, username AS user, auth_method AS method, passkey_id AS passkeyId,
     created_at AS createdAt, last_seen_at AS lastSeenAt, expires_at AS expiresAt, credential_tag AS credentialTag
@@ -183,12 +177,13 @@ export async function verifySession(token, env, { readOnly = false } = {}) {
 /** @param {string} token @param {AuthEnv} env @returns {Promise<void>} */
 export async function deleteSession(token, env) {
   if (!tokenPattern.test(token) || !env.BASIC_USER || !env.BASIC_PASS) return;
+  const db = await sessionDatabase(env);
   const digest = await tokenDigest(token, env);
-  if (hasSessionDatabase(env)) {
-    const db = await sessionDatabase(env);
-    await db.prepare('DELETE FROM auth_sessions WHERE token_digest = ?').bind(digest).run();
-  } else {
-    await env.img_url?.delete(`session:v2:${digest}`);
+  const result = await db.prepare('DELETE FROM auth_sessions WHERE token_digest = ?').bind(digest).run();
+  // Zero changed rows is an acknowledged delete of an already-absent session.
+  // A missing or failed receipt cannot establish that logout took effect.
+  if (result?.success !== true || !Number.isSafeInteger(result.meta?.changes) || result.meta.changes < 0) {
+    throw new Error('Session deletion unconfirmed');
   }
 }
 

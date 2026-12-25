@@ -42,14 +42,16 @@ export async function onRequestPost(context) {
       { headers }
     );
   } catch {
-    console.error("Logout failed");
+    // Do not clear the existing cookie if the authoritative deletion failed.
+    console.error("Logout session unavailable");
     return new Response(
       JSON.stringify({
         success: false,
-        message: "退出失败",
+        code: "SESSION_UNAVAILABLE",
+        message: "暂时无法退出登录，请稍后重试。",
       }),
       {
-        status: 500,
+        status: 503,
         headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
       }
     );
