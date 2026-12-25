@@ -936,7 +936,12 @@ export async function updateShareOptions(env, id, kvKey, sharePatch) {
       ...fields.map(field => sharePatch[field] ?? (field === 'shareMaxDownloads' ? 0 : null)),
       now(), id, kvKey
     ).run();
-    if (!changedCount(result)) return { ok: false, error: 'file-changed' };
+    // A failed or malformed D1 receipt may carry a nonzero changes count.
+    // A share change may only be acknowledged after one confirmed row write.
+    if (result?.success !== true || (result.meta?.changes !== 0 && result.meta?.changes !== 1)) {
+      return { ok: false, error: 'd1-share-update-unconfirmed' };
+    }
+    if (result.meta.changes === 0) return { ok: false, error: 'file-changed' };
     await forgetRecordCache(env, [id, kvKey]).catch(() => {});
     return { ok: true };
   } catch (error) {
