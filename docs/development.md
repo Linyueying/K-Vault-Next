@@ -199,3 +199,7 @@ D1 的单文件写在 UPDATE 中核对精确键、名称、目录与上传时间
 已接管的 `POST /api/manage/files/move-folder` 普通 `ids` / `files` 请求只依据 D1 的实际文件记录与原唯一文件名别名定位，逐项确认活跃文件的目录写入。不同文件不是一笔跨项事务：`moved` 只计已确认的更新，同目录的合法重复移动保持原契约。非根目标目录标记须明确确认新增，或确认已有精确的活跃目录标记（保留其原字段）。根目录不建标记，文件内容、其他元数据和既有目录标记不被重建或覆盖。
 
 当某项写入结果或非根目标标记不明时返回不可缓存的 503 / `D1_UNAVAILABLE`，响应含 `moved`、`notFound`、`stage`（`file` 或 `marker`）、`folderMarkerConfirmed`，适用时含 `changedId`／`unconfirmedId`。`folderMarkerConfirmed:false` 表示本次未能确认标记，不代表数据库一定没有它；`null` 表示根目录无需标记。停止未执行的后续移动，不将已确认项回滚或盲目重放，也不反写旧 KV 目录。某项可能已经提交但响应丢失，请刷新列表核对目标和原目录后再操作。旧直接工具的接管前兼容与 `exactFile` 精确单文件请求、整树移动不在此次改动范围。回归：`node scripts/test-metadata-write-d1.mjs`。
+
+### 回收站列表读取回执
+
+已接管部署的 `GET /api/manage/trash?offset=…` 以同一条 D1 SQL 的读快照返回现有每页 50 项、按回收时间倒序及 ID 排序的列表与准确总数；真实空列表、超出末页均返回 200，并保留 `entries/total/next` 契约。未确认读取、总数不明、行格式或页长度不一致返回不可缓存的 503 / `D1_UNAVAILABLE`，不把失败当成空列表，也不退回旧 KV。历史空实际 key 仅使用已存在的 D1 ID 展示，不重写记录。此 GET 仍保留原有的受限墓碑维护与旧镜像重试，所以 503 不表示先前安全维护没有执行；本次不改变恢复、永久删除或历史任务。接管前兼容列表保持既有行为。回归：`node scripts/test-file-trash.mjs`。

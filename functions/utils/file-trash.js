@@ -90,6 +90,127 @@ function retryTrashMirror(env, db, id) {
   return syncTrashMirror(env, db, id).catch(error => console.warn('File trash mirror pending:', error?.message || error));
 }
 
+/** Both count and page must describe exactly the same active trash scope. */
+const TRASH_FILE_SCOPE = 'trashed_at IS NOT NULL AND is_folder = 0 AND trash_group IS NULL AND purge_started < 2';
+const TRASH_COUNT_QUERY = `SELECT (SELECT COUNT(*) FROM files WHERE ${TRASH_FILE_SCOPE})
+                              + (SELECT COUNT(*) FROM folder_trash) AS total`;
+
+/**
+ * @param {boolean} authoritative
+ */
+function trashPageQuery(authoritative) {
+  const key = authoritative ? "COALESCE(NULLIF(kv_key, ''), id)" : 'COALESCE(kv_key, id)';
+  return `SELECT ${key} AS id, file_name, file_size, folder_path, storage,
+            trashed_at, 'file' AS kind, purge_started AS purging
+       FROM files WHERE ${TRASH_FILE_SCOPE}
+     UNION ALL
+     SELECT id, NULL, NULL, original_path, NULL, trashed_at, 'folder', purging FROM folder_trash
+     ORDER BY trashed_at DESC, id ASC LIMIT ? OFFSET ?`;
+}
+
+/**
+ * @typedef {{id:string, trashed_at:number, purging:0|1} & (
+ *   {kind:'file',file_name:string,file_size:number,folder_path:string|null,storage:string} |
+ *   {kind:'folder',file_name:null,file_size:null,folder_path:string,storage:null}
+ * )} TrashPageRow
+ */
+
+/**
+ * @param {TrashPageRow} row
+ */
+function trashPageEntry(row) {
+  return row.kind === 'folder'
+    ? folderEntry(row.id, row.folder_path, row.trashed_at, Boolean(row.purging))
+    : {
+        ...entry(row.id, {
+          fileName: row.file_name, fileSize: row.file_size, folderPath: row.folder_path, storage: row.storage,
+        }, row.trashed_at),
+        purging: Boolean(row.purging),
+      };
+}
+
+/**
+ * @param {unknown} value
+ * @returns {value is Record<string,unknown>}
+ */
+function isTrashPageObject(value) {
+  return Boolean(value && typeof value === 'object' && !Array.isArray(value));
+}
+
+/**
+ * @param {unknown} value
+ * @returns {value is TrashPageRow}
+ */
+function isTrashPageRow(value) {
+  if (!isTrashPageObject(value) || typeof value.id !== 'string' || !value.id ||
+      typeof value.trashed_at !== 'number' || !Number.isSafeInteger(value.trashed_at) || value.trashed_at <= 0 ||
+      (value.purging !== 0 && value.purging !== 1)) return false;
+  if (value.kind === 'folder') {
+    return typeof value.folder_path === 'string' && Boolean(value.folder_path) &&
+      value.file_name === null && value.file_size === null && value.storage === null;
+  }
+  return value.kind === 'file' && typeof value.file_name === 'string' &&
+    typeof value.file_size === 'number' && Number.isSafeInteger(value.file_size) && value.file_size >= 0 &&
+    (value.folder_path === null || typeof value.folder_path === 'string') &&
+    typeof value.storage === 'string';
+}
+
+/**
+ * Confirm one bounded D1 page and its exact count in a single SQL read
+ * snapshot. The LEFT JOIN produces a count-only row for a real empty or
+ * out-of-range page; a missing result set never impersonates either.
+ * @param {import('./schema.js').BoundMigrationEnv['DB']|null} db
+ * @param {number} offset
+ */
+async function confirmedTrashPage(db, offset) {
+  try {
+    /** @type {unknown} */
+    const receipt = await db.prepare(
+      `WITH totals AS (${TRASH_COUNT_QUERY}), page AS (${trashPageQuery(true)})
+       SELECT totals.total AS trash_total, page.id, page.file_name, page.file_size,
+              page.folder_path, page.storage, page.trashed_at, page.kind, page.purging
+       FROM totals LEFT JOIN page ON 1 = 1
+       ORDER BY page.trashed_at DESC, page.id ASC`
+    ).bind(PAGE_SIZE, offset).all();
+    if (!isTrashPageObject(receipt) || receipt.success !== true || !Array.isArray(receipt.results)) {
+      throw d1Unavailable();
+    }
+    /** @type {unknown[]} */
+    const rows = receipt.results;
+    const head = rows[0];
+    if (!isTrashPageObject(head)) throw d1Unavailable();
+    const total = head.trash_total;
+    if (typeof total !== 'number' || !Number.isSafeInteger(total) || total < 0) throw d1Unavailable();
+    const expected = Math.min(PAGE_SIZE, Math.max(0, total - offset));
+    if (rows.length !== Math.max(1, expected)) throw d1Unavailable();
+    if (expected === 0) {
+      if (head.id !== null || head.file_name !== null || head.file_size !== null ||
+          head.folder_path !== null || head.storage !== null || head.trashed_at !== null ||
+          head.kind !== null || head.purging !== null) throw d1Unavailable();
+      return { entries: [], total, next: null };
+    }
+
+    /** @type {TrashPageRow[]} */
+    const records = [];
+    /** @type {Set<string>} */
+    const seen = new Set();
+    for (const row of rows) {
+      if (!isTrashPageObject(row) || row.trash_total !== total || !isTrashPageRow(row)) throw d1Unavailable();
+      const key = row.kind + ':' + row.id;
+      if (seen.has(key)) throw d1Unavailable();
+      seen.add(key);
+      records.push(row);
+    }
+    return {
+      entries: records.map(trashPageEntry),
+      total,
+      next: total > offset + PAGE_SIZE ? offset + PAGE_SIZE : null,
+    };
+  } catch {
+    throw d1Unavailable();
+  }
+}
+
 export async function listTrash(env, offset) {
   const db = await trashDb(env);
   const required = await isD1Required(env);
@@ -106,30 +227,12 @@ export async function listTrash(env, offset) {
     ).all();
     await Promise.all((jobs.results || []).map(job => retryTrashMirror(env, db, job.file_id)));
   }
-  const rows = db ? (await db.prepare(
-    `SELECT COALESCE(kv_key, id) AS id, file_name, file_size, folder_path, storage,
-            trashed_at, 'file' AS kind, purge_started AS purging
-       FROM files WHERE trashed_at IS NOT NULL AND is_folder = 0 AND trash_group IS NULL AND purge_started < 2
-     UNION ALL
-     SELECT id, NULL, NULL, original_path, NULL, trashed_at, 'folder', purging FROM folder_trash
-     ORDER BY trashed_at DESC, id ASC LIMIT ? OFFSET ?`
-  ).bind(required ? PAGE_SIZE : offset + PAGE_SIZE + 1, required ? offset : 0).all()).results || [] : [];
-  const indexedCount = db ? Number((await db.prepare(
-    `SELECT (SELECT COUNT(*) FROM files
-              WHERE trashed_at IS NOT NULL AND is_folder = 0 AND trash_group IS NULL AND purge_started < 2)
-          + (SELECT COUNT(*) FROM folder_trash) AS total`
-  ).first())?.total || 0) : 0;
-  const files = rows.map(row => row.kind === 'folder'
-    ? folderEntry(row.id, row.folder_path, row.trashed_at, Boolean(row.purging))
-    : {
-        ...entry(row.id, {
-          fileName: row.file_name, fileSize: row.file_size, folderPath: row.folder_path, storage: row.storage,
-        }, row.trashed_at),
-        purging: Boolean(row.purging),
-      });
-  if (required) {
-    return { entries: files, total: indexedCount, next: indexedCount > offset + PAGE_SIZE ? offset + PAGE_SIZE : null };
-  }
+  if (required) return confirmedTrashPage(db, offset);
+
+  // Pre-takeover compatibility retains the original D1/KV merge and paging.
+  const rows = db ? (await db.prepare(trashPageQuery(false)).bind(offset + PAGE_SIZE + 1, 0).all()).results || [] : [];
+  const indexedCount = db ? Number((await db.prepare(TRASH_COUNT_QUERY).first())?.total || 0) : 0;
+  const files = rows.map(trashPageEntry);
   const kvFiles = env.img_url?.list ? await listAllKeys(env) : [];
   for (const job of listedTreeJobs(env.img_url, kvFiles)) {
     const offset = files.findIndex(entry => entry.kind === 'folder' && entry.id === job.id);
