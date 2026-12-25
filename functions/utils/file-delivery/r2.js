@@ -11,10 +11,10 @@ import {
 import { addResponseHeaders, errorResponse, getMimeType, isHeadRequest } from './responses.js';
 
 /** @typedef {import('../metadata-d1.js').FileMetadata} FileMetadata */
-/** @typedef {import('../core-contracts.js').LegacyFileLookup<FileMetadata>} MetadataLookup */
+/** @typedef {import('../core-contracts.js').LocatedFileRecord<FileMetadata>} LocatedRecord */
 /** @typedef {{offset: number, length?: number}|{suffix: number}} BucketRange */
 /** @typedef {{size: number, uploaded?: Date|string|null}} ObjectHead */
-/** @typedef {MetadataLookup & {R2_BUCKET?: {head: (key: string) => Promise<ObjectHead|null>,
+/** @typedef {{R2_BUCKET?: {head: (key: string) => Promise<ObjectHead|null>,
  *   get: (key: string, options?: {range: BucketRange}) => Promise<(ObjectHead & {body: ReadableStream<Uint8Array<ArrayBuffer>>})|null>}}} R2ReadEnv */
 /** @typedef {import('../core-contracts.js').FileDeliveryAdapter<R2ReadEnv, FileMetadata>} R2Reader */
 
@@ -27,16 +27,12 @@ function isR2RangeError(error) {
   return /range\s*(?:is\s+)?not\s*satisfiable|invalid\s*range|offset.*exceed|\b416\b/i.test(msg);
 }
 
-/** @param {Parameters<R2Reader>[0]} context @param {string} r2Key @param {Parameters<R2Reader>[2]} [record] @returns {ReturnType<R2Reader>} */
-export async function handleR2File(context, r2Key, record = null) {
+/** @param {Parameters<R2Reader>[0]} context @param {string} r2Key @param {LocatedRecord} record @returns {ReturnType<R2Reader>} */
+export async function handleR2File(context, r2Key, record) {
   const { request, env } = context;
 
   if (!env.R2_BUCKET) {
     return errorResponse('R2 storage not configured', 500);
-  }
-
-  if (!record?.metadata) {
-    record = await getR2RecordFromKV(env, r2Key);
   }
 
   if (!record?.metadata) {
@@ -177,15 +173,4 @@ export async function handleR2File(context, r2Key, record = null) {
     }
     throw error;
   }
-}
-
-/** @param {MetadataLookup} env @param {string} r2Key @returns {Promise<{metadata: FileMetadata|null}|null>} */
-async function getR2RecordFromKV(env, r2Key) {
-  if (!env.img_url) return null;
-
-  const candidateKeys = r2Key.startsWith('r2:') ? [r2Key, r2Key.slice(3)] : [`r2:${r2Key}`, r2Key];
-  const probed = await Promise.all(
-    candidateKeys.map((key) => env.img_url.getWithMetadata(key).catch(() => null))
-  );
-  return probed.find((record) => record?.metadata) || null;
 }

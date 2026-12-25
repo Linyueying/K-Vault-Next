@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { onRequest } from '../functions/file/[[path]].js';
+import { registerFileRecord } from '../functions/utils/file-record.js';
+import { requireOperationalD1 } from '../functions/utils/d1-authority.js';
+import { makeMigratedEnv } from './test-utils.mjs';
 import { uploadToGitHub } from '../functions/utils/github.js';
 import { STORAGE_CAPABILITIES, STORAGE_MODES } from '../functions/utils/storage-capabilities.js';
 
-// Exercise the public entry and the real adapter. Only KV and the provider's
-// network transport are synthetic. Keep specialized R2 and Telegram cases in
+// Exercise the public entry and the real adapter. D1+KV use migrated
+// in-memory records and a synthetic binding; provider responses are local mocks. Keep specialized R2 and Telegram cases in
 // their separate suites as well, especially Telegram virtual multipart.
 const file = 'report.txt';
 const bytes = '0123456789';
@@ -52,14 +55,30 @@ test('the common adapter suite covers all seven advertised backends', () => {
   assert.deepEqual(cases.map(c => c.store), STORAGE_MODES);
 });
 
-for (const c of cases) {
-  test(c.store + ': public route serves named bytes, metadata, and a bounded Range', async t => {
-    const metadata = { storageType: c.store, fileName: file, fileSize: bytes.length, updatedAt, ...c.fields };
+// The normal physical readers must consume the route's located D1 record.
+// Keep the earlier compatibility-route cases while the migration is supported.
+for (const [c, authoritative] of cases.flatMap(c => c.store === 'telegram' ? [[c, false]] : [[c, false], [c, true]])) {
+  test(c.store + (authoritative ? ' D1+KV' : '') + ': public route serves named bytes, metadata, and a bounded Range', async t => {
+    const metadata = { storageType: c.store, fileName: file, fileSize: bytes.length, updatedAt,
+      ...(authoritative && { TimeStamp: updatedAt }), ...c.fields };
+    let legacyReads = 0;
     const env = { ...c.env, img_url: {
-      async get() { return null; },
+      async get(key) {
+        return authoritative && key === 'config:d1-authority' ? { databaseId: 'ordinary-provider-fixture' } : null;
+      },
       async put() {},
-      async getWithMetadata(key) { return key === c.key ? { value: '', metadata } : { value: null, metadata: null }; },
+      async getWithMetadata(key) {
+        legacyReads++;
+        return !authoritative && key === c.key ? { value: '', metadata } : { value: null, metadata: null };
+      },
     } };
+    if (authoritative) {
+      Object.assign(env, makeMigratedEnv());
+      t.after(() => env._db.close());
+      env._db.exec("INSERT INTO deployment_d1_upgrade(singleton,database_id,state,ready_at) VALUES(1,'ordinary-provider-fixture','{}',1)");
+      await requireOperationalD1(env);
+      assert.equal((await registerFileRecord(env, c.key, metadata)).ok, true);
+    }
     const serve = (method = 'GET', headers = {}, query = '') => onRequest({
       request: new Request('https://vault.test/file/' + c.key + query, { method, headers }),
       params: { path: c.key }, env,
@@ -142,7 +161,7 @@ for (const c of cases) {
       assert.equal(await fallback.text(), bytes);
       assert.deepEqual(reads.at(-1), ['GET', 'bytes=2-5']);
     }
-
+    if (authoritative) assert.equal(legacyReads, 0, 'ordinary D1 provider reads never query a legacy file record');
   });
 }
 
