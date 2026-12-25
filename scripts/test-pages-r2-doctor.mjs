@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {spawnSync} from 'node:child_process';
-import {mkdtempSync, readFileSync, writeFileSync, rmSync, symlinkSync, existsSync, lstatSync} from 'node:fs';
+import {mkdtempSync, readFileSync, writeFileSync, rmSync, symlinkSync, existsSync, lstatSync, mkdirSync, copyFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {fileURLToPath} from 'node:url';
@@ -160,4 +160,72 @@ test('JSONC syntax errors do not echo private values and comments do not concate
   write(correct);success(run(['--check']));
   write(correct.replace('"fixture-r2"','"fixture-r2" /* unterminated'));
   failure(run(['--check']),/JSON\/JSONC/);
+});
+
+test('explicit relative --config uses the caller directory, while omitted path stays at the script repository',t=>{
+  const {dir}=fixture(t);
+  // The default path and all write targets belong to a disposable repository.
+  const repository=join(dir,'repository'), scripts=join(repository,'scripts'), caller=join(dir,'caller');
+  mkdirSync(scripts,{recursive:true});mkdirSync(caller);
+  const isolated=join(scripts,'cloudflare-pages-r2-doctor.js');
+  copyFileSync(doctor,isolated);
+  const run=argv=>spawnSync(process.execPath,[isolated,...argv],{
+    cwd:caller,encoding:'utf8',env:{PATH:process.env.PATH,HOME:dir,...(process.env.SystemRoot?{SystemRoot:process.env.SystemRoot}:{})},
+  });
+  const defaultPath=join(repository,'wrangler.jsonc'), explicitPath=join(caller,'wrangler.jsonc');
+  const defaultBytes=JSON.stringify(full()), explicitBytes=JSON.stringify({...full(),name:'caller-site'});
+  writeFileSync(defaultPath,defaultBytes);
+  writeFileSync(explicitPath,explicitBytes);
+  success(run(['--check']));
+  // A same-named repository file is deliberately invalid for this explicit check.
+  writeFileSync(defaultPath,'invalid fixture');
+  success(run(['--check','--config','wrangler.jsonc']));
+  failure(run(['--check']),/valid JSON/);
+  const candidate=join(caller,'candidate.jsonc');
+  success(run(['--write','--config','candidate.jsonc',...args]));
+  assert.equal(existsSync(candidate),true);
+  assert.equal(existsSync(join(repository,'candidate.jsonc')),false);
+  assert.equal(readFileSync(explicitPath,'utf8'),explicitBytes);
+  assert.equal(readFileSync(defaultPath,'utf8'),'invalid fixture');
+});
+
+test('check warns about effective production/preview resource reuse without exposing identifiers or rejecting the configuration',t=>{
+  const {run,write,path}=fixture(t);
+  const shared=full();
+  const mixedKv='abcd'.repeat(8), mixedDb='abcdefab-cdef-abcd-efab-cdefabcdefab';
+  const cleanPreview={...bindingSet(otherId,otherDb),r2_buckets:[{binding:'R2_BUCKET',bucket_name:'distinct-preview'}]};
+  const verify=(env,warnings)=>{
+    const config={...shared,...(env?{env}:{})}, bytes=write(config);
+    const result=run(['--check']);
+    success(result);
+    const output=result.stderr+'\n'+result.stdout;
+    for(const name of ['img_url','DB','R2_BUCKET']){
+      const matcher=new RegExp('Warning:.*'+name+'\\b','i');
+      if(warnings.includes(name))assert.match(output,matcher);
+      else assert.doesNotMatch(output,matcher);
+    }
+    assert.doesNotMatch(output,new RegExp(id+'|'+dbId+'|'+otherId+'|'+otherDb+'|'+mixedKv+'|'+mixedDb+'|fixture-r2|distinct-preview','i'));
+    assert.equal(readFileSync(path,'utf8'),bytes);
+  };
+  verify(undefined,[]);
+  verify({preview:{compatibility_flags:['nodejs_compat']}},['img_url','DB','R2_BUCKET']);
+  verify({production:bindingSet(mixedKv,mixedDb),preview:bindingSet(mixedKv.toUpperCase(),mixedDb.toUpperCase())},['img_url','DB','R2_BUCKET']);
+  verify({preview:cleanPreview},[]);
+  verify({production:bindingSet(otherId,otherDb),preview:cleanPreview},['img_url','DB']);
+  verify({preview:{...bindingSet(id,otherDb),r2_buckets:[{binding:'R2_BUCKET',bucket_name:'fixture-r2',jurisdiction:'eu'}]}},['img_url']);
+});
+
+test('compatibility dates require actual calendar dates for generation, default and overridden environments',t=>{
+  const {run,write,dir}=fixture(t);
+  for(const date of ['2026-99-99','2026-02-29','2026-04-31','2026-00-20','2026-05-00']){
+    write({...full(),compatibility_date:date});
+    failure(run(['--check']),/compatibility_date/);
+    write({...full(),env:{preview:{compatibility_date:date}}});
+    failure(run(['--check']),/env.preview:.*compatibility_date/);
+    failure(run([...args,'--compatibility-date',date],join(dir,'new-candidate.jsonc')),/compatibility_date/);
+  }
+  for(const date of ['2024-02-29','2026-12-31']){
+    write({...full(),compatibility_date:date,env:{production:{compatibility_date:'2026-02-28'}}});
+    success(run(['--check']));
+  }
 });
