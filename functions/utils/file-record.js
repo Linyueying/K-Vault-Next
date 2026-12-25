@@ -26,16 +26,15 @@ import { d1Unavailable, isD1Required } from './d1-authority.js';
  * ============================================================================
  * 与历史版本的接口兼容
  * ============================================================================
- * 下列导出函数的**签名与返回值形状完全不变**，因此 20+ 个调用点
- * （upload.js / file/[[path]].js / share-options.js / manage/* ...）零改动。
+ * 下列导出函数保留现有生产调用的接口及返回值形状。
  *
  *   getRecordWithKey(env, fileId, opts)   → { record, kvKey }
  *   putRecordIndex(env, kvKey, opts)      → 登记回执 | undefined
  *   deleteRecordIndex(env, fileId)        → void
  *
  * 语义变化（有意为之）：
- *   · putRecordIndex 在 D1 模式登记文件；传 metadata 的快路径返回回执，
- *     KV 回读的兼容路径不返回回执。D1 权威模式不可用时抛错。
+ *   · putRecordIndex 在 D1 模式登记显式提供的完整元数据并返回回执；
+ *     不通过旧 KV 副本补全。D1 权威模式不可用时抛错。
  *   · deleteRecordIndex 是 no-op；D1 主键即索引，不再需要 idxt: 旁挂键。
  */
 
@@ -129,13 +128,11 @@ export const STORAGE_PREFIXES = [
  * 只有镜像未命中（本 isolate 还没读过任何运行时配置）才回源一次。
  *
  * ============================================================================
- * 与 `putRecordIndex` 的写序不能颠倒
+ * 与 `putRecordIndex` 的兼容写入契约
  * ============================================================================
  *
- * 调用点当前是「先写 KV，再 putRecordIndex」。**保持这个顺序**：
- * `putRecordIndex` 的慢路径（未传 metadata）依赖 KV 里已有记录。
- * 关掉开关后 KV 写被跳过，慢路径会拿不到记录 —— 所以本函数返回
- * 一个布尔值 `wrote`，调用点应据此走 `metadata` 快路径（见下）。
+ * 本次不调整各调用方既有写入次序。本函数返回是否写入 KV；
+ * D1 登记始终由调用方显式提供完整 metadata，不回读旧 KV 副本。
  *
  * @param {any} env
  * @param {string} kvKey
@@ -399,23 +396,19 @@ export async function registerFileRecord(env, kvKey, metadata, options = {}) {
 }
 
 /**
- * 【兼容函数】历史用途是把「裸 ID → kvKey」写进 KV 索引键。
- * 兼容语义（重要）：
- *   · D1 未绑定 + 非权威兼容模式 → no-op；权威模式缺少 D1 时抛错
- *   · D1 已绑定 + 传了 metadata → 直接写 D1，零额外读
- *   · D1 已绑定 + 未传 metadata → **自动回读 KV 记录**再写 D1
- *     （多一次 KV 读，但让上传点无需改动结构 —— 只改函数名即可）
- *
- * ⚠️ 上传点的 KV 元数据写入必须在调用本函数**之前**完成，
- *    否则回读会拿到空记录（此时静默跳过并告警，不影响上传主流程）。
+ * 登记调用方显式提供的文件元数据。
+ * 兼容模式缺 D1 时仍为 no-op；权威模式缺 D1 或登记失败时抛错。
+ * 不再从旧 KV 副本回读隐式登记：副本可能属于已删除的文件，或缺少
+ * D1 中最新的分享设置。维护迁移读取旧记录不经过这个隐式入口。
  *
  * @param {any} env
  * @param {string} kvKey
- * @param {FileWriteOptions & {prefixes?: string[], id?: string, indexId?: string, metadata?: FileMetadata}} [options]
- * @returns {Promise<FileRegistrationResult|undefined>} 直接写 D1 时返回登记结果；旧兼容路径不返回写入回执。
+ * @param {FileWriteOptions & {prefixes?: string[], id?: string, indexId?: string, metadata: FileMetadata}} options
+ * @returns {Promise<FileRegistrationResult|undefined>} D1 登记回执或兼容模式的 no-op。
  */
-export async function putRecordIndex(env, kvKey, options = {}) {
+export async function putRecordIndex(env, kvKey, options) {
   if (!kvKey) return;
+  if (!options?.metadata) throw new TypeError('putRecordIndex requires explicit metadata');
 
   // 记录刚登记/更新 → 该 ID 的「不存在」结论立即作废，
   // 免得负缓存把一次 15 秒窗口内的新上传钉成 404。
@@ -431,28 +424,9 @@ export async function putRecordIndex(env, kvKey, options = {}) {
     return;
   }
 
-  // 快路径：metadata 已在手边，直接写
-  if (options && options.metadata) {
-    const result = await registerFileRecord(env, kvKey, options.metadata, options);
-    if (required && !result.ok) throw d1Unavailable();
-    return result;
-  }
-
-  // 慢路径：回读 KV 拿 metadata（上传点未传 metadata 时走这里）
-  if (!env?.img_url) return;
-  try {
-    const rec = hydrateKvRecord(await env.img_url.getWithMetadata(String(kvKey)));
-    if (!rec?.metadata) {
-      if (required) throw d1Unavailable();
-      console.warn('putRecordIndex: no KV metadata for', kvKey, '- skipped D1 registration');
-      return;
-    }
-    const result = await registerFileRecord(env, kvKey, rec.metadata, options);
-    if (required && !result.ok) throw d1Unavailable();
-  } catch (error) {
-    if (required) throw error;
-    console.warn('putRecordIndex: KV re-read failed for', kvKey, '-', error?.message || error);
-  }
+  const result = await registerFileRecord(env, kvKey, options.metadata, options);
+  if (required && !result.ok) throw d1Unavailable();
+  return result;
 }
 
 /**
