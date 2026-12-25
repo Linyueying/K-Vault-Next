@@ -228,6 +228,45 @@ console.log('[4] DELETE 清空目录（D1 可用）');
   check('缺 path → 400', (await del(makeEnv(), '')).status === 400);
 }
 
+{
+  // SQLite LIKE folds ASCII case, unlike the KV path comparison and D1 marker deletion.
+  // The uppercase and lowercase trees must remain independent, including when names contain %/_.
+  const env = makeEnv();
+  const path = 'Media%_', sibling = 'media%_';
+  for (const folder of [path, path + '/sub', sibling, sibling + '/sub']) await post(env, { path: folder });
+  const add = env._db.prepare("INSERT INTO files(id, folder_path, trashed_at, storage, file_name, uploaded_at) VALUES (?, ?, ?, 'r2', 'report.txt', 1)");
+  for (const [id, folder, trashed] of [
+    ['direct', path, null], ['nested', path + '/sub', null], ['sibling', sibling + '/sub', null],
+    ['pattern', 'MediaXY/sub', null], ['prefix', path + '2/sub', null], ['trashed', path + '/sub', 100],
+  ]) add.run(id, folder, trashed);
+  const res = await del(env, '?recursive=1&path=' + encodeURIComponent(path));
+  const receipt = await res.json();
+  check('递归清空仅确认所选目录的 2 个文件和 2 个标记',
+    res.status === 200 && receipt.clearedFiles === 2 && receipt.deletedMarkers === 2, JSON.stringify(receipt));
+  const read = env._db.prepare('SELECT folder_path, trashed_at FROM files WHERE id = ?');
+  check('自身和真正后代移回根目录；文件记录仍在',
+    read.get('direct')?.folder_path === null && read.get('nested')?.folder_path === null);
+  check('仅大小写不同的相邻目录、文件与标记原样保留',
+    read.get('sibling')?.folder_path === sibling + '/sub' && read.get('folder:' + sibling + '/sub')?.folder_path === sibling + '/sub');
+  check('匹配通配符或相似前缀的目录不受影响',
+    read.get('pattern')?.folder_path === 'MediaXY/sub' && read.get('prefix')?.folder_path === path + '2/sub');
+  check('已回收记录的位置和回收时间不变',
+    read.get('trashed')?.folder_path === path + '/sub' && read.get('trashed')?.trashed_at === 100);
+}
+
+{
+  const env = makeEnv();
+  await post(env, { path: 'Docs' });
+  await post(env, { path: 'docs/nested' });
+  env._db.prepare("INSERT INTO files(id, folder_path, storage, file_name, uploaded_at) VALUES (?, ?, 'r2', 'report.txt', 1)").run('sibling-file', 'docs/nested');
+  const res = await del(env, '?path=Docs');
+  check('非递归删除空目录不被大小写不同的相邻目录内容阻塞',
+    res.status === 200 && (await res.json()).deletedMarkers === 1);
+  const exists = env._db.prepare('SELECT id FROM files WHERE id = ?');
+  check('只移除准确匹配的空标记，保留相邻子目录',
+    !exists.get('folder:Docs') && !!exists.get('folder:docs/nested'));
+}
+
 /* ============================================================
  * [5] 降级态：fresh=1 不得写回快照
  * ============================================================ */

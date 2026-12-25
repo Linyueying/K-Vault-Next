@@ -34,8 +34,8 @@ async function createBrowser({classicScrollbar=false}={}) {
     ignoreDefaultArgs:classicScrollbar?['--hide-scrollbars']:undefined});
 }
 
-async function pageFixture(browser,{width=360,theme='dark',auth=role.admin,seedTheme=true,hasTouch=false}={}) {
-  const ctx=await browser.newContext({viewport:{width,height:800},colorScheme:theme,reducedMotion:'reduce',hasTouch});
+async function pageFixture(browser,{width=360,theme='dark',auth=role.admin,seedTheme=true,hasTouch=false,context}={}) {
+  const ctx=context||await browser.newContext({viewport:{width,height:800},colorScheme:theme,reducedMotion:'reduce',hasTouch});
   const page=await ctx.newPage(), requests=[], errors=[];
   if(seedTheme)await page.addInitScript(theme=>localStorage.setItem('theme',theme),theme);
   page.on('request',r=>requests.push(new URL(r.url()).pathname));
@@ -251,6 +251,45 @@ test('browser: mobile Home eye collapses recent files and remembers it without a
     assert.equal(await recent.getByRole('link',{name:/前往文件/}).isVisible(),true);
     assert.deepEqual(errors,[]);
   } finally {await ctx.close();await browser.close();}
+});
+
+test('browser: mobile Home keeps the recent-file eye in sync across two open tabs',
+  {skip:!enabled,timeout:30_000},async()=>{
+  const browser=await createBrowser();
+  try {
+    const first=await pageFixture(browser,{width:390,hasTouch:true});
+    let secondRole=role.admin;
+    const second=await pageFixture(browser,{context:first.ctx,auth:()=>secondRole});
+    const tabs=[first,second],reads=[0,0];
+    const recent=page=>page.getByRole('region',{name:'最近文件'});
+    const row=page=>recent(page).getByRole('link',{name:/报告草稿/});
+    const eye=(page,verb)=>recent(page).getByRole('button',{name:verb+'最近文件'});
+    for(const [i,{page}] of tabs.entries()){
+      await page.route('**/api/manage/list?limit=3',route=>{
+        reads[i]++;
+        return route.fulfill({json:{keys:[{name:'report.pdf',metadata:{fileName:'报告草稿.pdf',folderPath:''}}]}});
+      });
+      await page.goto(origin+'/');
+      await row(page).waitFor();
+    }
+    await eye(first.page,'隐藏').tap();
+    await eye(second.page,'显示').waitFor({timeout:5000});
+    for(const {page} of tabs)assert.equal(await recent(page).locator('.nv-recent-name').count(),0);
+    assert.deepEqual(reads,[1,1],'hiding does not refresh either tab');
+    await eye(second.page,'显示').tap();
+    await Promise.all(tabs.map(({page})=>row(page).waitFor()));
+    assert.deepEqual(reads,[2,2],'showing loads exactly one fresh slice per open Home');
+
+    secondRole=role.guest;
+    await second.page.goto(origin+'/?upload=1');
+    await second.page.getByRole('heading',{name:'文件传输'}).waitFor();
+    await eye(first.page,'隐藏').tap();
+    await eye(first.page,'显示').tap();
+    await row(first.page).waitFor();
+    assert.equal(await recent(second.page).count(),0);
+    assert.deepEqual(reads,[3,2],'a preference change never admits a guest to the recent list');
+    assert.deepEqual(tabs.flatMap(tab=>tab.errors),[]);
+  }finally{await browser.close();}
 });
 
 test('browser: member Home shares one all-files search across breakpoints and preserves the drop and URL targets',
@@ -3126,4 +3165,47 @@ test('browser: login cools down only the limited method and retries session conf
     assert.equal(posts,2);
     assert.deepEqual(errors,[]);
   }finally{await ctx.close();await browser.close();}
+});
+
+test('browser: incomplete password login receipts can be checked without resending credentials',
+  {skip:!enabled,timeout:30_000},async()=>{
+  const browser=await createBrowser();
+  try {
+    for(const withCookie of [true,false]){
+      const {ctx,page,errors}=await pageFixture(browser,{width:withCookie?390:1280,hasTouch:withCookie});
+      page.setDefaultTimeout(4000);
+      try {
+        let posts=0,checks=0;
+        await page.route('**/api/auth/check',async route=>{
+          const req=route.request();
+          assert.equal(req.method(),'GET');assert.equal(req.postData(),null);
+          assert.equal(req.headers()['x-kvault-session-only'],'1');
+          const authenticated=(await req.headerValue('cookie')||'').split('; ').includes('receipt_fixture=accepted');
+          checks++;
+          return route.fulfill({json:{authenticated,authRequired:true}});
+        });
+        await page.route('**/api/auth/login',route=>{
+          assert.equal(route.request().method(),'POST');posts++;
+          return route.fulfill({status:200,contentType:'application/json',
+            headers:withCookie?{'Set-Cookie':'receipt_fixture=accepted; Path=/; Secure; HttpOnly; SameSite=Strict'}:{},
+            body:withCookie?'{"success":':'{}'});
+        });
+        await page.route(origin+'/confirmed-login',r=>r.fulfill({contentType:'text/html',body:'confirmed'}));
+        await page.goto(origin+'/login.html?redirect=/confirmed-login');
+        await page.locator('#username').fill('fixture');await page.locator('#password').fill('fixture');
+        await page.locator('#loginBtn').click();
+        await page.locator('#errorMessage.show').waitFor();
+        assert.equal(await page.locator('#retryCheck').isVisible(),true,'an unreadable receipt must offer a cookie-only check');
+        assert.equal(new URL(page.url()).pathname,'/login.html');
+        assert.equal(checks,1,'the user chooses when to check');
+        await page.getByRole('button',{name:'重新检查登录状态'}).click();
+        if(withCookie)await page.waitForURL(origin+'/confirmed-login');
+        else {
+          await page.getByText(/此浏览器未建立会话/).waitFor();
+          assert.equal(new URL(page.url()).pathname,'/login.html');
+        }
+        assert.equal(checks,2);assert.equal(posts,1);assert.deepEqual(errors,[]);
+      }finally{await ctx.close();}
+    }
+  }finally{await browser.close();}
 });
