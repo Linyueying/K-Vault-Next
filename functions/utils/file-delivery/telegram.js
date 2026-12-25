@@ -5,6 +5,7 @@ import { collectTelegramEnv } from '../collect-telegram-storage.js';
 import { putKvFileMetadata, putRecordIndex } from '../file-record.js';
 import { buildTelegramFileUrl, shouldWriteTelegramMetadata } from '../telegram.js';
 import { getRecordWithKey } from './access.js';
+import { matchesIfRange } from './conditions.js';
 import { addResponseHeaders, errorResponse, getMimeType } from './responses.js';
 import { handleChunkedTelegramFile } from './telegram-chunks.js';
 import {
@@ -69,7 +70,7 @@ async function serveTelegramFile(context, env, fileId, fileName, mimeType) {
       'Retry-After': path.retryAfter || null,
     });
 
-    const upstream = await fetchTelegramUpstream(env, context.request, path.path);
+    const upstream = await fetchTelegramUpstream(env, context, path.path);
     if (upstream.ok) {
       const headers = new Headers();
       addResponseHeaders(headers, fileName, mimeType, upstream);
@@ -96,14 +97,18 @@ async function serveTelegramFile(context, env, fileId, fileName, mimeType) {
  * 由交付路径的字节缓存（Cache API）统一决定，避免两处缓存互相打架。
  *
  * @param {Record<string, unknown>} env - Pages 环境。
- * @param {Request} request - 原始请求（取 Range 与方法）。
+ * @param {Parameters<TelegramReader>[0]} context - 原始请求与文件路由计算的本地版本标识。
  * @param {string} filePath - 已解析的 file_path。
  * @returns {Promise<Response>}
  */
-async function fetchTelegramUpstream(env, request, filePath) {
+async function fetchTelegramUpstream(env, context, filePath) {
+  const { request } = context;
   const rangeHeader = request.headers.get('Range');
   const fetchHeaders = new Headers({ 'Accept-Encoding': 'identity' });
-  if (rangeHeader) fetchHeaders.set('Range', rangeHeader);
+  // If-Range validates K-Vault's representation, not the Telegram file URL.
+  if (rangeHeader && matchesIfRange(request.headers.get('If-Range'), context.__kvEntityTag, context.__kvLastModifiedMs)) {
+    fetchHeaders.set('Range', rangeHeader);
+  }
 
   const isHead = String(request?.method || '').toUpperCase() === 'HEAD';
 
