@@ -7,8 +7,9 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { beginD1Maintenance, recordD1Authority } from '../functions/utils/d1-authority.js';
 import { prepareFileRecord } from '../functions/utils/metadata-d1.js';
-import { ensureSchema } from '../functions/utils/schema.js';
+import { ensureSchema, MIGRATIONS } from '../functions/utils/schema.js';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 // CI installs the locked toolchain in an isolated directory outside the repo.
@@ -34,7 +35,7 @@ const oldFile = {
   folderPath: 'rehearsal', shareSlug: 'upgrade-fixture-old-link',
 };
 
-async function withPages(databaseId, callback) {
+async function withPages(databaseId, callback, persistRoot = localDir) {
   const worker = new Miniflare({
     modules: true,
     modulesRoot: buildDir,
@@ -44,11 +45,11 @@ async function withPages(databaseId, callback) {
     compatibilityFlags: ['enable_request_signal'],
     bindings: { BASIC_USER: 'fixture-admin', BASIC_PASS: password },
     kvNamespaces: { img_url: kvId },
-    kvPersist: join(localDir, 'kv'),
+    kvPersist: join(persistRoot, 'kv'),
     r2Buckets: { R2_BUCKET: 'kvault-upgrade-rehearsal' },
-    r2Persist: join(localDir, 'r2'),
+    r2Persist: join(persistRoot, 'r2'),
     d1Databases: databaseId ? { DB: databaseId } : {},
-    d1Persist: join(localDir, 'd1'),
+    d1Persist: join(persistRoot, 'd1'),
     serviceBindings: { ASSETS: () => new Response('Not Found', { status: 404 }) },
   });
   try {
@@ -77,20 +78,95 @@ const emptyBundle = 'unverified-bundle';
 const bundleKey = 'bundle:' + emptyBundle;
 const trash = '/api/manage/trash';
 
-async function verifyFile(call) {
-  const response = await call(filePath);
+async function verifyDownload(call, path) {
+  const response = await call(path);
   assert.equal(response.status, 200);
   assert.equal(digest(Buffer.from(await response.arrayBuffer())), digest(body));
+}
+
+async function verifyFile(call) {
+  await verifyDownload(call, filePath);
   const share = await call('/s/upgrade-fixture-old-link');
   assert.equal(share.status, 302);
   assert.equal(new URL(share.headers.get('location')).searchParams.get('s'), 'upgrade-fixture-old-link');
   const info = await call(shareInfo);
-  assert.equal(info.status, 200, await info.text());
+  const raw = await info.text();
+  assert.equal(info.status, 200, raw.slice(0, 250));
+  const payload = JSON.parse(raw);
+  assert.equal(payload.fileName, oldFile.fileName);
+  assert.equal(payload.fileUrl, '/file/' + encodeURIComponent('r2:' + oldFile.r2Key));
+}
+
+// Reopen a persisted 0040 schema, not the current schema with a marker removed.
+// No legacy KV file metadata: only an operational authoritative D1 can serve this URL.
+async function rehearseContentLookupUpgrade() {
+  const persistRoot = join(localDir, 'historical-0040');
+  const from = '0040_show_source_lifecycle';
+  const to = '0041_file_content_lookup';
+  const cutoff = MIGRATIONS.findIndex(migration => migration.id === from);
+  assert.notEqual(cutoff, -1);
+  const contentSha = digest(body);
+  const fixture = { ...oldFile, contentSha };
+  const readIdentity = db => db.prepare(
+    'SELECT id, kv_key, storage_key, file_name, file_size, folder_path, share_slug, content_sha FROM files WHERE id = ?'
+  ).bind(fixture.r2Key).first();
+  const indexes = async db => new Map((await db.prepare('PRAGMA index_list(files)').all()).results
+    .map(row => [row.name, row]));
+  const hasMarker = (db, version) => db.prepare('SELECT version FROM schema_migrations WHERE version = ?')
+    .bind(version).first('version');
+  const before = await withPages(originalId, async (_call, worker) => {
+    const env = await worker.getBindings();
+    const db = env.DB;
+    await db.prepare('CREATE TABLE schema_migrations (version TEXT PRIMARY KEY, applied_at INTEGER)').run();
+    for (const { id, statements } of MIGRATIONS.slice(0, cutoff + 1)) {
+      await db.batch([...statements.map(sql => db.prepare(sql)),
+        db.prepare('INSERT INTO schema_migrations VALUES (?, ?)').bind(id, fixture.TimeStamp)]);
+    }
+    await db.prepare('INSERT INTO deployment_d1_upgrade(singleton, database_id, ready_at) VALUES (1, ?, ?)')
+      .bind(originalId, fixture.TimeStamp).run();
+    await beginD1Maintenance(env, originalId);
+    await recordD1Authority(env, originalId);
+    await env.R2_BUCKET.put(fixture.r2Key, body);
+    await prepareFileRecord(env, fixture.r2Key, 'r2:' + fixture.r2Key, fixture).run();
+    const row = await readIdentity(db);
+    assert.equal(row?.content_sha, contentSha);
+    return row;
+  }, persistRoot);
+  await withPages(originalId, async (call, worker) => {
+    const env = await worker.getBindings();
+    const db = env.DB;
+    assert.equal(await env.img_url.get('r2:' + fixture.r2Key), null);
+    assert.equal(await env.img_url.get('share_slug:' + fixture.shareSlug), null);
+    const prior = await indexes(db);
+    assert.equal(await hasMarker(db, from), from);
+    assert.equal(await hasMarker(db, to), null);
+    assert.equal(prior.get('idx_files_active_content_sha')?.unique, 1);
+    assert.equal(prior.has('idx_files_content_lookup'), false);
+
+    // This is the first HTTP request to the newly built Pages isolate.
+    await verifyDownload(call, filePath);
+    assert.equal(await hasMarker(db, to), to);
+    const current = await indexes(db);
+    assert.equal(current.get('idx_files_content_lookup')?.unique, 0);
+    assert.equal(current.get('idx_files_content_lookup')?.partial, 1);
+    assert.equal(current.has('idx_files_active_content_sha') || current.has('idx_files_content_sha'), false);
+    assert.deepEqual(await readIdentity(db), before);
+
+    const copy = 'upgrade-fixture-copy.txt';
+    await env.R2_BUCKET.put(copy, body);
+    await prepareFileRecord(env, copy, 'r2:' + copy, { ...fixture, fileName: copy, r2Key: copy, shareSlug: '' }).run();
+    const matches = await db.prepare('SELECT id FROM files WHERE content_sha = ? ORDER BY id').bind(contentSha).all();
+    assert.deepEqual(matches.results.map(row => row.id), [copy, fixture.r2Key].sort());
+    await verifyDownload(call, '/file/' + copy);
+    await verifyFile(call);
+    console.log('PASS: first D1-backed download upgrades 0040 to 0041; old file, share and same-content copy survive');
+  }, persistRoot);
 }
 
 try {
   execFileSync(process.execPath, [cli, 'pages', 'functions', 'build', 'functions', '--outdir', buildDir,
     '--compatibility-date', '2026-05-03', '--compatibility-flag', 'enable_request_signal'], { cwd: root, stdio: 'inherit' });
+  await rehearseContentLookupUpgrade();
   await withPages(originalId, async (_call, worker) => {
     const env = await worker.getBindings();
     assert.equal((await ensureSchema(env)).ok, true);
