@@ -123,14 +123,22 @@ Error: Failed to publish your Function. Got error: binding R2_BUCKET of type r2_
 这是 Cloudflare Pages 校验 `R2_BUCKET` 绑定元数据失败导致的（普通 R2 桶不应填写 `jurisdiction`；只有受数据驻留约束的桶才支持 `eu` 或 `fedramp`，切勿填写 `auto` / `default` / `wnam` / `apac`）：
 
 1. **控制台重建绑定**：进入 `Workers & Pages` → 项目 → `Settings` → `Bindings`，同时检查 `Production` 与 `Preview`，删除现有 `R2_BUCKET` 绑定后重新添加并重新部署。
-2. **用 `wrangler.jsonc` 校验与生成**（控制台反复异常时）：
+2. **用本地 R2 配置检查器校验或生成候选 JSONC**（控制台反复异常时）：
    ```bash
-   KV_NAMESPACE_ID=<你的_img_url_命名空间_ID> R2_BUCKET_NAME=k-vault-files \
-     npm run pages:r2:doctor -- --write
-   # 校验现有配置：
-   npm run pages:r2:doctor -- --check
+   # 只读检查已有的 Wrangler JSON/JSONC 配置（不修改文件）：
+   npm run pages:r2:doctor -- --check --config ./wrangler.jsonc
+
+   # 仅在需要新候选时：先在终端设置以下原有资源的名称和 ID，再独占创建新文件。
+   npm run pages:r2:doctor -- --write --config ./wrangler.candidate.jsonc \
+     --kv-id "${KV_NAMESPACE_ID:?填写原有 KV 命名空间 ID}" \
+     --d1-id "${D1_DATABASE_ID:?填写原有 D1 数据库 ID}" \
+     --d1-name "${D1_DATABASE_NAME:?填写原有 D1 数据库名称}" \
+     --r2-bucket "${R2_BUCKET_NAME:?填写原有 R2 存储桶名称}"
+   npm run pages:r2:doctor -- --check --config ./wrangler.candidate.jsonc
    ```
-   > 仓库中存在 `wrangler.jsonc` 后，Cloudflare Pages 会以该文件作为绑定真源，请一并保留 `img_url`、R2 与 D1 绑定。
+   检查器要求 `img_url` 的 KV ID（32 位十六进制）、`DB` 的 D1 UUID 与数据库名，并核对 `R2_BUCKET`。它按 [Pages 环境非继承规则](https://developers.cloudflare.com/pages/functions/wrangler-configuration/#non-inheritable-keys) 检查默认和已显式覆盖的生产/预览配置；不会验证真实账户、资源是否存在、部署状态或 D1 接管状态。未提供 `--write` 时生成模式只打印候选，`--write` 只创建新路径，不覆盖已有配置、符号链接或同目录另一默认 Wrangler 配置。禁止省略任一必需绑定。
+
+   > 该工具仅针对原生 R2 部署。启用正式 Wrangler Pages 配置文件后，它会成为部署配置真源。把候选内容与原配置逐项核对，保留既有资源、其他绑定及生产/预览的独立设置；不要直接用生成结果替换已存在的文件或把生产资源用于预览。候选 JSONC 不会自动部署。
 3. **S3 兼容兜底方案**：若仍无法修复原生绑定，可移除 `R2_BUCKET` 绑定，直接通过下文 S3 兼容配置填写 R2 的 Endpoint（`https://<account_id>.r2.cloudflarestorage.com`、`S3_REGION=auto`）及 R2 API Token。
 
 ### S3 兼容存储（可选）
