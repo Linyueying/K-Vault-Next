@@ -84,7 +84,7 @@ export function wrapAsD1(db) {
       return db.prepare(sql).get(...params) ?? null;
     },
     async all() {
-      return { results: db.prepare(sql).all(...params) };
+      return { success: true, results: db.prepare(sql).all(...params) };
     },
     execute() {
       if (/^\s*SELECT\b/i.test(sql)) return { results: db.prepare(sql).all(...params) };

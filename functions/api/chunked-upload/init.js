@@ -527,7 +527,7 @@ async function handleUploadRequest(context) {
       try {
         const options = await r2PartReceiptOptions(env, {});
         if (options.requireD1) {
-          await getUploadedPart(env, uploadId, 0, {...options, allowLegacyKv: false});
+          await getUploadedPart(env, uploadId, 0, {...options, allowLegacyKv: false, allowLegacySize: false});
           r2PartReceiptStore = 'd1';
         }
       } catch { return r2ReceiptUnavailable('resume'); }

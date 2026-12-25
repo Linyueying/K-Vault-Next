@@ -31,7 +31,7 @@ import { isD1Required } from './d1-authority.js';
  * @property {R2ReceiptOptions} [receiptOptions] - URL route already verified this same part before fetching the source.
  */
 
-/** @typedef {{strict:boolean,requireD1:boolean,allowLegacyKv:boolean}} R2ReceiptOptions */
+/** @typedef {{strict:boolean,requireD1:boolean,allowLegacyKv:boolean,allowLegacySize:boolean}} R2ReceiptOptions */
 /**
  * D1-backed R2 tasks must distinguish database failure from a healthy miss.
  * Only older, unpinned contracts may consult their existing KV receipt after
@@ -44,7 +44,7 @@ export async function r2PartReceiptOptions(env, task) {
   const bindings = /** @type {import('./d1-authority.js').D1AuthorityEnv} */ (env);
   const pinned = task.r2PartReceiptStore === 'd1';
   const requireD1 = pinned || typeof bindings?.DB?.prepare === 'function' || await isD1Required(bindings);
-  return {strict: requireD1, requireD1, allowLegacyKv: !pinned};
+  return {strict: requireD1, requireD1, allowLegacyKv: !pinned, allowLegacySize: !pinned};
 }
 
 /** @param {'part'|'resume'|'complete'} stage */

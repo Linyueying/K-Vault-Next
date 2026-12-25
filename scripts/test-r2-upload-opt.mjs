@@ -418,7 +418,7 @@ function d1PartFixture(t, { remote = false } = {}) {
   const migrated = makeMigratedEnv();
   t.after(() => migrated._db.close());
   const kv = makeKv(), counters = {creates: 0, puts: [], completes: 0, aborts: 0, deletes: 0, sourceReads: 0};
-  let fault = null, completedKey, multipartKey;
+  let fault = null, readReply = null, completedKey, multipartKey;
   const receipts = new Map();
   const fileSize = 5 * MB + 3;
   const source = {url: 'https://origin.example/file.bin', validator: '"v1"'};
@@ -430,6 +430,12 @@ function d1PartFixture(t, { remote = false } = {}) {
       if (fault === 'read' && /SELECT[\s\S]*FROM upload_parts/i.test(sql)) throw new Error('fixture: D1 part read unavailable');
       if (fault === 'write' && /INSERT OR REPLACE INTO upload_parts/i.test(sql)) throw new Error('fixture: D1 part write unavailable');
       const statement = migrated.DB.prepare(sql);
+      if (readReply && /SELECT[\s\S]*FROM upload_parts/i.test(sql)) {
+        return {...statement, bind(...args) {
+          const bound = statement.bind(...args);
+          return {...bound, async all() { return readReply; }};
+        }};
+      }
       if (fault === 'lost-ack' && /INSERT OR REPLACE INTO upload_parts/i.test(sql)) {
         return {...statement, bind(...args) {
           const bound = statement.bind(...args);
@@ -470,7 +476,7 @@ function d1PartFixture(t, { remote = false } = {}) {
     const r = await initChunks(post('init', payload)); assert.equal(r.status, 200, await r.clone().text());
     return (await r.json()).uploadId;
   };
-  return {init, initialResponse: () => initChunks(post('init', payload)), env, kv, counters, migrated, fault: value => { fault = value; },
+  return {init, initialResponse: () => initChunks(post('init', payload)), env, kv, counters, migrated, fault: value => { fault = value; }, readReply: value => { readReply = value; },
     local: (id, i) => uploadChunk({request: makeChunkRequest(id, i, i ? 3 : 5 * MB), env}),
     remote: (id, i) => urlChunk(post('url-chunk', {uploadId: id, chunkIndex: i, ...source})),
     status: id => getChunkStatus({request: new Request(`https://example.test/api/chunked-upload/init?uploadId=${id}`, {headers: makeAuthHeaders()}), env}),
@@ -582,6 +588,91 @@ test('D1-backed URL R2 chunk refuses a receipt outage before source fetch; stale
   await assertPartUnavailable(await f.remote(id, 0));
   assert.equal(f.counters.sourceReads, 1);
   assert.equal(f.counters.puts.length, 1);
+});
+
+test('required D1 R2 readers cannot turn an unacknowledged or malformed SELECT into a legacy miss', async t => {
+  const f = d1PartFixture(t, {remote: true});
+  const id = await f.init();
+  const task = JSON.parse(await f.kv.get(`upload:${id}`));
+  delete task.r2PartReceiptStore; // explicit pre-pin compatibility path
+  await f.kv.put(`upload:${id}`, JSON.stringify(task));
+  await f.kv.put(`part-state:${id}:0`, JSON.stringify({partNumber: 1, size: 5 * MB, etag: 'legacy-witness'}));
+  const get = f.kv.get.bind(f.kv);
+  let legacyReads = 0;
+  t.mock.method(f.kv, 'get', async (key, options) => {
+    if ((Array.isArray(key) ? key : [key]).some(k => String(k).startsWith('part-state:'))) legacyReads++;
+    return get(key, options);
+  });
+  for (const reply of [{results: []}, {success: false, results: []}, {success: true, results: {}}, {success: true, results: [null]}]) {
+    f.readReply(reply);
+    await assertPartUnavailable(await f.remote(id, 0));
+    await assertPartUnavailable(await f.status(id), 'R2_RESUME_RETRY');
+    await assertPartUnavailable(await f.resume(id), 'R2_RESUME_RETRY');
+    await assertPartUnavailable(await f.complete(id), 'R2_COMPLETE_RETRY');
+  }
+  assert.equal(legacyReads, 0);
+  assert.equal(f.counters.sourceReads, 0);
+  assert.deepEqual(f.counters.puts, []);
+  assert.deepEqual([f.counters.creates, f.counters.completes, f.counters.aborts, f.counters.deletes], [1, 0, 0, 0]);
+  f.readReply(null);
+  const recovered = await f.remote(id, 0);
+  assert.equal((await recovered.json()).etag, 'legacy-witness');
+  assert.equal(legacyReads, 1);
+});
+
+test('required D1 R2 readers reject wrong coordinates, invalid sizes, duplicate and out-of-order receipts', async t => {
+  const f = d1PartFixture(t);
+  const id = await f.init();
+  const row = (chunkIndex, fields = {}) => ({chunk_index: chunkIndex, part_number: chunkIndex + 1,
+    etag: `fixture-etag-${chunkIndex + 1}`, size: chunkIndex === 0 ? 5 * MB : 3, uploaded_at: Date.now(), ...fields});
+  for (const invalid of [row(0, {part_number: 2}), row(0, {chunk_index: 1}), row(0, {size: 0}),
+    row(0, {size: -1}), row(0, {size: 1.5}), row(0, {size: undefined}), row(0, {size: '5242880'})]) {
+    f.readReply({success: true, results: [invalid]});
+    await assertPartUnavailable(await f.local(id, 0));
+  }
+  for (const rows of [[row(0, {part_number: 2})], [row(0, {size: 0})], [row(0), row(0)], [row(1), row(0)], [row(2)]]) {
+    f.readReply({success: true, results: rows});
+    await assertPartUnavailable(await f.status(id), 'R2_RESUME_RETRY');
+    await assertPartUnavailable(await f.complete(id), 'R2_COMPLETE_RETRY');
+  }
+  assert.deepEqual(f.counters.puts, []);
+  assert.deepEqual([f.counters.creates, f.counters.completes, f.counters.aborts, f.counters.deletes], [1, 0, 0, 0]);
+});
+
+test('pre-pin R2 compatibility retains only exact legacy unknown-size evidence and never invents a verified byte count', async t => {
+  const f = d1PartFixture(t, {remote: true});
+  const id = await f.init();
+  const task = JSON.parse(await f.kv.get(`upload:${id}`));
+  delete task.r2PartReceiptStore;
+  await f.kv.put(`upload:${id}`, JSON.stringify(task));
+  // A pre-pin D1 row with the actual historical schema default size=0 is
+  // retained as a locator, not guessed to have the task's expected byte count.
+  f.migrated._db.prepare('INSERT INTO upload_parts(upload_id,chunk_index,part_number,etag,uploaded_at) VALUES(?,0,1,?,?)')
+    .run(id, 'legacy-d1', Date.now());
+  let status = await f.status(id);
+  assert.equal(status.status, 200);
+  assert.deepEqual((await status.json()).parts, [{partNumber: 1, etag: 'legacy-d1'}]);
+  f.migrated._db.prepare('DELETE FROM upload_parts WHERE upload_id=?').run(id);
+  await f.kv.put(`part-state:${id}:0`, JSON.stringify({partNumber: 1, etag: 'legacy-kv'}));
+  status = await f.status(id);
+  assert.equal(status.status, 200);
+  assert.deepEqual((await status.json()).parts, [{partNumber: 1, etag: 'legacy-kv'}]);
+  await f.kv.put(`part-state:${id}:0`, JSON.stringify({partNumber: 2, etag: 'wrong-index'}));
+  await assertPartUnavailable(await f.status(id), 'R2_RESUME_RETRY');
+  await assertPartUnavailable(await f.remote(id, 0));
+  assert.deepEqual(f.counters.puts, []);
+  await f.kv.put(`part-state:${id}:0`, JSON.stringify({partNumber: 1, etag: 'legacy-kv'}));
+  // Exact original Range validator and geometry let the old task request the
+  // same part again; unknown size alone cannot authorize a reused HTTP ACK.
+  const recovered = await f.remote(id, 0);
+  assert.equal(recovered.status, 200);
+  const data = await recovered.json();
+  assert.equal(data.reused, false);
+  assert.equal(data.size, 5 * MB);
+  assert.equal(f.counters.sourceReads, 1);
+  assert.equal(f.counters.puts.length, 1);
+  assert.equal(f.partCount(id), 1);
+  assert.ok(await f.kv.get(`part-state:${id}:0`));
 });
 
 test('chunk.js: retries transient R2 uploadPart and classifies expired/invalid/retry errors', async () => {
