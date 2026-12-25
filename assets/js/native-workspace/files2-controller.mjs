@@ -118,10 +118,12 @@ export function createFilesBrowser(workspace, state) {
   function foldersChanged(path){
     if((path&&knownFolders.has(path))||stopped||workspace.auth.status!=='admin'||workspace.auth.epoch!==epoch)return;
     state.folderReady=false;state.folderError='';
+    // Retire the pre-receipt snapshot now; if it settles inside the debounce
+    // window it must not mark the tree ready and suppress the authoritative read.
+    stopFolders();
     if(!active()||folderRefresh)return;
     folderRefresh=setTimeout(()=>{
       folderRefresh=undefined;
-      stopFolders();
       if(active()&&!workspace.auth.checking&&!workspace.auth.covered)void sync();
     },120);
   }

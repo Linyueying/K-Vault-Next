@@ -17,6 +17,7 @@ function source(label,data,allowedOps,kind,plan) {
   if(available && kind==='r2'){
     metric('对象数',st.objectCount);metric('分片上传数',st.uploadCount);
     metric('文件数据',st.payloadSize,'bytes');metric('元数据',st.metadataSize,'bytes');
+    if(count(data.unclassifiedOperations)>0)metric('未归类操作（A/B 总数未确认）',data.unclassifiedOperations);
   }
   if(available && kind==='d1'){
     metric('已存在的业务表',st.tableCount);metric('预期的业务表',st.expectedTableCount);

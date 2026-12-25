@@ -1169,8 +1169,8 @@ export async function clearFolderPath(env, path, recursive = false) {
           `UPDATE files SET folder_path = NULL, updated_at = ?
             WHERE is_folder = 0
               AND trashed_at IS NULL
-              AND (folder_path = ? OR folder_path LIKE ? ESCAPE '\\')`
-        ).bind(now(), path, escapeLike(path) + '/%').run()
+              AND (folder_path = ? OR instr(folder_path, ?) = 1)`
+        ).bind(now(), path, path + '/').run()
       : await env.DB.prepare(
           `UPDATE files SET folder_path = NULL, updated_at = ?
             WHERE is_folder = 0 AND trashed_at IS NULL AND folder_path = ?`
@@ -1180,9 +1180,4 @@ export async function clearFolderPath(env, path, recursive = false) {
     console.warn('D1 clearFolderPath failed:', error?.message || error);
     return 0;
   }
-}
-
-/** 转义 LIKE 模式中的特殊字符（% _ \），配合 ESCAPE '\\' 使用。 */
-function escapeLike(value) {
-  return String(value).replace(/[\\%_]/g, (ch) => '\\' + ch);
 }
