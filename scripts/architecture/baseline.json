@@ -177,7 +177,6 @@
     {"rule":"sensitive-log","path":"functions/utils/file-record.js","key":"a7541f7a627d5b33e59dd1db","count":1},
     {"rule":"sensitive-log","path":"functions/utils/file-record.js","key":"df666317dba4b71ddfd80d85","count":1},
     {"rule":"sensitive-log","path":"functions/utils/file-record.js","key":"e2e1525b05a3fbcf008bc8e6","count":1},
-    {"rule":"sensitive-log","path":"functions/utils/file-record.js","key":"ea7f2bee3b9e58188db96099","count":1},
     {"rule":"sensitive-log","path":"functions/utils/file-trash.js","key":"7f29407543c99a56884f505b","count":1},
     {"rule":"sensitive-log","path":"functions/utils/file-trash.js","key":"fda9f5ff328412289fc055ea","count":1},
     {"rule":"sensitive-log","path":"functions/utils/guest.js","key":"8cc2a920048c9a4574d77328","count":1},
