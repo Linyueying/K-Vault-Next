@@ -44,8 +44,9 @@ function matchEntry(entry, {type, term, folder, favorite, storage}) {
  * matches alongside a continuation; clients must not mistake it for a complete result.
  * @param {any} env @param {FileQuery} query @param {string} after
  * @param {boolean} [skipEmpty] For native Files, advance across at most two empty D1 pages.
+ * @param {{requireD1?:boolean}} [options] A bound ordinary route must not restart on KV.
  * @returns {Promise<Response>} */
-export async function listBrowserQuery(env, query, after, skipEmpty = false) {
+export async function listBrowserQuery(env, query, after, skipEmpty = false, { requireD1 = false } = {}) {
   /** @param {object} data @param {number} [status] */
   const json = (data, status = 200) => Response.json(data, {status, headers:noStore});
   if ((query.type && query.type !== 'all' && !FILE_TYPES.some(value => value === query.type))
@@ -55,7 +56,7 @@ export async function listBrowserQuery(env, query, after, skipEmpty = false) {
   }
   const loadKV = async () => {
     if (after && !after.startsWith('k:')) return json({error:'分页游标已失效，请刷新。'},400);
-    if (await isD1Required(env)) return json({error:'文件索引暂时不可用，请刷新后重试。'},503);
+    if (requireD1 || await isD1Required(env)) return json({error:'文件索引暂时不可用，请刷新后重试。'},503);
     const page = await env.img_url.list({limit:PAGE_SIZE, ...(after ? {cursor:after.slice(2)} : {})});
     const next = page.list_complete ? null : page.cursor;
     if (!page.list_complete && (!next || next === after.slice(2))) throw Error();
@@ -100,7 +101,7 @@ export async function listBrowserQuery(env, query, after, skipEmpty = false) {
   } catch {
     // Source changes must restart, never replay a D1 cursor against KV or return
     // a successful partial result if D1 is the authoritative index.
-    if (!after && !d1Started) {
+    if (!requireD1 && !after && !d1Started) {
       try { return await loadKV(); } catch { /* Return the same bounded failure below. */ }
     }
     return json({error:'文件索引暂时不可用，请刷新后重试。'},503);

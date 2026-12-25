@@ -98,6 +98,7 @@
  * UploadId can mean Complete already succeeded: it has no R2 "expired" case.
  * @typedef {[status: 400, code: 'CHUNK_BYTES_MISMATCH'|'R2_PART_INVALID', message: string] |
  * [status: 404, code: 'R2_UPLOAD_EXPIRED', message: string] |
+ * [status: 409, code: 'UPLOAD_RESULT_UNKNOWN', message: string] |
  * [status: 502, code: 'RANGE_TRUNCATED', message: string] |
  * [status: 503, code: 'R2_PART_RETRY', message: string]} R2PartProblem
  */
@@ -116,10 +117,10 @@
 /** @typedef {{code: Extract<UploadRecoveryErrorCode, 'CHUNKS_INCOMPLETE'>, error: string, missingChunks: number[], retryable: true}} MissingPartError */
 
 /**
- * Only the legacy lookup operation used by physical file readers. The whole
- * binding can be absent, and a lookup may return no record or null metadata.
+ * Record supplied by the route's file lookup. Physical readers do not locate
+ * another metadata record themselves; an absent record is not a storage key.
  * @template {object} Metadata
- * @typedef {{img_url?: {getWithMetadata: (key: string) => Promise<{metadata: Metadata|null}|null>}}} LegacyFileLookup
+ * @typedef {{metadata: Metadata|null}|null} LocatedFileRecord
  */
 
 /**
@@ -130,7 +131,7 @@
  * @template {object} Metadata
  * @typedef {(context: {request: Request, env: Env, waitUntil?: (job: Promise<unknown>) => void,
  *     __kvEntityTag?: string|null, __kvLastModifiedMs?: number},
- *   key: string, record?: {metadata: Metadata|null}|null) => Promise<Response>} FileDeliveryAdapter
+ *   key: string, record?: LocatedFileRecord<Metadata>) => Promise<Response>} FileDeliveryAdapter
  */
 
 export {};

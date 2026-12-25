@@ -1,10 +1,14 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { onRequest } from '../functions/file/[[path]].js';
+import { registerFileRecord } from '../functions/utils/file-record.js';
+import { requireOperationalD1 } from '../functions/utils/d1-authority.js';
+import { makeMigratedEnv } from './test-utils.mjs';
+import { uploadToGitHub } from '../functions/utils/github.js';
 import { STORAGE_CAPABILITIES, STORAGE_MODES } from '../functions/utils/storage-capabilities.js';
 
-// Exercise the public entry and the real adapter. Only KV and the provider's
-// network transport are synthetic. Keep specialized R2 and Telegram cases in
+// Exercise the public entry and the real adapter. D1+KV use migrated
+// in-memory records and a synthetic binding; provider responses are local mocks. Keep specialized R2 and Telegram cases in
 // their separate suites as well, especially Telegram virtual multipart.
 const file = 'report.txt';
 const bytes = '0123456789';
@@ -51,14 +55,30 @@ test('the common adapter suite covers all seven advertised backends', () => {
   assert.deepEqual(cases.map(c => c.store), STORAGE_MODES);
 });
 
-for (const c of cases) {
-  test(c.store + ': public route serves named bytes, metadata, and a bounded Range', async t => {
-    const metadata = { storageType: c.store, fileName: file, fileSize: bytes.length, updatedAt, ...c.fields };
+// The normal physical readers must consume the route's located D1 record.
+// Keep the earlier compatibility-route cases while the migration is supported.
+for (const [c, authoritative] of cases.flatMap(c => c.store === 'telegram' ? [[c, false]] : [[c, false], [c, true]])) {
+  test(c.store + (authoritative ? ' D1+KV' : '') + ': public route serves named bytes, metadata, and a bounded Range', async t => {
+    const metadata = { storageType: c.store, fileName: file, fileSize: bytes.length, updatedAt,
+      ...(authoritative && { TimeStamp: updatedAt }), ...c.fields };
+    let legacyReads = 0;
     const env = { ...c.env, img_url: {
-      async get() { return null; },
+      async get(key) {
+        return authoritative && key === 'config:d1-authority' ? { databaseId: 'ordinary-provider-fixture' } : null;
+      },
       async put() {},
-      async getWithMetadata(key) { return key === c.key ? { value: '', metadata } : { value: null, metadata: null }; },
+      async getWithMetadata(key) {
+        legacyReads++;
+        return !authoritative && key === c.key ? { value: '', metadata } : { value: null, metadata: null };
+      },
     } };
+    if (authoritative) {
+      Object.assign(env, makeMigratedEnv());
+      t.after(() => env._db.close());
+      env._db.exec("INSERT INTO deployment_d1_upgrade(singleton,database_id,state,ready_at) VALUES(1,'ordinary-provider-fixture','{}',1)");
+      await requireOperationalD1(env);
+      assert.equal((await registerFileRecord(env, c.key, metadata)).ok, true);
+    }
     const serve = (method = 'GET', headers = {}, query = '') => onRequest({
       request: new Request('https://vault.test/file/' + c.key + query, { method, headers }),
       params: { path: c.key }, env,
@@ -141,9 +161,63 @@ for (const c of cases) {
       assert.equal(await fallback.text(), bytes);
       assert.deepEqual(reads.at(-1), ['GET', 'bytes=2-5']);
     }
-
+    if (authoritative) assert.equal(legacyReads, 0, 'ordinary D1 provider reads never query a legacy file record');
   });
 }
+
+test('ordinary Telegram: a resume with an old validator reads the complete new version', async t => {
+  const key = 'report-versioned.txt';
+  const versions = { first: 'abcd', second: 'WXYZ' };
+  const metadata = { storageType: 'telegram', fileName: key, fileSize: 4, updatedAt, telegramFileId: 'first' };
+  const env = { TG_BOT_TOKEN: 'fixture', img_url: {
+    async getWithMetadata(id) { return id === key ? { value: '', metadata } : { value: null, metadata: null }; },
+    async get(id) { return id === 'tgpath:' + metadata.telegramFileId ? metadata.telegramFileId : null; },
+  } };
+  const reads = [];
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    const version = new URL(url).pathname.split('/').pop();
+    const content = versions[version];
+    assert.ok(content);
+    const outgoing = new Headers(init.headers);
+    assert.equal(outgoing.get('If-Range'), null, 'the local validator is not Telegram’s validator');
+    const range = outgoing.get('Range');
+    assert.ok(!range || range === 'bytes=2-3');
+    reads.push([version, range]);
+    return range ? new Response(content.slice(2), { status: 206, headers: { 'Content-Range': 'bytes 2-3/4' } })
+      : new Response(content, { headers: { 'Content-Length': '4' } });
+  });
+  const read = (headers = {}) => onRequest({
+    request: new Request('https://vault.test/file/' + key, { headers }), params: { path: key }, env,
+  });
+
+  const first = await read();
+  assert.equal(await first.text(), 'abcd');
+  const oldTag = first.headers.get('ETag');
+  const oldDate = first.headers.get('Last-Modified');
+  assert.ok(oldTag && oldDate);
+  metadata.telegramFileId = 'second';
+  metadata.updatedAt += 1000;
+  const range = { Range: 'bytes=2-3' };
+  const changed = await read({ ...range, 'If-Range': oldTag });
+  assert.equal(changed.status, 200);
+  assert.equal(changed.headers.get('Content-Range'), null);
+  assert.equal(await changed.text(), 'WXYZ');
+  const newTag = changed.headers.get('ETag');
+  assert.ok(newTag && newTag !== oldTag);
+  for (const validator of [oldDate, 'W/' + newTag]) {
+    const response = await read({ ...range, 'If-Range': validator });
+    assert.equal(response.status, 200);
+    assert.equal(await response.text(), 'WXYZ');
+  }
+  for (const headers of [range, { ...range, 'If-Range': newTag }, { ...range, 'If-Range': changed.headers.get('Last-Modified') }]) {
+    const response = await read(headers);
+    assert.equal(response.status, 206);
+    assert.equal(response.headers.get('Content-Range'), 'bytes 2-3/4');
+    assert.equal(await response.text(), 'YZ');
+  }
+  assert.deepEqual(reads, [['first', null], ['second', null], ['second', null], ['second', null],
+    ...Array(3).fill(['second', 'bytes=2-3'])]);
+});
 
 test('WebDAV GET: a first terminal error is cancelled, but a failure after auth fallback still supplies the diagnostic', async t => {
   const c = cases.find(row => row.store === 'webdav');
@@ -194,4 +268,97 @@ test('WebDAV GET: a first terminal error is cancelled, but a failure after auth 
   assert.equal(budget.headers.get('Retry-After'), '2');
   assert.match(budget.headers.get('Cache-Control'), /no-store/);
   assert.deepEqual(auth, ['Bearer', 'Basic']);
+});
+
+
+for (const tag of ['', 'configured-release']) {
+  test('GitHub legacy file GET and HEAD cannot create a missing ' + (tag || 'latest release'), async t => {
+    const key = 'github:legacy.bin';
+    const metadata = { storageType: 'github', githubMode: 'releases', githubAssetName: 'legacy.bin',
+      fileName: 'legacy.bin', fileSize: 4 };
+    const env = { GITHUB_API_BASE: 'https://github.fixture.invalid', GITHUB_REPO: 'fixture/repo',
+      GITHUB_TOKEN: 'fixture', GITHUB_RELEASE_TAG: tag, img_url: {
+        async getWithMetadata(id) { return id === key ? { value: '', metadata } : { value: null, metadata: null }; },
+      } };
+    const lookup = '/repos/fixture/repo/releases/' + (tag ? 'tags/' + tag : 'latest');
+    const listed = '/repos/fixture/repo/releases/77/assets';
+    const binary = '/repos/fixture/repo/releases/assets/88';
+    const calls = [];
+    let status;
+    t.mock.method(console, 'error', () => {});
+    t.mock.method(globalThis, 'fetch', async (url, init = {}) => {
+      const req = new Request(url, init);
+      const path = new URL(req.url).pathname;
+      calls.push([req.method, path]);
+      assert.equal(new URL(req.url).origin, env.GITHUB_API_BASE);
+      assert.equal(req.headers.get('Authorization'), 'Bearer fixture');
+      if (path === lookup) return status === 200
+        ? Response.json({ id: 77 }) : new Response('fixture upstream fault', { status });
+      // Model the old write path without creating anything outside the test.
+      if (req.method === 'POST') return Response.json({ id: 77 });
+      if (path === listed) return Response.json(status === 200 ? [{ id: 88, name: 'legacy.bin', size: 4 }] : []);
+      if (path === binary) {
+        assert.equal(req.headers.get('Accept'), 'application/octet-stream');
+        return new Response('abcd', { headers: { 'Content-Length': '4' } });
+      }
+      assert.fail('unexpected fixture path: ' + path);
+    });
+    for (const method of ['GET', 'HEAD']) {
+      for (status of [404, 200, 401, 403, 503]) {
+        calls.length = 0;
+        const response = await onRequest({
+          request: new Request('https://vault.test/file/' + key, { method }), params: { path: key }, env,
+        });
+        assert.equal(response.status, status === 200 || status === 404 ? status : 502);
+        if (method === 'HEAD') assert.equal(response.body, null);
+        else if (status === 200) assert.equal(await response.text(), 'abcd');
+        else if (status !== 404) assert.equal(await response.text(), 'File proxy error');
+        assert.deepEqual(calls, status === 200 ? [['GET', lookup], ['GET', listed], ['GET', binary]]
+          : [['GET', lookup]], 'only successful lookup may open an asset; reads never create a release');
+      }
+    }
+    // A recorded release ID must still resolve its own asset without consulting the latest tag.
+    metadata.githubReleaseId = 77;
+    status = 200;
+    calls.length = 0;
+    const direct = await onRequest({
+      request: new Request('https://vault.test/file/' + key), params: { path: key }, env,
+    });
+    assert.equal(await direct.text(), 'abcd');
+    assert.deepEqual(calls, [['GET', listed], ['GET', binary]]);
+  });
+}
+
+test('GitHub upload may still create its configured release before writing a new asset', async t => {
+  const origin = 'https://github.fixture.invalid';
+  const env = { GITHUB_API_BASE: origin, GITHUB_REPO: 'fixture/repo', GITHUB_TOKEN: 'fixture',
+    GITHUB_RELEASE_TAG: 'upload-release' };
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (input, init = {}) => {
+    const req = new Request(input, init);
+    const url = new URL(req.url);
+    assert.equal(url.origin, origin);
+    calls.push([req.method, url.pathname]);
+    if (url.pathname.endsWith('/tags/upload-release')) return new Response(null, { status: 404 });
+    if (url.pathname.endsWith('/repos/fixture/repo/releases')) {
+      assert.equal(req.method, 'POST');
+      assert.equal((await req.json()).tag_name, 'upload-release');
+      return Response.json({ id: 99, upload_url: origin + '/fixture-upload{?name}' });
+    }
+    if (url.pathname.endsWith('/releases/99/assets')) return Response.json([]);
+    assert.equal(url.pathname, '/fixture-upload');
+    assert.equal(url.searchParams.get('name'), 'new.bin');
+    assert.equal(req.method, 'POST');
+    assert.equal(await req.text(), 'test');
+    return Response.json({ id: 102, name: 'new.bin' });
+  });
+  const result = await uploadToGitHub(new TextEncoder().encode('test').buffer, 'new.bin', 'new.bin', 'application/octet-stream', env);
+  assert.equal(result.metadata.githubReleaseId, 99);
+  assert.equal(result.metadata.githubAssetId, 102);
+  assert.deepEqual(calls, [
+    ['GET', '/repos/fixture/repo/releases/tags/upload-release'],
+    ['POST', '/repos/fixture/repo/releases'],
+    ['GET', '/repos/fixture/repo/releases/99/assets'],
+    ['POST', '/fixture-upload'],
+  ]);
 });

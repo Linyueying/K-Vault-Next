@@ -25,15 +25,16 @@ npx playwright install chromium
 - **本地全栈类**（默认 `BASE=http://127.0.0.1:8099`，详见 [`docs/development.md`](../../docs/development.md)）：
   ```bash
   npx wrangler pages dev ./ \
-    --kv "img_url" --r2=R2_BUCKET \
+    --kv "img_url" --d1 DB --r2=R2_BUCKET \
     --compatibility-date=2026-05-03 \
     --port 8099 --persist-to /tmp/kvdata \
     --binding BASIC_USER=admin --binding "BASIC_PASS=${BASIC_PASS:?请先设置本地开发密码}" \
     --log-level warn
   BASE=http://127.0.0.1:8099 node scripts/verify/<script>.mjs
   ```
-  需要登录的验证脚本请按脚本头部提示，通过 `BASIC_USER` / `BASIC_PASS` 或 `ADMIN_USER` / `ADMIN_PASS` 提供同一组本地凭据。
-- **自包含 Miniflare 类**（无需先启服务）：直接 `node scripts/verify/download-content-length.mjs`。
+  使用隔离的本地测试 D1 与 KV，首次开始前先登录后台，在「设置 → 系统维护 → 数据库维护」明确完成接管，确认 ready。两绑定存在不代表普通业务已可用。需要登录的验证脚本请按脚本头部提示，通过 `BASIC_USER` / `BASIC_PASS` 或 `ADMIN_USER` / `ADMIN_PASS` 提供同一组本地凭据。
+- **自包含 Miniflare 类**（无需先启服务）：旧版 `download-content-length.mjs`、`upload-pages-local.mjs` 与 `perf-budget.mjs` 编译真实 Pages，但当前各自的本地测试库尚未完成管理员接管准备；只运行建表或预置历史 KV 不足以通过本版门禁，须补齐隔离测试库的接管流程再作全栈验收。
+- **直接处理器验证**：`r2-pinned-local-stream.mjs` 使用独立 Workerd 与真实本地 R2 绑定、调用实际上传处理器（不经过完整 Pages 入口），可用于验证 R2 分片流和回执，不代替双绑定及接管门禁的全栈验收。
 
 ---
 
@@ -41,7 +42,7 @@ npx playwright install chromium
 
 ### 共享辅助
 - `_playwright.mjs`：`playwright-core` 与 Chromium/Chrome 路径自动发现（支持 `PW_CORE`、`CHROME_PATH`、`KVAULT_CHROMIUM`、`$HOME/.cache/ms-playwright` 与系统浏览器）。
-- `_seed-kv.mjs`：向本地纯 KV 模式的 Miniflare SQLite 预置种子文件（供 `share-bundle.mjs`、`share-page.mjs` 使用；默认自动探测 `./data` 或 `/tmp/kvdata`，可用 `KV_PERSIST` 覆盖）。
+- `_seed-kv.mjs`：仅供已知旧版纯 KV 的历史兼容演练预置 Miniflare SQLite 种子文件（旧 `share-bundle.mjs`、`share-page.mjs` 仍依赖它）。当前已接管 D1 实例不会仅凭这种 KV 种子显示文件；这两个旧脚本尚需改为真实 D1 fixture 才能作为本版本的全栈验收。只对隔离本地数据使用。
 
 ### A. 静态服务器即可运行（7 个）
 
@@ -74,7 +75,7 @@ npx playwright install chromium
 
 | 脚本 | 覆盖范围 |
 | :--- | :--- |
-| `download-content-length.mjs` | 直接用 `wrangler` 内置 Miniflare 启动真实 Functions，验证 `/file/` 与 `/api/airdrop/download` 的 `Content-Length`、`no-transform`、Range `206`、字节缓存及 `upstreamByteLength()` 边界。 |
+| `download-content-length.mjs` | 历史验收脚本（待更新本地 D1 接管和索引 fixture）：直接用 `wrangler` 内置 Miniflare 启动真实 Functions，验证 `/file/` 与 `/api/airdrop/download` 的 `Content-Length`、`no-transform`、Range `206`、字节缓存及 `upstreamByteLength()` 边界。 |
 
 ---
 

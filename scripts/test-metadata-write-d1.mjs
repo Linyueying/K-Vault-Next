@@ -45,6 +45,11 @@ import { putRecordIndex, getRecordWithKey } from '../functions/utils/file-record
 import { updateFileMetadataFields } from '../functions/utils/metadata-d1.js';
 import { makeMigratedEnv } from './test-utils.mjs';
 
+import { recordD1Authority, requireOperationalD1 } from '../functions/utils/d1-authority.js';
+import { ensureSchema } from '../functions/utils/schema.js';
+import { onRequest as moveManageMiddleware } from '../functions/api/manage/_middleware.js';
+import { readAdminOptions } from './test-utils.mjs';
+
 let pass = 0;
 let fail = 0;
 const check = (label, cond, detail = '') => {
@@ -358,6 +363,242 @@ console.log('[10] D1 写入失败 → 回落 KV，不阻断操作');
   const stored = JSON.parse(kv._store.get('r2:flaky.png'));
   check('[10] KV 兜底确实写了新名', stored.metadata.fileName === 'fallback.png',
     stored.metadata.fileName);
+}
+
+// Ordinary authenticated D1 batch move only. The test fixtures contain
+// synthetic metadata and never touch physical/provider objects.
+console.log('\n[11] 权威普通 move-folder：主移动及目录标记分别确认');
+const confirmedTarget = 'A%_/目标';
+const confirmedMarker = 'folder:' + confirmedTarget;
+
+async function moveFixture() {
+  const env={...makeMigratedEnv(),BASIC_USER:'fixture-admin',BASIC_PASS:'fixture-only',DISABLE_RATE_LIMIT:'true'};
+  const db=env._db,kv=new Map();
+  const trace={main:[],markers:0,markerReads:0,kvWrites:[],kvLists:0,faultMain:null,faultMarker:null,faultMarkerRead:null,faultAlias:null,interleave:null};
+  env.img_url={
+    get:async(k,type)=>{const value=kv.get(k)?.value??null;return type==='json'&&value!==null?JSON.parse(value):value},
+    getWithMetadata:async key=>kv.get(key)||{value:null,metadata:null},
+    put:async(key,value,{metadata}={})=>{kv.set(key,{value,metadata});trace.kvWrites.push(key)},
+    delete:async key=>kv.delete(key),
+    list:async()=>{trace.kvLists++;return{keys:[],list_complete:true}},
+  };
+  if(!(await ensureSchema(env)).ok)throw Error('fixture schema unavailable');
+  db.prepare("INSERT INTO deployment_d1_upgrade(singleton,database_id,state,ready_at) VALUES(1,'move-fixture','{}',1)").run();
+  await env.img_url.put('config:d1-migration','move-fixture');
+  await recordD1Authority(env,'move-fixture');
+  await env.img_url.delete('config:d1-migration');
+  await requireOperationalD1(env);
+  trace.kvWrites=[];
+  for(const [id,storage,key,extra] of [
+    ['one','r2','r2:one',{storageNode:'fixture-node',contentVersion:'v1'}],
+    ['two','telegram','telegram:two',{telegramChunked:true,telegramChunks:[{fileId:'p1',size:5},{fileId:'p2',size:7}]}],
+  ]) db.prepare(`INSERT INTO files(id,kv_key,storage,storage_key,storage_extra,file_name,file_size,folder_path,uploaded_at,content_sha,share_password_hash,liked)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`).run(id,key,storage,'fixture-object-'+id,JSON.stringify(extra),
+    id+'.bin',12,'source',500,'fixture-sha-'+id,'fixture-metadata-'+id,1);
+  const prepare=env.DB.prepare.bind(env.DB);
+  env.DB.prepare=sql=>{
+    const stmt=prepare(sql);
+    if(sql==='SELECT * FROM files WHERE id = ? LIMIT 1'){
+      return{bind(...args){const bound=stmt.bind(...args);return{...bound,async first(){
+        const r=await bound.first();
+        if(trace.interleave?.id===args[0]){const apply=trace.interleave.apply;trace.interleave=null;apply();}
+        return r;
+      }}}};
+    }
+    if(sql.startsWith('SELECT id FROM files WHERE is_folder = 0 AND trashed_at IS NULL AND file_name = ?')){
+      return{bind(...args){const bound=stmt.bind(...args);return{...bound,async all(){
+        const r={success:true,...await bound.all()};return trace.faultAlias?trace.faultAlias(r):r;
+      }}}};
+    }
+    if(sql.startsWith('UPDATE files SET folder_path =')){
+      return{bind(...args){const bound=stmt.bind(...args);return{...bound,async run(){
+        const id=args[2];trace.main.push(id);
+        return trace.faultMain?trace.faultMain(id,()=>bound.run()):bound.run();
+      }}}};
+    }
+    if(sql.trimStart().startsWith('INSERT INTO files (')){
+      return{bind(...args){const bound=stmt.bind(...args);if(args[0]!==confirmedMarker)return bound;
+        return{...bound,async run(){trace.markers++;return trace.faultMarker?trace.faultMarker(()=>bound.run()):bound.run();}};
+      }};
+    }
+    if(sql.includes('SELECT id, kv_key, is_folder, folder_path, trashed_at FROM files')){
+      return{bind(...args){const bound=stmt.bind(...args);return{...bound,async all(){
+        trace.markerReads++;
+        const r={success:true,...await bound.all()};return trace.faultMarkerRead?trace.faultMarkerRead(r):r;
+      }}}};
+    }
+    return stmt;
+  };
+  const move=async(ids=['r2:one','telegram:two'],target=confirmedTarget)=>{
+    const request=new Request('https://synthetic.invalid/api/manage/files/move-folder',{
+      method:'POST',headers:{Authorization:'Basic '+btoa('fixture-admin:fixture-only'),'Content-Type':'application/json',Origin:'https://synthetic.invalid'},
+      body:JSON.stringify({ids,targetFolderPath:target}),
+    });
+    const ctx={env,request,data:{}};ctx.next=()=>moveFolderHandler(ctx);
+    const response=await moveManageMiddleware[0]({...ctx,next:()=>moveManageMiddleware[1](ctx)});
+    return {status:response.status,body:await response.json(),cache:response.headers.get('Cache-Control')};
+  };
+  return{env,trace,move,kv};
+}
+const moveRow=(env,id)=>env._db.prepare('SELECT * FROM files WHERE id=?').get(id);
+const moveOtherFields=row=>JSON.stringify(Object.fromEntries(Object.entries(row||{}).filter(([k])=>k!=='folder_path'&&k!=='updated_at')));
+const unconfirmedMove=(r,moved,stage)=>r.status===503&&r.body.success===false&&r.body.error==='D1_UNAVAILABLE'&&
+  r.cache?.includes('no-store')&&r.body.moved===moved&&r.body.targetFolderPath===confirmedTarget&&
+  r.body.folderMarkerConfirmed===false&&r.body.message?.includes('刷新')&&r.body.message?.includes(String(moved))&&
+  r.body.stage===stage;
+function seedExistingMoveMarker(env,{isFolder=1,key=null,trashedAt=null}={}){
+  env._db.prepare(`INSERT INTO files(id,kv_key,is_folder,storage,storage_key,storage_extra,file_name,folder_path,uploaded_at,created_at,updated_at,trashed_at)
+    VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`).run(confirmedMarker,key,isFolder,isFolder?'folder':'r2','fixture-history','{}',confirmedTarget,confirmedTarget,11,12,13,trashedAt);
+}
+
+{
+  const {env,trace,move}=await moveFixture();
+  const before=['one','two'].map(id=>moveOtherFields(moveRow(env,id)));
+  const normal=await move(['doc:one','two.bin','missing']);
+  check('正常存储别名、唯一文件名、缺失项及Unicode/%/_目标：原成功响应与主移动/标记保留',
+    normal.status===200&&normal.body.moved===2&&normal.body.requested===3&&normal.body.notFound?.join(',')==='missing'&&
+    ['one','two'].every((id,i)=>moveRow(env,id).folder_path===confirmedTarget&&moveOtherFields(moveRow(env,id))===before[i])&&
+    moveRow(env,confirmedMarker)?.is_folder===1&&trace.main.join(',')==='one,two'&&trace.markers===1&&trace.kvWrites.length===0&&trace.kvLists===0);
+  const marker=JSON.stringify(moveRow(env,confirmedMarker));
+  const same=await move(['r2:one','telegram:two']);
+  check('已在目标的合法同目录移动保持200，历史标记不改写，确认每项及精确existing marker',
+    same.status===200&&same.body.moved===2&&trace.main.join(',')==='one,two,one,two'&&
+    trace.markers===2&&trace.markerReads===1&&JSON.stringify(moveRow(env,confirmedMarker))===marker);
+  const toRoot=await move(['r2:one','telegram:two'],'');
+  check('移根保持原成功语义、不新增标记，原目录空后显式标记保留',
+    toRoot.status===200&&toRoot.body.moved===2&&trace.markers===2&&
+    moveRow(env,'one').folder_path===''&&moveRow(env,'two').folder_path===''&&JSON.stringify(moveRow(env,confirmedMarker))===marker);
+  const none=await move(['missing']);
+  check('全部确认缺失时原404/moved0/notFound保留，无标记写入或旧KV fallback',
+    none.status===404&&none.body.moved===0&&none.body.notFound?.join(',')==='missing'&&trace.markers===2&&trace.kvWrites.length===0);
+  env._db.close();
+}
+{
+  const cases=[
+    ['真实 SQLite marker 失败',(_,env)=>env._db.exec("CREATE TRIGGER fixture_fail_marker BEFORE INSERT ON files WHEN NEW.is_folder=1 BEGIN SELECT RAISE(ABORT,'fixture marker failure'); END"),false],
+    ['marker 否定回执未执行',trace=>{trace.faultMarker=()=>({success:false,meta:{changes:0}})},false],
+    ['marker 缺成功标记未执行',trace=>{trace.faultMarker=()=>({meta:{changes:1}})},false],
+    ['marker 回复丢失未执行',trace=>{trace.faultMarker=()=>undefined},false],
+    ['marker 确认0但实际无existing marker',trace=>{trace.faultMarker=()=>({success:true,meta:{changes:0}})},false],
+    ['marker 实际提交后回复丢失',trace=>{trace.faultMarker=async work=>{await work();throw Error('fixture receipt lost')}},true],
+    ['marker 实际提交后计数未知',trace=>{trace.faultMarker=async work=>{await work();return{success:true,meta:{}}}},true],
+  ];
+  for(const [label,setup,markerExists] of cases){
+    const {env,trace,move,kv}=await moveFixture();
+    const before=['one','two'].map(id=>moveOtherFields(moveRow(env,id)));
+    setup(trace,env);
+    const r=await move();
+    check(label+' → 503/no-store、已确认移动2、marker未确认，无重复/回滚/旧KV补写',
+      unconfirmedMove(r,2,'marker')&&trace.main.join(',')==='one,two'&&trace.markers===1&&
+      Boolean(moveRow(env,confirmedMarker))===markerExists&&!kv.has(confirmedMarker)&&trace.kvWrites.length===0&&
+      ['one','two'].every((id,i)=>moveRow(env,id).folder_path===confirmedTarget&&moveOtherFields(moveRow(env,id))===before[i]),
+      JSON.stringify({status:r.status,moved:r.body.moved,marker:Boolean(moveRow(env,confirmedMarker)),legacy:kv.has(confirmedMarker)}));
+    env._db.close();
+  }
+}
+{
+  for(const [label,options,fault,ok] of [
+    ['已有合法历史标记',{},null,true],
+    ['已有标记读取否定',{},r=>({...r,success:false}),false],
+    ['已有标记缺回执',{},r=>({results:r.results}),false],
+    ['已有标记读取异常',{},()=>{throw Error('fixture marker query failed')},false],
+    ['同ID非目录冲突记录',{isFolder:0,key:confirmedMarker},null,false],
+    ['已回收历史标记',{trashedAt:1000},null,false],
+  ]){
+    const {env,trace,move}=await moveFixture();
+    seedExistingMoveMarker(env,options);
+    const before=JSON.stringify(moveRow(env,confirmedMarker));
+    trace.faultMarkerRead=fault;
+    const r=await move();
+    check(label+' → 只认可精确现存活跃标记，保留历史字段/冲突行，不反写KV',
+      (ok?r.status===200&&r.body.moved===2:unconfirmedMove(r,2,'marker'))&&
+      trace.markers===1&&trace.markerReads===1&&JSON.stringify(moveRow(env,confirmedMarker))===before&&trace.kvWrites.length===0,
+      JSON.stringify({status:r.status,moved:r.body.moved,markerReads:trace.markerReads,unchanged:JSON.stringify(moveRow(env,confirmedMarker))===before}));
+    env._db.close();
+  }
+}
+{
+  const cases=[
+    ['第一主写未执行但否定回执声称1',trace=>{trace.faultMain=(id,work)=>id==='one'?{success:false,meta:{changes:1}}:work()},0,['source','source'],['one']],
+    ['第一主写成功标记缺失',trace=>{trace.faultMain=(id,work)=>id==='one'?{meta:{changes:1}}:work()},0,['source','source'],['one']],
+    ['第一主写变化量异常2',trace=>{trace.faultMain=(id,work)=>id==='one'?{success:true,meta:{changes:2}}:work()},0,['source','source'],['one']],
+    ['第二主写实际提交后丢回复',trace=>{trace.faultMain=async(id,work)=>{const r=await work();return id==='two'?undefined:r}},1,[confirmedTarget,confirmedTarget],['one','two']],
+    ['第二主写异常未提交',trace=>{trace.faultMain=async(id,work)=>{if(id==='two')throw Error('fixture unavailable');return work()}},1,[confirmedTarget,'source'],['one','two']],
+  ];
+  for(const [label,setup,confirmed,paths,attempts] of cases){
+    const {env,trace,move}=await moveFixture();
+    const before=['one','two'].map(id=>moveOtherFields(moveRow(env,id)));
+    setup(trace);
+    const r=await move();
+    check(label+' → 503精确已确认计数、停止后续、不建marker、不重复或回滚',
+      unconfirmedMove(r,confirmed,'file')&&trace.main.join(',')===attempts.join(',')&&trace.markers===0&&trace.kvWrites.length===0&&
+      ['one','two'].every((id,i)=>moveRow(env,id).folder_path===paths[i]&&moveOtherFields(moveRow(env,id))===before[i]),
+      JSON.stringify({status:r.status,moved:r.body.moved,paths:['one','two'].map(id=>moveRow(env,id).folder_path)}));
+    env._db.close();
+  }
+}
+{
+  const {env,trace,move}=await moveFixture();
+  let concurrent;
+  trace.interleave={id:'two',apply(){
+    env._db.prepare(`UPDATE files SET file_name='new-name',content_sha='new-sha',storage_key='new-locator',
+      storage_extra=?,share_password_hash='new-fixture-metadata',liked=0 WHERE id='two'`)
+      .run(JSON.stringify({telegramChunked:true,telegramChunks:[{fileId:'new-fixture-part',size:12}]}));
+    concurrent=moveOtherFields(moveRow(env,'two'));
+  }};
+  const r=await move();
+  check('并发修改其它字段后主移动只更新目录，完整保留名字/哈希/locator/manifest/保护字段',
+    r.status===200&&r.body.moved===2&&moveOtherFields(moveRow(env,'two'))===concurrent);
+  env._db.close();
+}
+{
+  const {env,trace,move}=await moveFixture();
+  trace.interleave={id:'one',apply(){env._db.prepare("UPDATE files SET kv_key='s3:one',uploaded_at=501 WHERE id='one'").run()}};
+  const r=await move();
+  check('读后身份已变化的确认0行停止，不移动新状态或重建marker',
+    unconfirmedMove(r,0,'file')&&moveRow(env,'one').folder_path==='source'&&moveRow(env,'two').folder_path==='source'&&
+    trace.main.join(',')==='one'&&trace.markers===0&&trace.kvWrites.length===0);
+  env._db.close();
+}
+{
+  const {env,trace,move}=await moveFixture();
+  trace.faultAlias=r=>({...r,success:false});
+  const r=await move(['one.bin']);
+  check('唯一文件名查询的否定回执不是确认别名或空结果，不执行任何主写',
+    unconfirmedMove(r,0,'file')&&trace.main.length===0&&trace.markers===0&&trace.kvWrites.length===0);
+  env._db.close();
+}
+
+// Exercise the shipped ordinary UI and its existing unknown transfer state.
+// The shared error helper historically prioritizes the string error code.
+{
+  const calls=[], finished=[], toasts=[];
+  let refreshes=0, cleared=0, rejected;
+  const reply={ success:false, error:'D1_UNAVAILABLE',
+    message:'已确认移动 1 个文件。目标目录标记未确认。请刷新文件列表核对后再操作，不要直接重复移动。',
+    moved:1, requested:2, stage:'marker', folderMarkerConfirmed:false };
+  let response={ok:false,status:503,json:async()=>reply};
+  const task={finish:state=>finished.push(state)};
+  const {methods}=readAdminOptions({
+    window:{KVaultTransferCenter:{begin:()=>task}},
+    KVault:{errorMessage:(payload,fallback)=>payload.error||fallback},
+    fetch:async(url,options)=>{calls.push({url,options});return response},
+  });
+  const app={...methods,refresh:async()=>{refreshes++},clearSelection:()=>{cleared++},showToast:(...args)=>toasts.push(args)};
+  const files=[{id:'one',name:'r2:one',metadata:{fileName:'one.bin',folderPath:'source'}},
+    {id:'two',name:'telegram:two',metadata:{fileName:'two.bin',folderPath:'source'}}];
+  try{await methods.moveTo.call(app,files,confirmedTarget)}catch(e){rejected=e.message}
+  check('普通移动 UI 显示已确认数量和刷新核对提示，传输状态unknown、不重复提交、不清选择或改本地路径',
+    calls.length===1&&calls[0].url==='/api/manage/files/move-folder'&&finished.length===1&&
+    finished[0].status==='unknown'&&finished[0].detail===reply.message&&rejected===reply.message&&
+    refreshes===0&&cleared===0&&toasts.length===0&&files.every(f=>f.metadata.folderPath==='source'));
+  try{await methods.requestMoveStep.call(app,task,'/api/manage/folders',{})}catch(e){rejected=e.message}
+  check('其它目录/R2 移动共用错误处理仍使用原错误优先级',
+    calls.length===2&&finished[1].status==='unknown'&&finished[1].detail==='D1_UNAVAILABLE'&&rejected==='D1_UNAVAILABLE');
+  response={ok:true,status:200,json:async()=>({success:true,requested:2,moved:2,notFound:[]})};
+  await methods.moveTo.call(app,files,confirmedTarget);
+  check('普通移动成功回执仍执行一次刷新和清选择',
+    calls.length===3&&finished[2].status==='done'&&refreshes===1&&cleared===1);
 }
 
 console.log(`\n===== 结果: ${pass} 通过 / ${fail} 失败 =====`);

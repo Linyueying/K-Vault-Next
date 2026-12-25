@@ -1,8 +1,8 @@
 // @ts-check
 import { changeExactFile } from '../../../utils/organize-exact-file.js';
 import { d1Unavailable, isD1Required } from '../../../utils/d1-authority.js';
-import { getRecordWithKey as findRecordWithKey, deriveIndexId, putKvFileMetadata, registerFileRecord } from '../../../utils/file-record.js';
-import { updateFileMetadataFields } from '../../../utils/metadata-d1.js';
+import { getRecordWithKey as findRecordWithKey, deriveIndexId, putKvFileMetadata, registerFileRecord, invalidateFileLookup } from '../../../utils/file-record.js';
+import { renameFileD1, updateFileMetadataFields } from '../../../utils/metadata-d1.js';
 import { purgeByteCache } from '../../../utils/byte-cache.js';
 
 /**
@@ -71,6 +71,42 @@ export async function onRequest(context) {
   }
 
   const fileId = decodeFileId(params.id);
+  const id = deriveIndexId(fileId);
+  const unconfirmed = async (attempted = false) => {
+    // The update may already have committed, so retain the normal scoped
+    // byte-cache invalidation even if the write receipt was lost. Never
+    // perform another metadata write or delete any underlying file.
+    if (attempted) await purgeByteCache(url.origin, [fileId, id]);
+    return new Response(JSON.stringify({
+      success: false,
+      error: 'D1_UNAVAILABLE',
+      message: '重命名结果未确认，请刷新文件列表核对后再操作。',
+    }), { status: 503, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } });
+  };
+
+  let authoritative;
+  try {
+    authoritative = await isD1Required(env);
+  } catch {
+    return unconfirmed();
+  }
+  if (authoritative) {
+    // The same bare ID/known-prefix aliases resolve to the same primary
+    // key. The database updates that current row, not a stale prior read.
+    let renamed;
+    try { renamed = await renameFileD1(env, id, requestedName); }
+    catch { return unconfirmed(); }
+    if (renamed.status === 404) {
+      return jsonResponse({ success: false, error: `Image metadata not found for ID: ${fileId}` }, 404);
+    }
+    if (renamed.status === 503) return unconfirmed(renamed.attempted);
+    if (deriveIndexId(renamed.key) !== id) return unconfirmed(true);
+    await invalidateFileLookup(env, renamed.key).catch(() => {});
+    await purgeByteCache(url.origin, [fileId, renamed.key]);
+    return jsonResponse({ success: true, fileName: renamed.fileName, key: renamed.key });
+  }
+
+  // Only the pre-takeover compatibility path may import an old KV record.
   const { record, kvKey } = await getRecordWithKey(env, fileId);
 
   if (!record?.metadata) {

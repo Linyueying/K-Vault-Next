@@ -41,7 +41,9 @@
  */
 import { onRequest } from '../functions/api/manage/editName/[id].js';
 
-import { makeMigratedEnv } from './test-utils.mjs';
+import { makeMigratedEnv, readAdminOptions } from './test-utils.mjs';
+import { ensureSchema } from '../functions/utils/schema.js';
+import { recordD1Authority, requireOperationalD1 } from '../functions/utils/d1-authority.js';
 
 let pass = 0;
 let fail = 0;
@@ -164,6 +166,299 @@ console.log('\n[5] 无 D1 绑定（纯 KV 环境）→ KV 改名照常');
   check('返回 200', status === 200, `status=${status}`);
   check('success = true', body.success === true, JSON.stringify(body));
   check('KV 已更新', env.img_url._store.get(TG_KEY)?.fileName === '纯KV环境.md');
+}
+
+// 已接管的普通重命名与上面的迁移兼容场景不同：不能猜测补插或重放写入。
+console.log('\n[6] 权威 D1 普通 rename：精确字段、明确回执、无复活/全行覆盖');
+
+async function makeRenameEnv({ force = false } = {}) {
+  const env = { ...makeMigratedEnv(), img_url: makeKv() };
+  if (!(await ensureSchema(env)).ok) throw Error('fixture schema unavailable');
+  // The historical metadata-only fixture ignores value writes; for this
+  // cutover fixture faithfully retain raw config marker values too.
+  const put = env.img_url.put.bind(env.img_url);
+  env.img_url.put = async (key, value, options) => {
+    if (options?.metadata) return put(key, value, options);
+    env.img_url._store.set(key, value);
+  };
+  if (force) env.KVAULT_REQUIRE_D1 = '1';
+  else {
+    env._db.prepare("INSERT INTO deployment_d1_upgrade(singleton,database_id,state,ready_at) VALUES(1,?,'{}',1)")
+      .run('rename-fixture');
+    const get = env.img_url.get.bind(env.img_url);
+    env.img_url.get = async (key, type) => {
+      const value = await get(key);
+      return type === 'json' && typeof value === 'string' ? JSON.parse(value) : value;
+    };
+    await env.img_url.put('config:d1-migration', 'rename-fixture');
+    await recordD1Authority(env, 'rename-fixture');
+    await env.img_url.delete('config:d1-migration');
+    await requireOperationalD1(env);
+  }
+  const db = env._db;
+  const trace = { updates: 0, upserts: 0, kvReads: 0, kvWrites: 0, interleave: null, fault: null };
+  const prepare = env.DB.prepare.bind(env.DB);
+  const race = id => {
+    if (trace.interleave?.id !== id) return;
+    const apply = trace.interleave.apply;
+    trace.interleave = null;
+    apply();
+  };
+  env.DB.prepare = sql => {
+    const stmt = prepare(sql);
+    if (sql === 'SELECT * FROM files WHERE id = ? LIMIT 1') {
+      // The old implementation reads a full row before the field update.
+      return { bind(...args) {
+        const bound = stmt.bind(...args);
+        return { ...bound, async first() {
+          const row = await bound.first();
+          race(args[0]);
+          return row;
+        } };
+      } };
+    }
+    if (sql.trimStart().startsWith('INSERT INTO files (')) {
+      return { bind(...args) {
+        const bound = stmt.bind(...args);
+        return { ...bound, async run() { trace.upserts++; return bound.run(); } };
+      } };
+    }
+    if (!sql.startsWith('UPDATE files SET file_name =')) return stmt;
+    return { bind(...args) {
+      const bound = stmt.bind(...args);
+      const perform = async mode => {
+        trace.updates++;
+        race(args.at(-1));
+        const execute = async () => {
+          if (mode === 'run') return { results: [], ...await bound.run() };
+          // SQLite executes the candidate's actual UPDATE RETURNING and measures
+          // its real changes() immediately, before exposing a fixture receipt.
+          const results = db.prepare(sql).all(...args);
+          return { success: true, results, meta: { changes: db.prepare('SELECT changes() AS n').get().n } };
+        };
+        return trace.fault ? trace.fault(execute) : execute();
+      };
+      return { async run() { return perform('run'); }, async all() { return perform('all'); } };
+    } };
+  };
+  for (const method of ['getWithMetadata', 'put', 'delete']) {
+    const original = env.img_url[method].bind(env.img_url);
+    env.img_url[method] = async (...args) => {
+      if (method === 'getWithMetadata') trace.kvReads++;
+      else trace.kvWrites++;
+      return original(...args);
+    };
+  }
+  return { env, trace };
+}
+
+function seedRenameFile(env, id, storage = 'r2', kvKey = storage + ':' + id) {
+  const extra = storage === 'telegram'
+    ? { telegramChunked: true, telegramChunks: [{ fileId: 'fixture-part-one', size: 5 }, { fileId: 'fixture-part-two', size: 7 }] }
+    : { storageNode: 'fixture-node', contentVersion: 'v1', s3VersionId: 'fixture-version' };
+  env._db.prepare(
+    `INSERT INTO files(id,kv_key,storage,storage_key,storage_extra,file_name,file_size,mime,folder_path,
+      uploaded_at,content_sha,list_type,label,liked,share_slug,share_password_salt,share_password_hash,
+      share_expires_at,share_max_downloads,share_download_count,created_at,updated_at,share_title,share_description)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+  ).run(id, kvKey, storage, 'fixture-object-' + id, JSON.stringify(extra), id + '.bin', 12,
+    'application/octet-stream', 'dir', 1000, 'fixture-sha-' + id, 'None', 'fixture-label', 1,
+    'share-' + id, 'fixture-salt', 'fixture-metadata', 4000, 3, 1, 500, 900, 'title', 'description');
+}
+const renameRow = (env, id) => env._db.prepare('SELECT * FROM files WHERE id = ?').get(id);
+const otherColumns = row => JSON.stringify(Object.fromEntries(
+  Object.entries(row || {}).filter(([key]) => key !== 'file_name' && key !== 'updated_at')
+));
+async function observedRename(env, fileId, value, { query = true } = {}) {
+  const path = 'https://local.test/api/manage/editName/' + encodeURIComponent(fileId);
+  try {
+    const response = await onRequest({
+      request: new Request(query ? path + '?newName=' + encodeURIComponent(value) : path),
+      params: { id: encodeURIComponent(fileId), ...(!query ? { name: value } : {}) },
+      env,
+    });
+    return { status: response.status, body: await response.json(), cache: response.headers.get('Cache-Control') };
+  } catch (error) {
+    return { status: 0, body: { error: error?.message } };
+  }
+}
+const unknown = response => response.status === 503 && response.body.success === false &&
+  response.body.error === 'D1_UNAVAILABLE' && response.body.message?.includes('刷新') &&
+  response.cache?.includes('no-store') && !Object.hasOwn(response.body, 'fileName');
+
+{
+  const { env, trace } = await makeRenameEnv();
+  for (const [id, storage, key] of [['one','r2','r2:one'], ['two','s3','s3:two'], ['three','telegram','telegram:three'],
+    ['legacy','r2',null], ['empty-key','r2','']]) {
+    seedRenameFile(env, id, storage, key);
+    const before = otherColumns(renameRow(env, id));
+    const requested = '新 文件-' + id + '.bin';
+    const response = await observedRename(env, key || id, '  ' + requested + '  ');
+    check(storage + '/' + id + ' 合法普通重命名、实际 key 与其它所有列完整',
+      response.status === 200 && response.body.success === true && response.body.fileName === requested &&
+      response.body.key === (key || id) && renameRow(env, id).file_name === requested &&
+      otherColumns(renameRow(env, id)) === before);
+  }
+  const before = otherColumns(renameRow(env, 'one'));
+  const alias = await observedRename(env, 'doc:one', '保留别名.bin');
+  const same = await observedRename(env, 'one', '保留别名.bin', { query: false });
+  check('原存储前缀别名、裸 ID、路径参数与同名更新均保持成功契约',
+    alias.status === 200 && alias.body.key === 'r2:one' && same.status === 200 &&
+    same.body.key === 'r2:one' && same.body.fileName === '保留别名.bin' &&
+    otherColumns(renameRow(env, 'one')) === before);
+  const count = trace.updates;
+  seedRenameFile(env, 'trashed');
+  env._db.prepare("UPDATE files SET trashed_at=1000 WHERE id='trashed'").run();
+  seedRenameFile(env, 'marker');
+  env._db.prepare("UPDATE files SET is_folder=1 WHERE id='marker'").run();
+  check('确认不存在、回收站、目录标记为404，不猜测补插',
+    (await observedRename(env, 'r2:absent', 'x')).status === 404 &&
+    (await observedRename(env, 'r2:trashed', 'x')).status === 404 &&
+    (await observedRename(env, 'r2:marker', 'x')).status === 404 &&
+    !renameRow(env, 'absent') && renameRow(env, 'trashed').file_name === 'trashed.bin' &&
+    renameRow(env, 'marker').file_name === 'marker.bin' && count === 7 && trace.upserts === 0);
+  check('权威正常请求不读取旧 KV 文件元数据、不写旧文件记录',
+    trace.kvReads === 0 && trace.kvWrites === 0);
+  env._db.close();
+}
+{
+  const { env, trace } = await makeRenameEnv({ force: true });
+  seedRenameFile(env, 'removed');
+  trace.interleave = { id: 'removed', apply() {
+    // Simulate another operation removing only the synthetic metadata row.
+    // No storage provider, physical file or external data is involved.
+    env._db.prepare("DELETE FROM files WHERE id='removed'").run();
+  } };
+  const beforeRemoveUpserts = trace.upserts;
+  const removed = await observedRename(env, 'r2:removed', '不复活.bin');
+  check('并发删除后 UPDATE 零行 → 404/409，不能重新插入陈旧记录',
+    [404,409].includes(removed.status) && !renameRow(env, 'removed') && trace.upserts === beforeRemoveUpserts,
+    JSON.stringify({ status: removed.status, exists: Boolean(renameRow(env, 'removed')), upserts: trace.upserts - beforeRemoveUpserts }));
+  seedRenameFile(env, 'recycled');
+  trace.interleave = { id: 'recycled', apply() {
+    env._db.prepare("UPDATE files SET trashed_at=1000 WHERE id='recycled'").run();
+  } };
+  const beforeTrashUpserts = trace.upserts;
+  const recycled = await observedRename(env, 'r2:recycled', '不改回收站.bin');
+  check('并发回收后 UPDATE 零行不假成功、保留回收站行及原名',
+    [404,409].includes(recycled.status) && renameRow(env, 'recycled').file_name === 'recycled.bin' &&
+    renameRow(env, 'recycled').trashed_at === 1000 && trace.upserts === beforeTrashUpserts,
+    JSON.stringify({status: recycled.status, name:renameRow(env, 'recycled').file_name, upserts: trace.upserts - beforeTrashUpserts}));
+  seedRenameFile(env, 'race', 'telegram');
+  let concurrentColumns;
+  trace.interleave = { id: 'race', apply() {
+    env._db.prepare(`UPDATE files SET folder_path='new-folder',content_sha='new-sha',storage_key='new-fixture-object',
+      storage_extra=?,share_password_hash='new-fixture-metadata',liked=0 WHERE id='race'`)
+      .run(JSON.stringify({ telegramChunked: true, telegramChunks: [{ fileId: 'new-fixture-part', size: 12 }] }));
+    concurrentColumns = otherColumns(renameRow(env, 'race'));
+  } };
+  const beforeRaceUpserts = trace.upserts;
+  const raced = await observedRename(env, 'telegram:race', '改名后.bin');
+  check('并发其它元数据改动不被覆盖，清单、定位、摘要、保护字段等逐列保全',
+    raced.status === 200 && concurrentColumns && renameRow(env, 'race').file_name === '改名后.bin' &&
+    otherColumns(renameRow(env, 'race')) === concurrentColumns && trace.upserts === beforeRaceUpserts);
+  env._db.close();
+}
+{
+  const { env, trace } = await makeRenameEnv({ force: true });
+  const initialCache = globalThis.caches;
+  const purged = [];
+  globalThis.caches = { default: { async delete(request) {
+    purged.push(decodeURIComponent(new URL(request.url).pathname.split('/').at(-1)));
+    return true;
+  } } };
+  try {
+    const cases = [
+      ['明确失败零行', () => ({ success: false, results: [], meta: { changes: 0 } }), false],
+      ['明确失败但声称变化量1', () => ({ success: false, results: [], meta: { changes: 1 } }), false],
+      ['无确认结果', () => undefined, false],
+      ['未执行异常', () => { throw Error('fixture write unavailable'); }, false],
+      ['提交后回执丢失', () => undefined, true],
+      ['提交后响应异常', () => { throw Error('fixture response lost'); }, true],
+      ['缺成功标记', r => ({ results: r?.results, meta: r?.meta }), true],
+      ['畸形成功标记', r => ({ ...r, success: 'true' }), true],
+      ['缺变化量', r => ({ ...r, meta: {} }), true],
+      ['行结果存在却声称变化量0', r => ({ ...r, meta: { changes: 0 } }), true],
+      ['错误变化量2', r => ({ ...r, meta: { changes: 2 } }), true],
+      ['缺结果集', r => ({ success: true, meta: r?.meta }), true],
+      ['行数与变化量不符', r => ({ ...r, results: [] }), true],
+      ['错误ID', r => ({ ...r, results: [{ ...r?.results?.[0], id: 'other' }] }), true],
+      ['畸形实际 key', r => ({ ...r, results: [{ ...r?.results?.[0], kv_key: 42 }] }), true],
+      ['实际 key 不符', r => ({ ...r, results: [{ ...r?.results?.[0], kv_key: 'r2:other' }] }), true],
+      ['返回名称不符', r => ({ ...r, results: [{ ...r?.results?.[0], file_name: 'other-name' }] }), true],
+    ];
+    for (let index = 0; index < cases.length; index++) {
+      const [label, transform, execute] = cases[index];
+      const id = 'fault-' + index;
+      seedRenameFile(env, id);
+      const before = otherColumns(renameRow(env, id));
+      const oldUpdates = trace.updates;
+      const oldUpserts = trace.upserts;
+      const oldPurges = purged.length;
+      const requested = 'new-' + id;
+      trace.fault = async work => transform(execute ? await work() : undefined);
+      const response = await observedRename(env, 'doc:' + id, requested);
+      // Invalidating the normal byte-cache aliases is safe even if the
+      // already-targeted rename may have committed; never touch file data.
+      const cacheKeys = purged.slice(oldPurges);
+      check(label + ' → 未确认503/no-store，不猜测补插、改其它列或重复写',
+        unknown(response) && trace.updates === oldUpdates + 1 && trace.upserts === oldUpserts &&
+        renameRow(env, id).file_name === (execute ? requested : id + '.bin') &&
+        otherColumns(renameRow(env, id)) === before &&
+        cacheKeys.includes('r2:' + id) && cacheKeys.every(key => key === id || key.endsWith(':' + id)) &&
+        trace.kvReads === 0 && trace.kvWrites === 0,
+        JSON.stringify({ status:response.status, actualName:renameRow(env,id).file_name, upserts:trace.upserts-oldUpserts, otherFieldsIntact:otherColumns(renameRow(env,id))===before }));
+    }
+    trace.fault = null;
+    seedRenameFile(env, 'cache-ok');
+    const start = purged.length;
+    const result = await observedRename(env, 'doc:cache-ok', 'cache-new');
+    check('成功仍按同一 ID 和别名失效字节缓存，不触及其它 ID',
+      result.status === 200 && purged.slice(start).includes('r2:cache-ok') &&
+      purged.slice(start).every(key => key === 'cache-ok' || key.endsWith(':cache-ok')));
+    trace.fault = async work => ({ ...await work(), success: false });
+    check('否定空回执不是确认的404', unknown(await observedRename(env, 'r2:missing', 'name')));
+    const purgesBeforeMissingBinding = purged.length;
+    delete env.DB;
+    check('权威 D1 缺绑定返回503，禁止旧元数据回落或无谓缓存失效',
+      unknown(await observedRename(env, 'r2:cache-ok', 'name')) && purged.length === purgesBeforeMissingBinding);
+  } finally {
+    if (initialCache === undefined) delete globalThis.caches;
+    else globalThis.caches = initialCache;
+    env._db.close();
+  }
+}
+{
+  const env = { ...makeMigratedEnv(), img_url: makeKv() };
+  env.img_url.get = async () => { throw Error('fixture authority unreadable'); };
+  check('权威状态无法确认返回503，不写任何旧KV',
+    unknown(await observedRename(env, 'r2:unknown', 'name')) && env.img_url._store.size === 0);
+  env._db.close();
+}
+
+// Exercise the ordinary management UI using its actual classic module.
+// The shared error helper historically renders the string code first.
+{
+  const calls = [], toasts = [];
+  let reply = {
+    success: false, error: 'D1_UNAVAILABLE',
+    message: '重命名结果未确认，请刷新文件列表核对后再操作。',
+  };
+  const { methods } = readAdminOptions({
+    KVault: { errorMessage: (payload, fallback) => payload.error || fallback },
+    fetch: async path => { calls.push(path); return { json: async () => reply }; },
+  });
+  const app = { askPrompt: async () => '新名称.bin', showToast: (message, level) => toasts.push([message, level]) };
+  const item = { name: 'r2:fixture-ui', metadata: { fileName: '原名称.bin' } };
+  await methods.editName.call(app, item);
+  check('普通管理 UI 对未知结果展示刷新核对提示、不改本地名称、不重复发请求',
+    calls.length === 1 && item.metadata.fileName === '原名称.bin' &&
+    toasts[0]?.join(',') === reply.message + ',error');
+  reply = { success: true, fileName: '新名称.bin', key: item.name };
+  await methods.editName.call(app, item);
+  check('普通 UI 成功响应仍原样更新显示名及成功提示',
+    calls.length === 2 && item.metadata.fileName === '新名称.bin' &&
+    toasts[1]?.join(',') === '重命名成功,success');
 }
 
 console.log(`\n===== 结果: ${pass} 通过 / ${fail} 失败 =====`);

@@ -812,6 +812,9 @@ export const FilesView = {
         productChoice?withDirectives(control,[[productChoice]]):control
       ]);
     }
+    // The type picker and its chip change one facet, not the submitted search.
+    // A bare library returns to its directory; remaining global filters keep their scope.
+    const setCategory=category=>change({category,scope:filesQuery({...route.value,category})?.cross?'all':'folder'});
     const pill=(key,label,clear)=>button([label,glyph('close')],clear,{key,'aria-label':'移除筛选：'+label});
     function fileAreas(){return h('div',{class:'kv-segment nf-file-areas',role:'group','aria-label':'文件区域'},[['','全部文件'],['trash','回收站']].map(([tool,label])=>{
       const current=(workspace.route.tool||'')===tool&&!cross.value;return h('a',{key:label,class:'kv-segment__item',href:workspace.href('files',!tool&&!workspace.route.tool?library:{tool}),'aria-current':current?'true':undefined,'aria-selected':undefined,onClick:e=>{
@@ -889,7 +892,7 @@ export const FilesView = {
           h(Transition,{name:'collapse'},()=>filterOpen.value?h('div',{id:'nf-file-filters',class:'collapse'},[h('div',{class:'collapse__inner'},[
             h('div',{class:'nf-inline-filter',onKeydown:e=>{if(e.key==='Escape'){e.preventDefault();filterOpen.value=false;browser.document.querySelector('.nf-filter-trigger')?.focus();}}},[
               h('div',{class:'nf-filter-field'},[h('strong','文件类型'),
-                choice('文件类型',{'':'全部类型',...fileCategories},category,id=>change({path,category:id,q:'',scope:id?'all':'folder'}),'nf-filter-choice')]),
+                choice('文件类型',{'':'全部类型',...fileCategories},category,setCategory,'nf-filter-choice')]),
               h('div',{class:'nf-filter-field'},[h('strong','存储节点'),
                 choice('存储节点',{'':'全部存储',...fileStorages},route.value.storage||'',id=>change({storage:id}),'nf-filter-choice')]),
               h('div',{class:'nf-filter-field'},[h('strong','范围'),
@@ -902,7 +905,7 @@ export const FilesView = {
           h(Transition,{name:'collapse'},()=>filterCount?h('div',{class:'collapse'},[
             h('div',{class:'collapse__inner'},[h(TransitionGroup,{tag:'div',name:'pop',class:'nf-active-filters'},()=>[
               h('span',{key:'label'},'仅显示符合条件的文件'),
-              category&&pill('category',fileCategories[category],()=>change({category:'',scope:'folder'})),
+              category&&pill('category',fileCategories[category],()=>setCategory('')),
               route.value.storage&&pill('storage',fileStorages[route.value.storage],()=>change({storage:''})),
               route.value.favorite&&pill('favorite','仅收藏',()=>change({favorite:false})),
               // For an all-library query, clearing every filter also restores folder scope.

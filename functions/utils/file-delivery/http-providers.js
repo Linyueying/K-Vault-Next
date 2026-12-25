@@ -1,5 +1,6 @@
 // @ts-check
-// HTTP-backed storage adapters. Keep each provider’s metadata, HEAD and Range behavior explicit.
+// HTTP-backed storage adapters consume the record located by the file route.
+// Keep each provider’s metadata, HEAD and Range behavior explicit.
 import { getDiscordFileUrl } from '../discord.js';
 import { upstreamByteLength } from '../download-length.js';
 import { getGitHubFile } from '../github.js';
@@ -15,17 +16,15 @@ import {
 } from './responses.js';
 
 /** @typedef {import('../metadata-d1.js').FileMetadata} FileMetadata */
-/** @typedef {import('../core-contracts.js').LegacyFileLookup<FileMetadata>} MetadataLookup */
-/** @typedef {MetadataLookup & import('../s3-native-plan.js').S3Env} S3ReadEnv */
+/** @typedef {import('../core-contracts.js').LocatedFileRecord<FileMetadata>} LocatedRecord */
+/** @typedef {import('../core-contracts.js').LocatedFileRecord<FileMetadata & {discordChannelId?: string}>} DiscordRecord */
+/** @typedef {import('../s3-native-plan.js').S3Env} S3ReadEnv */
 /** @typedef {import('../core-contracts.js').FileDeliveryAdapter<S3ReadEnv, FileMetadata>} S3Reader */
 
-/** @param {Parameters<S3Reader>[0]} context @param {string} fileId @param {Parameters<S3Reader>[2]} [record] @returns {ReturnType<S3Reader>} */
-export async function handleS3File(context, fileId, record = null) {
+/** @param {Parameters<S3Reader>[0]} context @param {string} fileId @param {LocatedRecord} record @returns {ReturnType<S3Reader>} */
+export async function handleS3File(context, fileId, record) {
   const { request, env } = context;
 
-  if (!record?.metadata) {
-    record = await findRecordByPrefixes(env, fileId, ['s3:', 'img:', 'vid:', 'aud:', 'doc:', '']);
-  }
   if (!record?.metadata) return errorResponse('File not found', 404);
 
   const s3Key = record.metadata.s3Key || fileId.replace(/^s3:/, '');
@@ -60,12 +59,10 @@ export async function handleS3File(context, fileId, record = null) {
   });
 }
 
-export async function handleDiscordFile(context, fileId, record = null) {
+/** @param {DiscordRecord} record */
+export async function handleDiscordFile(context, fileId, record) {
   const { request, env } = context;
 
-  if (!record?.metadata) {
-    record = await findRecordByPrefixes(env, fileId, ['discord:', 'img:', 'vid:', 'aud:', 'doc:', '']);
-  }
   if (!record?.metadata) return errorResponse('File not found', 404);
 
   const { discordChannelId, discordMessageId } = record.metadata;
@@ -115,12 +112,10 @@ export async function handleDiscordFile(context, fileId, record = null) {
   });
 }
 
-export async function handleHFFile(context, fileId, record = null) {
+/** @param {LocatedRecord} record */
+export async function handleHFFile(context, fileId, record) {
   const { request, env } = context;
 
-  if (!record?.metadata) {
-    record = await findRecordByPrefixes(env, fileId, ['hf:', 'img:', 'vid:', 'aud:', 'doc:', '']);
-  }
   if (!record?.metadata) return errorResponse('File not found', 404);
 
   const hfPath = record.metadata.hfPath;
@@ -158,12 +153,10 @@ export async function handleHFFile(context, fileId, record = null) {
   });
 }
 
-export async function handleWebDAVFile(context, fileId, record = null) {
+/** @param {LocatedRecord} record */
+export async function handleWebDAVFile(context, fileId, record) {
   const { request, env } = context;
 
-  if (!record?.metadata) {
-    record = await findRecordByPrefixes(env, fileId, ['webdav:', 'img:', 'vid:', 'aud:', 'doc:', '']);
-  }
   if (!record?.metadata) return errorResponse('File not found', 404);
 
   const webdavPath = record.metadata.webdavPath || fileId.replace(/^webdav:/, '');
@@ -197,12 +190,10 @@ export async function handleWebDAVFile(context, fileId, record = null) {
   });
 }
 
-export async function handleGitHubFile(context, fileId, record = null) {
+/** @param {LocatedRecord} record */
+export async function handleGitHubFile(context, fileId, record) {
   const { request, env } = context;
 
-  if (!record?.metadata) {
-    record = await findRecordByPrefixes(env, fileId, ['github:', 'img:', 'vid:', 'aud:', 'doc:', '']);
-  }
   if (!record?.metadata) return errorResponse('File not found', 404);
 
   const githubStorageKey = record.metadata.githubStorageKey || fileId.replace(/^github:/, '');
@@ -226,17 +217,4 @@ export async function handleGitHubFile(context, fileId, record = null) {
     status: upstream.status,
     headers,
   });
-}
-
-/** @param {MetadataLookup} env @param {string} fileId @param {string[]} [prefixes] @returns {Promise<{metadata: FileMetadata|null}|null>} */
-async function findRecordByPrefixes(env, fileId, prefixes = []) {
-  if (!env.img_url) return null;
-
-  // 并发探测：串行版本最坏要把 prefixes.length 次 KV 往返叠起来。
-  // 命中判定仍按 prefixes 的原顺序取第一个，语义与串行版一致。
-  const keys = prefixes.map((prefix) => `${prefix}${fileId}`);
-  const probed = await Promise.all(
-    keys.map((key) => env.img_url.getWithMetadata(key).catch(() => null))
-  );
-  return probed.find((record) => record?.metadata) || null;
 }

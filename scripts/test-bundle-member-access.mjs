@@ -22,6 +22,12 @@ function privateResult(r,code) {
 
 test('snapshot listing emits scoped addresses, protected cookies and no provider keys or passwords',async t=>{
   const {f,data,cookie,path,result}=await session(t);
+  const shortlink=await f.fetchRoute('/s/scope-a');
+  assert.equal(shortlink.status,302);
+  const destination=new URL(shortlink.headers.get('Location'));
+  assert.equal(destination.pathname,'/share.html');
+  assert.equal(destination.searchParams.get('b'),'scope-a');
+  assert.equal(destination.searchParams.has('password'),false);
   assert.equal((await f.list('scope-a','')).status,401);
   assert.equal((await f.list('scope-a','wrong')).status,403);
   assert.ok(data.passwordProtected && !data.filePasswordRequired);
@@ -87,6 +93,56 @@ test('snapshot reorder does not switch bytes; removal and trash deny before stor
   privateResult(await f.fetchRoute(live+'?thumbnail=1'),404);
   assert.deepEqual(f.reads,before);
 });
+test('unconfirmed D1 snapshot membership receipt cannot serve removed member bytes',async t=>{
+  const {f,cookie,path}=await session(t);
+  const originalDb=f.env.DB;
+  const retained='r2:'+fixtures[1].id, removed='r2:'+fixtures[0].id;
+  await f.update('scope-a',{fileIds:[retained]});
+  const before={...f.reads};
+  // The old list is deliberately returned in a receipt that does not confirm
+  // a current D1 read. It is not evidence that the formerly selected member
+  // is still authorized. Do not read bytes on this failure.
+  let faults=0;
+  const failed = [
+    actual=>({...actual,success:false,results:[{file_id:removed},...actual.results]}),
+    actual=>({results:[{file_id:removed},...actual.results]}),
+    actual=>({...actual,success:true,results:undefined}),
+    actual=>({...actual,success:true,results:[{file_id:removed},{file_id:''},...actual.results]}),
+    actual=>({...actual,success:true,results:[{file_id:removed},{file_id:removed},...actual.results]}),
+  ];
+  let fault=failed[0];
+  f.env.DB={...originalDb,prepare(sql){
+    const statement=originalDb.prepare(sql);
+    if(!sql.includes('SELECT file_id FROM bundle_files WHERE bundle_slug'))return statement;
+    return {...statement,bind(...args){
+      const bound=statement.bind(...args);
+      return {...bound,async all(){
+        const actual=await bound.all();
+        faults++;
+        assert.deepEqual(actual.results.map(row=>row.file_id),[retained]);
+        return fault(actual);
+      }};
+    }};
+  }};
+  for(const transform of failed){
+    fault=transform;
+    const unconfirmed=await f.fetchRoute(path,{headers:headers(cookie)});
+    assert.equal(unconfirmed.status,503,'a failed membership receipt is not authorization; provider read delta '+(f.reads.object-before.object));
+    privateResult(unconfirmed,503);
+    assert.deepEqual(f.reads,before);
+  }
+  assert.equal(faults,failed.length);
+  f.env.DB=originalDb;
+  privateResult(await f.fetchRoute(path,{headers:headers(cookie)}),404);
+  assert.deepEqual(f.reads,before);
+  const current=await f.list();
+  assert.equal(current.status,200);
+  const rows=(await current.json()).files;
+  assert.deepEqual(rows.map(row=>row.fileName),[fixtures[1].name]);
+  const retainedResponse=await f.fetchRoute(rows[0].fileUrl,{headers:headers(cookiePair(current))});
+  privateResult(retainedResponse,200);
+  assert.deepEqual(Buffer.from(await retainedResponse.arrayBuffer()),fixtures[1].bytes);
+});
 test('live-folder membership is current: recursive scope, root boundary, move out and similarly named sibling',async t=>{
   const {f}=await session(t);
   const listing=async()=> (await (await f.list('live-photos','')).json()).files;
@@ -151,6 +207,9 @@ test('visitor receipts expire, are origin-bound and cannot be reused after signi
 });
 test('legacy KV folder revalidates a current record, not just the cached listing',async t=>{
   const {f}=await session(t,{kvOnly:true});
+  const before={...f.reads};
+  assert.equal((await f.fetchRoot('/api/share-info?b=live-photos')).status,503,'normal HTTP cannot use an old KV-only fixture');
+  assert.deepEqual(f.reads,before);
   const rows=(await (await f.list('live-photos','')).json()).files;
   const row=rows.find(x=>x.fileName===fixtures[0].name);
   assert.match(row.fileUrl,/\/k\d+\./);

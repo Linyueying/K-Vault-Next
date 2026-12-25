@@ -21,7 +21,7 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 
-import { installFixedLengthStream } from './test-utils.mjs';
+import { installFixedLengthStream, openMigratedDb } from './test-utils.mjs';
 import './test-telegram-prehash-init.mjs';
 
 import { onRequestPost as directUpload } from '../functions/upload.js';
@@ -42,7 +42,7 @@ import { onRequestGet as getSettings, onRequestPost as saveSettings } from '../f
 import { getRecordWithKey } from '../functions/utils/file-record.js';
 import { applyShareOptions } from '../functions/utils/share-options.js';
 import { ensureSchema, resetSchemaCache } from '../functions/utils/schema.js';
-import { deleteTelegramMessagesBatch } from '../functions/utils/telegram.js';
+import { deleteTelegramMessagesBatch, parseSignedTelegramFileId } from '../functions/utils/telegram.js';
 import { prepareTelegramPart } from '../functions/utils/telegram-permit.js';
 import {
   CHUNK_SIZE_TELEGRAM,
@@ -124,8 +124,7 @@ function createMockKV() {
   return kv;
 }
 
-function createMockD1() {
-  const sqlite = new DatabaseSync(':memory:');
+function createMockD1(sqlite = new DatabaseSync(':memory:')) {
   return {
     sqlite,
     prepare(sql) {
@@ -2676,6 +2675,9 @@ for (const expired of [false, true]) {
 
 test('Telegram streams direct bytes and shares FloodWait with multipart clients', async t => {
   const { env } = makeEnv({ writeTgMeta: false });
+  // This transport/cooldown test intentionally omits metadata; use the
+  // supported signed-only receipt mode, not an unregistered unsigned ID.
+  env.TELEGRAM_LINK_MODE = 'signed';
   env.TG_UPLOAD_NOTIFY = "0";
   const telegram = createMockTelegramServer();
   t.mock.method(globalThis, 'fetch', telegram.mockFetch);
@@ -2686,7 +2688,13 @@ test('Telegram streams direct bytes and shares FloodWait with multipart clients'
         name: '归档.bin', size: payload.length, type: 'application/octet-stream', fields: {},
       })) },
   }), env));
-  assert.equal((await raw()).status, 200);
+  const first = await raw();
+  assert.equal(first.status, 200);
+  const published = (await first.json())[0];
+  assert.match(published.src, /^\/file\/tgs_/);
+  const signed = await parseSignedTelegramFileId(published.src.slice('/file/'.length), env);
+  assert.equal(signed.fileId, telegram.files.keys().next().value);
+  assert.equal(signed.fileSize, payload.length);
   assert.deepEqual([...telegram.files.values().next().value.bytes], [...payload]);
   telegram.setInject429Once(25);
   assert.equal((await raw()).headers.get('Retry-After'), '25');
@@ -3753,4 +3761,219 @@ test('Telegram expiry sweeper retains unknown send evidence; expiry does not imp
   assert.equal(await readTelegramUploadOutcome(env, id), null);
   assert.ok(await env.DB.prepare('SELECT 1 FROM telegram_upload_sessions WHERE upload_id=?').bind(id).first());
   assert.equal((await lifecycleRequest(env, 'abort', abortPost, { uploadId: id })).body.code, 'TG_RESULT_UNKNOWN');
+});
+
+
+let tinyManifestFixtureNumber=0;
+
+// Tiny single-part files can still select the ordinary v2 virtual Telegram
+// plan. Use migrated SQLite with the same returning/batch semantics as the
+// route suite, mandatory operational bindings, real Basic authentication,
+// actual prepare permits and a synthetic provider (never a real send).
+async function tinyOperationalManifestFixture(t,{mode='on',signed=false,unknown=false}={}){
+  const {onRequest:site}=await import('../functions/_middleware.js');
+  const sqlite=openMigratedDb(),db=createMockD1(sqlite),kv=createMockKV();
+  resetSchemaCache();
+  t.after(()=>sqlite.close());
+  const n=++tinyManifestFixtureNumber,marker='tiny-manifest-fixture-'+n;
+  sqlite.prepare('INSERT INTO deployment_d1_upgrade(singleton,database_id,ready_at) VALUES(1,?,?)').run(marker,Date.now());
+  await kv.put('config:d1-authority',JSON.stringify({databaseId:marker,activatedAt:Date.now()}));
+  const env={img_url:kv,DB:db,BASIC_USER:'admin',BASIC_PASS:'pass123',KV_LEGACY_WRITE:'false',
+    CUSTOM_BOT_API_URL:'https://telegram-fixture.invalid',TG_BOT_TOKEN:'fixture-only',TG_CHAT_ID:'fixture-chat',
+    TG_UPLOAD_NOTIFY:'false',TELEGRAM_METADATA_MODE:mode,TELEGRAM_LINK_MODE:signed?'signed':'plain',
+    FILE_URL_SECRET:'local-synthetic-fixture'};
+  const tg=createMockTelegramServer();
+  t.mock.method(globalThis,'fetch',async(url,options)=>{
+    assert.equal(new URL(url).hostname,'telegram-fixture.invalid');
+    const reply=await tg.mockFetch(url,options);
+    if(unknown&&String(url).endsWith('/sendDocument')){
+      const payload=await reply.json();
+      assert.ok(payload.result.document.file_id,'the synthetic provider really stored the bytes');
+      // Simulate an otherwise successful provider response missing its file ID,
+      // not permission to discard the already dispatched original operation.
+      delete payload.result.document.file_id;
+      return Response.json(payload);
+    }
+    return reply;
+  });
+  const payload=new TextEncoder().encode('local tiny virtual Telegram multipart');
+  const hash=sha256(payload);
+  const plan={fileName:'tiny.bin',fileSize:payload.length,chunkSize:MB,totalChunks:1,
+    storageMode:'telegram',fileType:'application/octet-stream',folderPath:'docs',fileId:'sha256-sample-v1-'+hash,uploadProtocol:2};
+  async function post(path,handler,body,{query='',headers={}}={}){
+    const request=authedRequest('https://vault.test/api/chunked-upload/'+path+query,{
+      method:'POST',headers:{'Content-Type':'application/json','CF-Connecting-IP':`203.0.113.${170+n}`,...headers},
+      body:body instanceof Uint8Array?body:JSON.stringify(body),
+    });
+    const ctx=makeContext(request,env);
+    ctx.next=()=>handler(ctx);
+    const response=await site(ctx);
+    await ctx.flush();
+    return {status:response.status,headers:response.headers,body:await response.json()};
+  }
+  const begin=(extra={})=>post('init',initPost,{...plan,...extra});
+  const prepare=(uploadId,attempt=crypto.randomUUID())=>post('prepare',preparePost,
+    {uploadId,chunkIndex:0,attemptId:attempt,size:payload.length,sha256:hash});
+  async function send(uploadId){
+    const attempt=crypto.randomUUID(),offered=await prepare(uploadId,attempt);
+    assert.equal(offered.status,200,JSON.stringify(offered.body));
+    assert.equal(offered.body.state,'send');
+    return post('chunk',chunkPostRaw,payload,{query:'?uploadId='+uploadId+'&chunkIndex=0',headers:{
+      'Content-Type':'application/octet-stream','Content-Length':String(payload.length),'X-Upload-Permit':offered.body.ticket,
+      'X-Chunk-SHA256':hash,'X-Telegram-Upload-Attempt':attempt,
+    }});
+  }
+  const complete=uploadId=>post('complete',completePostRaw,{uploadId,partChecksums:[hash]});
+  const abort=uploadId=>post('abort',abortPost,{uploadId});
+  const count=table=>sqlite.prepare('SELECT count(*) n FROM '+table).get().n;
+  const parts=uploadId=>sqlite.prepare('SELECT * FROM upload_parts WHERE upload_id=? ORDER BY chunk_index').all(uploadId);
+  const sessions=()=>sqlite.prepare('SELECT upload_id,next_index FROM telegram_upload_sessions ORDER BY upload_id').all();
+  const rows=()=>sqlite.prepare('SELECT * FROM files WHERE is_folder=0 ORDER BY kv_key').all();
+  return {env,sqlite,kv,tg,payload,hash,begin,prepare,send,complete,abort,count,parts,sessions,rows};
+}
+
+test('new tiny virtual Telegram plans require persistent metadata even with signed links',async t=>{
+  for(const [signed,remote] of [[false,false],[true,false],[false,true],[true,true]]) await t.test(`signed=${signed}, remote=${remote}`,async t=>{
+    const f=await tinyOperationalManifestFixture(t,{mode:'off',signed});
+    const before=[...f.kv.store.keys()],beforeWrites=[...f.kv.putKeys];
+    const result=await f.begin({firstAttemptId:crypto.randomUUID(),
+      ...(remote?{rangeSource:{url:'https://origin.example/tiny.bin',validator:'"tiny-fixture-source"'}}:{})});
+    assert.equal(result.status,409,JSON.stringify(result.body));
+    assert.equal(result.headers.get('Cache-Control'),'no-store');
+    assert.equal(result.body.code,'TELEGRAM_METADATA_REQUIRED');
+    assert.equal(result.body.retryable,false);
+    assert.equal(f.tg.stats.sendDocumentCalls,0);
+    assert.equal(f.count('telegram_upload_sessions'),0);
+    assert.equal(f.count('telegram_channel_permits'),0);
+    assert.equal(f.count('upload_parts'),0);
+    assert.equal(f.rows().length,0);
+    assert.deepEqual([...f.kv.store.keys()],before,'no new task, resume map or cleanup journal');
+    assert.deepEqual(f.kv.putKeys,beforeWrites,'no task/quota/permit KV write');
+  });
+});
+
+test('old tiny Telegram task retains its actual part and completes the original ID after restoring metadata',async t=>{
+  const f=await tinyOperationalManifestFixture(t);
+  const plan=await f.begin();
+  assert.equal(plan.status,200,JSON.stringify(plan.body));
+  assert.equal(plan.body.telegramChunked,true);
+  const id=plan.body.uploadId;
+  const part=await f.send(id);
+  assert.equal(part.status,200,JSON.stringify(part.body));
+  assert.equal(part.body.success,true);
+  assert.equal(f.tg.stats.sendDocumentCalls,1);
+  assert.deepEqual([...f.tg.files.values()][0].bytes,f.payload);
+  const saved=f.parts(id);
+  assert.equal(saved.length,1);
+  f.env.TELEGRAM_METADATA_MODE='off';
+  // A lookup of the existing contract, not permission to start another task.
+  const resumed=await f.begin({uploadId:id});
+  assert.equal(resumed.status,200,JSON.stringify(resumed.body));
+  assert.equal(resumed.body.uploadId,id);
+  assert.equal(resumed.body.resumed,true);
+  assert.deepEqual(resumed.body.uploadedChunks,[0]);
+  assert.equal(resumed.body.parts[0].etag,part.body.etag);
+  const confirmed=await f.prepare(id);
+  assert.equal(confirmed.status,200);
+  assert.equal(confirmed.body.state,'confirmed');
+  assert.equal(confirmed.body.reused,true);
+  assert.equal(confirmed.body.etag,part.body.etag);
+  const fresh=await f.begin({uploadId:id,resume:false});
+  assert.equal(fresh.status,409,'a new plan cannot replace the old confirmed part while metadata is disabled');
+  assert.equal(fresh.body.code,'TELEGRAM_METADATA_REQUIRED');
+  assert.deepEqual(f.parts(id),saved);
+  assert.deepEqual(f.sessions().map(r=>r.upload_id),[id]);
+  const blocked=await f.complete(id);
+  assert.equal(blocked.status,409);
+  assert.equal(blocked.body.code,'TELEGRAM_METADATA_REQUIRED');
+  assert.deepEqual(f.parts(id),saved);
+  assert.equal(f.rows().length,0);
+  assert.equal(f.tg.stats.sendDocumentCalls,1);
+  assert.deepEqual(f.sessions().map(r=>r.upload_id),[id]);
+  // Restore the original configured manifest requirement. Completion uses
+  // the confirmed receipt, not another upload or another Telegram send.
+  f.env.TELEGRAM_METADATA_MODE='on';
+  const done=await f.complete(id);
+  assert.equal(done.status,200,JSON.stringify(done.body));
+  assert.equal(f.rows().length,1);
+  const row=f.rows()[0],metadata=JSON.parse(row.storage_extra);
+  assert.equal(row.kv_key,done.body.src.slice('/file/'.length));
+  assert.equal(row.file_size,f.payload.length);
+  assert.equal(metadata.telegramChunks.length,1);
+  assert.equal(metadata.telegramChunks[0].size,f.payload.length);
+  assert.equal(metadata.telegramChunks[0].fileId,[...f.tg.files.keys()][0]);
+  assert.equal(f.tg.stats.sendDocumentCalls,1);
+  assert.equal(f.parts(id).length,0);
+  assert.equal(f.sessions().length,0);
+  f.env.TELEGRAM_METADATA_MODE='off';
+  const recovered=await f.begin({uploadId:id,recoverCompleted:true,resumeOnly:true});
+  assert.equal(recovered.status,200,JSON.stringify(recovered.body));
+  assert.equal(recovered.body.completed,true);
+  assert.deepEqual(recovered.body.result,done.body);
+  const replay=await f.complete(id);
+  assert.equal(replay.status,200);
+  assert.deepEqual(replay.body,done.body);
+  const abort=await f.abort(id);
+  assert.equal(abort.status,200);
+  assert.equal(abort.body.alreadyCompleted,true);
+  assert.equal(f.tg.deletedMsgIds.length,0);
+  assert.equal(f.tg.stats.sendDocumentCalls,1);
+});
+
+test('explicit cancellation of a known old virtual task remains available with metadata off',async t=>{
+  const f=await tinyOperationalManifestFixture(t);
+  const plan=await f.begin();
+  assert.equal(plan.status,200);
+  const id=plan.body.uploadId;
+  const part=await f.send(id);
+  assert.equal(part.status,200);
+  const msgId=[...f.tg.files.values()][0].msgId;
+  f.env.TELEGRAM_METADATA_MODE='off';
+  // Direct, user-authorized cancellation of the original synthetic task only.
+  const removed=await f.abort(id);
+  assert.equal(removed.status,200,JSON.stringify(removed.body));
+  assert.equal(removed.body.ok,true);
+  assert.equal(removed.body.cleanupPending,false);
+  assert.equal(removed.body.deletedTelegramChunks,1);
+  assert.deepEqual(f.tg.deletedMsgIds,[msgId]);
+  assert.equal(f.tg.stats.sendDocumentCalls,1);
+  assert.equal(f.parts(id).length,0);
+  assert.equal(f.sessions().length,0);
+  assert.equal(f.rows().length,0);
+});
+
+test('metadata-off new-plan rejection never supersedes an old unconfirmed Telegram send',async t=>{
+  const f=await tinyOperationalManifestFixture(t,{unknown:true});
+  const plan=await f.begin();
+  assert.equal(plan.status,200);
+  const id=plan.body.uploadId;
+  const part=await f.send(id);
+  assert.equal(part.status,409);
+  assert.equal(part.body.code,'TG_RESULT_UNKNOWN');
+  assert.equal(f.tg.stats.sendDocumentCalls,1);
+  assert.equal(f.tg.files.size,1);
+  f.env.TELEGRAM_METADATA_MODE='off';
+  for(const extra of [{uploadId:id},{uploadId:id,resume:false},{uploadId:id,resumeOnly:true}]){
+    const resumed=await f.begin(extra);
+    assert.equal(resumed.status,409,JSON.stringify(resumed.body));
+    assert.equal(resumed.body.code,'TG_RESULT_UNKNOWN');
+    assert.equal(resumed.body.uploadId,id);
+  }
+  const cancelled=await f.abort(id);
+  assert.equal(cancelled.status,409);
+  assert.equal(cancelled.body.code,'TG_RESULT_UNKNOWN');
+  assert.equal(f.tg.stats.sendDocumentCalls,1);
+  assert.equal(f.tg.deletedMsgIds.length,0);
+  assert.deepEqual(f.sessions().map(r=>r.upload_id),[id]);
+  assert.equal(f.rows().length,0);
+});
+
+test('metadata-off resumeOnly miss retains unknown original-task response instead of starting a new virtual plan',async t=>{
+  const f=await tinyOperationalManifestFixture(t,{mode:'off'});
+  const result=await f.begin({uploadId:'74'+crypto.randomUUID().replaceAll('-',''),resumeOnly:true});
+  assert.equal(result.status,409);
+  assert.equal(result.body.code,'UPLOAD_RESULT_UNKNOWN');
+  assert.equal(f.sessions().length,0);
+  assert.equal(f.count('telegram_channel_permits'),0);
+  assert.equal(f.tg.stats.sendDocumentCalls,0);
 });

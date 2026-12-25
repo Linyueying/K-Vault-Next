@@ -5,6 +5,8 @@ import { createHash } from 'node:crypto';
 import { onRequestPost } from '../functions/api/v1/import.js';
 import { base64RequestBody } from '../functions/utils/upload-byte-stream.js';
 import { makeMigratedEnv } from './test-utils.mjs';
+import { seedExplicitDedupAuthority } from './fixtures/explicit-dedup-authority.mjs';
+import { getRecordWithKey } from '../functions/utils/file-record.js';
 
 const env = {
   S3_ENDPOINT: 'https://s3.example', S3_BUCKET: 'fixture', S3_ACCESS_KEY_ID: 'test', S3_SECRET_ACCESS_KEY: 'test',
@@ -17,8 +19,10 @@ test('explicit v1 import dedup registers a D1 content fingerprint on first publi
   const migrated = makeMigratedEnv();
   t.after(() => migrated._db.close());
   let writes = 0;
-  const kv = { async get() { return null; }, async getWithMetadata() { return { metadata: null, value: null }; },
-    async put() {}, async delete() {} };
+  let marker=null;
+  const kv = { async get(key) { return key==='config:d1-authority'?marker:null; }, async getWithMetadata() { return { metadata: null, value: null }; },
+    async put(key,value) { if(key==='config:d1-authority')marker=JSON.parse(value); }, async delete() {} };
+  await seedExplicitDedupAuthority(migrated._db,kv);
   const bytes = image(32);
   t.mock.method(globalThis, 'fetch', async target => {
     assert.equal(new URL(target).hostname, 'origin.example');
@@ -245,10 +249,12 @@ for (const mode of ['incremental', 'fallback']) {
     });
     const kv = {
       async put(k, value, { metadata } = {}) { saved.set(k, { value, metadata }); },
-      async get(k, opts) { const v = saved.get(k)?.value ?? null; return opts?.type === 'json' && v ? JSON.parse(v) : v; },
+      async get(k, opts) { const v = saved.get(k)?.value ?? null; return (opts==='json'||opts?.type === 'json') && v ? JSON.parse(v) : v; },
       async getWithMetadata(k) { return saved.get(k) ?? { value: null, metadata: null }; },
     };
-    const bindings = { img_url: kv, TG_BOT_TOKEN: 'fixture', TG_CHAT_ID: 'fixture-chat' };
+    const migrated=makeMigratedEnv();t.after(()=>migrated._db.close());
+    await seedExplicitDedupAuthority(migrated._db,kv);
+    const bindings = { ...migrated, img_url: kv, TG_BOT_TOKEN: 'fixture', TG_CHAT_ID: 'fixture-chat' };
     const extra = { deduplicate: true, fileName: name, folder: '相册' };
     const first = await run('telegram', bindings, undefined, extra);
     const data = (await first.json()).data;
@@ -264,7 +270,7 @@ for (const mode of ['incremental', 'fallback']) {
     assert.deepEqual(hit.links, data.links);
     assert.equal(sourceReads, 2);
     assert.deepEqual(uploads, [[name, 'image/png', bytes.length, sha]]);
-    const record = saved.get('fixture-image.png').metadata;
+    const {record:{metadata:record}}=await getRecordWithKey(bindings,'fixture-image.png',{fresh:true});
     assert.deepEqual([record.fileName, record.fileSize, record.folderPath, record.telegramMessageId], [name, bytes.length, '相册', 7]);
     assert.equal(notices.length, 1);
     assert.equal(notices[0].reply_to_message_id, 7);

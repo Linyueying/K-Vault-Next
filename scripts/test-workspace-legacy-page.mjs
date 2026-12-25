@@ -4,6 +4,7 @@ import test from 'node:test';
 import { onRequest as admin } from '../functions/admin/[[path]].js';
 import { onRequestGet, onRequestHead, onRequestPost } from '../functions/upload.js';
 import { onRequest as middleware } from '../functions/_middleware.js';
+import { unusedKV, unusedD1 } from './fixtures/deployment-binding-shapes.mjs';
 
 function fixture(path, method = 'GET', assetResponse) {
   const log = [];
@@ -12,7 +13,7 @@ function fixture(path, method = 'GET', assetResponse) {
   });
   const context = {
     request,
-    env: { ASSETS: { async fetch(req) {
+    env: { DB: unusedD1(), img_url: unusedKV(), ASSETS: { async fetch(req) {
       log.push(req);
       return assetResponse || new Response(req.method === 'HEAD' ? null : '<div id="workspace">index</div>', {
         headers: { 'Content-Type': 'text/html; charset=utf-8', Etag: '"new-shell"' },

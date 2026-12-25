@@ -201,15 +201,50 @@ function getR2DateRange() {
 /* ============================================================
  * GraphQL 查询封装
  * ============================================================ */
-async function gql(apiToken, query, variables) {
+/** @typedef {{max?: Record<string, unknown>, sum?: Record<string, unknown>, dimensions?: {actionType?: string}}} UsageGroup */
+
+/**
+ * A selected dataset may contain no rows; a missing account or dataset is not
+ * a measurement. Let the caller's per-source error path retain other sources.
+ * @param {string} apiToken
+ * @param {string} query
+ * @param {Record<string,string>} variables
+ * @param {string} dataset
+ * @returns {Promise<UsageGroup[]>}
+ */
+async function usageGroups(apiToken, query, variables, dataset) {
   const resp = await fetch('https://api.cloudflare.com/client/v4/graphql', {
     method: 'POST',
     headers: { 'Authorization': `Bearer ${apiToken}`, 'Content-Type': 'application/json' },
     body: JSON.stringify({ query, variables })
   });
+  if (!resp.ok) {
+    void resp.body?.cancel().catch(() => {});
+    throw new Error(`用量查询失败（HTTP ${resp.status}）`);
+  }
   const data = await resp.json();
-  if (data.errors) throw new Error(data.errors[0]?.message || 'GraphQL 查询失败');
-  return data.data;
+  if (data?.errors && (!Array.isArray(data.errors) || data.errors.length)) {
+    throw new Error(data.errors[0]?.message || 'GraphQL 查询失败');
+  }
+  const groups = data?.data?.viewer?.accounts?.[0]?.[dataset];
+  if (!Array.isArray(groups) || groups.some(group => !group || typeof group !== 'object' || Array.isArray(group))) {
+    throw new Error('未获取到该账户的用量统计');
+  }
+  return groups;
+}
+
+/** @param {unknown} value @returns {number} A reported nonnegative metric, including a genuine zero. */
+function usageMetric(value) {
+  const n = typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : value;
+  if (typeof n !== 'number' || !Number.isFinite(n) || n < 0) throw new Error('用量统计缺少有效数值');
+  return n;
+}
+
+/** @param {UsageGroup} group @returns {string} */
+function usageAction(group) {
+  const action = group.dimensions?.actionType;
+  if (typeof action !== 'string' || !action.trim()) throw new Error('用量统计缺少操作类型');
+  return action;
 }
 
 /* ============================================================
@@ -226,10 +261,9 @@ async function fetchKvStorage(accountId, apiToken, namespaceId, dateRange) {
         ) { max { keyCount byteCount } dimensions { date } }
       } }
     }`;
-  const data = await gql(apiToken, query, { accountTag: accountId, namespaceId, start: dateRange.start, end: dateRange.end });
-  const groups = data?.viewer?.accounts?.[0]?.kvStorageAdaptiveGroups || [];
-  const latest = groups[0]?.max || { keyCount: 0, byteCount: 0 };
-  return { keyCount: Number(latest.keyCount || 0), byteCount: Number(latest.byteCount || 0) };
+  const groups = await usageGroups(apiToken, query, { accountTag: accountId, namespaceId, start: dateRange.start, end: dateRange.end }, 'kvStorageAdaptiveGroups');
+  const latest = groups[0]?.max;
+  return { keyCount: usageMetric(latest?.keyCount), byteCount: usageMetric(latest?.byteCount) };
 }
 
 async function fetchKvOperations(accountId, apiToken, namespaceId, dateRange) {
@@ -243,13 +277,12 @@ async function fetchKvOperations(accountId, apiToken, namespaceId, dateRange) {
         ) { sum { requests } dimensions { actionType } }
       } }
     }`;
-  const data = await gql(apiToken, query, { accountTag: accountId, namespaceId, start: dateRange.start, end: dateRange.end });
-  const groups = data?.viewer?.accounts?.[0]?.kvOperationsAdaptiveGroups || [];
+  const groups = await usageGroups(apiToken, query, { accountTag: accountId, namespaceId, start: dateRange.start, end: dateRange.end }, 'kvOperationsAdaptiveGroups');
   const ops = { read: 0, write: 0, delete: 0, list: 0 };
   groups.forEach(g => {
-    const raw = String(g.dimensions?.actionType || '').toLowerCase();
+    const raw = usageAction(g).toLowerCase();
     let key = raw.includes('read') ? 'read' : raw.includes('write') || raw.includes('put') ? 'write' : raw.includes('delete') || raw.includes('remove') ? 'delete' : raw.includes('list') ? 'list' : raw;
-    if (ops[key] !== undefined) ops[key] += Number(g.sum?.requests || 0);
+    if (ops[key] !== undefined) ops[key] += usageMetric(g.sum?.requests);
   });
   return ops;
 }
@@ -257,6 +290,20 @@ async function fetchKvOperations(accountId, apiToken, namespaceId, dateRange) {
 /* ============================================================
  * R2 查询
  * ============================================================ */
+// Pricing class is defined by the operation name, not by fragments like "Put".
+// https://developers.cloudflare.com/r2/pricing/#class-a-operations
+// ListObjectsV1/V2 are the versioned list operations documented in R2 data access logs.
+const R2_CLASS_A = new Set([
+  'CompleteMultipartUpload', 'CopyObject', 'CreateMultipartUpload', 'LifecycleStorageTierTransition',
+  'ListBuckets', 'ListMultipartUploads', 'ListObjects', 'ListObjectsV1', 'ListObjectsV2', 'ListParts', 'PutBucket',
+  'PutBucketCors', 'PutBucketEncryption', 'PutBucketLifecycleConfiguration', 'PutObject', 'UploadPart', 'UploadPartCopy',
+]);
+const R2_CLASS_B = new Set([
+  'GetBucketCors', 'GetBucketEncryption', 'GetBucketLifecycleConfiguration', 'GetBucketLocation',
+  'GetObject', 'HeadBucket', 'HeadObject', 'UsageSummary',
+]);
+const R2_FREE = new Set(['AbortMultipartUpload', 'DeleteBucket', 'DeleteObject']);
+
 async function fetchR2Storage(accountId, apiToken, bucketName, dateRange) {
   const query = `
     query R2Storage($accountTag: string!, $bucketName: string!, $start: Date, $end: Date) {
@@ -270,14 +317,13 @@ async function fetchR2Storage(accountId, apiToken, bucketName, dateRange) {
         }
       } }
     }`;
-  const data = await gql(apiToken, query, { accountTag: accountId, bucketName, start: dateRange.start, end: dateRange.end });
-  const groups = data?.viewer?.accounts?.[0]?.r2StorageAdaptiveGroups || [];
-  const latest = groups[0]?.max || {};
+  const groups = await usageGroups(apiToken, query, { accountTag: accountId, bucketName, start: dateRange.start, end: dateRange.end }, 'r2StorageAdaptiveGroups');
+  const latest = groups[0]?.max;
   return {
-    payloadSize: Number(latest.payloadSize || 0),
-    metadataSize: Number(latest.metadataSize || 0),
-    objectCount: Number(latest.objectCount || 0),
-    uploadCount: Number(latest.uploadCount || 0)
+    payloadSize: usageMetric(latest?.payloadSize),
+    metadataSize: usageMetric(latest?.metadataSize),
+    objectCount: usageMetric(latest?.objectCount),
+    uploadCount: usageMetric(latest?.uploadCount)
   };
 }
 
@@ -291,21 +337,17 @@ async function fetchR2Operations(accountId, apiToken, bucketName, dateRange) {
         ) { sum { requests } dimensions { actionType } }
       } }
     }`;
-  const data = await gql(apiToken, query, { accountTag: accountId, bucketName, start: dateRange.start, end: dateRange.end });
-  const groups = data?.viewer?.accounts?.[0]?.r2OperationsAdaptiveGroups || [];
+  const groups = await usageGroups(apiToken, query, { accountTag: accountId, bucketName, start: dateRange.start, end: dateRange.end }, 'r2OperationsAdaptiveGroups');
 
-  const classA_actions = ['PutObject', 'CopyObject', 'ListObjects', 'ListObjectsV2', 'ListMultipartUploads', 'CreateMultipartUpload', 'UploadPart', 'CompleteMultipartUpload', 'AbortMultipartUpload'];
-  const classB_actions = ['GetObject', 'HeadObject', 'HeadBucket', 'GetBucketLocation'];
-
-  let classA = 0, classB = 0;
-  groups.forEach(g => {
-    const action = g.dimensions?.actionType || '';
-    const count = Number(g.sum?.requests || 0);
-    if (classA_actions.some(a => action.includes(a))) classA += count;
-    else if (classB_actions.some(a => action.includes(a))) classB += count;
-    else classB += count; // 其他未分类的操作统统归为 Class B
-  });
-  return { classA, classB };
+  let classA = 0, classB = 0, unclassified = 0;
+  for (const group of groups) {
+    const action = usageAction(group);
+    const requests = usageMetric(group.sum?.requests);
+    if (R2_CLASS_A.has(action)) classA += requests;
+    else if (R2_CLASS_B.has(action)) classB += requests;
+    else if (!R2_FREE.has(action)) unclassified += requests;
+  }
+  return { classA, classB, unclassified };
 }
 
 /* ============================================================
@@ -376,17 +418,16 @@ async function fetchD1Analytics(accountId, apiToken, databaseId, dateRange) {
         ) { sum { readQueries writeQueries rowsRead rowsWritten } dimensions { date databaseId } }
       } }
     }`;
-  const data = await gql(apiToken, query, {
+  const groups = await usageGroups(apiToken, query, {
     accountTag: accountId, databaseId, start: dateRange.start, end: dateRange.end
-  });
-  const groups = data?.viewer?.accounts?.[0]?.d1AnalyticsAdaptiveGroups || [];
+  }, 'd1AnalyticsAdaptiveGroups');
 
   const totals = { rowsRead: 0, rowsWritten: 0, readQueries: 0, writeQueries: 0 };
   groups.forEach(g => {
-    totals.rowsRead += Number(g.sum?.rowsRead || 0);
-    totals.rowsWritten += Number(g.sum?.rowsWritten || 0);
-    totals.readQueries += Number(g.sum?.readQueries || 0);
-    totals.writeQueries += Number(g.sum?.writeQueries || 0);
+    totals.rowsRead += usageMetric(g.sum?.rowsRead);
+    totals.rowsWritten += usageMetric(g.sum?.rowsWritten);
+    totals.readQueries += usageMetric(g.sum?.readQueries);
+    totals.writeQueries += usageMetric(g.sum?.writeQueries);
   });
   return totals;
 }
@@ -476,7 +517,8 @@ export async function onRequestGet(context) {
             totalBytes: r2Limits.storageBytes, 
             usagePercent: r2Limits.storageBytes ? ((r2Storage.payloadSize + r2Storage.metadataSize) / r2Limits.storageBytes) * 100 : null 
           },
-          operations: { 
+          ...(r2Ops.unclassified ? { unclassifiedOperations: r2Ops.unclassified } : {}),
+          operations: r2Ops.unclassified ? null : {
             classA: { used: r2Ops.classA, limit: r2Limits.classA, remaining: r2Limits.classA ? Math.max(0, r2Limits.classA - r2Ops.classA) : null }, 
             classB: { used: r2Ops.classB, limit: r2Limits.classB, remaining: r2Limits.classB ? Math.max(0, r2Limits.classB - r2Ops.classB) : null } 
           }

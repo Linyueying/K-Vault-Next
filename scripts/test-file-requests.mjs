@@ -4,6 +4,7 @@ import { listFileRecords } from '../functions/utils/metadata-d1.js';
 import { onRequest as admin } from '../functions/api/manage/collect.js';
 import { onRequest as publicRequest } from '../functions/api/collect.js';
 import { onRequest as edge } from '../functions/_middleware.js';
+import { unusedKV } from './fixtures/deployment-binding-shapes.mjs';
 import { onRequest as readAccepted } from '../functions/file/[[path]].js';
 import { onRequestPost as telegramWebhook } from '../functions/api/telegram/webhook.js';
 import { makeMigratedEnv } from './test-utils.mjs';
@@ -40,7 +41,7 @@ function r2() {
 function fixture(t) {
   const env=makeMigratedEnv();t.after(()=>env._db.close());
   env._db.exec("INSERT INTO deployment_d1_upgrade(singleton,database_id,state,ready_at) VALUES(1,'expected','{}',1)");
-  env.img_url={get:async key=>key==='config:d1-authority'?{databaseId:'expected'}:null};
+  env.img_url=unusedKV({get:async key=>key==='config:d1-authority'?{databaseId:'expected'}:null});
   env.R2_BUCKET=r2();
   const request=(path,opts={})=>new Request(origin+path,opts);
   const manage=(data,headers={},auth=true)=>admin({env,data:auth?{manageAuth:{authenticated:true}}:{},request:request('/api/manage/collect',data?{

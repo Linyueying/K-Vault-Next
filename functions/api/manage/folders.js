@@ -4,15 +4,13 @@ import {
   listFolderStats,
   listMarkers,
   ensureFolderMarker,
-  removeFolderMarkers,
   moveFolder,
-  clearFolder,
-  folderHasContent,
   putKvFileMetadata,
 } from '../../utils/file-record.js';
 // nodesFromFolderMap 已下沉到 file-list.js：/api/manage/list 把 folders
 // 下推给 SQL 之后也要用同一份转换，两处必须产出完全一致的目录树。
 import { invalidateFileList, listAllKeys as listSharedKeys, nodesFromFolderMap } from '../../utils/file-list.js';
+import { clearFolderTreeConfirmed } from '../../utils/metadata-d1.js';
 
 /** D1 是否可用（绑定名 DB）。 */
 function isD1Enabled(env) {
@@ -340,12 +338,26 @@ export async function onRequestGet(context) {
   // （早先这里带 `&& !storageFilter`，是因为 KV 快照没记 storage 维度；
   //   D1 不受该限制，保留该条件只会让筛选请求白白退化成全量扫描。）
   // ==========================================================================
-  const d1Stats = await listFolderStats(env, { storage: storageFilter });
-  const required = await isD1Required(env);
-  if (required && (d1Stats.disabled || d1Stats.error)) return folderIndexUnavailable();
+  // Ordinary HTTP already passed the root identity gate; the bound D1 is
+  // the source for this GET even if a concurrent admission invalidates the
+  // compatibility marker cache. Only historical direct tools can read fstat.
+  const required = isD1Enabled(env) || await isD1Required(env);
+  const unavailable = () => {
+    const response = folderIndexUnavailable();
+    response.headers.set('Cache-Control', 'no-store, max-age=0');
+    return response;
+  };
+  const d1Stats = await listFolderStats(env, { storage: storageFilter, requireConfirmed: required }).catch(error => {
+    if (!required) throw error;
+    return { folders: {}, disabled: true, error: 'Folder counts unavailable' };
+  });
+  if (required && (d1Stats.disabled || d1Stats.error !== undefined)) return unavailable();
   if (!d1Stats.disabled && !d1Stats.error) {
-    const markers = await listMarkers(env);
-    if (required && (markers.disabled || markers.error)) return folderIndexUnavailable();
+    const markers = await listMarkers(env, { requireConfirmed: required }).catch(error => {
+      if (!required) throw error;
+      return { folders: [], disabled: true, error: 'Folder markers unavailable' };
+    });
+    if (required && (markers.disabled || markers.error !== undefined)) return unavailable();
     const nodes = nodesFromFolderMap(d1Stats.folders, markers.folders || []);
     return baseResponse(nodes);
   }
@@ -570,45 +582,27 @@ export async function onRequestDelete(context) {
   }
 
   // ==========================================================================
-  // 路径 A：D1 —— 用 SQL 做前置校验 + 批量改写
+  // 路径 A：D1 —— 在同一事务内校验并清理；存在绑定时绝不回落 KV 或伪造计数。
   // ==========================================================================
-  const content = await folderHasContent(env, path);
-  if (content.disabled && await isD1Required(env)) return folderIndexUnavailable();
-  if (!content.disabled) {
-    if (!recursive) {
-      if (content.hasFiles) {
-        return json({ success: false, error: 'Folder is not empty. Use recursive=1 to force.' }, 409);
-      }
-      if (content.hasChildFolders) {
-        return json({ success: false, error: 'Folder has child folders. Use recursive=1 to force.' }, 409);
-      }
-    }
-
-    let clearedFiles = 0;
-    if (recursive) {
-      // 目录内文件移回根目录（清空 folder_path，文件本体不删）
-      const cleared = await clearFolder(env, path, true);
-      clearedFiles = cleared.count || 0;
-    }
-
-    // 删除目录标记。非递归时只删自身；递归时连子目录标记一并删。
-    const removed = await removeFolderMarkers(env, path, recursive);
-    let deletedMarkers = removed.count || 0;
-    if (!recursive) {
-      // 上面 deleteFolderMarkers(false) 已删掉自身标记，
-      // 这里保持与 KV 版一致的计数语义（+1）已在 count 内，无需再补。
-      deletedMarkers = deletedMarkers || 1;
-    }
-
+  if (isD1Enabled(env)) {
+    const result = await clearFolderTreeConfirmed(env, path, recursive);
+    // Unknown receipts may already have committed; force a fresh view instead of replaying.
+    invalidateFileList();
+    if (result.status !== 200) return json({
+      success: false,
+      ...(result.status === 503 ? { code: 'FOLDER_CLEAR_UNCONFIRMED' } : {}),
+      error: result.error,
+    }, result.status);
     return json({
       success: true,
       path,
       recursive,
-      clearedFiles,
-      deletedMarkers,
+      clearedFiles: result.clearedFiles,
+      deletedMarkers: result.deletedMarkers,
       source: 'd1',
     });
   }
+  if (await isD1Required(env)) return folderIndexUnavailable();
 
   // ==========================================================================
   // 路径 B：KV 兜底（原有逻辑）

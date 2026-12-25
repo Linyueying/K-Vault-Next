@@ -10,7 +10,6 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createApiToken } from '../../functions/utils/api-token.js';
 import { detectConfiguredStorages } from '../../functions/api/v1/capabilities.js';
-import { ensureSchema } from '../../functions/utils/schema.js';
 import { PROVIDERS, QA_FOLDER, STARTER_PROVIDERS, runProviderSmoke } from './provider-integration.mjs';
 
 const root = fileURLToPath(new URL('../..', import.meta.url));
@@ -22,6 +21,7 @@ const origin = 'https://kvault-provider-fixture.invalid';
 const tgOrigin = 'https://telegram-fixture.invalid';
 const s3Origin = 'https://s3-fixture.invalid';
 const S3_BUCKET = 'fixture-only-bucket';
+const siteUser = 'fixture', sitePassword = 'disposable-only';
 const mime = 'application/octet-stream';
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 const messages = new Map();
@@ -88,6 +88,38 @@ async function outbound(req) {
   return new Response(null, { status: 502 });
 }
 
+// A schema alone is not authority in the current product. Exercise the
+// ordinary, authenticated database maintenance endpoint in this empty local
+// dual-binding fixture; never manufacture an authority marker.
+async function activateFixture(worker) {
+  const path = origin + '/api/admin/d1-upgrade';
+  const authorization = 'Basic ' + Buffer.from(siteUser + ':' + sitePassword).toString('base64');
+  async function upgrade(action) {
+    const response = await worker.dispatchFetch(path, {
+      method: action ? 'POST' : 'GET', redirect: 'manual',
+      headers: { Authorization: authorization, Origin: origin,
+        ...(action && { 'Content-Type': 'application/json' }) },
+      ...(action && { body: JSON.stringify({ action }) }),
+    });
+    const state = await response.json();
+    assert.equal(response.status, 200, 'local D1 maintenance response');
+    return state;
+  }
+  const prior = await upgrade();
+  assert.equal(prior.phase, 'idle', 'every provider run starts with an empty, untaken-over fixture');
+  let state = await upgrade('start');
+  assert.equal(state.phase, 'checking');
+  for (let batch = 0; batch < 40 && state.phase === 'checking'; batch++) {
+    state = await upgrade('continue');
+  }
+  assert.equal(state.phase, 'ready');
+  const confirmed = await upgrade();
+  assert.equal(confirmed.phase, 'ready');
+  assert.equal(confirmed.cleanup.phase, 'idle', 'provider fixtures never run legacy cleanup');
+  assert.equal(unexpectedOutbound, 0);
+  console.log('PASS local Pages: explicit D1 takeover completed before provider round-trips');
+}
+
 let worker;
 try {
   execFileSync(process.execPath, [cli, 'pages', 'functions', 'build', 'functions', '--outdir', build,
@@ -100,7 +132,7 @@ try {
     modules: true, modulesRoot: build, scriptPath: join(build, 'index.js'), rootPath: fixture,
     host: '127.0.0.1', cf: false, compatibilityDate: '2026-05-03', compatibilityFlags: ['enable_request_signal'],
     bindings: {
-      BASIC_USER: 'fixture', BASIC_PASS: 'disposable-only',
+      BASIC_USER: siteUser, BASIC_PASS: sitePassword,
       TG_BOT_TOKEN: '123456:fixture', TG_CHAT_ID: '-100123456', TG_UPLOAD_NOTIFY: 'false',
       TELEGRAM_METADATA_MODE: 'on', CUSTOM_BOT_API_URL: tgOrigin,
       S3_ENDPOINT: s3Origin, S3_BUCKET, S3_ACCESS_KEY_ID: 'fixture', S3_SECRET_ACCESS_KEY: 'disposable-only',
@@ -108,8 +140,8 @@ try {
     kvNamespaces: ['img_url'], d1Databases: ['DB'], r2Buckets: ['R2_BUCKET'],
     serviceBindings: { ASSETS: () => new Response(null, { status: 404 }) }, outboundService: outbound,
   });
+  await activateFixture(worker);
   const bindings = await worker.getBindings();
-  assert.equal((await ensureSchema(bindings)).ok, true);
   assert.deepEqual(detectConfiguredStorages(bindings).sort(), [...STARTER_PROVIDERS].sort());
   const request = async (input, { signal: _signal, ...options }) => {
     assert.equal(new URL(input).origin, origin);

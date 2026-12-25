@@ -31,7 +31,7 @@ const cards = {
     bool('enabled','启用影像展'),select('style','展示样式',{journal:'叙事',gallery:'画廊',filmstrip:'胶片'}),text('title','主标题',40),
     text('eyebrow','眉标',40),text('intro','封面简介',160),num('pageSize','每页作品数',6,36),
     bool('showShareButton','显示分享按钮'),bool('showTagFilter','显示标签筛选'),bool('showCaptions','显示作品说明'),bool('allowDownload','允许下载原图')]],
-  storage: ['索引写入','这里显示已保存的策略。能否修改取决于 D1 迁移状态，请在本组的“数据库维护”检查并更改。', [bool('writeKvLegacy','同时写入旧 KV 索引')]],
+  storage: ['索引写入','文件索引由 D1 权威管理。旧双写配置仅为兼容保留，不再控制文件索引写入；KV 仍用于配置、缓存及临时数据。', [bool('writeKvLegacy','历史配置值')]],
 };
 export const GROUPS = /** @satisfies {Array<[id:string, title:string, hint:string, keys:string[], advanced:string]>} */ ([
   ['device','本机偏好','外观、动效与上传默认值',[],''],

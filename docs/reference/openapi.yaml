@@ -112,12 +112,26 @@ paths:
           description: |
             Upload result. Legacy-compatible shape: `{ success, file, links }`.
             When `deduplicated: true` an identical file already existed and the
-            existing file's links are returned.
+            existing file's links are returned. A configured signed-only
+            Telegram upload without metadata has `links.delete: null` and
+            no new managed record.
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/PolicyDenied' }
         '409':
-          description: Conflicting/in-flight idempotency key, share conflict, or TG_RESULT_UNKNOWN. Check the target before another send.
+          description: |
+            Conflicting/in-flight idempotency key, share conflict, or
+            SHARE_METADATA_UNAVAILABLE. Telegram without metadata and
+            without usable signed links refuses new sends with
+            TELEGRAM_METADATA_REQUIRED (existing completed task receipts
+            and explicit D1 dedup hits can still return). TG_RESULT_UNKNOWN
+            or UPLOAD_RESULT_UNKNOWN means the target may have received the
+            file; check the original task and storage before another send.
+            UPLOAD_RESULT_UNKNOWN sets error.retryable to false.
         '413': { $ref: '#/components/responses/TooLarge' }
+        '503':
+          description: |
+            DEDUP_INDEX_UNAVAILABLE when current D1 authority or an explicit content lookup cannot be confirmed. No legacy KV lookup or new target provider write; retry the same request key.
+            D1_UNAVAILABLE when the operational gate or a D1 idempotency claim cannot be confirmed. A failed claim does not start a target write. If an upload or completion receipt may already have been attempted, keep the original Idempotency-Key and reconcile the file list and target before another send; the idempotency ledger does not fall back to KV.
   /api/v1/import:
     post:
       tags: [Assets]
@@ -157,11 +171,19 @@ paths:
         '400': { description: 'Missing or invalid source, including a blocked redirect.' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/PolicyDenied' }
+        '409':
+          description: |
+            TELEGRAM_METADATA_REQUIRED: a new Telegram import requires
+            either file metadata registration or usable signed links. An
+            explicit existing D1 content hit can still return; source
+            bytes may have been read, but no new Telegram send occurs.
         '413': { $ref: '#/components/responses/TooLarge' }
         '415':
           description: Unsupported media type (e.g. SVG) or MIME mismatch
         '502':
           description: Upstream transfer failed or source response was unusable
+        '503':
+          description: DEDUP_INDEX_UNAVAILABLE when current D1 authority or an explicit content lookup cannot be confirmed after reading the source. Source bytes may have been fetched; no legacy KV lookup or new target provider write.
   /upload:
     post:
       tags: [Workbench uploads]
@@ -202,7 +224,13 @@ paths:
       responses:
         '200': {description: 'An array containing the published item and its src.'}
         '403': {description: 'Guest upload disabled or restricted.'}
-        '409': {description: 'Share conflict, or UPLOAD_RESULT_UNKNOWN after an unconfirmed write. Do not replay or switch to multipart on an unknown result.'}
+        '409':
+          description: |
+            Share conflict; TELEGRAM_METADATA_REQUIRED refuses a new
+            Telegram upload without metadata or usable signed links before
+            any target send (multipart and raw); UPLOAD_RESULT_UNKNOWN
+            after an unconfirmed write requires reconciliation, not replay
+            or switching to multipart.
         '413': {description: 'File exceeds the selected limit or multipart body exceeds 41 MiB including framing.'}
         '415': {description: 'Unsupported representation. Only a pre-write USE_MULTIPART code authorizes resending as multipart.'}
         '429': {description: 'Rate or guest quota limit.'}
@@ -219,7 +247,7 @@ paths:
         '403': {description: Owner mismatch.}
         '404': {description: Task missing or expired.}
         '409': {description: Telegram TG_RESULT_UNKNOWN; retain the uploadId and reconcile the part before retrying.}
-        '503': {description: Telegram TG_TASK_BUSY; only recheck the original task.}
+        '503': {description: Telegram TG_TASK_BUSY or native S3 S3_RESUME_RETRY; recheck the original task, do not resend parts.}
     post:
       tags: [Workbench uploads]
       summary: Create or recover a v2 upload plan
@@ -266,8 +294,18 @@ paths:
                       validForMs: {type: integer, minimum: 1, maximum: 15000}
         '400': {description: 'Invalid size, number of chunks or fingerprint contract.'}
         '401': {description: 'A site identity is required.'}
-        '409': {description: 'Outdated protocol, share conflict, incompatible selection, or TG_RESULT_UNKNOWN on a Telegram resume. Do not create a replacement upload for an unknown send.'}
+        '409':
+          description: |
+            Outdated protocol, share conflict, incompatible selection, or
+            TG_RESULT_UNKNOWN on a Telegram resume. Do not create a
+            replacement upload for an unknown send. TELEGRAM_METADATA_REQUIRED
+            rejects a new virtual Telegram plan (even one tiny part) without
+            persisted manifest metadata before creating a task/permit.
+            Signed-only direct links cannot replace its manifest. Restore
+            metadata before continuing an existing incomplete Telegram task;
+            retain original recovered receipts and task IDs.
         '413': {description: 'File exceeds the selected route''s budget.'}
+        '503': {description: 'S3_RESUME_RETRY: provider progress or local part receipts could not be confirmed; retry the same uploadId.'}
   /api/chunked-upload/chunk:
     post:
       tags: [Workbench uploads]
@@ -319,8 +357,9 @@ paths:
       description: |
         Keep the same owner, uploadId and ordered checksums when recovering.
         A staged claim with no verified physical receipt is not permission to
-        send the file again. D1 can serialize competing claims; KV-only
-        cannot guarantee exactly-once cross-isolate writes.
+        send the file again. D1 can serialize competing claims; historical
+        KV-only compatibility cannot guarantee exactly-once cross-isolate
+        writes and is not a supported ordinary deployment mode.
       security: [{siteSession: []}, {siteBasic: []}]
       requestBody:
         required: true
@@ -357,7 +396,7 @@ paths:
             UPLOAD_RESULT_UNKNOWN and Telegram TG_RESULT_UNKNOWN require reconciliation, not an automatic
             resend; a different file/checksum or share slug may also conflict.
         '500': {description: 'METADATA_WRITE_FAILED can mean that the object exists but is not yet published; inspect retryable.'}
-        '503': {description: 'STAGED_COMMIT_UNAVAILABLE: restore the original binding and retry only this uploadId. Native providers also have retryable verification states.'}
+        '503': {description: 'STAGED_COMMIT_UNAVAILABLE: restore the original binding and retry only this uploadId. S3_COMPLETE_RETRY: retry completion on the same uploadId, not the part bodies. Other native providers also have retryable verification states.'}
   /api/upload-from-url:
     post:
       tags: [Workbench uploads]
@@ -382,6 +421,13 @@ paths:
       responses:
         '200': {description: Probe result or mirror result (or an NDJSON stream; inspect the terminal event).}
         '403': {description: Guest access or protected sharing denied.}
+        '409':
+          description: |
+            TELEGRAM_METADATA_REQUIRED: the selected destination is Telegram
+            without metadata or usable signed links. No new Telegram send;
+            the source body is canceled. For NDJSON inspect the terminal
+            result event (outer HTTP 200). Already selected non-Telegram
+            storage/fallbacks retain their normal behavior.
         '413': {description: Source exceeds the policy or target limit.}
         '500': {description: 'UPLOAD_RESULT_UNKNOWN: an unconfirmed buffered target write must not be resent automatically.'}
   /api/chunked-upload/url-chunk:

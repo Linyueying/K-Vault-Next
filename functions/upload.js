@@ -17,6 +17,8 @@ import {
   buildTelegramDirectLink,
   buildTelegramBotApiUrl,
   buildTelegramDirectId,
+  canPublishTelegramDirectUpload,
+  TELEGRAM_DIRECT_METADATA_REQUIRED_MESSAGE,
   getTelegramUploadMethodAndField,
   pickTelegramFileId,
   sendTelegramUploadNotice,
@@ -49,12 +51,13 @@ export const onRequestHead = serveWorkspacePage;
 export const onRequestPost = observeUploadRequest('direct', handleDirectUpload);
 
 /** @typedef {{parsedForm?:FormData, s3Fingerprint?:{file:File,sha256:string,body?:ArrayBuffer},
- *   adminOnly?:boolean, writeMetadata?:typeof persistUploadMetadata}} DirectUploadOptions */
+ *   adminOnly?:boolean, writeMetadata?:typeof persistUploadMetadata, beforeStorage?:()=>void}} DirectUploadOptions */
 async function handleDirectUpload(context, timing, /** @type {DirectUploadOptions} */ {
   parsedForm,
   s3Fingerprint,
   adminOnly = false,
   writeMetadata = persistUploadMetadata,
+  beforeStorage,
 } = {}) {
   const { request, env } = context;
 
@@ -228,6 +231,16 @@ async function handleDirectUpload(context, timing, /** @type {DirectUploadOption
       }
     }
 
+    // A new unsigned Telegram file with no metadata would have no managed
+    // record to identify its bytes. Reject the actual Telegram target before
+    // either raw streaming or multipart sends anything to the provider.
+    if (storageMode === "telegram" && !canPublishTelegramDirectUpload(env)) {
+      return Response.json({ error: TELEGRAM_DIRECT_METADATA_REQUIRED_MESSAGE,
+        code: 'TELEGRAM_METADATA_REQUIRED', retryable: false }, {
+        status: 409, headers: { 'Cache-Control': 'no-store' },
+      });
+    }
+
     const commit = uploadRecordWriter(shareOptions, writeMetadata);
     let result;
 
@@ -235,7 +248,7 @@ async function handleDirectUpload(context, timing, /** @type {DirectUploadOption
       if (!env.R2_BUCKET) {
         return errorResponse("R2 未配置。");
       }
-      result = await uploadToR2(uploadFile, fileName, fileExtension, env, folderPath, commit, request.signal);
+      result = await uploadToR2(uploadFile, fileName, fileExtension, env, folderPath, commit, request.signal, beforeStorage);
     } else if (isBufferedUploadBackend(storageMode)) {
       if (!isUploadBackendConfigured(storageMode, env)) return errorResponse(`${storageMode} 未配置。`);
       // Native multipart Files are fixed-length, replayable fetch bodies. For WebDAV
@@ -245,6 +258,7 @@ async function handleDirectUpload(context, timing, /** @type {DirectUploadOption
       const body = storageMode === 'webdav' && uploadFile instanceof Blob ? uploadFile
         : hashedBody instanceof ArrayBuffer && hashedBody.byteLength === uploadFile.size ? hashedBody
         : await /** @type {File} */ (uploadFile).arrayBuffer(); // Raw descriptors above are forced to R2 or Telegram, never a buffered provider.
+      beforeStorage?.();
       const item = await saveBufferedUpload(env, storageMode, body, {
         fileName, extension: fileExtension, contentType: uploadFile.type, folderPath,
         sha256: fingerprint?.sha256,
@@ -260,7 +274,8 @@ async function handleDirectUpload(context, timing, /** @type {DirectUploadOption
         folderPath,
         commit,
         context,
-        timing
+        timing,
+        beforeStorage
       );
     }
 
@@ -383,7 +398,8 @@ async function uploadToTelegramStorage(
   folderPath,
   writeMetadata,
   context,
-  timing
+  timing,
+  beforeStorage
 ) {
   const chat = envValue(env, 'TG_CHAT_ID');
   const cooldown = await getTelegramCooldownRemainingSec(env, chat);
@@ -398,6 +414,7 @@ async function uploadToTelegramStorage(
   let result;
   try {
     timing.phase('storage');
+    beforeStorage?.();
     if (uploadFile.body) {
       result = await sendTelegramFileStreaming(buildTelegramBotApiUrl(env, method), chat, fileName,
         uploadFile.body, uploadFile.size, ctrl, () => timing.phase('telegramReply'), field, uploadFile.type);
@@ -537,7 +554,7 @@ async function putRawR2(bucket, key, file, options, signal) {
   } catch { return false; }
 }
 
-async function uploadToR2(file, fileName, fileExtension, env, folderPath, writeMetadata, signal) {
+async function uploadToR2(file, fileName, fileExtension, env, folderPath, writeMetadata, signal, beforeStorage) {
   let objectKey = null;
   let objectWritten = false;
   try {
@@ -548,6 +565,7 @@ async function uploadToR2(file, fileName, fileExtension, env, folderPath, writeM
       httpMetadata: { contentType: file.type },
       customMetadata: { fileName, uploadTime: Date.now().toString() },
     };
+    beforeStorage?.();
     if (file.body) {
       if (!await putRawR2(env.R2_BUCKET, objectKey, file, options, signal)) {
         return Response.json({ code: 'UPLOAD_RESULT_UNKNOWN', retryable: false,

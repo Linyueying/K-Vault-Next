@@ -112,6 +112,7 @@ import { inferFileType } from './file-type.js';
  * @property {boolean} [preserveShare]
  * @property {boolean} [preserveContentSha]
  * @property {boolean} [requireAbsent]
+ * @property {boolean} [requireConfirmed] - Explicit ordinary registration needs a successful one-row D1 receipt.
  * @property {boolean} [atomic]
  * @property {boolean} [insertOnly]
  * @property {number|null} [initialTrash]
@@ -122,7 +123,7 @@ import { inferFileType } from './file-type.js';
  * Some callers run it individually; others pass the same statement to DB.batch.
  * @typedef {object} PreparedFileWrite
  * @property {(...values: (string | number | null)[]) => PreparedFileWrite} bind
- * @property {() => Promise<{meta?: {changes?: number}, changes?: number}>} run
+ * @property {() => Promise<{success?: boolean, meta?: {changes?: number}, changes?: number}>} run
  */
 
 /** @typedef {{record: {metadata: FileMetadata}, kvKey: string, trashedAt?: number}} D1FileLookup */
@@ -407,11 +408,15 @@ export function prepareFileRecord(env, id, kvKey, metadata, {
  * @returns {Promise<{ok: boolean, error?: string}>}
  */
 export async function putFileRecord(env, id, kvKey, metadata, options = {}) {
-  await ensureSchema(env);
+  const schema = await ensureSchema(env);
   if (!isD1Enabled(env) || !id) return { ok: false, error: 'd1-disabled' };
-  const { expectedLocation, expectedMount, requireAbsent } = options;
+  const { expectedLocation, expectedMount, requireAbsent, requireConfirmed } = options;
+  if (requireConfirmed && !schema.ok) return { ok: false, error: 'd1-schema-unavailable' };
   try {
     const result = await prepareFileRecord(env, id, kvKey, metadata, options).run();
+    if (requireConfirmed && (result?.success !== true || result.meta?.changes !== 1)) {
+      return { ok: false, error: 'd1-registration-unconfirmed' };
+    }
     if ((expectedLocation || expectedMount || requireAbsent) && !changedCount(result)) return { ok: false, error: 'file-changed' };
 
     // 记录内容刚被整体重写（可能是改名、换存储键、改分享设置）→
@@ -575,14 +580,17 @@ export async function findFileOwnerBySlug(env, slug) {
 /**
  * @param {any} env - Pages 运行时绑定
  * @param {string} sha
- * @param {{ttlSeconds?: string|number, folderPath?: string}} [options]
+ * @param {{ttlSeconds?: string|number, folderPath?: string, strict?: boolean}} [options] - strict requires a usable D1 and a definitive query result
  * @returns {Promise<D1FileLookup|null>}
  */
 export async function findByContentSha(env, sha, options = {}) {
-  await ensureSchema(env);
-  if (!isD1Enabled(env) || !sha) return null;
+  const schema = await ensureSchema(env);
+  if (!sha) return null;
+  if (options.strict && (!isD1Enabled(env) || !schema?.ok)) throw new Error('Content index database unavailable');
+  if (!isD1Enabled(env)) return null;
 
   const ttlMs = Number(options.ttlSeconds) > 0 ? Number(options.ttlSeconds) * 1000 : 0;
+  const cutoff = ttlMs > 0 ? Date.now() - ttlMs : null;
   /** @type {(string|number|null)[]} */
   const params = [String(sha)];
   let sql = 'SELECT * FROM files WHERE content_sha = ? AND trashed_at IS NULL AND is_folder = 0';
@@ -590,20 +598,137 @@ export async function findByContentSha(env, sha, options = {}) {
     sql += ' AND folder_path IS ?';
     params.push(options.folderPath || null);
   }
-  if (ttlMs > 0) {
+  if (cutoff !== null) {
     sql += ' AND uploaded_at > ?';
-    params.push(Date.now() - ttlMs);
+    params.push(cutoff);
   }
   sql += ' ORDER BY uploaded_at DESC, id ASC LIMIT 1';
 
   try {
     const row = await env.DB.prepare(sql).bind(...params).first();
+    // D1 first() has no success envelope: a successful empty lookup is
+    // exactly null; query errors throw. Do not treat malformed results as
+    // an empty index or a candidate that can authorize a new provider write.
+    if (options.strict && row !== null && (
+      !row || typeof row !== 'object' || Array.isArray(row) ||
+      typeof row.id !== 'string' || !row.id.trim() ||
+      (row.kv_key !== null && (typeof row.kv_key !== 'string' || (row.kv_key !== '' && !row.kv_key.trim()))) ||
+      row.content_sha !== String(sha) || row.trashed_at !== null || row.is_folder !== 0 ||
+      typeof row.file_name !== 'string' || !Number.isSafeInteger(row.file_size) || row.file_size < 0 ||
+      !Number.isSafeInteger(row.uploaded_at) || (cutoff !== null && row.uploaded_at <= cutoff) ||
+      typeof row.storage !== 'string' ||
+      (options.folderPath !== undefined && row.folder_path !== (options.folderPath || null))
+    )) throw new Error('Invalid content index result');
     if (!row) return null;
     return { record: rowToRecord(row), kvKey: row.kv_key || row.id };
   } catch (error) {
+    if (options.strict) throw error;
     console.warn('D1 findByContentSha failed:', error?.message || error);
     return null;
   }
+}
+
+/**
+ * A file list prefix matches the same public record key d1FileToKey emits.
+ * SQLite text comparison is BINARY: %, _ and Unicode remain literal.
+ * @param {string[]} where
+ * @param {(string|null)[]} params
+ * @param {string} [prefix]
+ */
+function addRecordKeyPrefix(where, params, prefix) {
+  if (!prefix) return;
+  where.push("substr(COALESCE(NULLIF(kv_key,''),id),1,length(?)) = ? COLLATE BINARY");
+  params.push(prefix, prefix);
+}
+
+/**
+ * Confirm the projected public record identity before normalizing a prefix row.
+ * @param {unknown} row
+ * @param {string} prefix
+ * @returns {row is Record<string,unknown> & {id:string, kv_key:string|null}}
+ */
+function hasProjectedPrefix(row, prefix) {
+  if (!row || typeof row !== 'object' || Array.isArray(row)) return false;
+  const { id, kv_key } = /** @type {{id?:unknown, kv_key?:unknown}} */ (row);
+  if (typeof id !== 'string' || !id || (kv_key !== null && typeof kv_key !== 'string')) return false;
+  const key = typeof kv_key === 'string' && kv_key ? kv_key : id;
+  return key.startsWith(prefix);
+}
+
+/**
+ * Validate the lightweight SQL row, not d1FileToKey's tolerant legacy defaults.
+ * An incomplete D1 projection must never turn into a synthetic file.
+ * @param {unknown} row
+ * @param {string} prefix
+ * @returns {row is D1FileRow}
+ */
+function isPrefixListRow(row, prefix) {
+  if (!hasProjectedPrefix(row, prefix)) return false;
+  const fields = /** @type {Record<string,unknown>} */ (row);
+  if (typeof fields.file_name !== 'string' || !fields.file_name ||
+      typeof fields.storage !== 'string' || !fields.storage ||
+      typeof fields.file_size !== 'number' || !Number.isSafeInteger(fields.file_size) || fields.file_size < 0 ||
+      typeof fields.uploaded_at !== 'number' || !Number.isSafeInteger(fields.uploaded_at) ||
+      fields.trashed_at !== null || (fields.liked !== 0 && fields.liked !== 1) ||
+      typeof fields.share_max_downloads !== 'number' || !Number.isSafeInteger(fields.share_max_downloads) ||
+      fields.share_max_downloads < 0 ||
+      (fields.share_expires_at !== null && (typeof fields.share_expires_at !== 'number' || !Number.isSafeInteger(fields.share_expires_at)))) {
+    return false;
+  }
+  if (!['list_type','label','file_type'].every(key => typeof fields[key] === 'string') ||
+      !['storage_key','storage_extra','mime','folder_path','share_slug','share_password_salt',
+        'share_password_hash','share_title','share_description']
+        .every(key => fields[key] === null || typeof fields[key] === 'string')) return false;
+  // This projection contains either NULL or a compact JSON object. Do not
+  // let a broken receipt silently drop valid provider/identity metadata.
+  if (typeof fields.storage_extra === 'string') {
+    if (new TextEncoder().encode(fields.storage_extra).length > 4096) return false;
+    try {
+      const extra = /** @type {unknown} */ (JSON.parse(fields.storage_extra));
+      if (!extra || typeof extra !== 'object' || Array.isArray(extra)) return false;
+    } catch { return false; }
+  }
+  return true;
+}
+
+/**
+ * Legacy prefix lists only returned the bounded KV LIST index, not complete
+ * multi-part manifests. Preserve compact provider metadata for the 1000-row
+ * compatibility page without returning huge JSON values. File delivery still
+ * reads the original complete D1 row; this is only a list projection.
+ */
+const PREFIX_LIST_PROJECTION = `id, kv_key, storage, storage_key, file_name, file_size, mime,
+  folder_path, uploaded_at, list_type, label, liked, file_type, share_slug, share_password_salt,
+  share_password_hash, share_expires_at, share_max_downloads, share_title, share_description, trashed_at,
+  CASE WHEN json_valid(storage_extra) THEN
+    CASE WHEN length(CAST(storage_extra AS BLOB)) <= 1024 THEN storage_extra
+      WHEN json_type(storage_extra,'$.telegramChunks') = 'array'
+        AND length(CAST(json_remove(storage_extra,'$.telegramChunks') AS BLOB)) <= 4096
+      THEN json_remove(storage_extra,'$.telegramChunks') ELSE NULL END
+    ELSE NULL END AS storage_extra`;
+
+/**
+ * @param {{storage?: string, folderPath?: string, prefix?:string}} options
+ * @returns {{whereSql: string, params: (string|null)[]}}
+ */
+function fileListScope(options) {
+  const where = ['trashed_at IS NULL', 'is_folder = 0', "file_name IS NOT NULL AND file_name != ''"];
+  /** @type {(string|null)[]} */
+  const params = [];
+  const storage = normalizeStorageFilter(options.storage);
+  if (storage) { where.push('storage = ?'); params.push(storage); }
+  if (options.folderPath !== undefined) {
+    // 省略目录表示全部；显式空串表示根目录，其 folder_path 存为 NULL。
+    // Compatibility prefix lists used normalizeFolderPath and included both
+    // persisted root encodings. Keep that behavior for the new prefix path.
+    if (options.prefix && options.folderPath === '') where.push("(folder_path IS NULL OR folder_path = '')");
+    else {
+      where.push('folder_path IS ?');
+      params.push(options.folderPath === '' ? null : String(options.folderPath));
+    }
+  }
+  addRecordKeyPrefix(where, params, options.prefix);
+  return { whereSql: `WHERE ${where.join(' AND ')}`, params };
 }
 
 /**
@@ -618,6 +743,7 @@ export async function findByContentSha(env, sha, options = {}) {
  * @param {any} env
  * @param {{
  *   storage?: string,
+ *   prefix?: string,
  *   folderPath?: string,
  *   limit?: number,
  *   offset?: number,
@@ -627,29 +753,14 @@ export async function findByContentSha(env, sha, options = {}) {
  *   `rows` 为原始表行；调用方应经 file-record.js 的 d1FileToKey() 转换。
  */
 export async function listFileRecords(env, options = {}) {
-  await ensureSchema(env);
+  const schema = await ensureSchema(env);
   if (!isD1Enabled(env)) return { rows: [], total: 0, disabled: true };
 
-  const limit = Math.min(Math.max(Number(options.limit) || 50, 1), 200);
+  if (options.prefix && !schema.ok) return { rows: [], total: 0, error: 'File index unavailable' };
+  const limit = Math.min(Math.max(Number(options.limit) || 50, 1), options.prefix ? 1000 : 200);
   const offset = Math.max(Number(options.offset) || 0, 0);
 
-  const where = ['trashed_at IS NULL'];
-  const params = [];
-  // 与 KV 路径的 matchStorage() 对齐：'kv' 与 'telegram' 同义，
-  // 不归一化会导致 ?storage=kv 拿 'kv' 去比对 'telegram' 而永远查空。
-  const storage = normalizeStorageFilter(options.storage);
-  if (storage) { where.push('storage = ?'); params.push(storage); }
-  if (options.folderPath !== undefined) {
-    // folderPath === '' 语义为"根目录"，对应表中 folder_path 为 NULL
-    where.push('folder_path IS ?');
-    params.push(options.folderPath === '' ? null : String(options.folderPath));
-  }
-  // 仅返回真实文件记录：
-  //   · is_folder = 0 排除文件夹标记行（0002 迁移引入）
-  //   · file_name 非空排除异常数据（正常写入路径不会产生）
-  where.push('is_folder = 0');
-  where.push("file_name IS NOT NULL AND file_name != ''");
-  const whereSql = `WHERE ${where.join(' AND ')}`;
+  const { whereSql, params } = fileListScope(options);
 
   // 排序白名单：绝不允许把外部输入拼进 SQL
   const SORTS = {
@@ -658,7 +769,13 @@ export async function listFileRecords(env, options = {}) {
     sizedesc: 'file_size DESC, uploaded_at DESC',
     name: 'file_name ASC',
   };
-  const orderBy = SORTS[String(options.sort || '').toLowerCase()] || 'uploaded_at DESC';
+  const sort = String(options.sort || '').toLowerCase();
+  // Preserve the original prefix route's sizeasc/smallfirst aliases and time-desc default.
+  const orderBy = options.prefix
+    ? (sort === 'sizeasc' || sort === 'smallfirst' ? SORTS.sizeasc : 'uploaded_at DESC') +
+      ", COALESCE(NULLIF(kv_key,''),id) COLLATE BINARY ASC, id ASC"
+    : SORTS[sort] || 'uploaded_at DESC';
+  const projection = options.prefix ? PREFIX_LIST_PROJECTION : '*';
 
   try {
     const countRow = await env.DB.prepare(
@@ -666,9 +783,15 @@ export async function listFileRecords(env, options = {}) {
     ).bind(...params).first();
 
     const rows = await env.DB.prepare(
-      `SELECT * FROM files ${whereSql} ORDER BY ${orderBy} LIMIT ? OFFSET ?`
+      `SELECT ${projection} FROM files ${whereSql} ORDER BY ${orderBy} LIMIT ? OFFSET ?`
     ).bind(...params, limit, offset).all();
 
+    if (options.prefix && (!Number.isSafeInteger(countRow?.n) || countRow.n < 0 ||
+        rows?.success !== true || !Array.isArray(rows.results) || rows.results.length > limit ||
+        rows.results.some(row => !isPrefixListRow(row, options.prefix)) ||
+        new Set(rows.results.map(row => row.id)).size !== rows.results.length)) {
+      return { rows: [], total: 0, error: 'File list receipt unavailable' };
+    }
     // 返回**原始行**而非展开后的扁平对象：
     // 形状转换（row → {name, metadata}）集中由 file-record.js 的 d1FileToKey()
     // 完成。若此处先展开一次、调用方再转一次，就会出现"字段名已经变了、
@@ -697,26 +820,17 @@ export async function listFileRecords(env, options = {}) {
  *     （与内存侧 hasOwnProperty 检查保持一致 —— 那边的实现就是忽略未知键）
  *
  * @param {any} env
- * @param {{storage?: string}} [options] - 可选的存储类型筛选
+ * @param {{storage?: string, folderPath?: string, prefix?:string}} [options] - 与列表相同的存储及精确目录筛选
  * @returns {Promise<{stats: object|null, disabled?: boolean, error?: string}>}
  *   stats 形状与 computeStats() 完全一致；D1 不可用 / 查询失败时返回
  *   disabled=true，调用方应回落到内存计算。
  */
 export async function aggregateFileStats(env, options = {}) {
-  await ensureSchema(env);
+  const schema = await ensureSchema(env);
   if (!isD1Enabled(env)) return { stats: null, disabled: true };
 
-  const storage = normalizeStorageFilter(options.storage);
-  const where = [
-    'is_folder = 0',
-    'trashed_at IS NULL',
-    "file_name IS NOT NULL AND file_name != ''",
-  ];
-  const params = [];
-  if (storage) {
-    where.push('storage = ?');
-    params.push(storage);
-  }
+  if (options.prefix && !schema.ok) return { stats: null, disabled: true, error: 'File index unavailable' };
+  const { whereSql, params } = fileListScope(options);
 
   // 一次扫描算完 12 个计数。
   // 用 SUM(CASE WHEN ...) 而不是 3 条 GROUP BY —— 后者会把全表扫三遍。
@@ -734,11 +848,12 @@ export async function aggregateFileStats(env, options = {}) {
       COALESCE(SUM(CASE WHEN storage = 'webdav'      THEN 1 ELSE 0 END), 0) AS webdav,
       COALESCE(SUM(CASE WHEN storage = 'github'      THEN 1 ELSE 0 END), 0) AS github
     FROM files
-   WHERE ${where.join(' AND ')}`;
+    ${whereSql}`;
 
   try {
     const row = await env.DB.prepare(sql).bind(...params).first();
-    if (!row) return { stats: null, disabled: true };
+    if (!row || (options.prefix && ['total','image','video','audio','document','telegram','r2','s3','discord','huggingface','webdav','github']
+      .some(field => !Number.isSafeInteger(row[field]) || row[field] < 0))) return { stats: null, disabled: true };
 
     return {
       stats: {
@@ -835,6 +950,52 @@ export async function updateShareOptions(env, id, kvKey, sharePatch) {
 }
 
 /**
+ * Rename the current active D1 file without reading or reconstructing a
+ * previous row. The primary key is the already-resolved historical file ID.
+ * @param {Partial<import('./schema.js').BoundMigrationEnv>} env
+ * @param {string} id Bare file ID.
+ * @param {string} name Validated requested file name.
+ * @returns {Promise<{status:200,key:string,fileName:string}|{status:404}|{status:503,attempted:boolean}>}
+ */
+export async function renameFileD1(env, id, name) {
+  const schema = await ensureSchema(env);
+  if (!schema.ok || !isD1Enabled(env)) return { status: 503, attempted: false };
+  if (!id) return { status: 404 };
+  let attempted = false;
+  try {
+    const statement = env.DB.prepare(
+      `UPDATE files SET file_name = ?, updated_at = ?
+       WHERE id = ? AND is_folder = 0 AND trashed_at IS NULL
+       RETURNING id, kv_key, file_name`
+    ).bind(name, now(), id);
+    attempted = true;
+    /** @type {unknown} */
+    const response = await statement.all();
+    if (!response || typeof response !== 'object' || Array.isArray(response) ||
+        !('success' in response) || response.success !== true ||
+        !('results' in response) || !Array.isArray(response.results) ||
+        !('meta' in response) || !response.meta || typeof response.meta !== 'object' ||
+        Array.isArray(response.meta) || !('changes' in response.meta)) return { status: 503, attempted };
+    const changes = response.meta.changes;
+    /** @type {unknown[]} */
+    const rows = response.results;
+    if (changes === 0 && rows.length === 0) return { status: 404 };
+    if (changes !== 1 || rows.length !== 1) return { status: 503, attempted };
+    const row = rows[0];
+    if (!row || typeof row !== 'object' || Array.isArray(row) ||
+        !('id' in row) || row.id !== id || !('kv_key' in row) ||
+        (row.kv_key !== null && typeof row.kv_key !== 'string') ||
+        !('file_name' in row) || row.file_name !== name) return { status: 503, attempted };
+    const key = typeof row.kv_key === 'string' && row.kv_key ? row.kv_key : id;
+    return { status: 200, fileName: name, key };
+  } catch {
+    // A rejected reply may follow a committed write. Do not infer a miss,
+    // insert an old record, or execute any additional metadata write.
+    return { status: 503, attempted };
+  }
+}
+
+/**
  * 局部更新文件元数据列（改文件名 / 改所在目录等）。
  *
  * ============================================================================
@@ -863,11 +1024,14 @@ export async function updateShareOptions(env, id, kvKey, sharePatch) {
  * @param {any} env
  * @param {string} id - 裸 ID（已剥离存储前缀）
  * @param {{fileName?: string, folderPath?: string|null}} [patch]
- * @param {{expectedLocation?: FileLocation, expectedFile?: {key:string,name:string,folder:string,time:number}, existingFolder?:string}} [options]
+ * @param {{expectedLocation?: FileLocation, expectedFile?: {key:string,name:string,folder:string,time:number}, existingFolder?:string, confirmedFile?:{key:string,time:number}}} [options]
  * @returns {Promise<{ok: boolean, updated?: number, disabled?: boolean, error?: string}>}
  */
-export async function updateFileMetadataFields(env, id, patch = {}, { expectedLocation, expectedFile, existingFolder } = {}) {
-  await ensureSchema(env);
+export async function updateFileMetadataFields(env, id, patch = {}, { expectedLocation, expectedFile, existingFolder, confirmedFile } = {}) {
+  const schema = await ensureSchema(env);
+  if (confirmedFile && (!schema.ok || !confirmedFile.key || !Number.isSafeInteger(confirmedFile.time))) {
+    return { ok: false, error: 'd1-update-unconfirmed' };
+  }
   if (!isD1Enabled(env) || !id) return { ok: false, disabled: true };
 
   const assignments = [];
@@ -907,16 +1071,67 @@ export async function updateFileMetadataFields(env, id, patch = {}, { expectedLo
       values.push(existingFolder,existingFolder+'/',existingFolder+'0');
     }
   }
+  if (confirmedFile) {
+    // The ordinary authoritative move pinned the actual resolved file
+    // identity, but unrelated metadata changes remain independent.
+    exact += " AND is_folder = 0 AND COALESCE(NULLIF(kv_key, ''), id) = ? AND uploaded_at = ?";
+    values.push(confirmedFile.key, confirmedFile.time);
+  }
   try {
     const res = await env.DB.prepare(
       `UPDATE files SET ${assignments.join(', ')} WHERE id = ? AND trashed_at IS NULL${expectedLocation ?
         ' AND is_folder = 0 AND folder_path IS ? AND file_name = ? AND storage_key IS ?' : ''}${exact}`
     ).bind(...values).run();
+    if (confirmedFile && (res?.success !== true || (res?.meta?.changes !== 0 && res?.meta?.changes !== 1))) {
+      return { ok: false, error: 'd1-update-unconfirmed' };
+    }
     await forgetRecordCache(env, String(id)).catch(() => {});
     return { ok: true, updated: changedCount(res) };
   } catch (error) {
     console.warn('D1 updateFileMetadataFields failed:', error?.message || error);
     return { ok: false, error: error?.message };
+  }
+}
+
+/**
+ * Toggle the live D1 file row in one statement. A whole-record upsert
+ * would overwrite unrelated metadata and lose simultaneous toggles.
+ * @param {Partial<import('./schema.js').BoundMigrationEnv>} env
+ * @param {string} id Bare file ID, including the existing alias resolution.
+ * @returns {Promise<{status:200,key:string,liked:boolean}|{status:404|503}>}
+ */
+export async function toggleFileLikeD1(env, id) {
+  const schema = await ensureSchema(env);
+  if (!schema.ok || !isD1Enabled(env)) return { status: 503 };
+  if (!id) return { status: 404 };
+  try {
+    /** @type {unknown} */
+    const response = await env.DB.prepare(
+      `UPDATE files SET liked = CASE WHEN liked = 0 THEN 1 ELSE 0 END, updated_at = ?
+       WHERE id = ? AND is_folder = 0 AND trashed_at IS NULL
+       RETURNING id, kv_key, liked`
+    ).bind(now(), id).all();
+    if (!response || typeof response !== 'object' || Array.isArray(response) ||
+        !('success' in response) || response.success !== true ||
+        !('results' in response) || !Array.isArray(response.results) ||
+        !('meta' in response) || !response.meta || typeof response.meta !== 'object' ||
+        Array.isArray(response.meta) || !('changes' in response.meta)) return { status: 503 };
+    const changes = response.meta.changes;
+    /** @type {unknown[]} */
+    const rows = response.results;
+    if (changes === 0 && rows.length === 0) return { status: 404 };
+    if (changes !== 1 || rows.length !== 1) return { status: 503 };
+    const row = rows[0];
+    if (!row || typeof row !== 'object' || Array.isArray(row) ||
+        !('id' in row) || row.id !== id || !('kv_key' in row) ||
+        (row.kv_key !== null && typeof row.kv_key !== 'string') ||
+        !('liked' in row) || (row.liked !== 0 && row.liked !== 1)) return { status: 503 };
+    const key = typeof row.kv_key === 'string' && row.kv_key ? row.kv_key : id;
+    await forgetRecordCache(env, [id, key]).catch(() => {});
+    return { status: 200, key, liked: row.liked === 1 };
+  } catch {
+    // The toggle may already have committed: never infer a miss or replay it.
+    return { status: 503 };
   }
 }
 
@@ -932,18 +1147,31 @@ export function folderMarkerId(path) {
 /**
  * 列出全部文件夹标记。
  * @param {any} env
+ * @param {{prefix?:string, requireConfirmed?:boolean}} [options] - 普通管理读取要求成功回执；历史工具保留默认读取契约
  * @returns {Promise<{folders: Array<{id: string, path: string, kvKey: string}>, disabled?: boolean, error?: string}>}
  */
-export async function listFolderMarkers(env) {
-  await ensureSchema(env);
+export async function listFolderMarkers(env, { prefix = '', requireConfirmed = false } = {}) {
+  const schema = await ensureSchema(env);
   if (!isD1Enabled(env)) return { folders: [], disabled: true };
 
+  const mustConfirm = Boolean(prefix || requireConfirmed);
+  if (mustConfirm && !schema.ok) return { folders: [], error: 'Folder index unavailable' };
   try {
-    const rows = await env.DB.prepare(
+    const where = ["is_folder = 1", "trashed_at IS NULL", "folder_path IS NOT NULL AND folder_path != ''"];
+    /** @type {(string|null)[]} */
+    const params = [];
+    addRecordKeyPrefix(where, params, prefix);
+    const statement = env.DB.prepare(
       `SELECT id, folder_path, kv_key FROM files
-        WHERE is_folder = 1 AND trashed_at IS NULL AND folder_path IS NOT NULL AND folder_path != ''
+        WHERE ${where.join(' AND ')}
         ORDER BY folder_path ASC`
-    ).all();
+    );
+    const rows = await (prefix ? statement.bind(...params) : statement).all();
+    if (mustConfirm && (rows?.success !== true || !Array.isArray(rows.results) ||
+        rows.results.some(row => !hasProjectedPrefix(row, prefix) ||
+          typeof row.folder_path !== 'string' || !row.folder_path))) {
+      return { folders: [], error: 'Folder marker receipt unavailable' };
+    }
 
     return {
       folders: (rows?.results || []).map((row) => ({
@@ -954,7 +1182,7 @@ export async function listFolderMarkers(env) {
     };
   } catch (error) {
     console.warn('D1 listFolderMarkers failed:', error?.message || error);
-    return { folders: [], error: error?.message };
+    return { folders: [], error: requireConfirmed ? 'Folder marker receipt unavailable' : error?.message };
   }
 }
 
@@ -983,13 +1211,15 @@ export function normalizeStorageFilter(value) {
  * 差别是这里由 SQL GROUP BY 一次算完，不再全量扫 KV。
  *
  * @param {any} env
- * @param {{storage?: string}} [options] - 可选的存储类型筛选，下推到 SQL
+ * @param {{storage?: string, prefix?:string, requireConfirmed?:boolean}} [options] - 可选存储筛选及普通管理读取的成功回执
  * @returns {Promise<{folders: Record<string, {count: number, marker: boolean}>, disabled?: boolean, error?: string}>}
  */
 export async function folderFileCounts(env, options = {}) {
-  await ensureSchema(env);
+  const schema = await ensureSchema(env);
   if (!isD1Enabled(env)) return { folders: {}, disabled: true };
 
+  const mustConfirm = Boolean(options.prefix || options.requireConfirmed);
+  if (mustConfirm && !schema.ok) return { folders: {}, error: 'Folder index unavailable' };
   const storage = normalizeStorageFilter(options.storage);
 
   try {
@@ -998,12 +1228,17 @@ export async function folderFileCounts(env, options = {}) {
       'trashed_at IS NULL',
       "folder_path IS NOT NULL AND folder_path != ''",
     ];
+    /** @type {(string|null)[]} */
     const params = [];
     if (storage) {
       where.push('storage = ?');
       params.push(storage);
     }
 
+    if (options.prefix) {
+      where.push("file_name IS NOT NULL AND file_name != ''");
+      addRecordKeyPrefix(where, params, options.prefix);
+    }
     const rows = await env.DB.prepare(
       `SELECT folder_path AS path, COUNT(*) AS n
          FROM files
@@ -1011,8 +1246,13 @@ export async function folderFileCounts(env, options = {}) {
         GROUP BY folder_path`
     ).bind(...params).all();
 
+    if (mustConfirm && (rows?.success !== true || !Array.isArray(rows.results) ||
+          rows.results.some(row => typeof row?.path !== 'string' || !row.path ||
+            !Number.isSafeInteger(row.n) || row.n <= 0))) {
+      return { folders: {}, error: 'Folder counts unavailable' };
+    }
     /** @type {Record<string, {count: number, marker: boolean}>} */
-    const folders = {};
+    const folders = options.prefix ? Object.create(null) : {};
     const touch = (path) => {
       if (!path) return null;
       if (!folders[path]) folders[path] = { count: 0, marker: false };
@@ -1032,11 +1272,12 @@ export async function folderFileCounts(env, options = {}) {
       if (entry) entry.count += Number(row.n) || 0;
     }
 
-    const markers = await listFolderMarkers(env);
+    const markers = await listFolderMarkers(env, { prefix: options.prefix, requireConfirmed: options.requireConfirmed });
+    if (mustConfirm && (markers.disabled || markers.error !== undefined)) return { folders: {}, error: 'Folder markers unavailable' };
     for (const marker of markers.folders || []) {
       const path = String(marker.path || '');
       if (!path) continue;
-      if (storage) {
+      if (storage && !options.prefix) {
         // 筛选模式：标记只给「已由筛选后文件推导出的目录」补 marker 标志，
         // 不凭空造出 count=0 的目录节点。这与 KV 版一致 —— KV 路径里标记行
         // 同样要过 matchStorage()，筛选 r2 时标记是被过滤掉的。
@@ -1052,7 +1293,7 @@ export async function folderFileCounts(env, options = {}) {
     return { folders };
   } catch (error) {
     console.warn('D1 folderFileCounts failed:', error?.message || error);
-    return { folders: {}, error: error?.message };
+    return { folders: {}, error: options.requireConfirmed ? 'Folder counts unavailable' : error?.message };
   }
 }
 
@@ -1070,6 +1311,52 @@ export async function upsertFolderMarker(env, path) {
     folderPath: path,
     TimeStamp: now(),
   });
+}
+
+/**
+ * Confirm the explicit destination marker for an ordinary authoritative move.
+ * An existing marker must keep its original metadata; a coincidentally
+ * occupied ID is never converted into a folder or overwritten.
+ * @param {import('./schema.js').BoundMigrationEnv & Parameters<typeof prepareFileRecord>[0]} env
+ * @param {string} path Normalized, non-root directory path.
+ * @returns {Promise<{ok:boolean}>}
+ */
+export async function ensureConfirmedMoveFolderMarker(env, path) {
+  const schema = await ensureSchema(env);
+  if (!schema.ok || !isD1Enabled(env) || !path) return { ok: false };
+  const id = folderMarkerId(path);
+  try {
+    /** @type {unknown} */
+    const receipt = await prepareFileRecord(env, id, id, {
+      folderMarker: true, folderPath: path, TimeStamp: now(),
+    }, { insertOnly: true }).run();
+    if (!receipt || typeof receipt !== 'object' || !('success' in receipt) ||
+        receipt.success !== true || !('meta' in receipt) || !receipt.meta ||
+        typeof receipt.meta !== 'object' || !('changes' in receipt.meta)) return { ok: false };
+    if (receipt.meta.changes === 1) {
+      await forgetRecordCache(env, id).catch(() => {});
+      return { ok: true };
+    }
+    if (receipt.meta.changes !== 0) return { ok: false };
+
+    // A confirmed no-op insert may mean an already-existing marker. Check
+    // exactly that current row; never retry an uncertain insert or guess
+    // that a conflicting file / tombstone is the desired directory.
+    const db = /** @type {import('./schema.js').BoundMigrationEnv['DB']} */ (env.DB);
+    const existing = await db.prepare(
+      'SELECT id, kv_key, is_folder, folder_path, trashed_at FROM files WHERE id = ?'
+    ).bind(id).all();
+    if (existing?.success !== true || !Array.isArray(existing.results) || existing.results.length !== 1) {
+      return { ok: false };
+    }
+    const row = existing.results[0];
+    return { ok: Boolean(row && row.id === id && row.is_folder === 1 && row.folder_path === path &&
+      row.trashed_at === null && (row.kv_key === null || row.kv_key === '' || row.kv_key === id)) };
+  } catch {
+    // The marker may already be committed. Report uncertainty, no fallback
+    // write, compensation or retry.
+    return { ok: false };
+  }
 }
 
 /**
@@ -1159,6 +1446,96 @@ export async function moveFolderTree(env, sourcePath, targetPath) {
 }
 
 /**
+ * A missing or unsuccessful D1 write receipt is not the same as confirmed zero writes.
+ * @param {import('./schema.js').MigrationReceipt|undefined} result
+ * @returns {number|null}
+ */
+function confirmedFolderWriteCount(result) {
+  const meta = result?.meta;
+  if (typeof meta !== 'object' || meta === null || !('changes' in meta)) return null;
+  const count = meta.changes;
+  return result?.success === true && typeof count === 'number' && Number.isSafeInteger(count) && count >= 0
+    ? count : null;
+}
+
+/**
+ * Clear a confirmed D1 folder tree without deleting payloads. The non-recursive
+ * content guard is part of the DELETE, not an earlier read; all writes in the
+ * recursive branch belong to a single atomic D1 batch.
+ * @param {import('./schema.js').BoundMigrationEnv} env
+ * @param {string} path A normalized non-root folder path.
+ * @param {boolean} recursive
+ * @returns {Promise<{status:200, clearedFiles:number, deletedMarkers:number}|{status:404|409|503,error:string}>}
+ */
+export async function clearFolderTreeConfirmed(env, path, recursive) {
+  const schema = path && typeof env?.DB?.batch === 'function' ? await ensureSchema(env).catch(() => ({ ok: false })) : null;
+  /** @type {{status:503,error:string}} */
+  const unconfirmed = { status: 503, error: '目录清理结果未确认，请刷新核对原目录和根目录。' };
+  /** @type {{status:404,error:string}} */
+  const missing = { status: 404, error: '找不到该目录。' };
+  if (!schema?.ok) return unconfirmed;
+  // SQLite's BINARY range covers precisely the path + "/" prefix, not LIKE
+  // wildcards or case variants. The same scope is used for files and markers.
+  const subtree = '(folder_path = ? OR (folder_path >= ? AND folder_path < ?))';
+  const bounds = [path, path + '/', path + '0'];
+
+  try {
+    if (recursive) {
+      const receipts = await env.DB.batch([
+        env.DB.prepare(
+          `UPDATE files SET folder_path = NULL, updated_at = ?
+            WHERE is_folder = 0 AND trashed_at IS NULL AND ${subtree}`
+        ).bind(now(), ...bounds),
+        env.DB.prepare(
+          `DELETE FROM files WHERE is_folder = 1 AND trashed_at IS NULL AND ${subtree}`
+        ).bind(...bounds),
+      ]);
+      if (!Array.isArray(receipts) || receipts.length !== 2) return unconfirmed;
+      const clearedFiles = confirmedFolderWriteCount(receipts[0]);
+      const deletedMarkers = confirmedFolderWriteCount(receipts[1]);
+      if (clearedFiles === null || deletedMarkers === null) return unconfirmed;
+      if (!clearedFiles && !deletedMarkers) return missing;
+      return { status: 200, clearedFiles, deletedMarkers };
+    }
+
+    const files = `SELECT 1 FROM files WHERE is_folder = 0 AND trashed_at IS NULL AND ${subtree}`;
+    const children = `SELECT 1 FROM files WHERE is_folder = 1 AND trashed_at IS NULL
+      AND folder_path >= ? AND folder_path < ?`;
+    const receipts = await env.DB.batch([
+      env.DB.prepare(
+        `DELETE FROM files WHERE is_folder = 1 AND trashed_at IS NULL AND folder_path = ?
+          AND NOT EXISTS (${files}) AND NOT EXISTS (${children})`
+      ).bind(path, ...bounds, ...bounds.slice(1)),
+      // If nothing changed, distinguish an empty vanished tree from a blocked
+      // deletion within the same transaction snapshot.
+      env.DB.prepare(`SELECT EXISTS (${files}) AS hasFiles, EXISTS (${children}) AS hasChildren`)
+        .bind(...bounds, ...bounds.slice(1)),
+    ]);
+    if (!Array.isArray(receipts) || receipts.length !== 2) return unconfirmed;
+    const deletedMarkers = confirmedFolderWriteCount(receipts[0]);
+    const read = receipts[1];
+    if (deletedMarkers === null || read?.success !== true || !Array.isArray(read.results) ||
+        read.results.length !== 1) return unconfirmed;
+    const state = /** @type {unknown} */ (read.results[0]);
+    if (!state || typeof state !== 'object' || !('hasFiles' in state) || !('hasChildren' in state) ||
+        (state.hasFiles !== 0 && state.hasFiles !== 1) ||
+        (state.hasChildren !== 0 && state.hasChildren !== 1)) return unconfirmed;
+    if (state.hasFiles || state.hasChildren) {
+      if (deletedMarkers) return unconfirmed;
+      return { status: 409, error: state.hasFiles
+        ? 'Folder is not empty. Use recursive=1 to force.'
+        : 'Folder has child folders. Use recursive=1 to force.' };
+    }
+    if (!deletedMarkers) return missing;
+    return { status: 200, clearedFiles: 0, deletedMarkers };
+  } catch {
+    // D1 rolls back a failing batch. If the response was lost after commit,
+    // do not assume rollback or replay either half of the deletion.
+    return unconfirmed;
+  }
+}
+
+/**
  * 清空目录：把目录（含子目录）下所有文件的 folder_path 置空（移回根目录）。
  * 文件本体不删，与 KV 版语义一致。
  *
@@ -1177,8 +1554,8 @@ export async function clearFolderPath(env, path, recursive = false) {
           `UPDATE files SET folder_path = NULL, updated_at = ?
             WHERE is_folder = 0
               AND trashed_at IS NULL
-              AND (folder_path = ? OR folder_path LIKE ? ESCAPE '\\')`
-        ).bind(now(), path, escapeLike(path) + '/%').run()
+              AND (folder_path = ? OR instr(folder_path, ?) = 1)`
+        ).bind(now(), path, path + '/').run()
       : await env.DB.prepare(
           `UPDATE files SET folder_path = NULL, updated_at = ?
             WHERE is_folder = 0 AND trashed_at IS NULL AND folder_path = ?`
@@ -1188,9 +1565,4 @@ export async function clearFolderPath(env, path, recursive = false) {
     console.warn('D1 clearFolderPath failed:', error?.message || error);
     return 0;
   }
-}
-
-/** 转义 LIKE 模式中的特殊字符（% _ \），配合 ESCAPE '\\' 使用。 */
-function escapeLike(value) {
-  return String(value).replace(/[\\%_]/g, (ch) => '\\' + ch);
 }

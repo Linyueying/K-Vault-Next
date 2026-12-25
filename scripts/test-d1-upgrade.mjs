@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 import { onRequest as admin } from '../functions/api/admin/_middleware.js';
 import { onRequest as upgrade } from '../functions/api/admin/d1-upgrade.js';
-import { requireOperationalD1 } from '../functions/utils/d1-authority.js';
+import { requireOperationalD1, readD1Authority, recordD1Authority } from '../functions/utils/d1-authority.js';
 import { prepareFileRecord } from '../functions/utils/metadata-d1.js';
 import { resetSchemaCache } from '../functions/utils/schema.js';
 import { clearShareOptions, patchShareOptions } from '../functions/utils/share-options.js';
@@ -84,7 +84,7 @@ test('manual start, pause, multi-page migration, authority and cleanup', async t
   assert.equal((await request(env, 'start', false)).status, 401);
   const initial = await request(env);
   assert.equal(initial.phase, 'idle');
-  assert.equal(initial.canConfigureLegacyWrite, true);
+  assert.equal(initial.canConfigureLegacyWrite, false);
   assert.equal((await request({ ...env, KVAULT_REQUIRE_D1: '1' })).canConfigureLegacyWrite, false);
   const kvOnly = await request({ ...env, DB: undefined });
   assert.equal(kvOnly.phase, 'kv');
@@ -96,8 +96,8 @@ test('manual start, pause, multi-page migration, authority and cleanup', async t
   await assert.rejects(requireOperationalD1(env), { code: 'D1_UNAVAILABLE' });
   const paused = await request(env, 'pause');
   assert.equal(paused.phase, 'idle');
-  assert.equal(paused.canConfigureLegacyWrite, true);
-  await requireOperationalD1(env);
+  assert.equal(paused.canConfigureLegacyWrite, false);
+  await assert.rejects(requireOperationalD1(env), { code: 'D1_UNAVAILABLE' });
 
   assert.equal((await request(env, 'start')).phase, 'checking');
   const completed = await finishMigration(env);
@@ -138,7 +138,7 @@ test('unknown file origin, changed metadata and conflicting vault block cutover'
   assert.deepEqual(result.conflicts, { file_metadata: 1, file_origin: 1, vault_revision: 2 });
   assert.equal(env._db.prepare('SELECT id FROM files WHERE id = ?').get('missing.txt'), undefined);
   assert.notEqual(await env.img_url.get('r2:old.txt'), null);
-  await requireOperationalD1(env);
+  await assert.rejects(requireOperationalD1(env), { code: 'D1_UNAVAILABLE' });
 });
 
 test('empty D1 bundles keep unproven KV members in review, even with trusted source enabled', async t => {
@@ -184,6 +184,7 @@ test('old pending or staged authority is re-audited; confirmed authority is left
     ['pending v3 batch', false, false],
     ['staged v3 without authority', true, false],
     ['confirmed v3 authority', true, true],
+    ['staged v3 with stale positive authority cache', true, false],
   ]) await t.test(mode, async t => {
     const env = fixture(t);
     const databaseId = 'fixture-database';
@@ -192,7 +193,11 @@ test('old pending or staged authority is re-audited; confirmed authority is left
       metadata: { fileIds: ['old.txt'], createdAt: file.TimeStamp },
     });
     await env.img_url.put('config:d1-migration', databaseId);
-    if (confirmed) await env.img_url.put('config:d1-authority', JSON.stringify({ databaseId }));
+    if (confirmed || mode.includes('stale positive')) await env.img_url.put('config:d1-authority', JSON.stringify({ databaseId }));
+    if (mode.includes('stale positive')) {
+      assert.equal((await readD1Authority(env)).databaseId,databaseId);
+      await env.img_url.delete('config:d1-authority');
+    }
     const pending = [{ type: 'bundle', id: 'ambiguous', key: 'bundle:ambiguous', repairMembers: true }];
     const state = JSON.stringify({
       manual: true, active: !staged, complete: staged, lastPage: true,
@@ -384,14 +389,14 @@ test('upgrade diagnostics give bounded opaque references only through the authen
   assert.doesNotMatch(output, /private-example|private-credential-digest|private-message-body/);
 });
 
-test('D1 outage permits compatibility but blocks an active migration or cutover', async t => {
+test('D1 outage blocks ordinary business before migration, after pause and after cutover', async t => {
   const env = fixture(t);
   const failing = { ...env, DB: { prepare() { throw new Error('simulated D1 outage'); } } };
-  await requireOperationalD1(failing);
+  await assert.rejects(requireOperationalD1(failing), { code: 'D1_UNAVAILABLE' });
   await request(env, 'start');
   await assert.rejects(requireOperationalD1(failing), { code: 'D1_UNAVAILABLE' });
   await request(env, 'pause');
-  await requireOperationalD1(failing);
+  await assert.rejects(requireOperationalD1(failing), { code: 'D1_UNAVAILABLE' });
   await request(env, 'start');
   assert.equal((await finishMigration(env)).phase, 'ready');
   await assert.rejects(requireOperationalD1(failing), { code: 'D1_UNAVAILABLE' });
@@ -430,4 +435,189 @@ test('legacy same-content files preserve independent fingerprints and identity d
   assert.deepEqual(rows.map(row => [row.kv_key,row.share_slug,row.content_sha]), [
     ['r2:duplicate-a','copy-a','fixture-duplicate-sha'], ['r2:duplicate-b','copy-b','fixture-duplicate-sha'],
   ]);
+});
+
+test('authority confirmation reads fresh markers and cannot overwrite or claim with stale cache',async t=>{
+  const id='fixture-original';
+  const marker='config:d1-authority',maintenance='config:d1-migration';
+  const ready=env=>env._db.prepare('INSERT INTO deployment_d1_upgrade(singleton,database_id,ready_at) VALUES (1,?,?)').run(id,file.TimeStamp);
+  {
+    const env=fixture(t);ready(env);
+    await env.img_url.put(marker,JSON.stringify({databaseId:id}));
+    await env.img_url.put(maintenance,id);
+    assert.equal((await readD1Authority(env)).databaseId,id);
+    await env.img_url.delete(marker);
+    // Explicit confirmation must not mistake the old positive cache for an
+    // actually persisted marker. The matching maintenance and ready row prove this owner.
+    await recordD1Authority(env,id);
+    assert.equal((await env.img_url.get(marker,'json')).databaseId,id);
+    const originalMarker=await env.img_url.get(marker);
+    await recordD1Authority(env,id);
+    assert.equal(await env.img_url.get(marker),originalMarker);
+    await requireOperationalD1(env);
+  }
+  {
+    const env=fixture(t);ready(env);
+    assert.equal(await readD1Authority(env),null);
+    await env.img_url.put(maintenance,id);
+    const conflict=JSON.stringify({databaseId:'other-fixture'});
+    await env.img_url.put(marker,conflict);
+    await assert.rejects(recordD1Authority(env,id),{code:'D1_UNAVAILABLE'});
+    assert.equal(await env.img_url.get(marker),conflict);
+  }
+  {
+    const env=fixture(t);ready(env);
+    await assert.rejects(recordD1Authority(env,id),{code:'D1_UNAVAILABLE'});
+    await env.img_url.put(maintenance,'other-fixture');
+    await assert.rejects(recordD1Authority(env,id),{code:'D1_UNAVAILABLE'});
+    await env.img_url.put(maintenance,id);
+    env._db.prepare('UPDATE deployment_d1_upgrade SET ready_at=NULL').run();
+    await assert.rejects(recordD1Authority(env,id),{code:'D1_UNAVAILABLE'});
+    assert.equal(await env.img_url.get(marker),null);
+  }
+});
+
+const telegramFixtureId = character => character.repeat(48);
+const telegramIndex = (extra = {}) => ({
+  storageType: 'telegram', fileName: 'clip.bin', fileSize: 48,
+  chunked: true, TimeStamp: 1700000000000, folderPath: 'photos', ...extra,
+});
+
+test('Telegram migration admits complete long value manifests and independently readable ordinary legacy IDs', async t => {
+  const env = fixture(t);
+  env.KVAULT_LEGACY_KV_IMPORT = '1';
+  const index = telegramIndex({fileSize: 192});
+  const telegramChunks = Array.from({length: 48}, (_, i) => ({
+    i, size: 4, fileId: telegramFixtureId(String(i % 10)) + i,
+  }));
+  const complete = {
+    ...index, telegramChunked: true, telegramChunks, telegramChunkSize: 4,
+    telegramFileId: telegramChunks[0].fileId,
+  };
+  const serialized = JSON.stringify(complete);
+  assert.ok(Buffer.byteLength(serialized) > 1024);
+  await env.img_url.put('telegram:tg_fixture.bin', serialized, {metadata: index});
+  // Old ordinary direct link and an assembled (not virtual) chunk upload.
+  // Neither needs a message ID that would make it deletable.
+  const ordinary = telegramIndex();
+  const ordinaryKey = telegramFixtureId('A') + '.bin';
+  await env.img_url.put(ordinaryKey, '', {metadata: ordinary});
+  const explicitOrdinaryKey = telegramFixtureId('Z') + '.bin';
+  await env.img_url.put(explicitOrdinaryKey, '', {metadata: {...ordinary, telegramChunked:false}});
+  const providerFileId = 'tg_' + 'L'.repeat(45);
+  const providerKey = providerFileId + '.bin';
+  await env.img_url.put(providerKey, '', {
+    metadata:{...ordinary, telegramChunked:false, telegramFileId:providerFileId},
+  });
+  await env.img_url.put('doc:assembled.bin', '', {
+    metadata: telegramIndex({telegramFileId: telegramFixtureId('B')}),
+  });
+  assert.equal((await request(env, 'start')).phase, 'checking');
+  const completed = await finishMigration(env);
+  assert.equal(completed.phase, 'ready');
+  const row = env._db.prepare("SELECT storage_extra FROM files WHERE id='tg_fixture.bin'").get();
+  assert.deepEqual(JSON.parse(row.storage_extra).telegramChunks, telegramChunks);
+  assert.equal(env._db.prepare('SELECT kv_key FROM files WHERE id=?').get(ordinaryKey).kv_key, ordinaryKey);
+  assert.equal(JSON.parse(env._db.prepare("SELECT storage_extra FROM files WHERE id='assembled.bin'").get().storage_extra).telegramFileId,
+    telegramFixtureId('B'));
+  assert.equal(JSON.parse(env._db.prepare('SELECT storage_extra FROM files WHERE id=?')
+    .get(explicitOrdinaryKey).storage_extra).telegramChunked, false, 'validate a copy; preserve the recorded false marker');
+  assert.equal(JSON.parse(env._db.prepare('SELECT storage_extra FROM files WHERE id=?')
+    .get(providerKey).storage_extra).telegramFileId, providerFileId,
+    'a real ordinary locator may start with tg_ without having a generated virtual ID shape');
+  const cleanup = await finishCleanup(env);
+  assert.deepEqual([cleanup.cleanup.deleted, cleanup.cleanup.retained], [5, 0]);
+});
+
+test('Telegram migration cannot promote erased manifests, virtual first-part locators or invalid manifests', async t => {
+  const env = fixture(t);
+  env.KVAULT_LEGACY_KV_IMPORT = '1';
+  const index = telegramIndex();
+  const bad = [
+    ['doc:fixture-chunk.bin', '', index],
+    ['telegram:tg_erased.bin', '', {...index, telegramFileId: telegramFixtureId('C')}],
+    ['telegram:tg_wrong-size.bin', JSON.stringify({...index, telegramChunked: true,
+      telegramChunks: [{i: 0, size: 32, fileId: telegramFixtureId('D')}]}), index],
+    ['telegram:tg_bad-index.bin', JSON.stringify({...index, telegramChunked: true,
+      telegramChunks: [{i: 1, size: 48, fileId: telegramFixtureId('E')}]}), index],
+    ['telegram:tg_false.bin', '', {...index, telegramChunked:false, telegramFileId:telegramFixtureId('I')}],
+    ['doc:tg_' + 'a'.repeat(32) + '.bin', '', {...index, telegramChunked:false, telegramFileId:telegramFixtureId('M')}],
+    ['doc:tg_1700000000000_abcdef.bin', '', {...index, telegramFileId:telegramFixtureId('N')}],
+    [telegramFixtureId('J') + '.bin', JSON.stringify({...index, telegramChunked:false,
+      telegramChunks:[{i:0,size:48,fileId:telegramFixtureId('J')}]}), index],
+    [telegramFixtureId('K') + '.bin', '', {...index, telegramChunked:false, telegramChunkSize:48,
+      telegramFileId:telegramFixtureId('K')}],
+  ];
+  for (const [key, value, metadata] of bad) await env.img_url.put(key, value, {metadata});
+  await request(env, 'start');
+  const completed = await finishMigration(env);
+  assert.equal(completed.phase, 'review');
+  assert.equal(completed.conflicts.file_metadata, bad.length);
+  assert.equal(env._db.prepare('SELECT ready_at FROM deployment_d1_upgrade').get().ready_at, null);
+  assert.equal(env._db.prepare('SELECT COUNT(*) AS n FROM files').get().n, 0);
+  assert.equal(await env.img_url.get('config:d1-authority'), null);
+  assert.equal((await request(env, 'cleanup')).phase, 'review');
+  for (const [key, value, metadata] of bad)
+    assert.deepEqual(await env.img_url.getWithMetadata(key), {value, metadata});
+});
+
+test('v4 interrupted Telegram verification is rechecked before publishing authority', async t => {
+  for (const staged of [false, true]) await t.test(staged ? 'ready timestamp without authority' : 'already scanned but incomplete', async t => {
+    const env = fixture(t);
+    const databaseId = 'telegram-fixture-db';
+    const key = 'doc:fixture-chunk.bin', metadata = telegramIndex();
+    // Old implementation had already accepted this incomplete row: a
+    // pending batch or a lost authority publication must not skip rechecking.
+    await prepareFileRecord(env, 'fixture-chunk.bin', key, metadata).run();
+    await env.img_url.put(key, '', {metadata});
+    await env.img_url.put('config:d1-migration', databaseId);
+    env._db.prepare(
+      'INSERT INTO deployment_d1_upgrade(singleton,database_id,state,ready_at) VALUES(1,?,?,?)'
+    ).run(databaseId, JSON.stringify({
+      manual:true, active:!staged, complete:true, lastPage:true,
+      pending:[], verificationVersion:4,
+    }), staged ? file.TimeStamp : null);
+    const result = await finishMigration(env);
+    assert.equal(result.phase, 'review');
+    assert.deepEqual(result.conflicts, {file_metadata:1});
+    assert.equal(await env.img_url.get('config:d1-authority'), null);
+    assert.equal(env._db.prepare('SELECT ready_at FROM deployment_d1_upgrade').get().ready_at, null);
+    assert.deepEqual(await env.img_url.getWithMetadata(key), {value:'',metadata});
+  });
+});
+
+test('already-ready cleanup retains damaged Telegram sources and an unequal D1 locator without changing readiness', async t => {
+  const env = fixture(t);
+  // Reproduce an old version that had already accepted the damaged mirror.
+  // This does not restart or rewrite the established cutover state.
+  assert.equal((await request(env, 'start')).phase, 'checking');
+  const ready = await finishMigration(env);
+  assert.equal(ready.phase, 'ready');
+  const damaged = telegramIndex({shareSlug:'legacy-source'});
+  const damagedKey = 'doc:fixture-chunk.bin';
+  await prepareFileRecord(env, 'fixture-chunk.bin', damagedKey, damaged).run();
+  await env.img_url.put(damagedKey, '', {metadata: damaged});
+  await env.img_url.put('share_slug:legacy-source', damagedKey);
+  await env.img_url.put('dlc:'+damagedKey, '3');
+  const ordinaryKey = telegramFixtureId('F') + '.bin';
+  const ordinary = telegramIndex({chunked:false});
+  await prepareFileRecord(env, ordinaryKey, ordinaryKey,
+    {...ordinary, telegramFileId: telegramFixtureId('G')}).run();
+  await env.img_url.put(ordinaryKey, '', {metadata: ordinary});
+  // The same Telegram file_id, but different provider scoping (an added
+  // Collect pin that the ordinary legacy source does not contain).
+  const pinnedKey = telegramFixtureId('H') + '.bin';
+  const pinned = telegramIndex({telegramFileId: telegramFixtureId('H'), chunked:false});
+  await prepareFileRecord(env, pinnedKey, pinnedKey,
+    {...pinned, collectTelegram:{botId:'123456',chatId:'-999999'}}).run();
+  await env.img_url.put(pinnedKey, '', {metadata:pinned});
+  const final = await finishCleanup(env);
+  assert.equal(final.phase, 'ready');
+  assert.equal(final.readyAt, ready.readyAt);
+  assert.deepEqual([final.cleanup.deleted, final.cleanup.retained], [0, 3]);
+  assert.deepEqual(await env.img_url.getWithMetadata(damagedKey), {value:'', metadata:damaged});
+  assert.equal(await env.img_url.get('share_slug:legacy-source'), damagedKey);
+  assert.equal(await env.img_url.get('dlc:'+damagedKey), '3');
+  assert.deepEqual(await env.img_url.getWithMetadata(ordinaryKey), {value:'', metadata:ordinary});
+  assert.deepEqual(await env.img_url.getWithMetadata(pinnedKey), {value:'', metadata:pinned});
 });

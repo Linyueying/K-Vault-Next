@@ -26,16 +26,15 @@ import { d1Unavailable, isD1Required } from './d1-authority.js';
  * ============================================================================
  * 与历史版本的接口兼容
  * ============================================================================
- * 下列导出函数的**签名与返回值形状完全不变**，因此 20+ 个调用点
- * （upload.js / file/[[path]].js / share-options.js / manage/* ...）零改动。
+ * 下列导出函数保留现有生产调用的接口及返回值形状。
  *
  *   getRecordWithKey(env, fileId, opts)   → { record, kvKey }
  *   putRecordIndex(env, kvKey, opts)      → 登记回执 | undefined
  *   deleteRecordIndex(env, fileId)        → void
  *
  * 语义变化（有意为之）：
- *   · putRecordIndex 在 D1 模式登记文件；传 metadata 的快路径返回回执，
- *     KV 回读的兼容路径不返回回执。D1 权威模式不可用时抛错。
+ *   · putRecordIndex 在 D1 模式登记显式提供的完整元数据并返回回执；
+ *     不通过旧 KV 副本补全。D1 权威模式不可用时抛错。
  *   · deleteRecordIndex 是 no-op；D1 主键即索引，不再需要 idxt: 旁挂键。
  */
 
@@ -130,13 +129,11 @@ export const STORAGE_PREFIXES = [
  * 只有镜像未命中（本 isolate 还没读过任何运行时配置）才回源一次。
  *
  * ============================================================================
- * 与 `putRecordIndex` 的写序不能颠倒
+ * 与 `putRecordIndex` 的兼容写入契约
  * ============================================================================
  *
- * 调用点当前是「先写 KV，再 putRecordIndex」。**保持这个顺序**：
- * `putRecordIndex` 的慢路径（未传 metadata）依赖 KV 里已有记录。
- * 关掉开关后 KV 写被跳过，慢路径会拿不到记录 —— 所以本函数返回
- * 一个布尔值 `wrote`，调用点应据此走 `metadata` 快路径（见下）。
+ * 本次不调整各调用方既有写入次序。本函数返回是否写入 KV；
+ * D1 登记始终由调用方显式提供完整 metadata，不回读旧 KV 副本。
  *
  * @param {any} env
  * @param {string} kvKey
@@ -306,19 +303,24 @@ export function d1FileToKey(row) {
  * @param {any} env
  * @param {{
  *   storage?: string,
+ *   prefix?: string,
  *   folderPath?: string,
  *   limit?: number,
  *   offset?: number,
- *   sort?: string
+ *   sort?: string,
+ *   requireD1?: boolean
  * }} options
  * @returns {Promise<{files: ListedFile[], total: number, disabled?: boolean, error?: string}>}
  */
 export async function listRecordsPage(env, options = {}) {
-  if (!isD1Enabled(env)) return { files: [], total: 0, disabled: true };
+  if (!isD1Enabled(env)) {
+    if (options.requireD1) throw d1Unavailable();
+    return { files: [], total: 0, disabled: true };
+  }
 
   const page = await listFileRecords(env, options);
   if (page.error !== undefined || page.disabled) {
-    if (await isD1Required(env)) throw d1Unavailable();
+    if (options.requireD1 || await isD1Required(env)) throw d1Unavailable();
     // 查询失败也回落 KV —— 宁可慢一点列出文件，也不能让面板空白
     return { files: [], total: 0, disabled: true, error: page.error };
   }
@@ -336,11 +338,14 @@ export async function listRecordsPage(env, options = {}) {
  * D1 未绑定时返回 `{ disabled: true }`，调用方回落 `listAllKeys`。
  *
  * @param {any} env
- * @param {{storage?: string, sort?: string, batchSize?: number}} options
+ * @param {{storage?: string, folderPath?: string, sort?: string, batchSize?: number, requireD1?: boolean}} options
  * @returns {Promise<{files: ListedFile[], total: number, disabled?: boolean, error?: string}>}
  */
 export async function listAllRecords(env, options = {}) {
-  if (!isD1Enabled(env)) return { files: [], total: 0, disabled: true };
+  if (!isD1Enabled(env)) {
+    if (options.requireD1) throw d1Unavailable();
+    return { files: [], total: 0, disabled: true };
+  }
 
   const batchSize = Math.min(Math.max(Number(options.batchSize) || 200, 1), 200);
   const files = [];
@@ -353,7 +358,7 @@ export async function listAllRecords(env, options = {}) {
     // 后者也会转换形状，套两层会让 offset 推进与 raw 行数脱钩。
     const page = await listFileRecords(env, { ...options, limit: batchSize, offset });
     if (page.error !== undefined || page.disabled) {
-      if (await isD1Required(env)) throw d1Unavailable();
+      if (options.requireD1 || await isD1Required(env)) throw d1Unavailable();
       return { files: [], total: 0, disabled: true, error: page.error };
     }
     if (total === null) total = page.total || 0;
@@ -399,23 +404,20 @@ export async function registerFileRecord(env, kvKey, metadata, options = {}) {
 }
 
 /**
- * 【兼容函数】历史用途是把「裸 ID → kvKey」写进 KV 索引键。
- * 兼容语义（重要）：
- *   · D1 未绑定 + 非权威兼容模式 → no-op；权威模式缺少 D1 时抛错
- *   · D1 已绑定 + 传了 metadata → 直接写 D1，零额外读
- *   · D1 已绑定 + 未传 metadata → **自动回读 KV 记录**再写 D1
- *     （多一次 KV 读，但让上传点无需改动结构 —— 只改函数名即可）
- *
- * ⚠️ 上传点的 KV 元数据写入必须在调用本函数**之前**完成，
- *    否则回读会拿到空记录（此时静默跳过并告警，不影响上传主流程）。
+ * 登记调用方显式提供的文件元数据。
+ * 兼容模式缺 D1 时仍为 no-op；普通部署有 D1 绑定时必须确认单行登记，
+ * 不因标记暂不可见而降级，强制模式缺 D1 也抛错。
+ * 不再从旧 KV 副本回读隐式登记：副本可能属于已删除的文件，或缺少
+ * D1 中最新的分享设置。维护迁移读取旧记录不经过这个隐式入口。
  *
  * @param {any} env
  * @param {string} kvKey
- * @param {FileWriteOptions & {prefixes?: string[], id?: string, indexId?: string, metadata?: FileMetadata}} [options]
- * @returns {Promise<FileRegistrationResult|undefined>} 直接写 D1 时返回登记结果；旧兼容路径不返回写入回执。
+ * @param {FileWriteOptions & {prefixes?: string[], id?: string, indexId?: string, metadata: FileMetadata}} options
+ * @returns {Promise<FileRegistrationResult|undefined>} D1 登记回执或兼容模式的 no-op。
  */
-export async function putRecordIndex(env, kvKey, options = {}) {
+export async function putRecordIndex(env, kvKey, options) {
   if (!kvKey) return;
+  if (!options?.metadata) throw new TypeError('putRecordIndex requires explicit metadata');
 
   // 记录刚登记/更新 → 该 ID 的「不存在」结论立即作废，
   // 免得负缓存把一次 15 秒窗口内的新上传钉成 404。
@@ -425,34 +427,18 @@ export async function putRecordIndex(env, kvKey, options = {}) {
   // 旧副本必须立刻失效，否则下载会在 TTL 内读到过期元数据。
   await forgetRecordCache(env, [String(kvKey), options?.id]).catch(() => {});
 
-  const required = await isD1Required(env);
+  // A bound D1 remains the registration authority even if the cached
+  // admission marker becomes temporarily invisible during a provider write.
+  // Missing D1 still respects the original flag/authority fence.
+  const required = isD1Enabled(env) || await isD1Required(env);
   if (!isD1Enabled(env)) {
     if (required) throw d1Unavailable();
     return;
   }
 
-  // 快路径：metadata 已在手边，直接写
-  if (options && options.metadata) {
-    const result = await registerFileRecord(env, kvKey, options.metadata, options);
-    if (required && !result.ok) throw d1Unavailable();
-    return result;
-  }
-
-  // 慢路径：回读 KV 拿 metadata（上传点未传 metadata 时走这里）
-  if (!env?.img_url) return;
-  try {
-    const rec = hydrateKvRecord(await env.img_url.getWithMetadata(String(kvKey)));
-    if (!rec?.metadata) {
-      if (required) throw d1Unavailable();
-      console.warn('putRecordIndex: no KV metadata for', kvKey, '- skipped D1 registration');
-      return;
-    }
-    const result = await registerFileRecord(env, kvKey, rec.metadata, options);
-    if (required && !result.ok) throw d1Unavailable();
-  } catch (error) {
-    if (required) throw error;
-    console.warn('putRecordIndex: KV re-read failed for', kvKey, '-', error?.message || error);
-  }
+  const result = await registerFileRecord(env, kvKey, options.metadata, { ...options, requireConfirmed: required });
+  if (required && !result.ok) throw d1Unavailable();
+  return result;
 }
 
 /**
@@ -738,7 +724,7 @@ export async function getRecordWithKey(env, fileId, options = {}) {
 /**
  * 取文件夹统计（D1 版，直接给出 buildFolderNodes 所需的 folders 映射）。
  * @param {any} env
- * @param {{storage?: string}} [options] - 可选的存储类型筛选，下推到 SQL
+ * @param {{storage?: string, prefix?:string, requireConfirmed?:boolean}} [options] - 可选存储筛选及普通管理读取的成功回执
  * @returns {ReturnType<typeof folderFileCounts>}
  */
 export async function listFolderStats(env, options = {}) {
@@ -749,11 +735,12 @@ export async function listFolderStats(env, options = {}) {
 /**
  * 取文件夹标记列表（用于判断目录是否存在、是否有子目录）。
  * @param {any} env
+ * @param {{requireConfirmed?:boolean}} [options]
  * @returns {ReturnType<typeof listFolderMarkers>}
  */
-export async function listMarkers(env) {
+export async function listMarkers(env, options = {}) {
   if (!isD1Enabled(env)) return { folders: [], disabled: true };
-  return listFolderMarkers(env);
+  return listFolderMarkers(env, options);
 }
 
 /**
@@ -798,19 +785,20 @@ export async function folderHasContent(env, path) {
   if (!isD1Enabled(env) || !path) return { disabled: true };
 
   try {
-    const likePattern = escapeLikePath(path) + '/%';
+    // 与 KV 的 startsWith 及 D1 的目录标记删除一致：大小写、% 和 _ 均按字面量匹配。
+    const prefix = path + '/';
 
     const files = await env.DB.prepare(
       `SELECT COUNT(*) AS n FROM files
         WHERE is_folder = 0 AND trashed_at IS NULL
-          AND (folder_path = ? OR folder_path LIKE ? ESCAPE '\\')`
-    ).bind(path, likePattern).first();
+          AND (folder_path = ? OR instr(folder_path, ?) = 1)`
+    ).bind(path, prefix).first();
 
     const childMarkers = await env.DB.prepare(
       `SELECT COUNT(*) AS n FROM files
         WHERE is_folder = 1 AND trashed_at IS NULL
-          AND folder_path LIKE ? ESCAPE '\\'`
-    ).bind(likePattern).first();
+          AND instr(folder_path, ?) = 1`
+    ).bind(prefix).first();
 
     return {
       hasFiles: (files?.n || 0) > 0,
@@ -822,19 +810,50 @@ export async function folderHasContent(env, path) {
   }
 }
 
-/** 转义 LIKE 特殊字符（与 metadata-d1.js 中的实现保持一致）。 */
+/** 转义 LIKE 特殊字符。 */
 function escapeLikePath(value) {
   return String(value).replace(/[\\%_]/g, (ch) => '\\' + ch);
 }
 
 /**
- * 【新函数】列出所有「已开启分享」的文件记录（D1 版）。
- *
+ * Verify the authoritative share-list row before d1FileToKey applies its
+ * tolerant legacy defaults. A broken receipt may not become a new/empty share.
+ * @param {unknown} value
+ * @returns {value is D1FileRow}
+ */
+function isSharedRecordRow(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const row = /** @type {Record<string, unknown>} */ (value);
+  if (typeof row.id !== 'string' || !row.id ||
+      typeof row.file_name !== 'string' || !row.file_name ||
+      typeof row.storage !== 'string' || !row.storage ||
+      typeof row.file_size !== 'number' || !Number.isSafeInteger(row.file_size) || row.file_size < 0 ||
+      typeof row.uploaded_at !== 'number' || !Number.isSafeInteger(row.uploaded_at) ||
+      row.is_folder !== 0 || row.trashed_at !== null ||
+      typeof row.share_max_downloads !== 'number' || !Number.isSafeInteger(row.share_max_downloads) || row.share_max_downloads < 0 ||
+      (row.share_expires_at !== null && (typeof row.share_expires_at !== 'number' || !Number.isSafeInteger(row.share_expires_at)))) {
+    return false;
+  }
+  if (!['kv_key','storage_key','storage_extra','folder_path','share_slug','share_password_salt',
+    'share_password_hash','share_title','share_description'].every(key => row[key] === null || typeof row[key] === 'string')) {
+    return false;
+  }
+  // Retain the existing SQL scope including historical quota-only shares.
+  return row.share_slug !== null || row.share_password_hash !== null ||
+    (typeof row.share_expires_at === 'number' && row.share_expires_at > 0) || row.share_max_downloads > 0;
+}
+
+/**
+ * 列出所有「已开启分享」的文件记录（D1 版）。
  * @param {any} env
  * @returns {Promise<{files: ListedFile[], disabled?: boolean, error?: string}>}
  */
 export async function listSharedRecords(env) {
-  if (!isD1Enabled(env)) return { files: [], disabled: true };
+  const required = await isD1Required(env).catch(() => { throw d1Unavailable(); });
+  if (!isD1Enabled(env)) {
+    if (required) throw d1Unavailable();
+    return { files: [], disabled: true };
+  }
 
   try {
     // 与 share-options.js 的 hasActiveShare 语义保持一致：
@@ -852,12 +871,30 @@ export async function listSharedRecords(env) {
         ORDER BY uploaded_at DESC`
     ).all();
 
-    return { files: (rows?.results || []).map(d1FileToKey) };
+    if (rows?.success !== true || !Array.isArray(rows.results) ||
+        rows.results.some(row => !isSharedRecordRow(row)) ||
+        new Set(rows.results.map(row => row.id)).size !== rows.results.length) {
+      throw d1Unavailable();
+    }
+    return { files: rows.results.map(d1FileToKey) };
   } catch (error) {
-    if (await isD1Required(env)) throw d1Unavailable();
-    console.warn('D1 listSharedRecords failed:', error?.message || error);
-    return { files: [], disabled: true, error: error?.message };
+    if (required || await isD1Required(env).catch(() => { throw d1Unavailable(); })) throw d1Unavailable();
+    console.warn('D1 listSharedRecords unavailable before cutover');
+    return { files: [], disabled: true, error: 'Share index unavailable' };
   }
+}
+
+/** Validate the real administrative folder-member projection, before its display defaults.
+ * @param {unknown} value @returns {value is D1FileRow} */
+function isFolderListingRow(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const row = /** @type {Record<string,unknown>} */ (value);
+  return typeof row.id === 'string' && !!row.id && typeof row.file_name === 'string' && !!row.file_name &&
+    typeof row.storage === 'string' && !!row.storage && typeof row.file_size === 'number' &&
+    Number.isSafeInteger(row.file_size) && row.file_size >= 0 && typeof row.uploaded_at === 'number' &&
+    Number.isSafeInteger(row.uploaded_at) && row.is_folder === 0 && row.trashed_at === null &&
+    ['kv_key','mime','storage_key','storage_extra','folder_path'].every(key =>
+      row[key] === null || typeof row[key] === 'string');
 }
 
 /**
@@ -874,14 +911,23 @@ export async function listSharedRecords(env) {
  * @param {any} env
  * @param {string} folderPath - 已归一化的目录路径（'' 表示根目录）
  * @param {boolean} includeSubfolders
- * @param {{memberHints?:boolean, memberRow?:number}} [options] Internal row lookup for scoped folder streams.
+ * @param {{confirmed?:boolean, memberHints?:boolean, memberRow?:number}} [options] Confirmed management receipts or scoped folder member lookup.
  * @returns {Promise<{files: ListedFile[], member?:FileLookup, disabled?: boolean, error?: string}>}
  */
 export async function listRecordsInFolder(env, folderPath, includeSubfolders = false, options = {}) {
-  if (!isD1Enabled(env)) return { files: [], disabled: true };
+  const { confirmed = false, memberHints = false, memberRow } = options;
+  const scoped = memberHints || memberRow !== undefined;
+  if (!isD1Enabled(env)) {
+    if (confirmed || memberRow !== undefined) throw d1Unavailable();
+    return { files: [], disabled: true };
+  }
+  // A scoped public URL uses the same confirmed reads as ordinary management.
+  // Old direct no-DB compatibility tools keep their historical listing shape.
+  const mustConfirm = confirmed || scoped;
+  if (memberRow !== undefined && (!Number.isSafeInteger(memberRow) || memberRow <= 0)) throw d1Unavailable();
 
   const normalized = String(folderPath || '');
-  const columns = options.memberHints ? 'files.*, rowid AS bundle_row' : '*';
+  const columns = scoped ? 'files.*, rowid AS bundle_row' : '*';
   let sql = `SELECT ${columns} FROM files
               WHERE is_folder = 0 AND trashed_at IS NULL
                 AND file_name IS NOT NULL AND file_name != ''`;
@@ -896,7 +942,7 @@ export async function listRecordsInFolder(env, folderPath, includeSubfolders = f
   } else if (includeSubfolders) {
     sql += " AND (folder_path = ? OR folder_path LIKE ? ESCAPE '\\')";
     params.push(normalized, escapeLikePath(normalized) + '/%');
-    if (options.memberHints || options.memberRow !== undefined) {
+    if (scoped) {
       // SQLite LIKE folds ASCII case. Public folder access must not include a differently cased sibling.
       sql += ' AND (folder_path = ? OR substr(folder_path,1,length(?)) = ? COLLATE BINARY)';
       params.push(normalized,normalized + '/',normalized + '/');
@@ -906,28 +952,142 @@ export async function listRecordsInFolder(env, folderPath, includeSubfolders = f
     params.push(normalized);
   }
 
-  if (options.memberRow !== undefined) {
+  if (memberRow !== undefined) {
     sql += ' AND rowid = ?';
-    params.push(options.memberRow);
+    params.push(memberRow);
   } else {
     sql += ' ORDER BY uploaded_at DESC';
   }
 
   try {
-    const statement = env.DB.prepare(sql).bind(...params);
-    if (options.memberRow !== undefined) {
-      const row = await statement.first();
-      return row ? {files:[],member:{kvKey:row.kv_key || row.id,record:rowToRecord(row)}} : {files:[]};
+    const rows = await env.DB.prepare(sql).bind(...params).all();
+    if (mustConfirm && (rows?.success !== true || !Array.isArray(rows.results) ||
+        rows.results.some(row => !isFolderListingRow(row)) ||
+        new Set(rows.results.map(row => row.id)).size !== rows.results.length)) throw d1Unavailable();
+    if (scoped && (rows.results.some(row => !Number.isSafeInteger(row.bundle_row) || row.bundle_row <= 0) ||
+        new Set(rows.results.map(row => row.bundle_row)).size !== rows.results.length)) throw d1Unavailable();
+    if (memberRow !== undefined) {
+      if (rows.results.length > 1) throw d1Unavailable();
+      const row = rows.results[0];
+      if (!row) return {files:[]};
+      if (row.bundle_row !== memberRow) throw d1Unavailable();
+      return {files:[],member:{kvKey:row.kv_key || row.id,record:rowToRecord(row)}};
     }
-    const rows = await statement.all();
     return { files: (rows?.results || []).map(row => {
       const entry = d1FileToKey(row);
-      if (options.memberHints && Number.isSafeInteger(row.bundle_row) && row.bundle_row > 0) entry.bundleRow = row.bundle_row;
+      if (memberHints) entry.bundleRow = row.bundle_row;
       return entry;
     }) };
   } catch (error) {
-    if (await isD1Required(env)) throw d1Unavailable();
+    if (mustConfirm || await isD1Required(env)) throw d1Unavailable();
     console.warn('D1 listRecordsInFolder failed:', error?.message || error);
     return { files: [], disabled: true, error: error?.message };
+  }
+}
+
+/**
+ * @typedef {Omit<import('./d1-authority.js').D1Statement,'bind'> & {
+ *   bind:(...params:(string|number)[])=>SnapshotStatement,
+ *   all:()=>Promise<unknown>
+ * }} SnapshotStatement
+ * @typedef {Omit<import('./d1-authority.js').D1AuthorityEnv,'DB'> & {
+ *   DB?:{prepare:(sql:string)=>SnapshotStatement}
+ * }} SnapshotEnv
+ */
+
+/**
+ * @param {unknown} value
+ * @returns {value is Record<string, unknown>}
+ */
+function isSnapshotObject(value) {
+  return Boolean(value && typeof value === 'object' && !Array.isArray(value));
+}
+
+/**
+ * Read the complete, bounded member selection for a fixed folder share.
+ * The count and ordered key page use a single SQLite statement (one read
+ * snapshot), including an explicit count row when the directory is empty.
+ * Do not use the live listing: its payload and order serve a different API.
+ *
+ * @param {SnapshotEnv} env
+ * @param {string} folderPath Normalized directory path.
+ * @param {boolean} includeSubfolders
+ * @param {number} limit Maximum members accepted by the caller.
+ * @param {{requireD1?:boolean}} [options] A bound ordinary route pins the D1 selection source.
+ * @returns {Promise<{total:number,fileIds:string[]}|null>} null only for a historical direct tool before D1 takeover.
+ */
+export async function listAuthoritativeFolderSnapshotKeys(env, folderPath, includeSubfolders, limit, { requireD1 = false } = {}) {
+  try {
+    if (!requireD1 && !(await isD1Required(env))) return null;
+    if (!isD1Enabled(env) || !Number.isSafeInteger(limit) || limit < 1) throw d1Unavailable();
+
+    /** @type {string[]} */
+    const params = [];
+    let filter = '';
+    if (!folderPath) {
+      if (!includeSubfolders) filter = " AND (folder_path IS NULL OR folder_path = '')";
+    } else if (includeSubfolders) {
+      // BINARY lexical interval for the literal '<folder>/' prefix. '/' is
+      // immediately before '0'; unlike LIKE, this preserves case, '%' and '_'.
+      filter = ' AND (folder_path = ? OR (folder_path >= ? AND folder_path < ?))';
+      params.push(folderPath, folderPath + '/', folderPath + '0');
+    } else {
+      filter = ' AND folder_path = ?';
+      params.push(folderPath);
+    }
+    const scope = `FROM files WHERE is_folder = 0 AND trashed_at IS NULL
+                  AND file_name IS NOT NULL AND file_name != ''${filter}`;
+    // Keep the count and top-N scans separate inside the statement so SQLite
+    // need not materialize all matching keys before applying the page limit.
+    const result = await env.DB.prepare(
+      `WITH totals AS (
+         SELECT COUNT(*) AS snapshot_total ${scope}
+       ), page AS (
+         SELECT id, COALESCE(NULLIF(kv_key, ''), id) AS file_key, folder_path
+         ${scope} ORDER BY file_key COLLATE BINARY, id COLLATE BINARY LIMIT ?
+       )
+       SELECT snapshot_total, page.id, page.file_key, page.folder_path
+       FROM totals LEFT JOIN page ON 1 = 1
+       ORDER BY page.file_key COLLATE BINARY, page.id COLLATE BINARY`
+    ).bind(...params, ...params, limit).all();
+
+    if (!isSnapshotObject(result) || result.success !== true || !Array.isArray(result.results)) {
+      throw d1Unavailable();
+    }
+    /** @type {unknown[]} */
+    const rows = result.results;
+    const head = rows[0];
+    if (!isSnapshotObject(head)) throw d1Unavailable();
+    const total = head.snapshot_total;
+    if (typeof total !== 'number' || !Number.isSafeInteger(total) || total < 0 ||
+        rows.length !== Math.max(1, Math.min(total, limit))) throw d1Unavailable();
+    if (total === 0) {
+      if (head.id !== null || head.file_key !== null || head.folder_path !== null) throw d1Unavailable();
+      return { total, fileIds: [] };
+    }
+
+    /** @type {string[]} */
+    const fileIds = [];
+    /** @type {Set<string>} */
+    const seen = new Set();
+    for (const row of rows) {
+      if (!isSnapshotObject(row) || row.snapshot_total !== total ||
+          typeof row.id !== 'string' || !row.id || typeof row.file_key !== 'string' || !row.file_key ||
+          deriveIndexId(row.file_key) !== row.id || seen.has(row.file_key) ||
+          (row.folder_path !== null && typeof row.folder_path !== 'string')) throw d1Unavailable();
+      const path = typeof row.folder_path === 'string' ? row.folder_path : '';
+      const matches = folderPath === ''
+        ? includeSubfolders || path === ''
+        : path === folderPath || (includeSubfolders && path.startsWith(folderPath + '/'));
+      if (!matches) throw d1Unavailable();
+      seen.add(row.file_key);
+      fileIds.push(row.file_key);
+    }
+
+    // A caller must reject total > limit; never pass a partial selection
+    // off as the set to persist.
+    return { total, fileIds: total <= limit ? fileIds : [] };
+  } catch {
+    throw d1Unavailable();
   }
 }

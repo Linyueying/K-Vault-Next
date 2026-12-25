@@ -2,17 +2,20 @@
 import { emitOperationalEvent } from './operational-events.js';
 import { changedCount } from './d1-result.js';
 import {
-  beginD1Maintenance, endD1Maintenance, hasD1Binding, isD1Required, readD1Authority, recordD1Authority,
+  beginD1Maintenance, endD1Maintenance, hasD1Binding, isD1ConfiguredOrRecorded, recordD1Authority,
+  readCurrentD1Markers, readD1UpgradeIdentity,
 } from './d1-authority.js';
 import { ensureSchema, schemaStatus } from './schema.js';
 import { deriveIndexId, DOWNLOAD_COUNT_PREFIX, hydrateKvRecord } from './file-record.js';
 import { inferStorageType, isFolderMarker, normalizeFolderPath, shouldIncludeKey } from './file-list.js';
 import { metadataToColumns, prepareFileRecord } from './metadata-d1.js';
 import { validateVaultEnvelope } from './vault-store.js';
+import { hasTelegramMigrationLocator } from './data-consistency-telegram.js';
 
 const PAGE_SIZE = 250;
 const IMPORT_SIZE = 6;
-const VERIFICATION_VERSION = 4;
+// Pending pre-v5 verification did not check Telegram delivery locators.
+const VERIFICATION_VERSION = 5;
 const MAX_LOCATORS = 16;
 const MAX_LOCATORS_PER_KIND = 4;
 const STATE = 'SELECT * FROM deployment_d1_upgrade WHERE singleton = 1';
@@ -33,16 +36,37 @@ const TABLES = {
  * @param {{schemaHealthy?:boolean}} [options] - Reuse the caller's read-only schema check when supplied.
  */
 export async function d1UpgradeStatus(env, { schemaHealthy } = {}) {
-  const authority = await readD1Authority(env);
   if (!env?.img_url?.list || !env.img_url.put) return { phase: 'unavailable' };
-  if (!hasD1Binding(env)) return { phase: await isD1Required(env) ? 'unavailable' : 'kv' };
+  if (!hasD1Binding(env)) return { phase: await isD1ConfiguredOrRecorded(env) ? 'unavailable' : 'kv' };
+  const { authority, maintenance } = await readCurrentD1Markers(env);
+  if (authority && maintenance !== null && authority.databaseId !== maintenance) return { phase: 'binding_mismatch' };
+  const expected = authority?.databaseId ?? maintenance;
+  const identity = await readD1UpgradeIdentity(env);
+  if (expected !== null && identity?.database_id !== expected) return { phase: 'binding_mismatch' };
+  if (identity) {
+    // A lost/stale pair of markers cannot authorize adopting a database that
+    // has an active or staged/confirmed cutover. A legitimate interrupted
+    // cutover retains the matching maintenance marker. Paused/idle is distinct.
+    if (expected === null && (identity.ready_at !== null || identity.active !== 0)) return { phase: 'binding_mismatch' };
+    if (typeof identity.database_id !== 'string' || !identity.database_id.trim() ||
+        (identity.active !== 0 && identity.active !== 1)) return { phase: 'unavailable' };
+    const ready = typeof identity.ready_at === 'number' &&
+      Number.isSafeInteger(identity.ready_at) && identity.ready_at > 0 && identity.active === 0;
+    if ((authority || identity.ready_at !== null) && !ready) return { phase: 'unavailable' };
+  }
   // db-status already performed a read-only check. Only the upgrade workflow
   // may create its tables when called without a supplied schema result.
   if (!(schemaHealthy ?? (await ensureSchema(env)).ok)) return { phase: 'unavailable' };
   const row = await env.DB.prepare(STATE).first();
-  if (authority && row?.database_id !== authority.databaseId) return { phase: 'binding_mismatch' };
+  if (expected !== null && row?.database_id !== expected) return { phase: 'binding_mismatch' };
   const state = row ? JSON.parse(row.state) : {};
-  if (row?.ready_at && authority) return readyStatus(row.ready_at, state);
+  // Re-check before reporting status if another request advanced the row during
+  // the schema check. Never offer continue/cleanup to re-adopt an unproven DB.
+  if (expected === null && (row?.ready_at != null || state.active)) return { phase: 'binding_mismatch' };
+  if (authority) {
+    if (!Number.isSafeInteger(row.ready_at) || row.ready_at <= 0 || state.active) return { phase: 'unavailable' };
+    return readyStatus(row.ready_at, state);
+  }
   return progressOf(state, row?.ready_at);
 }
 
@@ -179,6 +203,44 @@ function legacyFileMetadata(entry, metadata) {
   };
 }
 
+/**
+ * Confirm local delivery metadata, not provider availability or deletability.
+ * Virtual uploads use telegram:tg_ keys. A remaining first-part file_id is
+ * not a usable ordinary-file locator when the actual manifest is missing.
+ * @param {Parameters<typeof hasTelegramMigrationLocator>[0]} row
+ * @returns {string | null} Internal equivalence marker, never returned in a report.
+ */
+function telegramMigrationLocator(row) {
+  let metadata;
+  if (hasTelegramMigrationLocator(row)) {
+    // The shared checker has already checked the stored JSON.
+    metadata = JSON.parse(row.storage_extra || '{}');
+  } else {
+    // Some historical ordinary records explicitly carried false. The
+    // stricter diagnostics infer a bare ID only in the absence of this
+    // property. Treat explicit false like absence for *validation only*;
+    // retain every other check and the original metadata.
+    if (typeof row.storage_extra !== 'string' || row.storage_extra.length > 32 * 1024 ||
+        row.kv_key !== row.storage_key) return null;
+    try { metadata = JSON.parse(row.storage_extra); } catch { return null; }
+    if (metadata?.telegramChunked !== false) return null;
+    const { telegramChunked, ...ordinary } = metadata;
+    if (!hasTelegramMigrationLocator({ ...row, storage_extra: JSON.stringify(ordinary) })) return null;
+  }
+  if (metadata.telegramChunked === true) return 'manifest';
+  const key = row.kv_key || row.storage_key || '';
+  // Direct uploads generate tg_ + 32 hex digest characters; URL imports
+  // use tg_ + timestamp + a base-36 suffix. Old index prefixes may precede
+  // either form. Do not reject a real ordinary file_id merely because it
+  // starts with the same three characters.
+  const virtualKey = /^telegram:tg_/i.test(key) ||
+    /^tg_(?:[a-f0-9]{32}|\d{13}_[a-z0-9]{0,6})\.[a-z0-9]+$/i.test(deriveIndexId(key));
+  if (virtualKey || metadata.telegramChunks != null || metadata.telegramChunkSize != null) return null;
+  // The validated ordinary locator is either an explicit Telegram file_id
+  // or the historical, unprefixed <fileId>.<ext> key.
+  return 'file:' + (metadata.telegramFileId || key.split('.')[0]);
+}
+
 function matchesLegacyFile(row, entry, metadata) {
   if (!row || row.is_folder || (row.kv_key || row.id) !== entry.key) return false;
   const columns = metadataToColumns(legacyFileMetadata(entry, metadata), entry.key);
@@ -186,9 +248,17 @@ function matchesLegacyFile(row, entry, metadata) {
       date(row.trashed_at) !== date(metadata.trashedAt) ||
       (row.trash_group || '') !== (metadata.trashTree || '') ||
       date(row.share_expires_at) !== date(columns.share_expires_at)) return false;
+  if (columns.storage === 'telegram') {
+    const source = telegramMigrationLocator({ ...columns, kv_key: entry.key });
+    if (!source || telegramMigrationLocator(row) !== source) return false;
+  }
   try {
     const extra = JSON.parse(row.storage_extra || '{}') || {};
     const legacy = JSON.parse(columns.storage_extra || '{}');
+    // The same textual file_id can resolve under a different Bot. A newly
+    // pinned Collect scope cannot be proven by a legacy unpinned mirror.
+    if (columns.storage === 'telegram' &&
+        !equalJson(extra.collectTelegram ?? null, legacy.collectTelegram ?? null)) return false;
     return Object.entries(legacy).every(([field, value]) => equalJson(extra[field], value));
   } catch { return false; }
 }
@@ -227,6 +297,11 @@ async function importFile(env, entry, metadata, state) {
     return;
   }
   const record = legacyFileMetadata(entry, metadata);
+  if (!folder && record.storageType === 'telegram' &&
+      !telegramMigrationLocator({ ...metadataToColumns(record, entry.key), kv_key: entry.key })) {
+    await noteConflict(state, 'file_metadata', entry);
+    return;
+  }
   const insert = async value => changedCount(await prepareFileRecord(env, id, entry.key, value, {
     insertOnly: true, initialTrash: date(metadata.trashedAt) || null,
   }).run());
@@ -610,14 +685,18 @@ export async function advanceD1Upgrade(env, action) {
     const row = await db.prepare(STATE).first();
     let state = JSON.parse(row.state);
     let readyAt = row.ready_at;
-    // Resume an interrupted cutover only after it has used the current checks.
+    const { authority, maintenance } = await readCurrentD1Markers(env);
+    if ((authority && authority.databaseId !== row.database_id) ||
+        (maintenance !== null && maintenance !== row.database_id) ||
+        ((state.active || readyAt) && !authority && maintenance !== row.database_id)) return { phase: 'binding_mismatch' };
+    // Resume an interrupted cutover only after it has used the current checks,
+    // not a stale positive authority cache left by an earlier confirmation.
     if (action === 'continue' && readyAt && state.verificationVersion !== VERIFICATION_VERSION &&
-        !await readD1Authority(env)) {
+        !authority) {
       readyAt = null;
       state = { manual: true, active: true };
     }
     if (cleaning) {
-      const authority = await readD1Authority(env);
       if (!readyAt || authority?.databaseId !== row.database_id) return { phase: 'binding_mismatch' };
       if (action === 'cleanup_restart') {
         if (!state.cleanup?.doneAt || !state.cleanup.retained) return readyStatus(readyAt, state);

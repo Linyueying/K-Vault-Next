@@ -25,7 +25,7 @@ test('browser: scoped share member password, thumbnail, preview, download and in
       const request=new Request(url,{method:req.method,headers:req.headers});
       const next=async()=>{
         if(name.startsWith('/s/')) return shortlink({env:f.env,request,params:{slug:name.slice(3)}});
-        if(name==='/api/share-info'||name.startsWith('/file/')||name.startsWith('/thumb/')) return f.route(request);
+        if(name==='/api/share-info'||name.startsWith('/file/')||name.startsWith('/thumb/')) return f.dispatch(request);
         if(['/share.html','/preview.html'].includes(name) || name.startsWith('/assets/')) {
           try {return new Response(await readFile(new URL('..'+name,import.meta.url)),{headers:{'Content-Type':types[extname(name)]||'application/octet-stream'}});}
           catch{return new Response(null,{status:404});}

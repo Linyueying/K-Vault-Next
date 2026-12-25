@@ -99,6 +99,7 @@ function isBlocked(paths) {
 import { serveWorkspacePage } from './utils/workspace-page.js';
 import { emitOperationalEvent } from './utils/operational-events.js';
 import { requireOperationalD1 } from './utils/d1-authority.js';
+import { missingRequiredBindings, missingBindingsResponse } from './utils/deployment-bindings.js';
 import { resolveCorsHeaders } from './utils/cors.js';
 import { getClientIp } from './utils/ratelimit.js';
 import { previewAccessGuard } from './utils/auth.js';
@@ -193,16 +194,32 @@ function localRateLimit(bucket, ip) {
   return 0;
 }
 
-/** @param {Request} request */
-function needsD1Authority(request) {
-  if (request.method === 'OPTIONS') return false;
-  const path = normalizePathname(new URL(request.url).pathname).replace(/\/+$/, '').toLowerCase();
-  // This handler checks the capability shape before its own stricter cutover guard.
-  if (path === '/api/collect') return false;
-  if (['/api/status', '/api/admin/db-status', '/api/admin/d1-upgrade', '/api/manage/login'].includes(path) ||
-      path.startsWith('/api/auth/')) return false;
-  return ['/upload', '/file', '/thumb', '/s', '/mcp', '/dav', '/api'].some(base =>
-    path === base || path.startsWith(base + '/'));
+// Only these existing handlers can help an administrator establish a session or
+// explicitly diagnose/recover a binding before takeover. Their own auth and
+// method checks still apply. The status endpoint actively probes/sweeps storage.
+const RECOVERY_METHODS = new Map([
+  ['/api/admin/db-status', ['GET', 'POST']],
+  ['/api/admin/d1-upgrade', ['GET', 'POST']],
+  ['/api/manage/login', ['GET', 'HEAD']],
+  ['/api/auth/check', ['GET']],
+  ['/api/auth/login', ['POST']],
+  ['/api/auth/logout', ['POST']],
+  ['/api/auth/passkey', ['GET', 'POST']],
+  ['/api/auth/sessions', ['GET', 'DELETE']],
+]);
+
+/** @param {Request} request @param {string[]} paths */
+function needsD1Authority(request, paths) {
+  return paths.some(candidate => {
+    const path = candidate.replace(/\/+$/, '');
+    // Only collector GET/POST can reach its stricter authority guard after
+    // credential shape checks. Other methods (including OPTIONS) still require
+    // the root gate. WebDAV OPTIONS has authentication and metadata I/O.
+    if ((path === '/api/collect' && ['GET', 'POST'].includes(request.method)) ||
+        RECOVERY_METHODS.get(path)?.includes(request.method)) return false;
+    return ['/upload', '/file', '/thumb', '/s', '/mcp', '/dav', '/api'].some(base =>
+      path === base || path.startsWith(base + '/'));
+  });
 }
 
 /** @param {SiteContext} context @returns {Promise<Response>} */
@@ -224,6 +241,11 @@ export async function onRequest(context) {
     });
   }
 
+  // A deployment without either required binding cannot run any route,
+  // including login, public reads, setup APIs and preflights. No business I/O.
+  const missing = missingRequiredBindings(context.env);
+  if (missing.length) return harden(missingBindingsResponse(context.request, paths, missing), context);
+
   const bucket = rateBuckets.find(({ matches }) => paths.some(matches));
   const ip = bucket ? (getClientIp(context.request) || 'unknown') : null;
   if (bucket) {
@@ -232,6 +254,13 @@ export async function onRequest(context) {
     if (delay) return harden(tooManyRequests(delay), context);
   }
 
+  if (needsD1Authority(context.request, paths)) {
+    try {
+      await requireOperationalD1(context.env);
+    } catch {
+      return unavailableD1Response(context);
+    }
+  }
   const hotlink = bucket?.media && context.request.method !== 'OPTIONS'
     ? await getRuntimeConfig(context.env, 'hotlink')
     : null;
@@ -239,13 +268,6 @@ export async function onRequest(context) {
     return harden(new Response('Forbidden', { status: 403 }), context, true);
   }
 
-  if (needsD1Authority(context.request)) {
-    try {
-      await requireOperationalD1(context.env);
-    } catch {
-      return unavailableD1Response(context);
-    }
-  }
   try {
     // Keep previously bookmarked .html URLs on the native entry. Do not
     // change any other public document or run upload POST on an HTML alias.
@@ -267,12 +289,14 @@ export async function onRequest(context) {
 /** @param {SiteContext} context */
 function unavailableD1Response(context) {
   emitOperationalEvent('d1_unavailable', 'request');
-  return harden(Response.json({
+  const init = {
+    status: 503, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'CDN-Cache-Control': 'no-store',
+      'Cloudflare-CDN-Cache-Control': 'no-store', 'Retry-After': '30' },
+  };
+  return harden(context.request.method === 'HEAD' ? new Response(null, init) : Response.json({
     success: false, code: 'D1_UNAVAILABLE',
-    error: '站点数据库暂不可用。请稍后重试，或在后台检查 D1 绑定。',
-  }, {
-    status: 503, headers: { 'Cache-Control': 'no-store', 'Retry-After': '30' },
-  }), context);
+    error: '站点数据库尚未接管或暂不可用。请管理员在设置的数据库升级中检查状态；不要更换原绑定或删除旧数据。',
+  }, init), context);
 }
 
 function tooManyRequests(retryAfterMs = 0) {

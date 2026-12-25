@@ -4,6 +4,7 @@ import { onRequest as router } from '../functions/_middleware.js';
 import { onRequest as admin } from '../functions/api/admin/_middleware.js';
 import { onRequest as handler } from '../functions/api/admin/db-status.js';
 import { makeMigratedEnv, wrapAsD1 } from './test-utils.mjs';
+import { unusedKV, unusedD1 } from './fixtures/deployment-binding-shapes.mjs';
 
 const auth = 'Basic ' + btoa('fixture-admin:fixture-only');
 const age = Date.now() - 4 * 86400_000;
@@ -24,7 +25,7 @@ function setup(t, authority = 'fixture-db') {
   const objects = new Map();
   const DB = wrapAsD1(_db);
   function DBTracked() {
-    return {
+    return unusedD1({
       prepare(sql) {
         assert.match(sql, /^SELECT\b/i);
         const stmt = DB.prepare(sql);
@@ -35,14 +36,14 @@ function setup(t, authority = 'fixture-db') {
           },
         };
       },
-    };
+    });
   }
   const env = { BASIC_USER:'fixture-admin', BASIC_PASS:'fixture-only', DB:DBTracked(),
-    img_url:{
+    img_url:unusedKV({
       async get(key) { return key === 'config:d1-authority' && authority ? {databaseId:authority} : null; },
       put() { assert.fail('diagnostics must not write KV'); },
       delete() { assert.fail('diagnostics must not delete KV'); },
-    },
+    }),
     R2_BUCKET:{
       async head(key) {
         probes.push(key);

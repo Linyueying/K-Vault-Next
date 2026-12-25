@@ -396,6 +396,21 @@ export function hasTelegramSigningSecret(env) {
   return getFileLinkSecrets(env).length > 0;
 }
 
+// Single-object uploads need a registered file record or an explicitly
+// configured signed direct link. This does not enable virtual multipart
+// Telegram uploads: their manifest always requires persisted metadata.
+export const TELEGRAM_DIRECT_METADATA_REQUIRED_MESSAGE =
+  'Telegram 元数据写入已关闭且未配置可用的签名直链。请启用元数据写入，或配置签名直链后再上传。';
+
+/**
+ * @param {object} env
+ * @returns {boolean}
+ */
+export function canPublishTelegramDirectUpload(env) {
+  return shouldWriteTelegramMetadata(env) ||
+    (shouldUseSignedTelegramLinks(env) && hasTelegramSigningSecret(env));
+}
+
 function truncateFileName(fileName, limit = 180) {
   if (!fileName) return "";
   const str = String(fileName);

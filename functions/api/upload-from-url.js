@@ -17,6 +17,8 @@ import {
   buildTelegramDirectLink,
   buildTelegramBotApiUrl,
   buildTelegramDirectId,
+  canPublishTelegramDirectUpload,
+  TELEGRAM_DIRECT_METADATA_REQUIRED_MESSAGE,
   deleteTelegramMessagesBatch,
   getTelegramUploadMethodAndField,
   pickTelegramFileId,
@@ -492,6 +494,15 @@ async function mirrorUrl(context, body, { signal, report, guestLimit, shareOptio
       if (totalBytes > maxBytes) throw remoteSizeError(maxBytes);
       if (storage === 'telegram' && shareOptions && !shouldWriteTelegramMetadata(env)) {
         throw new RemoteUploadError(409, '当前 Telegram 元数据写入已关闭，无法设置分享保护。');
+      }
+      // Evaluate the selected destination, not the requested preference: an
+      // already selected R2/S3 fallback must retain its normal transfer.
+      if (storage === 'telegram' && !canPublishTelegramDirectUpload(env)) {
+        void remote.body?.cancel().catch(() => {});
+        const denied = jsonResponse({ error: TELEGRAM_DIRECT_METADATA_REQUIRED_MESSAGE,
+          code: 'TELEGRAM_METADATA_REQUIRED', retryable: false }, 409);
+        denied.headers.set('Cache-Control', 'no-store');
+        return denied;
       }
       if (!isUploadBackendConfigured(storage, env)) {
         throw new RemoteUploadError(400, `${storage} 未配置`);

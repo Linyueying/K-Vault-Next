@@ -1,5 +1,6 @@
 // @ts-check
 import { ensureSchema } from './schema.js';
+import { d1Unavailable } from './d1-authority.js';
 
 /**
  * 合集分享的 D1 数据访问层（对应 migrations/0003_share_bundles.sql）。
@@ -122,6 +123,15 @@ export async function readBundleRecord(env, slug, { strict = false } = {}) {
       const members = await env.DB.prepare(
         'SELECT file_id FROM bundle_files WHERE bundle_slug = ? ORDER BY position ASC, file_id ASC'
       ).bind(String(slug)).all();
+      // A receipt that failed or cannot prove the complete current
+      // membership is not authorization. Historical direct non-strict
+      // reads retain their compatibility behavior.
+      if (strict && (members?.success !== true || !Array.isArray(members.results) ||
+          members.results.some(row => !row || typeof row !== 'object' || Array.isArray(row) ||
+            !Object.hasOwn(row, 'file_id') || typeof row.file_id !== 'string' || !row.file_id.trim()) ||
+          new Set(members.results.map(row => row.file_id)).size !== members.results.length)) {
+        throw d1Unavailable();
+      }
       fileIds = rowsToFileIds(members?.results);
     }
 
@@ -131,6 +141,25 @@ export async function readBundleRecord(env, slug, { strict = false } = {}) {
     console.warn('D1 readBundleRecord failed:', error?.message || error);
     return null;
   }
+}
+
+/**
+ * D1 batch resolution alone does not confirm each statement. Only the
+ * unconditional header upsert and member insert have exact change counts;
+ * removing previous members may legitimately change zero rows.
+ * @param {unknown} result
+ * @param {number|null} expectedChanges
+ * @returns {boolean}
+ */
+function confirmedBundleStatement(result, expectedChanges) {
+  if (!result || typeof result !== 'object' || Array.isArray(result) ||
+      !('success' in result) || result.success !== true) {
+    return false;
+  }
+  if (expectedChanges === null) return true;
+  const meta = 'meta' in result ? result.meta : null;
+  return Boolean(meta && typeof meta === 'object' && !Array.isArray(meta) &&
+    'changes' in meta && meta.changes === expectedChanges);
 }
 
 /**
@@ -202,7 +231,22 @@ export async function writeBundleRecord(env, bundle) {
         'INSERT INTO bundle_files (bundle_slug, position, file_id) SELECT ?, key, value FROM json_each(?)'
       ).bind(slug, JSON.stringify(fileIds)));
     }
-    await env.DB.batch(statements);
+    /** @type {unknown} */
+    const response = await env.DB.batch(statements);
+    if (!Array.isArray(response) || response.length !== statements.length) {
+      throw new Error('D1 bundle write receipt incomplete');
+    }
+    /** @type {unknown[]} */
+    const receipts = response;
+    // SQLite counts the unconditional upsert as one change even when values
+    // are unchanged, and the INSERT uses the already de-duplicated fileIds.
+    // Missing/negative receipts do not authorize replay or compensation:
+    // the database may already have committed the entire batch.
+    if (!confirmedBundleStatement(receipts[0], 1) ||
+        !confirmedBundleStatement(receipts[1], null) ||
+        (type === 'files' && !confirmedBundleStatement(receipts[2], fileIds.length))) {
+      throw new Error('D1 bundle write receipt unconfirmed');
+    }
 
     return { ok: true };
   } catch (error) {
@@ -233,6 +277,26 @@ export async function deleteBundleRecord(env, slug) {
   }
 }
 
+/** @param {unknown} value @returns {value is BundleRow} */
+function isBundleListingRow(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const row = /** @type {Record<string,unknown>} */ (value);
+  return typeof row.slug === 'string' && !!row.slug && (row.type === 'files' || row.type === 'folder') &&
+    (row.include_subfolders === 0 || row.include_subfolders === 1) &&
+    typeof row.created_at === 'number' && Number.isSafeInteger(row.created_at) &&
+    typeof row.expires_at === 'number' && Number.isSafeInteger(row.expires_at) &&
+    ['folder_path','password_salt','password_hash','label','title','description'].every(key =>
+      row[key] === null || typeof row[key] === 'string');
+}
+
+/** @param {unknown} value @returns {value is {bundle_slug:string,file_id:string}} */
+function isBundleListingMember(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const row = /** @type {Record<string,unknown>} */ (value);
+  return typeof row.bundle_slug === 'string' && !!row.bundle_slug &&
+    typeof row.file_id === 'string' && !!row.file_id;
+}
+
 /**
  * 列出全部合集（含各自成员）。
  *
@@ -241,16 +305,23 @@ export async function deleteBundleRecord(env, slug) {
  * 一条取全部合集，一条取全部成员后按 slug 分组。
  *
  * @param {any} env
+ * @param {{confirmed?:boolean}} [options] Require complete, well-shaped query receipts for management listing.
  * @returns {Promise<{bundles: BundleRecord[], disabled?: boolean, error?: string}>}
  */
-export async function listBundleRecords(env) {
-  await ensureSchema(env);
+export async function listBundleRecords(env, { confirmed = false } = {}) {
+  const schema = await ensureSchema(env);
   if (!isD1Enabled(env)) return { bundles: [], disabled: true };
+  if (confirmed && !schema.ok) return { bundles: [], error: 'Bundle index unavailable' };
 
   try {
     const rows = await env.DB.prepare(
       'SELECT * FROM bundles ORDER BY created_at DESC'
     ).all();
+    if (confirmed && (rows?.success !== true || !Array.isArray(rows.results) ||
+        rows.results.some(row => !isBundleListingRow(row)) ||
+        new Set(rows.results.map(row => row.slug)).size !== rows.results.length)) {
+      return { bundles: [], error: 'Bundle index unavailable' };
+    }
     const all = rows?.results || [];
     if (!all.length) return { bundles: [] };
 
@@ -259,6 +330,11 @@ export async function listBundleRecords(env) {
       'SELECT bundle_slug, file_id FROM bundle_files ORDER BY bundle_slug ASC, position ASC, file_id ASC'
     ).all();
 
+    if (confirmed && (memberRows?.success !== true || !Array.isArray(memberRows.results) ||
+        memberRows.results.some(row => !isBundleListingMember(row)) ||
+        new Set(memberRows.results.map(row => JSON.stringify([row.bundle_slug,row.file_id]))).size !== memberRows.results.length)) {
+      return { bundles: [], error: 'Bundle members unavailable' };
+    }
     const bySlug = new Map();
     for (const m of memberRows?.results || []) {
       const key = String(m.bundle_slug || '');
@@ -275,6 +351,7 @@ export async function listBundleRecords(env) {
 
     return { bundles };
   } catch (error) {
+    if (confirmed) return { bundles: [], error: 'Bundle index unavailable' };
     console.warn('D1 listBundleRecords failed:', error?.message || error);
     return { bundles: [], error: error?.message };
   }

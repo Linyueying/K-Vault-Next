@@ -23,7 +23,7 @@ import {
   listBundleRecords,
   isSlugTaken,
 } from '../functions/utils/bundle-store.js';
-import { listRecordsInFolder } from '../functions/utils/file-record.js';
+import { listRecordsInFolder, listAuthoritativeFolderSnapshotKeys } from '../functions/utils/file-record.js';
 import {
   readBundle,
   writeBundle,
@@ -34,6 +34,14 @@ import {
 } from '../functions/utils/share-bundle.js';
 import { makeMigratedEnv } from './test-utils.mjs';
 import { onRequest as readShareInfo } from '../functions/api/share-info.js';
+import { parseBundleMember, resolveBundleMember } from '../functions/utils/bundle-member.js';
+import { onRequest as manageBundle } from '../functions/api/manage/share-bundle.js';
+import { ensureSchema } from '../functions/utils/schema.js';
+import { onRequest as rootMiddleware } from '../functions/_middleware.js';
+import { onRequest as listManagementBundles } from '../functions/api/manage/share-bundles.js';
+import { onRequest as manageMiddleware } from '../functions/api/manage/_middleware.js';
+import { invalidateFileList } from '../functions/utils/file-list.js';
+import { recordD1Authority, requireOperationalD1 } from '../functions/utils/d1-authority.js';
 
 let pass = 0;
 let fail = 0;
@@ -71,6 +79,688 @@ function seedFile(env, { id, folder = null, name = 'f.png' }) {
        file_size, folder_path, uploaded_at)
      VALUES (?,?,?,?,?,?,?,?,?)`
   ).run(id, `r2:${id}`, 0, 'r2', id, name, 100, folder, 1000);
+}
+
+// The new snapshot query is executed by SQLite, including its real COUNT and
+// ORDER/LIMIT. The shared fixture now models the normal all() success
+// receipt; only the targeted fault injector may replace that receipt.
+async function makeSnapshotEnv({ authoritative = true, force = false } = {}) {
+  invalidateFileList();
+  const env = makeEnv();
+  if (force) env.KVAULT_REQUIRE_D1 = '1';
+  else if (authoritative) {
+    env._db.prepare("INSERT INTO deployment_d1_upgrade(singleton,database_id,state,ready_at) VALUES(1,?,'{}',1)")
+      .run('snapshot-fixture');
+    const get = env.img_url.get.bind(env.img_url);
+    env.img_url.get = async (key, type) => {
+      const value = await get(key);
+      return type === 'json' && typeof value === 'string' ? JSON.parse(value) : value;
+    };
+    await env.img_url.put('config:d1-migration', 'snapshot-fixture');
+    await recordD1Authority(env, 'snapshot-fixture');
+    await env.img_url.delete('config:d1-migration');
+    await requireOperationalD1(env);
+  }
+  const trace = { lists: 0, queries: [], fault: null };
+  env.img_url.list = async ({ prefix = '', limit = 1000 } = {}) => {
+    trace.lists += 1;
+    const keys = [...env.img_url._map].filter(([name]) => name.startsWith(prefix))
+      .sort(([a], [b]) => Buffer.compare(Buffer.from(a), Buffer.from(b)))
+      .slice(0, limit).map(([name, entry]) => ({ name, metadata: entry.metadata }));
+    return { keys, list_complete: true };
+  };
+  const db = env.DB;
+  env.DB = {
+    ...db,
+    prepare(sql) {
+      const stmt = db.prepare(sql);
+      if (!sql.includes('snapshot_total')) return stmt;
+      return {
+        bind(...args) {
+          const bound = stmt.bind(...args);
+          return {
+            async all() {
+              const response = await bound.all();
+              trace.queries.push({ sql, args, rows: response.results.length });
+              return trace.fault ? trace.fault(response) : response;
+            },
+          };
+        },
+      };
+    },
+  };
+  return { env, trace };
+}
+
+async function snapshot(env, options = {}) {
+  const response = await manageBundle({
+    env,
+    request: new Request('https://local.test/api/manage/share-bundle', {
+      method: 'POST',
+      body: JSON.stringify({ slug: 'snapshot', live: false, folderPath: '', ...options }),
+    }),
+  });
+  return { response, body: await response.json() };
+}
+
+function persistedSnapshot(env, slug = 'snapshot') {
+  return env._db.prepare(
+    'SELECT file_id FROM bundle_files WHERE bundle_slug = ? ORDER BY position'
+  ).all(slug).map(row => row.file_id);
+}
+
+async function checkFolderSnapshots() {
+  console.log('[L] 权威 D1 目录快照：真实成员、完整计数、固定顺序和明确失败');
+  const folder = 'A%_中';
+  {
+    const { env, trace } = await makeSnapshotEnv();
+    seedFile(env, { id: 'z', folder, name: 'local.png' });
+    seedFile(env, { id: 'a', folder: folder + '/子' });
+    seedFile(env, { id: 'fallback', folder });
+    env._db.prepare("UPDATE files SET kv_key = '' WHERE id = 'fallback'").run();
+    seedFile(env, { id: 'null-key', folder });
+    env._db.prepare("UPDATE files SET kv_key = NULL WHERE id = 'null-key'").run();
+    seedFile(env, { id: 'moved', folder: 'elsewhere' });
+    seedFile(env, { id: 'trashed', folder });
+    env._db.prepare("UPDATE files SET trashed_at = 1000 WHERE id = 'trashed'").run();
+    seedFile(env, { id: 'folder-marker', folder });
+    env._db.prepare("UPDATE files SET is_folder = 1 WHERE id = 'folder-marker'").run();
+    seedFile(env, { id: 'unnamed', folder, name: '' });
+    for (const [id, fp] of [
+      ['case', 'a%_中/子'], ['wildcards', 'AXY中/子'], ['sibling', folder + '0/子'],
+      ['case-exact', 'a%_中'], ['unicode', 'A%_中间/子'],
+      ['root-null', null], ['root-empty', ''],
+    ]) seedFile(env, { id, folder: fp });
+
+    for (const key of ['r2:moved', 'r2:trashed', 'r2:old-only']) {
+      await env.img_url.put(key, '', { metadata: { fileName: key, TimeStamp: 1000, folderPath: folder } });
+    }
+    const expected = ['fallback', 'null-key', 'r2:a', 'r2:z'];
+    const created = await snapshot(env, { folderPath: folder, includeSubfolders: true });
+    check('D1-only 完整成员不漏选，陈旧 KV、回收站、相邻树和标记不入合集',
+      created.response.status === 200 && created.body.fileIds?.join(',') === expected.join(',') &&
+      created.body.scanned === 4 && created.body.fileCount === 4 && created.body.accepted === 4 &&
+      created.body.type === 'files' && created.body.live === false && created.body.capped === false &&
+      persistedSnapshot(env).join(',') === expected.join(','));
+    check('单一 D1 目录快照读取、权威路径零 KV LIST',
+      trace.queries.length === 1 && trace.queries[0].rows === 4 && trace.lists === 0);
+    const exact = await snapshot(env, { slug: 'exact', folderPath: folder });
+    check('非递归仅选本目录，保留实际 key 与裸 ID fallback',
+      exact.response.status === 200 && exact.body.fileIds?.join(',') === 'fallback,null-key,r2:z');
+    const root = await snapshot(env, { slug: 'root', folderPath: '' });
+    check('根目录同时匹配 NULL 和空串，不包括子目录',
+      root.response.status === 200 && root.body.fileIds?.join(',') === 'r2:root-empty,r2:root-null');
+    const all = await snapshot(env, { slug: 'all', includeSubfolders: true });
+    check('根目录递归包含全部活跃文件，不含隐藏标记和回收站',
+      all.response.status === 200 && all.body.fileCount === 12 && !all.body.fileIds?.includes('r2:trashed'));
+    const empty = await snapshot(env, { slug: 'empty', folderPath: 'no-such-folder' });
+    check('明确空快照仍返回400且不创建；实时空目录仍允许分享',
+      empty.response.status === 400 && empty.body.error === 'VALIDATION_FAILED' &&
+      persistedSnapshot(env, 'empty').length === 0 &&
+      env._db.prepare("SELECT COUNT(*) AS n FROM bundles WHERE slug = 'empty'").get().n === 0 &&
+      (await snapshot(env, { slug: 'empty-live', folderPath: 'no-such-folder', live: true })).response.status === 200);
+    seedFile(env, { id: 'later', folder });
+    env._db.prepare("UPDATE files SET folder_path = 'elsewhere' WHERE id = 'z'").run();
+    const read = await readShareInfo({ env, request: new Request('https://local.test/api/share-info?b=snapshot') });
+    const readBody = await read.json();
+    const saved = await readBundle(env, 'snapshot');
+    const targets = readBody.files.map(row => parseBundleMember(row.fileUrl.slice('/file/'.length)));
+    const resolved = await Promise.all(targets.map(target => target && resolveBundleMember(env, saved, target)));
+    check('公开分享读取保持原 fileIds 顺序和实际成员定位，仅下发合集作用域地址',
+      read.status === 200 && readBody.expectedCount === 4 && readBody.files.length === 4 &&
+      targets.every((target, index) => target?.slug === 'snapshot' && target.kind === 's' && target.index === index) &&
+      resolved.every(hit => hit?.record?.metadata) &&
+      resolved.map(hit => hit?.kvKey).join(',') === expected.join(',') &&
+      readBody.files.every((row, index) => !row.fileUrl.includes(encodeURIComponent(expected[index]))));
+    check('创建后成员固定，目录后续变化不改已保存的快照',
+      persistedSnapshot(env).join(',') === expected.join(','));
+    for (const id of ['😁', 'z-e', '\uE000', 'A-e']) seedFile(env, { id, folder: 'key-order' });
+    const ordered = await snapshot(env, { slug: 'key-order', folderPath: 'key-order' });
+    check('非 ASCII key 按旧 KV 字节字典序（非 JS UTF-16 顺序）',
+      ordered.response.status === 200 && ordered.body.fileIds?.join(',') === ['r2:A-e','r2:z-e','r2:\uE000','r2:😁'].join(','));
+    env._db.close();
+  }
+  {
+    const { env, trace } = await makeSnapshotEnv({ force: true });
+    for (let i = 0; i < 100; i++) seedFile(env, { id: 'cap' + String(i).padStart(3, '0') });
+    const boundary = await snapshot(env);
+    check('恰好100个可创建，响应与持久化均完整',
+      boundary.response.status === 200 && boundary.body.fileCount === 100 &&
+      persistedSnapshot(env).length === 100 && trace.queries[0]?.rows === 100);
+    for (let i = 100; i < 137; i++) seedFile(env, { id: 'cap' + String(i).padStart(3, '0') });
+    const excess = await snapshot(env, { slug: 'too-many' });
+    check('137个明确拒绝、报告实际总数（不是101），不会截断到100或写入新合集',
+      excess.response.status === 400 && excess.body.messages?.[0]?.includes('137') &&
+      trace.queries[1]?.rows <= 100 && env._db.prepare("SELECT COUNT(*) AS n FROM bundles WHERE slug = 'too-many'").get().n === 0);
+    check('超过上限的更新不会替换原快照',
+      (await snapshot(env, { action: 'update' })).response.status === 400 &&
+      persistedSnapshot(env).length === 100 && trace.lists === 0);
+    env._db.close();
+  }
+  {
+    const { env, trace } = await makeSnapshotEnv();
+    seedFile(env, { id: 'one', folder: 'docs' });
+    seedFile(env, { id: 'two', folder: 'docs' });
+    await writeBundle(env, { slug: 'snapshot', fileIds: ['old-member'] });
+    for (const [label, fault] of [
+      ['D1异常', () => { throw new Error('fixture query unavailable'); }],
+      ['否定回执', r => ({ ...r, success: false })],
+      ['缺成功标记', r => ({ results: r.results })],
+      ['畸形成功标记', r => ({ ...r, success: 'true' })],
+      ['缺结果集', r => ({ success: true })],
+      ['缺计数行', r => ({ ...r, results: [] })],
+      ['错误计数类型', r => ({ ...r, results: r.results.map(row => ({ ...row, snapshot_total: '2' })) })],
+      ['截断页', r => ({ ...r, results: r.results.slice(0, 1) })],
+      ['重复成员', r => ({ ...r, results: [r.results[0], r.results[0]] })],
+      ['不同计数', r => ({ ...r, results: [{ ...r.results[0], snapshot_total: 1 }, r.results[1]] })],
+      ['键与索引身份不匹配', r => ({ ...r, results: [{ ...r.results[0], file_key: 'r2:elsewhere' }, r.results[1]] })],
+      ['不合法键', r => ({ ...r, results: [{ ...r.results[0], file_key: '' }, r.results[1]] })],
+      ['跨目录成员', r => ({ ...r, results: [{ ...r.results[0], folder_path: 'DOCS' }, r.results[1]] })],
+    ]) {
+      trace.fault = fault;
+      const result = await snapshot(env, { action: 'update', folderPath: 'docs' });
+      check(label + ' → 503、no-store、不退 KV、不覆盖既有合集',
+        result.response.status === 503 && result.body.error === 'D1_UNAVAILABLE' &&
+        result.response.headers.get('Cache-Control')?.includes('no-store') &&
+        persistedSnapshot(env).join(',') === 'old-member' && trace.lists === 0);
+    }
+    trace.fault = r => ({ ...r, results: [{ ...r.results[0], file_key: 'unexpected' }] });
+    check('空目录计数行畸形 → 503 而非假空400',
+      (await snapshot(env, { action: 'update', folderPath: 'empty' })).response.status === 503 &&
+      persistedSnapshot(env).join(',') === 'old-member');
+    trace.fault = null;
+    env._db.prepare("UPDATE files SET kv_key = 'r2:one' WHERE id = 'two'").run();
+    check('数据库真实重复 key 不被静默去重写出不完整合集',
+      (await snapshot(env, { action: 'update', folderPath: 'docs' })).response.status === 503 &&
+      persistedSnapshot(env).join(',') === 'old-member');
+    env._db.close();
+  }
+  {
+    const { env, trace } = await makeSnapshotEnv();
+    delete env.DB;
+    check('权威标记仍在但 D1 缺失 → 503，不扫旧KV也不写合集',
+      (await snapshot(env)).response.status === 503 && trace.lists === 0 &&
+      env.img_url._map.size === 1 && env._db.prepare('SELECT COUNT(*) AS n FROM bundles').get().n === 0);
+    env._db.close();
+  }
+  {
+    const { env, trace } = await makeSnapshotEnv({ authoritative: false });
+    env.img_url.get = async () => { throw new Error('fixture authority marker unavailable'); };
+    // Explicit historical internal-tool probe still distinguishes unknown mode.
+    let unknown=false;
+    try { await listAuthoritativeFolderSnapshotKeys(env,'',false,100); }
+    catch(error) {unknown=error?.code==='D1_UNAVAILABLE';}
+    check('接管状态未知的历史直接helper拒绝回退',unknown&&trace.lists===0);
+    delete env.DB;
+    check('无法确认权威源 → 503，不将未知状态降级成KV',
+      (await snapshot(env)).response.status === 503 && trace.lists === 0 &&
+      env._db.prepare('SELECT COUNT(*) AS n FROM bundles').get().n === 0);
+    env._db.close();
+  }
+  {
+    const { env, trace } = await makeSnapshotEnv({ authoritative: false });
+    seedFile(env, { id: 'new-d1', folder: 'docs' });
+    await env.img_url.put('r2:legacy', '', { metadata: { fileName: 'old.png', TimeStamp: 1000, folderPath: 'docs' } });
+    check('未接管历史直接helper保留兼容选择',await listAuthoritativeFolderSnapshotKeys(env,'docs',false,100)===null);
+    // The legacy direct no-DB tool retains its original KV result. Unready
+    // ordinary HTTP with a bound DB is rejected by root admission instead.
+    delete env.DB;
+    const old = await snapshot(env, { folderPath: 'docs' });
+    check('未接管迁移期保留旧 KV 可见成员及原接口',
+      old.response.status === 200 && old.body.fileIds?.join(',') === 'r2:legacy' &&
+      trace.queries.length === 0 && trace.lists === 1);
+    env._db.close();
+  }
+}
+
+// Ordinary authorized POSTs on a disposable migrated SQLite database. The
+// first request is admitted by root; a second normal request sees the
+// authority marker temporarily hidden by the fixture. No marker or real
+// file is modified, and only synthetic bundle records can be created.
+async function checkBoundFolderSnapshotAfterAdmission() {
+  console.log('[M] 管理已入场固定目录快照：绑定D1不随并发标记读取变化');
+  const folder='A%_中';
+  for (const [label,count,readFault,healthyStatus] of [
+    ['健康D1的固定成员',2,null,200],
+    ['实际空目录',0,null,400],
+    ['实际137条超限',137,null,400],
+    ['D1选择查询抛错',2,()=>{throw Error('fixture snapshot read unavailable')},503],
+    ['D1选择无成功回执',2,r=>({results:r.results}),503],
+  ]) {
+    const {env,trace}=await makeSnapshotEnv();
+    env.BASIC_USER='fixture-admin';env.BASIC_PASS='fixture-pass';env.DISABLE_RATE_LIMIT='true';
+    for(let i=0;i<count;i++)seedFile(env,{id:'fixture-'+String(i).padStart(3,'0'),folder:i%2?folder+'/子':folder});
+    seedFile(env,{id:'outside',folder:'a%_中/子'});
+    await env.img_url.put('r2:old-only','',{metadata:{fileName:'old.txt',TimeStamp:1,folderPath:folder,storageType:'r2'}});
+    const originalFiles=JSON.stringify(env._db.prepare('SELECT * FROM files ORDER BY id').all());
+    let hidden=false,concurrent,admitted=0,oldReads=0;
+    const get=env.img_url.get.bind(env.img_url),getMeta=env.img_url.getWithMetadata.bind(env.img_url);
+    env.img_url.get=async(key,type)=>{
+      if(hidden&&key==='config:d1-authority')return null;
+      if(/^(r2:|folder:|bundle:|bundle_slug:|share_slug:)/.test(key))oldReads++;
+      return get(key,type);
+    };
+    env.img_url.getWithMetadata=async key=>{
+      if(/^(r2:|folder:|bundle:|bundle_slug:|share_slug:)/.test(key))oldReads++;
+      return getMeta(key);
+    };
+    const send=async(slug,transition=false)=>{
+      const request=new Request('https://synthetic.invalid/api/manage/share-bundle',{method:'POST',headers:{Authorization:'Basic '+btoa('fixture-admin:fixture-pass'),'Content-Type':'application/json'},
+        body:JSON.stringify({slug,live:false,folderPath:folder,includeSubfolders:true})});
+      const ctx={env,request,data:{}};ctx.next=()=>manageBundle(ctx);
+      const response=await rootMiddleware({...ctx,next:async()=>{
+        admitted++;if(transition){hidden=true;trace.fault=readFault;concurrent=await send('concurrent-fixture')}
+        return manageMiddleware[0]({...ctx,next:()=>manageMiddleware[1](ctx)});
+      }});
+      return {status:response.status,headers:response.headers,body:await response.json()};
+    };
+    const control=await send('control-fixture');
+    const existing=JSON.stringify(env._db.prepare("SELECT * FROM bundles WHERE slug='control-fixture'").get());
+    const existingMembers=JSON.stringify(persistedSnapshot(env,'control-fixture'));
+    const reads=trace.queries.length;
+    const selected=await send('selected-fixture',true);
+    const row=env._db.prepare("SELECT * FROM bundles WHERE slug='selected-fixture'").get();
+    const expected=['r2:fixture-000','r2:fixture-001'];
+    const ids=persistedSnapshot(env,'selected-fixture');
+    const correct=healthyStatus===200?Boolean(row)&&selected.body.fileIds?.join(',')===expected.join(',')&&
+      selected.body.fileCount===2&&selected.body.scanned===2&&ids.join(',')===expected.join(','):
+      !row&&ids.length===0&&(count!==137||selected.body.messages?.[0]?.includes('137'));
+    check(label+'：真实固定D1选择／上限不变，故障不写新合集，零旧KV读取',
+      control.status===(count===2?200:400)&&concurrent.status===503&&concurrent.body.code==='D1_UNAVAILABLE'&&admitted===2&&
+      selected.status===healthyStatus&&correct&&selected.headers.get('Cache-Control')?.includes('no-store')&&
+      trace.queries.length===reads+1&&trace.lists===0&&oldReads===0&&
+      !env._db.prepare("SELECT 1 FROM bundles WHERE slug='concurrent-fixture'").get()&&
+      JSON.stringify(env._db.prepare("SELECT * FROM bundles WHERE slug='control-fixture'").get())===existing&&
+      JSON.stringify(persistedSnapshot(env,'control-fixture'))===existingMembers&&
+      JSON.stringify(env._db.prepare('SELECT * FROM files ORDER BY id').all())===originalFiles&&
+      env.img_url._map.has('config:d1-authority')&&env.img_url._map.has('r2:old-only'),
+      JSON.stringify({status:selected.status,ids,lists:trace.lists,oldReads,queries:trace.queries.length-reads}));
+    env._db.close();
+  }
+}
+
+// Only ordinary, authorized management GETs with synthetic rows; never query
+// the public sharing route, any actual account, or storage provider here.
+async function managementBundleList(env, path = '/api/manage/share-bundles', confirmed = true) {
+  env.BASIC_USER = 'fixture-admin'; env.BASIC_PASS = 'fixture-pass'; env.DISABLE_RATE_LIMIT = 'true';
+  if (confirmed) await requireOperationalD1(env);
+  const request = new Request('https://synthetic.invalid' + path, {
+    headers: { Authorization: 'Basic ' + btoa('fixture-admin:fixture-pass') },
+  });
+  const ctx = { env, request, data: {} };
+  ctx.next = () => listManagementBundles(ctx);
+  const response = await manageMiddleware[0]({ ...ctx, next: () => manageMiddleware[1](ctx) });
+  return { status: response.status, headers: response.headers, body: await response.json() };
+}
+
+async function checkConfirmedManagementBundleList() {
+  console.log('[M] 权威管理合集列表：主行、固定成员、实时成员与逐项读明确确认');
+  const { env, trace } = await makeSnapshotEnv();
+  seedFile(env, { id: 'one', folder: 'docs', name: 'one.txt' });
+  seedFile(env, { id: 'two', folder: 'docs', name: 'two.txt' });
+  await writeBundle(env, { slug: 'fixed-admin', type: 'files', fileIds: ['r2:two','missing','r2:one'], title: '固定', createdAt: 10 });
+  await writeBundle(env, { slug: 'live-admin', type: 'folder', folderPath: 'docs', includeSubfolders: false, createdAt: 20 });
+  await writeBundle(env, { slug: 'empty-live', type: 'folder', folderPath: 'not-found', createdAt: 30 });
+  // Historical shell/orphan rows were already omitted from the list. They
+  // are not cleaned up or reinterpreted as successful members by this repair.
+  env._db.prepare("INSERT INTO bundles (slug,type,created_at) VALUES('legacy-shell','files',40)").run();
+  env._db.prepare("INSERT INTO bundle_files (bundle_slug,file_id,position) VALUES('legacy-orphan','old-id',0)").run();
+  const persisted = () => JSON.stringify({ headers: env._db.prepare('SELECT * FROM bundles ORDER BY slug').all(),
+    members: env._db.prepare('SELECT * FROM bundle_files ORDER BY bundle_slug,position,file_id').all(),
+    files: env._db.prepare('SELECT * FROM files ORDER BY id').all() });
+  const before = persisted();
+  let stage = '', fault = null;
+  const prepare = env.DB.prepare.bind(env.DB);
+  env.DB.prepare = sql => {
+    const base = prepare(sql);
+    const kind = sql.includes('SELECT * FROM bundles ORDER BY') ? 'headers'
+      : sql.includes('SELECT bundle_slug, file_id FROM bundle_files') ? 'members'
+      : sql.includes('SELECT * FROM files') && sql.includes('folder_path = ?') ? 'live'
+      : sql.startsWith('SELECT * FROM files WHERE id = ? LIMIT 1') ? 'fixed' : '';
+    if (!stage || stage !== kind) return base;
+    const wrap = stmt => ({ ...stmt, async all() { return fault(await stmt.all()); },
+      async first() { const row = await stmt.first(); return row ? fault(row) : row; } });
+    return { ...wrap(base), bind(...args) { return wrap(base.bind(...args)); } };
+  };
+  const list = () => managementBundleList(env);
+  const normal = await list();
+  const fixed = normal.body.bundles?.find(b => b.slug === 'fixed-admin');
+  const live = normal.body.bundles?.find(b => b.slug === 'live-admin');
+  const empty = normal.body.bundles?.find(b => b.slug === 'empty-live');
+  check('正常明确响应保持固定顺序、真实缺失、实时成员、空目录及历史空壳排除',
+    normal.status === 200 && normal.body.source === 'd1' && normal.body.count === 3 &&
+    normal.body.bundles.map(b => b.slug).join(',') === 'empty-live,live-admin,fixed-admin' &&
+    fixed?.files.map(f => f.fileName).join(',') === 'two.txt,one.txt' && fixed.missingCount === 1 &&
+    live?.fileCount === 2 && empty?.fileCount === 0 && normal.body.stats?.totalFiles === 4 &&
+    normal.body.stats?.missingFiles === 1 && trace.lists === 0 && persisted() === before);
+  const noStats = await managementBundleList(env, '/api/manage/share-bundles?includeStats=0');
+  check('原 includeStats=0、无公开成员标识及无写入',noStats.status===200 &&
+    noStats.body.count===3 && !Object.hasOwn(noStats.body,'stats') &&
+    Object.keys(fixed.files[0]).sort().join(',')==='fileName,fileSize,fileType,storageType' && persisted()===before);
+  const standardFaults = [
+    ['负回执', r => ({ success: false, results: [] })],
+    ['缺成功确认', r => ({ results: r.results })],
+    ['错误成功类型', r => ({ ...r, success: 'true' })],
+    ['缺结果数组', r => ({ success: true })],
+    ['查询异常', () => { throw Error('fixture read unavailable'); }],
+  ];
+  const bad = {
+    headers: ['畸形合集主行', r => ({ ...r, results: [{ ...r.results[0], slug: null }] })],
+    members: ['畸形成员标识', r => ({ ...r, results: [{ ...r.results[0], file_id: 17 }] })],
+    live: ['畸形实时成员行', r => ({ ...r, results: [{ ...r.results[0], file_name: 42 }] })],
+  };
+  for (const section of ['headers','members','live']) {
+    stage = section;
+    for (const [label, fn] of [...standardFaults, bad[section], ['重复行', r => ({ ...r, results: [r.results[0], r.results[0]] })]]) {
+      fault = fn;
+      const failed = await list();
+      check(section + ' ' + label + ' → 503/no-store、不报空/部分成功、不回退KV或写记录',
+        failed.status === 503 && failed.body.code === 'D1_UNAVAILABLE' && failed.body.success === false &&
+        !Object.hasOwn(failed.body,'bundles') && failed.headers.get('Cache-Control')?.includes('no-store') &&
+        trace.lists === 0 && persisted() === before, JSON.stringify({status:failed.status,count:failed.body.count}));
+    }
+  }
+  stage = 'fixed'; fault = () => { throw Error('fixture existing member read unavailable'); };
+  const unknownMember = await list();
+  check('固定集合现存成员读取异常不伪装不存在，整次管理列表503', unknownMember.status === 503 &&
+    unknownMember.body.code === 'D1_UNAVAILABLE' && trace.lists===0 && persisted()===before);
+  stage = ''; fault = null;
+  const recovered = await list();
+  check('故障后正常读恢复原列表与真实缺失计数，未误改任何记录',
+    recovered.status===200 && JSON.stringify(recovered.body)===JSON.stringify(normal.body) && persisted()===before);
+  env._db.close();
+  const emptyFixture = await makeSnapshotEnv();
+  const confirmedEmpty = await managementBundleList(emptyFixture.env);
+  check('明确成功的空合集列表仍200 count0', confirmedEmpty.status===200 && confirmedEmpty.body.count===0 &&
+    confirmedEmpty.body.bundles.length===0&&emptyFixture.trace.lists===0);
+  emptyFixture.env._db.close();
+  const legacy = { img_url: makeKV() };
+  await writeBundle(legacy, { slug: 'legacy-live', type: 'folder', folderPath: 'old' });
+  const old = await managementBundleList(legacy, '/api/manage/share-bundles', false);
+  check('历史直接工具未接管KV兼容路径仍可读', old.status===200 && old.body.source==='kv' &&
+    old.body.bundles?.[0]?.slug==='legacy-live');
+}
+
+// Keep the metadata source selected by the management list. A slow D1
+// statement can outlive the short-lived, non-authoritative marker memo.
+async function checkManagementBundleMemberSource() {
+  console.log('[N] 管理固定合集成员沿用已选择的 D1 数据源');
+  const realNow = Date.now;
+  for (const mode of ['normal', 'long-read', 'long-read-failure', 'trashed']) {
+    const { env } = await makeSnapshotEnv();
+    const currentId = 'member-current-' + mode;
+    const missingId = 'member-missing-' + mode;
+    seedFile(env, { id: currentId, name: '本轮正常文件.bin' });
+    env._db.prepare('UPDATE files SET file_size = ?, storage_extra = ?, trashed_at = ? WHERE id = ?')
+      .run(12, JSON.stringify({ fileType: 'audio' }), mode === 'trashed' ? 1000 : null, currentId);
+    await writeBundle(env, { slug: 'management-member-source', type: 'files', fileIds: [
+      'r2:' + currentId, 'r2:' + missingId,
+    ] });
+    for (const id of [currentId, missingId]) {
+      await env.img_url.put('r2:' + id, '', { metadata: {
+        TimeStamp: 1000, fileName: '旧副本文件.bin', fileSize: 7, storageType: 'r2', r2Key: id,
+      } });
+    }
+    const persisted = () => JSON.stringify({
+      files: env._db.prepare('SELECT * FROM files').all(),
+      members: env._db.prepare('SELECT * FROM bundle_files ORDER BY position').all(),
+    });
+    const before = persisted();
+    let delayed = false;
+    const trace = { memberLists: 0, fileReads: 0, staleAuthority: 0, oldReads: 0, cacheReads: 0, cacheWrites: 0 };
+    const kv = env.img_url;
+    const get = kv.get.bind(kv);
+    const getWithMetadata = kv.getWithMetadata.bind(kv);
+    const put = kv.put.bind(kv);
+    kv.get = async (key, type) => {
+      if (key === 'config:d1-authority' && delayed) {
+        trace.staleAuthority += 1;
+        return null; // Simulated stale absence after the real ready check.
+      }
+      if (key.startsWith('reccache:')) trace.cacheReads += 1;
+      return get(key, type);
+    };
+    kv.getWithMetadata = async key => {
+      trace.oldReads += 1;
+      return getWithMetadata(key);
+    };
+    kv.put = async (key, value, options) => {
+      if (key.startsWith('reccache:')) trace.cacheWrites += 1;
+      return put(key, value, options);
+    };
+    const db = env.DB;
+    env.DB = {
+      ...db,
+      prepare(sql) {
+        const stmt = db.prepare(sql);
+        if (sql === 'SELECT bundle_slug, file_id FROM bundle_files ORDER BY bundle_slug ASC, position ASC, file_id ASC') {
+          return { ...stmt, async all() {
+            const result = await stmt.all();
+            trace.memberLists += 1;
+            if (mode.startsWith('long-read')) delayed = true;
+            return result;
+          } };
+        }
+        if (sql === 'SELECT * FROM files WHERE id = ? LIMIT 1') {
+          return { ...stmt, bind(id) {
+            const bound = stmt.bind(id);
+            return { ...bound, async first() {
+              trace.fileReads += 1;
+              if (mode === 'long-read-failure' && id === currentId) throw Error('fixture metadata read unavailable');
+              return bound.first();
+            } };
+          } };
+        }
+        return stmt;
+      },
+    };
+    try {
+      Date.now = () => realNow() + (delayed ? 11000 : 0);
+      const response = await managementBundleList(env);
+      const d1Only = trace.memberLists === 1 && trace.fileReads === 2 &&
+        trace.oldReads === 0 && trace.cacheReads === 0 && trace.cacheWrites === 0 &&
+        trace.staleAuthority === 0 && persisted() === before;
+      const bundle = response.body.bundles?.[0];
+      const detail = JSON.stringify({ status: response.status, bundle, trace });
+      if (mode === 'long-read-failure') {
+        check('长列表读取后 D1 文件查询异常仍返回503/no-store，不冒充空列表或旧文件',
+          response.status === 503 && response.body.code === 'D1_UNAVAILABLE' &&
+          response.body.success === false && !Object.hasOwn(response.body, 'bundles') &&
+          response.headers.get('Cache-Control')?.includes('no-store') && d1Only, detail);
+      } else if (mode === 'trashed') {
+        check('D1 回收站固定成员与真缺失保持原 missing 口径',
+          response.status === 200 && response.body.source === 'd1' && bundle?.fileCount === 0 &&
+          bundle?.missingCount === 2 && response.body.stats?.missingFiles === 2 && d1Only, detail);
+      } else {
+        check(mode === 'normal' ? '固定合集正常 D1 成员和真缺失不读旧副本'
+          : '已选择 D1 的长列表不因权威标记缓存到期改读旧 KV',
+          response.status === 200 && response.body.source === 'd1' && bundle?.fileCount === 1 &&
+          bundle?.missingCount === 1 && response.body.stats?.totalFiles === 1 &&
+          response.body.stats?.missingFiles === 1 && JSON.stringify(bundle.files) ===
+          JSON.stringify([{ fileName: '本轮正常文件.bin', fileSize: 12, fileType: 'audio', storageType: 'r2' }]) &&
+          d1Only, detail);
+      }
+    } finally {
+      Date.now = realNow;
+      env._db.close();
+    }
+  }
+  const legacy = { img_url: makeKV() };
+  await legacy.img_url.put('r2:legacy-fixed-member', '', { metadata: {
+    fileName: '旧式正常文件.bin', fileSize: 7, TimeStamp: 1000, storageType: 'r2',
+  } });
+  await writeBundle(legacy, { slug: 'legacy-fixed-list', type: 'files', fileIds: ['r2:legacy-fixed-member'] });
+  const old = await managementBundleList(legacy, '/api/manage/share-bundles', false);
+  check('明确 KV 来源的历史固定合集仍沿用兼容读取',
+    old.status === 200 && old.body.source === 'kv' &&
+    old.body.bundles?.[0]?.files?.[0]?.fileName === '旧式正常文件.bin' &&
+    old.body.bundles?.[0]?.fileCount === 1 && old.body.bundles?.[0]?.missingCount === 0);
+}
+
+async function makeBundleWriteEnv() {
+  const env = makeEnv();
+  env.KVAULT_REQUIRE_D1 = '1';
+  for (const id of ['one', 'two', 'three']) seedFile(env, { id, folder: 'docs', name: id + '.png' });
+  if (!(await ensureSchema(env)).ok) throw new Error('fixture schema unavailable');
+  const trace = { calls: 0, receipts: [], kvMutations: 0, fault: null };
+  const original = env.DB.batch.bind(env.DB);
+  env.DB.batch = async statements => {
+    trace.calls += 1;
+    const execute = async () => {
+      const receipts = await original(statements);
+      trace.receipts.push(receipts);
+      return receipts;
+    };
+    return trace.fault ? trace.fault(statements, execute) : execute();
+  };
+  for (const method of ['put', 'delete']) {
+    const original = env.img_url[method].bind(env.img_url);
+    env.img_url[method] = async (...args) => { trace.kvMutations += 1; return original(...args); };
+  }
+  return { env, trace };
+}
+
+async function writeThroughHandler(env, options) {
+  const response = await manageBundle({
+    env,
+    request: new Request('https://local.test/api/manage/share-bundle', {
+      method: 'POST',
+      body: JSON.stringify(options),
+    }),
+  });
+  return { response, body: await response.json() };
+}
+
+function savedMembers(env, slug) {
+  return env._db.prepare(
+    'SELECT file_id FROM bundle_files WHERE bundle_slug = ? ORDER BY position'
+  ).all(slug).map(row => row.file_id);
+}
+
+function isUnconfirmed(result) {
+  return result.response.status === 503 && result.body.success === false &&
+    result.body.error === 'D1_UNAVAILABLE' &&
+    result.response.headers.get('Cache-Control')?.includes('no-store') &&
+    typeof result.body.slug === 'string' && result.body.message?.includes('刷新分享列表') &&
+    !result.body.fileIds && !result.body.sharePath;
+}
+
+async function checkBundleWriteReceipts() {
+  console.log('[L] 合集写入：仅在批次回执完整且必要写入量确认时报告成功');
+  {
+    const { env, trace } = await makeBundleWriteEnv();
+    const create = await writeThroughHandler(env, {
+      slug: 'normal', fileIds: ['r2:two', 'r2:one', 'r2:two', 'one'], title: 'fixture',
+    });
+    check('正常创建保留原顺序/响应；D1 按实际 key 去重，确认2个成员写入',
+      create.response.status === 200 && create.body.fileIds?.join(',') === 'r2:two,r2:one,r2:one' &&
+      savedMembers(env, 'normal').join(',') === 'r2:two,r2:one' &&
+      trace.receipts[0].map(row => row.meta.changes).join(',') === '1,0,2');
+    const update = await writeThroughHandler(env, {
+      action: 'update', slug: 'normal', fileIds: ['r2:three'], title: 'changed',
+    });
+    check('正常更新原子清空旧成员，确认新集合回执及持久化',
+      update.response.status === 200 && update.body.fileIds?.join(',') === 'r2:three' &&
+      savedMembers(env, 'normal').join(',') === 'r2:three' &&
+      trace.receipts[1].map(row => row.meta.changes).join(',') === '1,2,1');
+    const clock = Date.now;
+    try {
+      Date.now = () => 1900000000000;
+      const liveCreate = await writeThroughHandler(env, { slug: 'live-empty', folderPath: 'empty' });
+      const liveNoop = await writeThroughHandler(env, { action: 'update', slug: 'live-empty' });
+      check('实时空目录正常创建和完全相同的设置更新均成功；清空0条合法',
+        liveCreate.response.status === 200 && liveNoop.response.status === 200 &&
+        liveNoop.body.type === 'folder' && liveNoop.body.fileCount === 0 &&
+        trace.receipts[2].map(row => row.meta.changes).join(',') === '1,0' &&
+        trace.receipts[3].map(row => row.meta.changes).join(',') === '1,0');
+    } finally {
+      Date.now = clock;
+    }
+    check('成功的真实 SQLite 操作每次只执行一次批次，无 KV 镜像写/删',
+      trace.calls === 4 && trace.kvMutations === 0);
+    env._db.close();
+  }
+  {
+    const { env, trace } = await makeBundleWriteEnv();
+    await writeBundle(env, { slug: 'original', fileIds: ['r2:one'], title: 'before' });
+    trace.fault = async statements => statements.map(() => ({ success: false, meta: { changes: 0 } }));
+    const create = await writeThroughHandler(env, { slug: 'not-created', fileIds: ['r2:two'] });
+    check('明确否定回执、不实际执行的合法 create 必须503且未写入',
+      isUnconfirmed(create) && create.body.slug === 'not-created' && savedMembers(env, 'not-created').length === 0 &&
+      env._db.prepare("SELECT COUNT(*) AS n FROM bundles WHERE slug = 'not-created'").get().n === 0);
+    const update = await writeThroughHandler(env, {
+      action: 'update', slug: 'original', fileIds: ['r2:two'], title: 'after',
+    });
+    check('明确失败 update 必须503，不虚报已换成员',
+      isUnconfirmed(update) && savedMembers(env, 'original').join(',') === 'r2:one' &&
+      env._db.prepare("SELECT title FROM bundles WHERE slug = 'original'").get().title === 'before' &&
+      trace.calls === 3 && trace.kvMutations === 0);
+
+    // This is a real SQLite statement error during the transaction, not a
+    // synthetic false batch receipt. The shared wrapper rolls back the batch.
+    trace.fault = null;
+    env._db.exec(`CREATE TRIGGER fixture_reject_member BEFORE INSERT ON bundle_files
+      WHEN NEW.file_id = 'r2:two' BEGIN SELECT RAISE(ABORT, 'fixture member write failed'); END`);
+    const rollback = await writeThroughHandler(env, {
+      action: 'update', slug: 'original', fileIds: ['r2:two'], title: 'after',
+    });
+    check('真实中途 SQL 错误整体回滚，仅一批次，原成员和头部完整保留',
+      isUnconfirmed(rollback) && savedMembers(env, 'original').join(',') === 'r2:one' &&
+      env._db.prepare("SELECT title FROM bundles WHERE slug = 'original'").get().title === 'before' &&
+      trace.calls === 4 && trace.kvMutations === 0);
+    env._db.close();
+  }
+  {
+    const { env, trace } = await makeBundleWriteEnv();
+    const cases = [
+      ['batch 结果丢失', () => undefined],
+      ['batch 数组截断', receipts => receipts.slice(0, 2)],
+      ['batch 多余结果', receipts => [...receipts, receipts[0]]],
+      ['批次中空洞', receipts => [receipts[0], , receipts[2]]],
+      ['头部成功标记缺失', receipts => [{ meta: receipts[0].meta }, receipts[1], receipts[2]]],
+      ['清空成员明确失败', receipts => [receipts[0], { success: false }, receipts[2]]],
+      ['清空成员畸形成功标记', receipts => [receipts[0], { success: 'true' }, receipts[2]]],
+      ['成员写入成功标记缺失', receipts => [receipts[0], receipts[1], { meta: receipts[2].meta }]],
+      ['头部写入量0', receipts => [{ success: true, meta: { changes: 0 } }, receipts[1], receipts[2]]],
+      ['头部写入量2', receipts => [{ success: true, meta: { changes: 2 } }, receipts[1], receipts[2]]],
+      ['成员写入量少于唯一集合', receipts => [receipts[0], receipts[1], { success: true, meta: { changes: 1 } }]],
+      ['成员写入量多于唯一集合', receipts => [receipts[0], receipts[1], { success: true, meta: { changes: 3 } }]],
+      ['成员写入量缺失', receipts => [receipts[0], receipts[1], { success: true, changes: 2 }]],
+      ['成员写入量类型错误', receipts => [receipts[0], receipts[1], { success: true, meta: { changes: '2' } }]],
+      ['真实提交后响应异常', () => { throw new Error('fixture response lost after commit'); }],
+    ];
+    for (let index = 0; index < cases.length; index++) {
+      const [label, transform] = cases[index];
+      const slug = 'unknown-' + index;
+      // Commit the real SQLite transaction, then corrupt/lose only the
+      // receipt. The caller must not infer either failure or success of the
+      // stored operation, retry or perform a compensating delete.
+      trace.fault = async (_statements, execute) => transform(await execute());
+      const before = trace.calls;
+      const result = await writeThroughHandler(env, { slug, fileIds: ['r2:two', 'r2:one'] });
+      check(label + ' → 未确认503，不重放/反删实际已提交成员',
+        isUnconfirmed(result) && savedMembers(env, slug).join(',') === 'r2:two,r2:one' &&
+        trace.calls === before + 1 && trace.kvMutations === 0 &&
+        (await readBundle(env, slug))?.fileIds.join(',') === 'r2:two,r2:one');
+    }
+    trace.fault = async (_statements, execute) => {
+      await execute();
+      return null;
+    };
+    const unknownUpdate = await writeThroughHandler(env, {
+      action: 'update', slug: 'unknown-0', fileIds: ['r2:three'],
+    });
+    check('提交后丢失 update 回执：不声称成功，不恢复旧成员或重复写',
+      isUnconfirmed(unknownUpdate) && savedMembers(env, 'unknown-0').join(',') === 'r2:three' &&
+      trace.calls === cases.length + 1 && trace.kvMutations === 0);
+    trace.fault = async (_statements, execute) => (await execute()).slice(0, 1);
+    const unknownLive = await writeThroughHandler(env, { slug: 'unknown-live', folderPath: 'empty' });
+    check('实时空目录的2条批次也要求完整回执，不反删已提交目录分享',
+      isUnconfirmed(unknownLive) && unknownLive.body.slug === 'unknown-live' &&
+      (await readBundle(env, 'unknown-live'))?.type === 'folder' &&
+      trace.calls === cases.length + 2 && trace.kvMutations === 0);
+    env._db.close();
+  }
 }
 
 async function main() {
@@ -367,6 +1057,13 @@ async function main() {
       (await read()).body.files.map(f => f.fileName).join(',') === 'second,updated,legacy,updated,broken' &&
       batched.length === 0);
   }
+
+  await checkFolderSnapshots();
+  await checkBoundFolderSnapshotAfterAdmission();
+  await checkConfirmedManagementBundleList();
+  await checkManagementBundleMemberSource();
+
+  await checkBundleWriteReceipts();
 
   console.log(`\n===== 结果: ${pass} 通过 / ${fail} 失败 =====`);
   process.exit(fail === 0 ? 0 : 1);

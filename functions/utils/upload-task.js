@@ -16,6 +16,7 @@ import { isS3NativeId, s3NativeTaskKey } from './s3-native-upload.js';
  * @typedef {import('./staged-upload-session.js').StagedTask & StoredBackendFields & Record<string, unknown> & {
  *   uploadProtocol?: number, fileType?: string, chunkSize?: number,
  *   status?: string, remoteSourceId?: string|null, telegramChatId?: string, telegramMessageId?: string|number,
+ *   r2PartReceiptStore?: 'd1',
  *   r2Multipart?: {key:string,uploadId:string}|null, s3Multipart?: import('./s3-native-upload.js').S3NativeTask['s3Multipart']|null
  * }} StoredUploadTask
  * @typedef {StoredUploadTask | null} UploadTask

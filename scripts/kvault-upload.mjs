@@ -103,6 +103,8 @@ export const ERROR_HINTS = {
   FILE_TOO_LARGE: '超过服务端单文件上限。大文件请用网页端的分片上传（R2，最高 10GB）。',
   SLUG_CONFLICT: '自定义 slug 已被占用。换一个 --slug，或去掉它自动生成。',
   UPLOAD_FAILED: '服务端上传失败。可能是存储后端未配置或临时不可用，看 message 详情。',
+  TELEGRAM_METADATA_REQUIRED: 'Telegram 未启用元数据写入且未配置可用的签名直链；请先修正存储配置。',
+  UPLOAD_RESULT_UNKNOWN: '上传结果未确认。先核对原任务和存储，不要自动重传。',
   UPLOAD_METADATA_FAILED: '文件已上传，但分享元数据写入失败（slug/密码/有效期）。',
   VALIDATION_ERROR: '参数不合法。检查文件字段与各分享参数。',
   BAD_REQUEST: '请求格式不对，需要 multipart/form-data。',

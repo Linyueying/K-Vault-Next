@@ -34,7 +34,12 @@ export async function onRequestGet({ request, env }) {
   if (!Number.isSafeInteger(offset) || offset < 0 || offset > 100000) {
     return json({ success: false, error: '无效的分页位置。' }, 400);
   }
-  return json({ success: true, ...await listTrash(env, offset) });
+  try {
+    return json({ success: true, ...await listTrash(env, offset) });
+  } catch (error) {
+    if (error?.code !== 'D1_UNAVAILABLE') throw error;
+    return json({ success: false, error: error.code, message: error.message }, 503);
+  }
 }
 
 /**

@@ -300,7 +300,17 @@ async function resolveReleaseAsset(config, storageKey, metadata = {}) {
     }
   }
 
-  const releaseId = metadata.githubReleaseId || (await ensureRelease(config)).id;
+  let releaseId = metadata.githubReleaseId;
+  // A download (including HEAD) may resolve an existing release for legacy
+  // records, but only upload can create a missing release.
+  if (!releaseId) {
+    const release = config.releaseTag
+      ? await getReleaseByTag(config, config.releaseTag, false)
+      : await getLatestRelease(config, false);
+    if (release === null) return null;
+    if (!release?.id) throw new Error('GitHub release lookup did not return an id.');
+    releaseId = release.id;
+  }
   const assetName = metadata.githubAssetName || releaseAssetName(config, storageKey);
   return findReleaseAsset(config, releaseId, assetName);
 }

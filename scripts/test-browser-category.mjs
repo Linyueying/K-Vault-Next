@@ -2,6 +2,12 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { onRequest } from '../functions/api/manage/list.js';
 import { makeMigratedEnv } from './test-utils.mjs';
+import { onRequest as rootMiddleware } from '../functions/_middleware.js';
+import { onRequest as manageMiddleware } from '../functions/api/manage/_middleware.js';
+import { recordD1Authority, requireOperationalD1 } from '../functions/utils/d1-authority.js';
+import { ensureSchema } from '../functions/utils/schema.js';
+import { invalidateFileList } from '../functions/utils/file-list.js';
+import { listBrowserQuery } from '../functions/utils/browser-category.js';
 
 function page(env, params) {
   return onRequest({env, request: new Request('https://kvault.test/api/manage/list?' + new URLSearchParams({view:'browser', ...params}))});
@@ -168,7 +174,10 @@ test('opt-in D1 gaps collapse at most two empty pages, stop on a hit, and never 
   assert.equal((await read('two')).status,503);
   assert.equal(kv,0,'a failed D1 continuation cannot restart from a KV head');
   assert.deepEqual(await (await read('two')).json(),two);
-  const legacyKV=await read('one','k:existing');
+  const boundCursor=await read('one','k:existing');
+  assert.equal(boundCursor.status,503);assert.equal(kv,0);
+  // Explicit historical internal-tool helper (not an admitted HTTP route).
+  const legacyKV=await listBrowserQuery(env,{type:'',term:'',folder:'one'},'k:existing',true);
   assert.deepEqual(await legacyKV.json(),{keys:[],after:null});
   assert.equal(kv,1);
 });
@@ -196,4 +205,73 @@ test('collapsed D1 reads reject a repeated or malformed terminal cursor before r
     assert.equal((await res.json()).keys,undefined);
   }
   assert.equal(kv,0);
+});
+
+// A legitimate in-flight ordinary management read must not change data
+// authority if a second ordinary request sees the marker as unavailable.
+// Both admissions use the real root handler, synthetic readiness and Basic
+// credentials; the marker value is only hidden by a fixture read, never erased.
+test('ordinary root-admitted file lists keep the bound D1 source through marker visibility changes', async t => {
+  const cases = [
+    ['prefix with healthy D1', {prefix:'r2:资料%_',includeStats:'1',includeFolders:'1'}, null, true],
+    ['ordinary list with healthy D1', {}, null, true],
+    ['prefix D1 read failure', {prefix:'r2:资料%_'}, sql=>/SELECT COUNT\(\*\) AS n FROM files WHERE/.test(sql), false],
+    ['ordinary D1 read failure', {}, sql=>/SELECT COUNT\(\*\) AS n FROM files WHERE/.test(sql), false],
+    ['unscoped browser first read fails', {view:'browser'}, sql=>sql.includes('WHERE id > ?'), false],
+    ['scoped browser first read fails', {view:'browser',scope:'folder',folder:'docs'}, sql=>sql.includes('WHERE id > ?'), false],
+    ['scoped browser old KV cursor', {view:'browser',scope:'folder',folder:'docs',after:'k:old'}, null, false],
+  ];
+  for (const [label, query, fault, healthy] of cases) await t.test(label, async t => {
+    invalidateFileList();
+    const env={...makeMigratedEnv(),BASIC_USER:'fixture-admin',BASIC_PASS:'fixture-pass',DISABLE_RATE_LIMIT:'true'};
+    t.after(()=>env._db.close());
+    const kv=new Map();let hidden=false,scans=0,concurrent,admitted=0;
+    const oldKey='r2:资料%_old',newKey='r2:资料%_new';
+    env.img_url={
+      async get(key,type){ if (hidden && key==='config:d1-authority') return null;
+        const value=kv.get(key)?.value??null;return value!==null&&(type==='json'||type?.type==='json')?JSON.parse(value):value; },
+      async put(key,value,opts){kv.set(key,{value,metadata:opts?.metadata});},
+      async delete(key){kv.delete(key);},
+      async getWithMetadata(key){return kv.get(key)||{value:null,metadata:null};},
+      async list({prefix=''}={}){scans++;return {keys:[{name:oldKey,metadata:{fileName:'old.txt',fileSize:9,TimeStamp:1,folderPath:'docs',storageType:'r2'}}]
+        .filter(k=>k.name.startsWith(prefix)),list_complete:true};},
+    };
+    assert.ok((await ensureSchema(env)).ok);
+    env._db.prepare("INSERT INTO deployment_d1_upgrade(singleton,database_id,state,ready_at) VALUES(1,'fixture-list','{}',1)").run();
+    await env.img_url.put('config:d1-migration','fixture-list');
+    await recordD1Authority(env,'fixture-list');
+    await env.img_url.delete('config:d1-migration');
+    await requireOperationalD1(env);
+    env._db.prepare("INSERT INTO files(id,kv_key,storage,file_name,file_size,folder_path,uploaded_at) VALUES('fixture-new',?,'r2','new.txt',1,'docs',10)").run(newKey);
+    const snapshot=JSON.stringify(env._db.prepare('SELECT * FROM files').all());
+    const prepare=env.DB.prepare.bind(env.DB);
+    env.DB.prepare=sql=>{if(hidden&&fault&&fault(sql))throw Error('fixture list unavailable');return prepare(sql)};
+    const send=async transition=>{
+      const request=new Request('https://synthetic.invalid/api/manage/list?'+new URLSearchParams(query),
+        {headers:{Authorization:'Basic '+btoa('fixture-admin:fixture-pass')}});
+      const ctx={env,request,data:{}};ctx.next=()=>onRequest(ctx);
+      const response=await rootMiddleware({...ctx,next:async()=>{
+        admitted++;
+        if(transition){hidden=true;concurrent=await send(false);}
+        return manageMiddleware[0]({...ctx,next:()=>manageMiddleware[1](ctx)});
+      }});
+      return {status:response.status,cache:response.headers.get('Cache-Control'),body:await response.json()};
+    };
+    const control=await send(false);
+    if(query.after) assert.equal(control.status,503);
+    else {assert.equal(control.status,200);assert.deepEqual(control.body.keys.map(k=>k.name),[newKey]);}
+    const result=await send(true);
+    assert.equal(concurrent.status,503,'next admission still fails closed');
+    assert.equal(concurrent.body.code,'D1_UNAVAILABLE');
+    assert.equal(admitted,2,'only two admitted ordinary requests reach manage middleware');
+    assert.match(result.cache,/^no-store/);
+    assert.equal(result.status,healthy?200:503,JSON.stringify({result,scans}));
+    if(healthy){
+      assert.equal(result.body.source,'d1');assert.deepEqual(result.body.keys.map(k=>k.name),[newKey]);
+      if(query.includeStats){assert.equal(result.body.stats.total,1);assert.deepEqual(result.body.folders.map(f=>f.path),['docs']);}
+    }else assert.equal(result.body.keys,undefined);
+    assert.equal(scans,0,'a bound ordinary list never scans obsolete KV metadata');
+    assert.equal(JSON.stringify(env._db.prepare('SELECT * FROM files').all()),snapshot);
+    assert.ok(kv.has('config:d1-authority'),'fixture only hides reads, never removes the marker');
+  });
 });

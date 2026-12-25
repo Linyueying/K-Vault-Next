@@ -171,9 +171,18 @@ export const SettingsView={
         copied.value&&copied.value.key===k?h('p',{role:'status',class:'kv-feedback'},copied.value.message):null]);
     }
     function card(g,key,rec) {
-      const [label,,fields]=cardOf(key),c=rec.cards[key];
+      const [label,desc,fields]=cardOf(key),c=rec.cards[key];
       if(!c) return h('div',{key,class:'ns-card'},[h('h3',label),hint('此部署未返回完整配置，无法在这里编辑。')]);
-      const busy=key==='storage' || !rec.meta.kv || ['saving','checking','uncertain'].includes(c.status),dirty=changes(c);
+      // The old value stays readable for compatibility, but a checked
+      // (even disabled) switch would falsely advertise active dual writes.
+      if(key==='storage')return h('section',{key,class:'ns-block','data-settings-card':key},[
+        h('div',{class:'ns-section-lead'},[h('h3',label)]),
+        h('div',{class:'ns-card','data-smoothed-surface':''},[
+          h('strong','旧 KV 索引双写已退役'),hint(desc),
+          h('p',{class:'ns-note'},'历史配置值：'+(c.base.writeKvLegacy?'开启':'关闭')),
+          hint('来源：'+(c.source==='kv'?'后台 KV 设置':c.source==='env'?'部署配置或默认值':'未确认')),
+        ])]);
+      const busy=!rec.meta.kv || ['saving','checking','uncertain'].includes(c.status),dirty=changes(c);
       const review=c.status==='review';
       return h('section',{key,class:'ns-block','data-settings-card':key},[
         h('div',{class:'ns-section-lead'},[h('h3',label)]),
@@ -217,7 +226,10 @@ export const SettingsView={
       const rec=store.state.records[g.id];
       if(rec?.phase!=='ready') return [h('div',{class:'ns-card'},[
         h('p',{role:rec?.phase==='error'?'alert':'status'},rec?.message || '正在读取此分组…'),
-        rec?.phase==='error' ? action('重新读取',()=>void store.load(g.id,true)):null]),rec?.phase==='error'?extras:null];
+        rec?.phase==='error' ? action('重新读取',()=>void store.load(g.id,true)):null]),
+        // Maintenance is an authenticated recovery entry, not a dependent
+        // result of ordinary settings. Those reads may be blocked before cutover.
+        rec?.phase==='error'||g.id==='maintenance'?extras:null];
       return [
         g.id==='maintenance' ? h('dl',{class:'ns-bindings'},['d1','kv'].flatMap(k=>[
           h('dt',k.toUpperCase()+' 绑定'),h('dd',rec.meta[k]?'已配置':'未配置')])):null,

@@ -1,6 +1,5 @@
 // @ts-check
 import { browserFileQuery, listBrowserQuery } from '../../utils/browser-category.js';
-import { isD1Required } from '../../utils/d1-authority.js';
 ﻿import { d1FileToKey } from '../../utils/file-record.js';
 import { isD1Enabled } from '../../utils/metadata-d1.js';
 import { ensureSchema } from '../../utils/schema.js';
@@ -117,8 +116,7 @@ async function browseFiles(env, after) {
         after: rows.length > 200 ? rows[199].id : null,
       });
     } catch (error) {
-      if (after || await isD1Required(env)) return Response.json({ error: '文件索引暂时不可用，请重新加载。' }, { status: 503 });
-      console.warn('Admin browser index unavailable:', error.message);
+      return jsonResponse({ error: '文件索引暂时不可用，请重新加载。', code: 'D1_UNAVAILABLE' }, 503);
     }
   }
   const keys = (await listAllKeys(env)).filter(shouldIncludeKey).map(normalizeKey);
@@ -128,6 +126,10 @@ async function browseFiles(env, after) {
 export async function onRequest(context) {
   const { request, env } = context;
   const url = new URL(request.url);
+  // The root admits ordinary HTTP only with the confirmed bound database.
+  // Pin the selection to that binding, rather than rereading a mutable marker.
+  // No-DB direct fixtures/legacy tools retain their old compatibility view.
+  const requireD1 = isD1Enabled(env);
 
   if (!env.img_url) {
     return new Response(JSON.stringify({ error: 'KV binding img_url is not configured.' }), {
@@ -143,7 +145,7 @@ export async function onRequest(context) {
     const after = url.searchParams.get('after') || '';
     const query = browserFileQuery(url.searchParams);
     if (!query && (url.searchParams.has('favorite')||url.searchParams.has('storage'))) return Response.json({error:'查询范围或筛选参数无效。'},{status:400,headers:{'Cache-Control':'no-store'}});
-    return query ? listBrowserQuery(env, query, after, request.headers.get('X-KVault-Skip-Empty') === '1') : browseFiles(env, after);
+    return query ? listBrowserQuery(env, query, after, request.headers.get('X-KVault-Skip-Empty') === '1', { requireD1 }) : browseFiles(env, after);
   }
 
   const rawLimit = url.searchParams.get('limit');
@@ -171,25 +173,13 @@ export async function onRequest(context) {
     String(url.searchParams.get('includeFolders') || '').toLowerCase()
   );
 
-  const allKeys = await listFilesPage(env, {
-    limit,
-    offset,
-    prefix,
-    storage: storageFilter || undefined,
-    folderPath: hasFolderFilter ? folderFilter : undefined,
-    sort,
+  const scope = { storage: storageFilter || undefined, folderPath: hasFolderFilter ? folderFilter : undefined, prefix };
+  const allKeys = await listFilesPage(env, { ...scope, limit, offset, sort, requireD1 }).catch(error => {
+    if (prefix || requireD1) return null;
+    throw error;
   });
+  if (!allKeys || (requireD1 && allKeys.source !== 'd1')) return jsonResponse({ error: '文件索引暂时不可用，请重新加载。', code: 'D1_UNAVAILABLE' }, 503);
   const isD1Source = allKeys.source === 'd1';
-
-  // ==========================================================================
-  // 下面按「数据源」分流，只为计算 stats / folders 这两个额外块。
-  //
-  // 为什么分开写而不强行统一：
-  //   · D1 路径下 stats 可以由 SQL 聚合，但它要遍历「过滤后的全集」而非当前页，
-  //     为保持与 KV 路径口径严格一致，这里统一回落到内存计算。
-  //     差别在于 D1 路径不必重扫 KV，仅多一次全量 SQL 查询（有索引）。
-  //   · folders（文件夹树）本质需要全集，无法靠单页推导。
-  // ==========================================================================
 
   if (isD1Source) {
     // D1 路径：分页已在 SQL 完成，此处只补齐 stats / folders
@@ -225,33 +215,66 @@ export async function onRequest(context) {
       source: 'd1',
     };
 
-    // 兜底用的全量数据：只在 SQL 聚合失败时才真正加载。
-    // 正常路径不会走到 —— 分页能走 D1 说明 D1 可用，聚合没理由失败。
-    let fallbackFiles = null;
-    const loadFallbackFiles = async () => {
-      if (fallbackFiles) return fallbackFiles;
+    // 仅在聚合不可用时批量读 D1。目录树需要全盘路径，统计则必须与分页范围相同。
+    let unscopedFiles = null;
+    /** @param {string} [folderPath] */
+    const loadFallbackFiles = async (folderPath) => {
+      if (folderPath === undefined && unscopedFiles) return unscopedFiles;
       const { listAllRecords } = await import('../../utils/file-record.js');
-      const full = await listAllRecords(env, { storage: storageFilter || undefined, sort });
-      fallbackFiles = full.disabled ? allKeys.keys : full.files.map(normalizeKey);
-      return fallbackFiles;
+      const full = await listAllRecords(env, { storage: scope.storage, folderPath, sort, requireD1 }).catch(error => {
+        if (requireD1) return null;
+        throw error;
+      });
+      if (!full || full.disabled) return null;
+      const files = full.files.map(normalizeKey);
+      if (folderPath === undefined) unscopedFiles = files;
+      return files;
     };
 
     if (includeStats) {
       const { aggregateFileStats } = await import('../../utils/metadata-d1.js');
-      const agg = await aggregateFileStats(env, { storage: storageFilter || undefined });
-      // 回落到全量内存计算（而非当前页）——stats 的语义是全集统计，
-      // 用当前页算会让 total 变成页大小，与 KV 路径口径不一致。
-      payload.stats = agg.disabled ? computeStats(await loadFallbackFiles()) : agg.stats;
+      const agg = prefix
+        ? await aggregateFileStats(env, scope).catch(() => ({ disabled: true, stats: null }))
+        : await aggregateFileStats(env, scope);
+      if (agg.disabled) {
+        if (prefix) return jsonResponse({ error: '文件统计暂时不可用，请重试。' }, 503);
+        const files = await loadFallbackFiles(scope.folderPath);
+        if (!files) return jsonResponse({ error: '文件统计暂时不可用，请重试。' }, 503);
+        payload.stats = computeStats(files);
+      } else {
+        payload.stats = agg.stats;
+      }
     }
 
     if (includeFolders) {
       const { listFolderStats, listMarkers } = await import('../../utils/file-record.js');
-      const folderStats = await listFolderStats(env, { storage: storageFilter || undefined });
-      if (!folderStats.disabled) {
-        const markers = await listMarkers(env);
+      const folderOptions = { storage: scope.storage, prefix, requireConfirmed: requireD1 && !prefix };
+      const folderStats = prefix || requireD1
+        ? await listFolderStats(env, folderOptions).catch(() => ({ disabled: true, folders: {}, error: 'Folder counts unavailable' }))
+        : await listFolderStats(env, folderOptions);
+      if (requireD1 && (folderStats.disabled || folderStats.error !== undefined)) {
+        return jsonResponse({ error: '目录统计暂时不可用，请重试。' }, 503);
+      }
+      if (prefix) {
+        // Matching explicit markers and their ancestors already belong to this
+        // prefix-scoped map. Do not append the unfiltered marker list.
+        if (folderStats.disabled || folderStats.error !== undefined) {
+          return jsonResponse({ error: '目录统计暂时不可用，请重试。' }, 503);
+        }
+        payload.folders = nodesFromFolderMap(folderStats.folders);
+      } else if (!folderStats.disabled) {
+        const markers = await listMarkers(env, { requireConfirmed: requireD1 }).catch(error => {
+          if (!requireD1) throw error;
+          return { folders: [], disabled: true, error: 'Folder markers unavailable' };
+        });
+        if (requireD1 && (markers.disabled || markers.error !== undefined)) {
+          return jsonResponse({ error: '目录统计暂时不可用，请重试。' }, 503);
+        }
         payload.folders = nodesFromFolderMap(folderStats.folders, markers.folders || []);
       } else {
-        payload.folders = buildFolderNodes(await loadFallbackFiles(), []);
+        const files = await loadFallbackFiles();
+        if (requireD1 && !files) return jsonResponse({ error: '目录统计暂时不可用，请重试。' }, 503);
+        payload.folders = buildFolderNodes(files ?? allKeys.keys, []);
       }
     }
 
@@ -305,9 +328,10 @@ export async function onRequest(context) {
 }
 
 /** 统一的 JSON 响应（no-store，后台数据不得被 CDN 缓存）。 */
-/** @param {unknown} payload */
-function jsonResponse(payload) {
+/** @param {unknown} payload @param {number} [status] */
+function jsonResponse(payload, status = 200) {
   return new Response(JSON.stringify(payload), {
+    status,
     headers: {
       'Content-Type': 'application/json',
       'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0',

@@ -20,7 +20,7 @@ import {
   getUploadedPart,
   isChunkTaskExpired,
 } from '../../utils/chunk-state.js';
-import { uploadR2Part } from '../../utils/r2-upload-part.js';
+import { uploadR2Part, r2PartReceiptOptions, r2ReceiptUnavailable } from '../../utils/r2-upload-part.js';
 import {
   CHUNK_SIZE_TELEGRAM,
   MAX_FILE_SIZE_R2,
@@ -162,15 +162,22 @@ async function handleUploadRequest(context, timing) {
       return await transferTelegramPart(context, taskData, chunkIndex, expectedSize, null,
         async signal => (await fetchSource(signal)).body, timing);
     }
-    const existing = await getUploadedPart(env, uploadId, chunkIndex);
+    let receiptOptions, existing;
+    try {
+      receiptOptions = await r2PartReceiptOptions(env, taskData);
+      existing = await getUploadedPart(env, uploadId, chunkIndex, receiptOptions);
+    } catch { return r2ReceiptUnavailable('part'); }
     if (existing?.etag && existing.partNumber === partNumber && existing.size === expectedSize) {
       return jsonResponse({ success: true, chunkIndex, partNumber, size: expectedSize, etag: existing.etag, reused: true });
+    }
+    if (existing && taskData.r2PartReceiptStore === 'd1') {
+      return jsonResponse({ error: '分片与已确认回执不一致。', code: 'R2_PART_INVALID', retryable: false }, 400);
     }
     if (!hasR2MultipartHandle(taskData)) {
       return jsonResponse({ error: 'R2 multipart 任务信息不完整' }, 500);
     }
     const remote = await fetchSource(request.signal);
-    const writePart = body => uploadR2Part(env, taskData, { uploadId, chunkIndex, size: expectedSize, body, signal: request.signal, timing });
+    const writePart = body => uploadR2Part(env, taskData, { uploadId, chunkIndex, size: expectedSize, body, signal: request.signal, timing, receiptOptions });
     return typeof FixedLengthStream === 'function' && remote.body
       ? await withRangeReadTimeout(remote.body, writePart)
       : await writePart(await readExactChunkBytes(remote.body, expectedSize, request.signal));

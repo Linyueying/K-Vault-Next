@@ -1,9 +1,8 @@
 // @ts-check
 import { d1Unavailable, isD1Required } from './d1-authority.js';
-import { changedCount } from './d1-result.js';
 
-/** @typedef {import('./d1-result.js').D1ChangeResult} D1ChangeResult */
-/** @typedef {{bind: (...values: (string|number|null)[]) => IdemStatement, run: () => Promise<D1ChangeResult>,
+/** @typedef {import('./d1-result.js').D1ChangeResult & {success?: boolean}} IdemD1Result */
+/** @typedef {{bind: (...values: (string|number|null)[]) => IdemStatement, run: () => Promise<IdemD1Result>,
  *   first: <Row = Record<string, unknown>>() => Promise<Row|null>}} IdemStatement */
 /** @typedef {{ DB?: { prepare: (sql: string) => IdemStatement }, KVAULT_REQUIRE_D1?: string,
  *   img_url?: {get: <Value = unknown>(key: string, options?: string|{type:'json'}) => Promise<Value|null>,
@@ -104,6 +103,16 @@ async function selectD1(env, tokenId, key) {
   `).bind(tokenId, key).first();
 }
 
+// An ambiguous change receipt cannot prove acquisition, completion, or
+// release of an idempotency lease. D1's actual run() confirms success and
+// the count of changed rows; only a confirmed zero is an atomic miss.
+/** @param {IdemD1Result|null|undefined} result @returns {number} */
+function confirmedChangeCount(result) {
+  const changes = result?.meta?.changes;
+  if (result?.success !== true || (changes !== 0 && changes !== 1)) throw d1Unavailable();
+  return changes;
+}
+
 async function insertD1(env, tokenId, key, requestHash, now) {
   const result = await env.DB.prepare(`
     INSERT INTO api_idempotency (
@@ -112,7 +121,7 @@ async function insertD1(env, tokenId, key, requestHash, now) {
     ) VALUES (?, ?, ?, 'processing', NULL, NULL, ?, ?, ?)
     ON CONFLICT(token_id, idem_key) DO NOTHING
   `).bind(tokenId, key, requestHash, now, now, now + TTL_MS).run();
-  return changedCount(result) === 1;
+  return confirmedChangeCount(result) === 1;
 }
 
 /** @param {IdempotencyEnv} env @param {string} tokenId @param {string} key @param {string} requestHash
@@ -136,10 +145,11 @@ async function beginD1(env, tokenId, key, requestHash, now, staleAfter = PROCESS
       }
 
       // Expired snapshots no longer reserve the key. Only one racer can delete it.
-      await env.DB.prepare(`
+      const expired = await env.DB.prepare(`
         DELETE FROM api_idempotency
         WHERE token_id = ? AND idem_key = ? AND state = 'completed' AND expires_at <= ?
       `).bind(tokenId, key, now).run();
+      confirmedChangeCount(expired);
       continue;
     }
 
@@ -167,7 +177,7 @@ async function beginD1(env, tokenId, key, requestHash, now, staleAfter = PROCESS
       requestHash, now, lease, now + TTL_MS,
       tokenId, key, requestHash, updatedAt
     ).run();
-    if (changedCount(takeover) === 1) {
+    if (confirmedChangeCount(takeover) === 1) {
       return { state: 'acquired', backend: 'd1', lease };
     }
   }
@@ -241,7 +251,8 @@ export async function begin(env, { tokenId = 'anon', key, requestHash, now } = {
       await ensureSchema(env);
       return await beginD1(env, normalizedToken, normalizedKey, normalizedHash, at);
     } catch (error) {
-      console.warn('idempotency D1 begin failed; using KV:', error?.message || error);
+      console.warn('idempotency D1 begin failed:', error?.message || error);
+      throw d1Unavailable();
     }
   }
   if (await isD1Required(env)) throw d1Unavailable();
@@ -250,8 +261,9 @@ export async function begin(env, { tokenId = 'anon', key, requestHash, now } = {
 
 async function completeD1(env, tokenId, key, requestHash, status, body, lease, now) {
   const leaseClause = lease == null ? '' : ' AND updated_at = ?';
+  const responseJson = JSON.stringify(body ?? null);
   const params = [
-    status, JSON.stringify(body ?? null), now, now + TTL_MS,
+    status, responseJson, now, now + TTL_MS,
     tokenId, key, requestHash,
   ];
   if (lease != null) params.push(lease);
@@ -260,10 +272,14 @@ async function completeD1(env, tokenId, key, requestHash, status, body, lease, n
     SET state = 'completed', status = ?, response_json = ?, updated_at = ?, expires_at = ?
     WHERE token_id = ? AND idem_key = ? AND request_hash = ? AND state = 'processing'${leaseClause}
   `).bind(...params).run();
-  if (changedCount(result) === 1) return { ok: true, state: 'completed', backend: 'd1' };
+  if (confirmedChangeCount(result) === 1) return { ok: true, state: 'completed', backend: 'd1' };
 
   const row = await selectD1(env, tokenId, key);
-  if (row?.state === 'completed' && row.request_hash === requestHash) {
+  // A completed row proves this call's exact receipt only if the stored
+  // response matches. A stale owner cannot advertise a different result
+  // simply because another owner has completed the same request hash.
+  if (row?.state === 'completed' && row.request_hash === requestHash &&
+      row.status === status && row.response_json === responseJson) {
     return { ok: true, state: 'completed', backend: 'd1' };
   }
   return {
@@ -325,7 +341,8 @@ export async function complete(env, {
         normalizedStatus, body, lease, at
       );
     } catch (error) {
-      console.warn('idempotency D1 complete failed; using KV:', error?.message || error);
+      console.warn('idempotency D1 complete failed:', error?.message || error);
+      throw d1Unavailable();
     }
   }
   if (await isD1Required(env)) throw d1Unavailable();
@@ -344,7 +361,7 @@ async function releaseD1(env, tokenId, key, requestHash, lease) {
     WHERE token_id = ? AND idem_key = ? AND request_hash = ?
       AND state = 'processing'${leaseClause}
   `).bind(...params).run();
-  return { ok: changedCount(result) === 1, state: 'released', backend: 'd1' };
+  return { ok: confirmedChangeCount(result) === 1, state: 'released', backend: 'd1' };
 }
 
 async function releaseKv(env, tokenId, key, requestHash, lease) {
@@ -381,7 +398,8 @@ export async function release(env, { tokenId = 'anon', key, requestHash, lease }
       await ensureSchema(env);
       return await releaseD1(env, normalizedToken, normalizedKey, normalizedHash, lease);
     } catch (error) {
-      console.warn('idempotency D1 release failed; using KV:', error?.message || error);
+      console.warn('idempotency D1 release failed:', error?.message || error);
+      throw d1Unavailable();
     }
   }
   if (await isD1Required(env)) throw d1Unavailable();

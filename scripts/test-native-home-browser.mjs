@@ -34,8 +34,8 @@ async function createBrowser({classicScrollbar=false}={}) {
     ignoreDefaultArgs:classicScrollbar?['--hide-scrollbars']:undefined});
 }
 
-async function pageFixture(browser,{width=360,theme='dark',auth=role.admin,seedTheme=true,hasTouch=false}={}) {
-  const ctx=await browser.newContext({viewport:{width,height:800},colorScheme:theme,reducedMotion:'reduce',hasTouch});
+async function pageFixture(browser,{width=360,theme='dark',auth=role.admin,seedTheme=true,hasTouch=false,context}={}) {
+  const ctx=context||await browser.newContext({viewport:{width,height:800},colorScheme:theme,reducedMotion:'reduce',hasTouch});
   const page=await ctx.newPage(), requests=[], errors=[];
   if(seedTheme)await page.addInitScript(theme=>localStorage.setItem('theme',theme),theme);
   page.on('request',r=>requests.push(new URL(r.url()).pathname));
@@ -251,6 +251,45 @@ test('browser: mobile Home eye collapses recent files and remembers it without a
     assert.equal(await recent.getByRole('link',{name:/前往文件/}).isVisible(),true);
     assert.deepEqual(errors,[]);
   } finally {await ctx.close();await browser.close();}
+});
+
+test('browser: mobile Home keeps the recent-file eye in sync across two open tabs',
+  {skip:!enabled,timeout:30_000},async()=>{
+  const browser=await createBrowser();
+  try {
+    const first=await pageFixture(browser,{width:390,hasTouch:true});
+    let secondRole=role.admin;
+    const second=await pageFixture(browser,{context:first.ctx,auth:()=>secondRole});
+    const tabs=[first,second],reads=[0,0];
+    const recent=page=>page.getByRole('region',{name:'最近文件'});
+    const row=page=>recent(page).getByRole('link',{name:/报告草稿/});
+    const eye=(page,verb)=>recent(page).getByRole('button',{name:verb+'最近文件'});
+    for(const [i,{page}] of tabs.entries()){
+      await page.route('**/api/manage/list?limit=3',route=>{
+        reads[i]++;
+        return route.fulfill({json:{keys:[{name:'report.pdf',metadata:{fileName:'报告草稿.pdf',folderPath:''}}]}});
+      });
+      await page.goto(origin+'/');
+      await row(page).waitFor();
+    }
+    await eye(first.page,'隐藏').tap();
+    await eye(second.page,'显示').waitFor({timeout:5000});
+    for(const {page} of tabs)assert.equal(await recent(page).locator('.nv-recent-name').count(),0);
+    assert.deepEqual(reads,[1,1],'hiding does not refresh either tab');
+    await eye(second.page,'显示').tap();
+    await Promise.all(tabs.map(({page})=>row(page).waitFor()));
+    assert.deepEqual(reads,[2,2],'showing loads exactly one fresh slice per open Home');
+
+    secondRole=role.guest;
+    await second.page.goto(origin+'/?upload=1');
+    await second.page.getByRole('heading',{name:'文件传输'}).waitFor();
+    await eye(first.page,'隐藏').tap();
+    await eye(first.page,'显示').tap();
+    await row(first.page).waitFor();
+    assert.equal(await recent(second.page).count(),0);
+    assert.deepEqual(reads,[3,2],'a preference change never admits a guest to the recent list');
+    assert.deepEqual(tabs.flatMap(tab=>tab.errors),[]);
+  }finally{await browser.close();}
 });
 
 test('browser: member Home shares one all-files search across breakpoints and preserves the drop and URL targets',
@@ -725,6 +764,68 @@ test('browser: desktop search clears the real list, restores history and respect
         assert.deepEqual(errors,[]);
       } finally {await ctx.close();}
     }
+  } finally {await browser.close();}
+});
+
+test('browser: changing only the file type keeps the submitted keyword and other all-library filters',
+  {skip:!enabled,timeout:60_000},async t=>{
+  const browser=await createBrowser();
+  try {
+    for(const width of [390,1440])await t.test(String(width),async()=>{
+      const {page,ctx,errors}=await pageFixture(browser,{width,hasTouch:width<960});
+      try {
+        page.setDefaultTimeout(5000);
+        const records=[
+          ['期末.jpg','image','相册','r2',true],['期末.txt','document','笔记','r2',true],
+          ['旅行.jpg','image','相册','r2',true],['期末草稿.jpg','image','相册','s3',true],
+          ['期末备份.jpg','image','笔记','r2',false]
+        ];
+        const reads=[];
+        await page.route('**/api/manage/list?*',r=>{
+          const p=new URL(r.request().url()).searchParams;
+          reads.push(p);
+          const rows=records.filter(([name,type,folder,storage,liked])=>
+            (!p.has('q')||name.includes(p.get('q')))&&(!p.has('type')||p.get('type')===type)&&
+            (p.get('scope')==='all'||p.get('folder')===folder)&&
+            (!p.has('storage')||p.get('storage')===storage)&&(!p.has('favorite')||liked));
+          return r.fulfill({json:{keys:rows.map(([name,,folderPath,storageType,liked])=>
+            ({name,metadata:{fileName:name,folderPath,storageType,liked}})),after:null}});
+        });
+        await page.goto(origin+'/?view=files&folder=笔记&scope=all&q=期末&favorite=1&storage=r2');
+        const files=page.locator('.nf-browser');
+        await files.getByText('期末.txt',{exact:true}).waitFor();
+        const activate=el=>width<960?el.tap():el.click();
+        await activate(files.getByRole('button',{name:'筛选',exact:true}));
+        const selectType=async(label)=>{
+          await activate(files.getByRole('button',{name:/^文件类型：/}));
+          await activate(files.getByRole('radiogroup',{name:'文件类型'}).getByText(label,{exact:true}));
+        };
+        const observe=async(action)=>{
+          await Promise.all([page.waitForResponse(r=>new URL(r.url()).pathname==='/api/manage/list'),action()]);
+          await files.locator('.nf-sync').waitFor({state:'detached'});
+          const rowNames=await files.locator('[data-file-origin=index]').evaluateAll(list=>list.map(el=>el.dataset.qlKey).sort());
+          const fields=p=>['q','scope','storage','favorite','type'].map(k=>p.get(k));
+          return {route:fields(new URL(page.url()).searchParams),read:fields(reads.at(-1)),rows:rowNames};
+        };
+        const image=await observe(()=>selectType('图片'));
+        const all=await observe(()=>selectType('全部类型'));
+        await observe(()=>selectType('图片'));
+        const clearType=()=>activate(files.getByRole('button',{name:'移除筛选：图片'}));
+        const unpinned=await observe(clearType);
+        const expected=(type,rows)=>{const filters=['期末','all','r2','1',type];return {route:filters,read:filters,rows};};
+        assert.deepEqual(image,expected('image',['期末.jpg']));
+        assert.deepEqual(all,expected(null,['期末.jpg','期末.txt']));
+        assert.deepEqual(unpinned,all);
+        // Removing the keyword explicitly is still allowed. R2 + favorites are
+        // global independently of the keyword, even with a non-root folder in the URL.
+        await observe(()=>activate(files.getByRole('button',{name:'清除',exact:true})));
+        await observe(()=>selectType('图片'));
+        const withoutKeyword=await observe(clearType);
+        assert.deepEqual(withoutKeyword.read,[null,'all','r2','1',null]);
+        assert.deepEqual(withoutKeyword.rows,['旅行.jpg','期末.jpg','期末.txt']);
+        assert.deepEqual(errors,[]);
+      } finally {await ctx.close();}
+    });
   } finally {await browser.close();}
 });
 
@@ -2447,6 +2548,85 @@ test('browser: share edits resume only after a fresh matching list, without repl
   }finally{await browser.close();}
 });
 
+test('browser: D1 onboarding and migration remain actionable without ordinary settings',
+  {skip:!enabled,timeout:65_000},async()=>{
+  const browser=await createBrowser();
+  try {
+    for(const width of [320,1440]){
+      const {page,ctx,errors}=await pageFixture(browser,{width,theme:'light',hasTouch:width<960});
+      const ordinary=Promise.withResolvers(),started=Promise.withResolvers();
+      try {
+        page.setDefaultTimeout(7000);
+        const idle=(scanned=0,imported=0)=>({phase:'idle',canPause:false,scanned,imported,conflicts:{},locators:[],retryAfter:750,canConfigureLegacyWrite:false});
+        const checking=(scanned=0,imported=0)=>({...idle(scanned,imported),phase:'checking',canPause:true});
+        const ready={phase:'ready',readyAt:123456,cleanup:{phase:'idle',deleted:0,retained:0},canConfigureLegacyWrite:false};
+        let phase=idle(),settingsReads=0;
+        const operations=[];
+        await page.route('**/api/manage/settings',async r=>{
+          assert.equal(r.request().method(),'GET');settingsReads++;started.resolve();
+          if(phase.phase==='ready')return r.fulfill({json:{success:true,hasKvBinding:true,hasD1Binding:true,storage:{source:'env',writeKvLegacy:false}}});
+          await ordinary.promise;
+          return r.fulfill({status:503,json:{success:false,code:'D1_UNAVAILABLE',error:'站点数据库暂不可用。'}});
+        });
+        await page.route('**/api/admin/d1-upgrade',r=>{
+          if(r.request().method()==='POST'){
+            const {action}=r.request().postDataJSON();operations.push(action);
+            if(action==='start'&&phase.phase==='idle')phase=checking();
+            else if(action==='pause'&&phase.phase==='checking')phase=idle(phase.scanned,phase.imported);
+            else if(action==='continue'&&phase.phase==='checking')phase=operations.includes('pause')?ready:checking(20,4);
+            else return r.fulfill({status:409,json:{phase:'unavailable'}});
+          }
+          return r.fulfill({json:phase});
+        });
+        await page.goto(origin+'/?view=settings&group=maintenance',{waitUntil:'domcontentloaded',timeout:12000});
+        await started.promise;
+        const maintenance=page.locator('.native-settings');
+        const database=maintenance.getByRole('button',{name:'数据库维护',exact:true});
+        // The ordinary settings response is deliberately unresolved. The
+        // distinct authenticated maintenance endpoint must remain accessible.
+        await database.waitFor({timeout:2500});
+        await database.click();
+        const panel=maintenance.locator('[data-settings-panel="database"]');
+        await panel.getByRole('button',{name:'开始或重启迁移',exact:true}).waitFor({timeout:2500});
+        assert.equal(settingsReads,1,'a non-configurable upgrade phase does not depend on the ordinary settings API');
+        await panel.getByText(/首次安装也需.*所有站点的普通业务都必须等待接管完成/).waitFor();
+        assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+        assert.deepEqual(operations,[]);
+        ordinary.resolve();
+        const submit=async(name,next)=>{
+          await panel.getByRole('button',{name,exact:true}).click();
+          await panel.getByRole('button',{name:'确认操作',exact:true}).click();
+          await panel.getByText(next,{exact:true}).waitFor();
+          await panel.getByRole('button',{name:'重新读取',exact:true}).waitFor();
+        };
+        await submit('开始或重启迁移','正在迁移或核对');
+        assert.ok(await panel.getByText(/迁移期间业务接口暂不可用/).isVisible());
+        await submit('继续下一批迁移','正在迁移或核对');
+        await panel.getByText('已扫描 20，已导入 4',{exact:true}).waitFor();
+        await submit('暂停迁移','待开始／已暂停');
+        assert.ok(await panel.getByText(/重启会从头核对.*不会自动撤销/).isVisible());
+        assert.equal(await panel.getByRole('button',{name:'继续下一批迁移',exact:true}).count(),0);
+        await submit('开始或重启迁移','正在迁移或核对');
+        await submit('继续下一批迁移','D1 已接管');
+        assert.ok(await panel.getByText(/保留 DB、img_url.*旧 KV 索引清理可选/).isVisible());
+        assert.equal(settingsReads,1,'none of the strict migration phases requests blocked general settings');
+        assert.deepEqual(operations,['start','continue','pause','start','continue']);
+        // The normal settings group becomes readable after cutover. Reloading
+        // it must not unmount the still-open diagnostic or lose its review.
+        await panel.getByRole('button',{name:'清理下一批旧索引',exact:true}).click();
+        await panel.getByText('确认以下操作？',{exact:true}).waitFor();
+        await maintenance.getByRole('button',{name:'重新读取',exact:true}).first().click();
+        await maintenance.getByText('D1 绑定',{exact:true}).waitFor();
+        assert.equal(await panel.getByText('确认以下操作？',{exact:true}).count(),1,'loading ordinary settings must preserve the maintenance panel');
+        await panel.getByRole('button',{name:'取消',exact:true}).click();
+        assert.equal(settingsReads,2);
+        assert.deepEqual(operations,['start','continue','pause','start','continue'],'no cleanup without its own confirmation');
+        assert.deepEqual(errors,[]);
+      }finally{ordinary.resolve();await ctx.close();}
+    }
+  }finally{await browser.close();}
+});
+
 test('browser: native file dialogs, sharing and site settings use one capsule per confirmed action',
   {skip:!enabled,timeout:45_000},async()=>{
   const browser=await createBrowser();
@@ -3064,4 +3244,47 @@ test('browser: login cools down only the limited method and retries session conf
     assert.equal(posts,2);
     assert.deepEqual(errors,[]);
   }finally{await ctx.close();await browser.close();}
+});
+
+test('browser: incomplete password login receipts can be checked without resending credentials',
+  {skip:!enabled,timeout:30_000},async()=>{
+  const browser=await createBrowser();
+  try {
+    for(const withCookie of [true,false]){
+      const {ctx,page,errors}=await pageFixture(browser,{width:withCookie?390:1280,hasTouch:withCookie});
+      page.setDefaultTimeout(4000);
+      try {
+        let posts=0,checks=0;
+        await page.route('**/api/auth/check',async route=>{
+          const req=route.request();
+          assert.equal(req.method(),'GET');assert.equal(req.postData(),null);
+          assert.equal(req.headers()['x-kvault-session-only'],'1');
+          const authenticated=(await req.headerValue('cookie')||'').split('; ').includes('receipt_fixture=accepted');
+          checks++;
+          return route.fulfill({json:{authenticated,authRequired:true}});
+        });
+        await page.route('**/api/auth/login',route=>{
+          assert.equal(route.request().method(),'POST');posts++;
+          return route.fulfill({status:200,contentType:'application/json',
+            headers:withCookie?{'Set-Cookie':'receipt_fixture=accepted; Path=/; Secure; HttpOnly; SameSite=Strict'}:{},
+            body:withCookie?'{"success":':'{}'});
+        });
+        await page.route(origin+'/confirmed-login',r=>r.fulfill({contentType:'text/html',body:'confirmed'}));
+        await page.goto(origin+'/login.html?redirect=/confirmed-login');
+        await page.locator('#username').fill('fixture');await page.locator('#password').fill('fixture');
+        await page.locator('#loginBtn').click();
+        await page.locator('#errorMessage.show').waitFor();
+        assert.equal(await page.locator('#retryCheck').isVisible(),true,'an unreadable receipt must offer a cookie-only check');
+        assert.equal(new URL(page.url()).pathname,'/login.html');
+        assert.equal(checks,1,'the user chooses when to check');
+        await page.getByRole('button',{name:'重新检查登录状态'}).click();
+        if(withCookie)await page.waitForURL(origin+'/confirmed-login');
+        else {
+          await page.getByText(/此浏览器未建立会话/).waitFor();
+          assert.equal(new URL(page.url()).pathname,'/login.html');
+        }
+        assert.equal(checks,2);assert.equal(posts,1);assert.deepEqual(errors,[]);
+      }finally{await ctx.close();}
+    }
+  }finally{await browser.close();}
 });
