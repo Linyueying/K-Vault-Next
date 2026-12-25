@@ -728,6 +728,68 @@ test('browser: desktop search clears the real list, restores history and respect
   } finally {await browser.close();}
 });
 
+test('browser: changing only the file type keeps the submitted keyword and other all-library filters',
+  {skip:!enabled,timeout:60_000},async t=>{
+  const browser=await createBrowser();
+  try {
+    for(const width of [390,1440])await t.test(String(width),async()=>{
+      const {page,ctx,errors}=await pageFixture(browser,{width,hasTouch:width<960});
+      try {
+        page.setDefaultTimeout(5000);
+        const records=[
+          ['期末.jpg','image','相册','r2',true],['期末.txt','document','笔记','r2',true],
+          ['旅行.jpg','image','相册','r2',true],['期末草稿.jpg','image','相册','s3',true],
+          ['期末备份.jpg','image','笔记','r2',false]
+        ];
+        const reads=[];
+        await page.route('**/api/manage/list?*',r=>{
+          const p=new URL(r.request().url()).searchParams;
+          reads.push(p);
+          const rows=records.filter(([name,type,folder,storage,liked])=>
+            (!p.has('q')||name.includes(p.get('q')))&&(!p.has('type')||p.get('type')===type)&&
+            (p.get('scope')==='all'||p.get('folder')===folder)&&
+            (!p.has('storage')||p.get('storage')===storage)&&(!p.has('favorite')||liked));
+          return r.fulfill({json:{keys:rows.map(([name,,folderPath,storageType,liked])=>
+            ({name,metadata:{fileName:name,folderPath,storageType,liked}})),after:null}});
+        });
+        await page.goto(origin+'/?view=files&folder=笔记&scope=all&q=期末&favorite=1&storage=r2');
+        const files=page.locator('.nf-browser');
+        await files.getByText('期末.txt',{exact:true}).waitFor();
+        const activate=el=>width<960?el.tap():el.click();
+        await activate(files.getByRole('button',{name:'筛选',exact:true}));
+        const selectType=async(label)=>{
+          await activate(files.getByRole('button',{name:/^文件类型：/}));
+          await activate(files.getByRole('radiogroup',{name:'文件类型'}).getByText(label,{exact:true}));
+        };
+        const observe=async(action)=>{
+          await Promise.all([page.waitForResponse(r=>new URL(r.url()).pathname==='/api/manage/list'),action()]);
+          await files.locator('.nf-sync').waitFor({state:'detached'});
+          const rowNames=await files.locator('[data-file-origin=index]').evaluateAll(list=>list.map(el=>el.dataset.qlKey).sort());
+          const fields=p=>['q','scope','storage','favorite','type'].map(k=>p.get(k));
+          return {route:fields(new URL(page.url()).searchParams),read:fields(reads.at(-1)),rows:rowNames};
+        };
+        const image=await observe(()=>selectType('图片'));
+        const all=await observe(()=>selectType('全部类型'));
+        await observe(()=>selectType('图片'));
+        const clearType=()=>activate(files.getByRole('button',{name:'移除筛选：图片'}));
+        const unpinned=await observe(clearType);
+        const expected=(type,rows)=>{const filters=['期末','all','r2','1',type];return {route:filters,read:filters,rows};};
+        assert.deepEqual(image,expected('image',['期末.jpg']));
+        assert.deepEqual(all,expected(null,['期末.jpg','期末.txt']));
+        assert.deepEqual(unpinned,all);
+        // Removing the keyword explicitly is still allowed. R2 + favorites are
+        // global independently of the keyword, even with a non-root folder in the URL.
+        await observe(()=>activate(files.getByRole('button',{name:'清除',exact:true})));
+        await observe(()=>selectType('图片'));
+        const withoutKeyword=await observe(clearType);
+        assert.deepEqual(withoutKeyword.read,[null,'all','r2','1',null]);
+        assert.deepEqual(withoutKeyword.rows,['旅行.jpg','期末.jpg','期末.txt']);
+        assert.deepEqual(errors,[]);
+      } finally {await ctx.close();}
+    });
+  } finally {await browser.close();}
+});
+
 test('browser: cross-folder results and Trash offer explicit root upload, never inherit or guess a folder',
   {skip:!enabled,timeout:45_000},async()=>{
   const browser=await createBrowser();
