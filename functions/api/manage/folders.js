@@ -347,11 +347,17 @@ export async function onRequestGet(context) {
     response.headers.set('Cache-Control', 'no-store, max-age=0');
     return response;
   };
-  const d1Stats = await listFolderStats(env, { storage: storageFilter });
-  if (required && (d1Stats.disabled || d1Stats.error)) return unavailable();
+  const d1Stats = await listFolderStats(env, { storage: storageFilter, requireConfirmed: required }).catch(error => {
+    if (!required) throw error;
+    return { folders: {}, disabled: true, error: 'Folder counts unavailable' };
+  });
+  if (required && (d1Stats.disabled || d1Stats.error !== undefined)) return unavailable();
   if (!d1Stats.disabled && !d1Stats.error) {
-    const markers = await listMarkers(env);
-    if (required && (markers.disabled || markers.error)) return unavailable();
+    const markers = await listMarkers(env, { requireConfirmed: required }).catch(error => {
+      if (!required) throw error;
+      return { folders: [], disabled: true, error: 'Folder markers unavailable' };
+    });
+    if (required && (markers.disabled || markers.error !== undefined)) return unavailable();
     const nodes = nodesFromFolderMap(d1Stats.folders, markers.folders || []);
     return baseResponse(nodes);
   }

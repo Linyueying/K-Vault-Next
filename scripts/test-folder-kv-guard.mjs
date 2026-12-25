@@ -35,6 +35,7 @@ import { onRequest as manageMiddleware } from '../functions/api/manage/_middlewa
 import { recordD1Authority, requireOperationalD1 } from '../functions/utils/d1-authority.js';
 import { ensureSchema } from '../functions/utils/schema.js';
 import { invalidateFileList } from '../functions/utils/file-list.js';
+import { onRequest as listRequest } from '../functions/api/manage/list.js';
 import {
   onRequestGet,
   onRequestPost,
@@ -489,6 +490,123 @@ for (const [label, query, fault, cached, healthy] of [
     result.cache?.includes('no-store')&&Object.values(counters).every(n=>n===0)&&
     JSON.stringify({files:env._db.prepare('SELECT * FROM files ORDER BY id').all(),cache:kv.get(FSTAT_KEY),marker:kv.get('config:d1-authority')})===before,
     JSON.stringify({status:result.status,folders:result.body.folders?.map(f=>f.path),counters}));
+  env._db.close();
+}
+
+
+console.log('[7] 普通目录读取：确认 D1 回执，真实空与查询失败不得混淆');
+{
+  invalidateFileList();
+  const env={...makeMigratedEnv(),BASIC_USER:'fixture-admin',BASIC_PASS:'fixture-pass',DISABLE_RATE_LIMIT:'true'};
+  const kv=new Map(), counters={list:0,fstatGet:0,fstatPut:0,fstatDelete:0};
+  env.img_url={
+    async get(key,type){const value=kv.get(key)?.value??null;return type==='json'&&value!==null?JSON.parse(value):value;},
+    async put(key,value,opts){if(key===FSTAT_KEY)counters.fstatPut++;kv.set(key,{value,metadata:opts?.metadata});},
+    async delete(key){if(key===FSTAT_KEY)counters.fstatDelete++;kv.delete(key);},
+    async getWithMetadata(key){if(key===FSTAT_KEY)counters.fstatGet++;return kv.get(key)||{value:null,metadata:null};},
+    async list(){counters.list++;return {keys:[{name:'r2:old',metadata:{fileName:'old.txt',folderPath:'old-tree',storageType:'r2',TimeStamp:1}}],list_complete:true};},
+  };
+  if(!(await ensureSchema(env)).ok)throw Error('fixture schema unavailable');
+  env._db.prepare("INSERT INTO deployment_d1_upgrade(singleton,database_id,state,ready_at) VALUES(1,'fixture-folder-receipt','{}',1)").run();
+  await env.img_url.put('config:d1-migration','fixture-folder-receipt');
+  await recordD1Authority(env,'fixture-folder-receipt');
+  await env.img_url.delete('config:d1-migration');
+  await requireOperationalD1(env);
+  await env.img_url.put(FSTAT_KEY,'',{metadata:{version:1,folders:{'old-cache':{count:9,marker:true}}}});
+  counters.fstatPut=0;
+  let fault=null, markerReads=0, admitted=0, injected=0;
+  const prepare=env.DB.prepare.bind(env.DB);
+  env.DB.prepare=sql=>{
+    const statement=prepare(sql);
+    const kind= /GROUP BY folder_path/i.test(sql) ? 'counts' :
+      /SELECT id, folder_path, kv_key FROM files/i.test(sql) ? 'markers' : '';
+    if(!kind) return statement;
+    const occurrence=kind==='markers'?++markerReads:1;
+    const wrap=bound=>({...bound,bind:(...params)=>wrap(bound.bind(...params)),async all(){
+      const actual=await bound.all();
+      if(fault?.kind!==kind||fault.occurrence!==occurrence)return actual;
+      injected++;
+      return fault.respond(actual);
+    }});
+    return wrap(statement);
+  };
+  const read=async (route,storage='')=>{
+    markerReads=0;
+    invalidateFileList();
+    const query=new URLSearchParams();
+    if(route==='list'){query.set('includeFolders','1');query.set('limit','1');}
+    if(storage)query.set('storage',storage);
+    const ctx={env,data:{},request:new Request('https://synthetic.invalid/api/manage/'+route+'?'+query,
+      {headers:{Authorization:'Basic '+btoa('fixture-admin:fixture-pass')}})};
+    ctx.next=()=>route==='folders'?onRequestGet(ctx):listRequest(ctx);
+    try {
+      const response=await rootMiddleware({...ctx,next:()=>{
+        admitted++;
+        return manageMiddleware[0]({...ctx,next:()=>manageMiddleware[1](ctx)});
+      }});
+      return {status:response.status,cache:response.headers.get('Cache-Control'),body:await response.json()};
+    } catch(error){return {status:0,error:String(error)};}
+  };
+  for(const route of ['folders','list']){
+    const result=await read(route);
+    check(route+'：真实成功空数据为 200 空目录，而非503',
+      result.status===200&&result.cache?.includes('no-store')&&Array.isArray(result.body?.folders)&&result.body.folders.length===0);
+  }
+  const add=env._db.prepare("INSERT INTO files(id,kv_key,storage,file_name,folder_path,uploaded_at,is_folder,trashed_at) VALUES(?,?,?,?,?,1,?,?)");
+  for(const args of [
+    ['r1','r2:r1','r2','r1.txt','相册/子',0,null],
+    ['r2','r2:r2','r2','r2.txt','相册/子',0,null],
+    ['t1','t1','telegram','audio.mp3','相册/子',0,null],
+    ['s1','s3:s1','s3','s1.txt','其他%_',0,null],
+    ['root','r2:root','r2','root.txt','',0,null],
+    ['trashed','r2:trashed','r2','gone.txt','回收',0,100],
+    ['folder:显式%_/空',null,'folder','空','显式%_/空',1,null],
+    ['folder:已回收','folder:已回收','folder','已回收','已回收',1,100],
+  ])add.run(...args);
+  const snapshot=()=>JSON.stringify({files:env._db.prepare('SELECT * FROM files ORDER BY id').all(),cache:kv.get(FSTAT_KEY),marker:kv.get('config:d1-authority')});
+  const before=snapshot();
+  const expected=(filtered=false)=>filtered?
+    {'相册':0,'相册/子':2,'显式%_/空':0}:
+    {'相册':0,'相册/子':3,'其他%_':1,'显式%_':0,'显式%_/空':0};
+  const sameFolders=(result,filtered=false)=>{
+    const want=expected(filtered),folders=result.body?.folders;
+    return result.status===200&&result.cache?.includes('no-store')&&Array.isArray(folders)&&
+      folders.length===Object.keys(want).length&&folders.every(f=>Object.hasOwn(want,f.path)&&f.fileCount===want[f.path]);
+  };
+  for(const route of ['folders','list']){
+    for(const storage of ['','r2']){
+      const result=await read(route,storage);
+      check(route+'：正常父路径、显式空目录、回收过滤及合法 '+(storage||'全部')+' 存储统计维持原口径',
+        sameFolders(result,Boolean(storage)),JSON.stringify(result));
+    }
+  }
+  const cases=[
+    ['GROUP BY 抛出','counts',1,'',()=>{throw Error('fixture counts unavailable')}],
+    ['GROUP BY success:false','counts',1,'r2',actual=>({...actual,success:false,results:[]})],
+    ['GROUP BY 缺 success','counts',1,'',actual=>({results:actual.results})],
+    ['GROUP BY 畸形 results','counts',1,'r2',actual=>({...actual,results:null})],
+    ['GROUP BY 非整数计数','counts',1,'',actual=>({...actual,results:[{...actual.results[0],n:'2'}]})],
+    ['首个 marker 抛出，不能只用第二份标记补救','markers',1,'',()=>{throw Error('fixture first marker unavailable')}],
+    ['首个 marker success:false','markers',1,'',actual=>({...actual,success:false,results:[]})],
+    ['首个 marker 畸形身份','markers',1,'r2',actual=>({...actual,results:[{...actual.results[0],kv_key:123}]})],
+    ['第二个 marker 抛出，存储筛选仍需完整标记','markers',2,'r2',()=>{throw Error('fixture second marker unavailable')}],
+    ['第二个 marker 缺 success','markers',2,'r2',actual=>({results:actual.results})],
+    ['第二个 marker 错误 success 类型','markers',2,'',actual=>({...actual,success:'true'})],
+    ['第二个 marker 非 Error 异常','markers',2,'r2',()=>{throw 'fixture unknown marker response'}],
+  ];
+  for(const route of ['folders','list']){
+    for(const [label,kind,occurrence,storage,respond] of cases){
+      fault={kind,occurrence,respond};injected=0;
+      const result=await read(route,storage);
+      check(route+'：'+label+' → 明确503 no-store，无伪造空目录或部分成功',
+        injected===1&&result.status===503&&result.cache?.includes('no-store')&&result.body?.folders===undefined,
+        JSON.stringify({injected,status:result.status,folders:result.body?.folders,error:result.error}));
+    }
+  }
+  fault=null;
+  check('全部普通管理请求正常入场，故障不触碰旧KV目录或D1记录',admitted===30&&
+    Object.values(counters).every(n=>n===0)&&snapshot()===before,
+    JSON.stringify({admitted,counters}));
   env._db.close();
 }
 

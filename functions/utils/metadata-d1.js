@@ -1147,14 +1147,15 @@ export function folderMarkerId(path) {
 /**
  * 列出全部文件夹标记。
  * @param {any} env
- * @param {{prefix?:string}} [options]
+ * @param {{prefix?:string, requireConfirmed?:boolean}} [options] - 普通管理读取要求成功回执；历史工具保留默认读取契约
  * @returns {Promise<{folders: Array<{id: string, path: string, kvKey: string}>, disabled?: boolean, error?: string}>}
  */
-export async function listFolderMarkers(env, { prefix = '' } = {}) {
+export async function listFolderMarkers(env, { prefix = '', requireConfirmed = false } = {}) {
   const schema = await ensureSchema(env);
   if (!isD1Enabled(env)) return { folders: [], disabled: true };
 
-  if (prefix && !schema.ok) return { folders: [], error: 'Folder index unavailable' };
+  const mustConfirm = Boolean(prefix || requireConfirmed);
+  if (mustConfirm && !schema.ok) return { folders: [], error: 'Folder index unavailable' };
   try {
     const where = ["is_folder = 1", "trashed_at IS NULL", "folder_path IS NOT NULL AND folder_path != ''"];
     /** @type {(string|null)[]} */
@@ -1166,7 +1167,7 @@ export async function listFolderMarkers(env, { prefix = '' } = {}) {
         ORDER BY folder_path ASC`
     );
     const rows = await (prefix ? statement.bind(...params) : statement).all();
-    if (prefix && (rows?.success !== true || !Array.isArray(rows.results) ||
+    if (mustConfirm && (rows?.success !== true || !Array.isArray(rows.results) ||
         rows.results.some(row => !hasProjectedPrefix(row, prefix) ||
           typeof row.folder_path !== 'string' || !row.folder_path))) {
       return { folders: [], error: 'Folder marker receipt unavailable' };
@@ -1181,7 +1182,7 @@ export async function listFolderMarkers(env, { prefix = '' } = {}) {
     };
   } catch (error) {
     console.warn('D1 listFolderMarkers failed:', error?.message || error);
-    return { folders: [], error: error?.message };
+    return { folders: [], error: requireConfirmed ? 'Folder marker receipt unavailable' : error?.message };
   }
 }
 
@@ -1210,14 +1211,15 @@ export function normalizeStorageFilter(value) {
  * 差别是这里由 SQL GROUP BY 一次算完，不再全量扫 KV。
  *
  * @param {any} env
- * @param {{storage?: string, prefix?:string}} [options] - 可选的存储类型筛选，下推到 SQL
+ * @param {{storage?: string, prefix?:string, requireConfirmed?:boolean}} [options] - 可选存储筛选及普通管理读取的成功回执
  * @returns {Promise<{folders: Record<string, {count: number, marker: boolean}>, disabled?: boolean, error?: string}>}
  */
 export async function folderFileCounts(env, options = {}) {
   const schema = await ensureSchema(env);
   if (!isD1Enabled(env)) return { folders: {}, disabled: true };
 
-  if (options.prefix && !schema.ok) return { folders: {}, error: 'Folder index unavailable' };
+  const mustConfirm = Boolean(options.prefix || options.requireConfirmed);
+  if (mustConfirm && !schema.ok) return { folders: {}, error: 'Folder index unavailable' };
   const storage = normalizeStorageFilter(options.storage);
 
   try {
@@ -1244,7 +1246,7 @@ export async function folderFileCounts(env, options = {}) {
         GROUP BY folder_path`
     ).bind(...params).all();
 
-    if (options.prefix && (rows?.success !== true || !Array.isArray(rows.results) ||
+    if (mustConfirm && (rows?.success !== true || !Array.isArray(rows.results) ||
           rows.results.some(row => typeof row?.path !== 'string' || !row.path ||
             !Number.isSafeInteger(row.n) || row.n <= 0))) {
       return { folders: {}, error: 'Folder counts unavailable' };
@@ -1270,8 +1272,8 @@ export async function folderFileCounts(env, options = {}) {
       if (entry) entry.count += Number(row.n) || 0;
     }
 
-    const markers = await listFolderMarkers(env, { prefix: options.prefix });
-    if (options.prefix && (markers.disabled || markers.error !== undefined)) return { folders: {}, error: 'Folder markers unavailable' };
+    const markers = await listFolderMarkers(env, { prefix: options.prefix, requireConfirmed: options.requireConfirmed });
+    if (mustConfirm && (markers.disabled || markers.error !== undefined)) return { folders: {}, error: 'Folder markers unavailable' };
     for (const marker of markers.folders || []) {
       const path = String(marker.path || '');
       if (!path) continue;
@@ -1291,7 +1293,7 @@ export async function folderFileCounts(env, options = {}) {
     return { folders };
   } catch (error) {
     console.warn('D1 folderFileCounts failed:', error?.message || error);
-    return { folders: {}, error: error?.message };
+    return { folders: {}, error: options.requireConfirmed ? 'Folder counts unavailable' : error?.message };
   }
 }
 
