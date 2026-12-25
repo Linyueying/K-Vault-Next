@@ -98,6 +98,7 @@
  * UploadId can mean Complete already succeeded: it has no R2 "expired" case.
  * @typedef {[status: 400, code: 'CHUNK_BYTES_MISMATCH'|'R2_PART_INVALID', message: string] |
  * [status: 404, code: 'R2_UPLOAD_EXPIRED', message: string] |
+ * [status: 409, code: 'UPLOAD_RESULT_UNKNOWN', message: string] |
  * [status: 502, code: 'RANGE_TRUNCATED', message: string] |
  * [status: 503, code: 'R2_PART_RETRY', message: string]} R2PartProblem
  */

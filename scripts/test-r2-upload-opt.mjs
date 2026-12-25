@@ -414,7 +414,7 @@ test('KV fallback parallel listUploadedParts & R2-native cleanupTaskState avoids
 
 // Fault injection targets only upload_parts, not the separate deployment gate or
 // the provider. Every request goes through the real chunked-upload handlers.
-function d1PartFixture(t, { remote = false } = {}) {
+function d1PartFixture(t, { remote = false, fileId = 'receipt-fixture' } = {}) {
   const migrated = makeMigratedEnv();
   t.after(() => migrated._db.close());
   const kv = makeKv(), counters = {creates: 0, puts: [], completes: 0, aborts: 0, deletes: 0, sourceReads: 0};
@@ -423,7 +423,7 @@ function d1PartFixture(t, { remote = false } = {}) {
   const fileSize = 5 * MB + 3;
   const source = {url: 'https://origin.example/file.bin', validator: '"v1"'};
   const payload = {fileName: 'file.bin', fileSize, totalChunks: 2, chunkSize: 5 * MB,
-    storageMode: 'r2', fileType: 'application/octet-stream', fileId: 'receipt-fixture', uploadProtocol: 2,
+    storageMode: 'r2', fileType: 'application/octet-stream', fileId, uploadProtocol: 2,
     ...(remote ? {rangeSource: source} : {})};
   const env = {img_url: kv, BASIC_USER: 'admin', BASIC_PASS: 'secret',
     DB: {...migrated.DB, prepare(sql) {
@@ -450,7 +450,7 @@ function d1PartFixture(t, { remote = false } = {}) {
         return {
           async uploadPart(partNumber, body) {
             const bytes = typeof body?.getReader === 'function' ? await new Response(body).arrayBuffer() : body;
-            counters.puts.push({partNumber, size: bytes.byteLength});
+            counters.puts.push({partNumber, size: bytes.byteLength, sha256: createHash('sha256').update(new Uint8Array(bytes)).digest('hex')});
             return {partNumber, etag: 'fixture-etag-' + partNumber};
           },
           async complete(parts) { counters.completes++; completedKey = key; return {key, size: fileSize, etag: 'completed'}; },
@@ -477,8 +477,13 @@ function d1PartFixture(t, { remote = false } = {}) {
     return (await r.json()).uploadId;
   };
   return {init, initialResponse: () => initChunks(post('init', payload)), env, kv, counters, migrated, fault: value => { fault = value; }, readReply: value => { readReply = value; },
-    local: (id, i) => uploadChunk({request: makeChunkRequest(id, i, i ? 3 : 5 * MB), env}),
-    remote: (id, i) => urlChunk(post('url-chunk', {uploadId: id, chunkIndex: i, ...source})),
+    local: (id, i, {fill = 0, sha256, bytes, length = i ? 3 : 5 * MB, signal} = {}) => uploadChunk({request: new Request(
+      `https://example.test/api/chunked-upload/chunk?uploadId=${id}&chunkIndex=${i}`, {method: 'POST', signal,
+        headers: makeAuthHeaders({'Content-Type':'application/octet-stream', 'Content-Length':String(length),
+          ...(sha256 ? {'X-Chunk-SHA256':sha256} : {})}), body: bytes ?? new Uint8Array(length).fill(fill),
+        ...(bytes?.getReader ? {duplex:'half'} : {}),
+      }), env}),
+    remote: (id, i, overrides = {}) => urlChunk(post('url-chunk', {uploadId: id, chunkIndex: i, ...source, ...overrides})),
     status: id => getChunkStatus({request: new Request(`https://example.test/api/chunked-upload/init?uploadId=${id}`, {headers: makeAuthHeaders()}), env}),
     resume: id => initChunks(post('init', {...payload, uploadId: id, resumeOnly: true})),
     complete: id => completeChunks(post('complete', {uploadId: id, parts: [1, 2].map(partNumber => ({partNumber, etag: 'fixture-etag-' + partNumber}))})),
@@ -554,6 +559,118 @@ test('D1-backed local R2 retry recovers a lost write acknowledgement without ove
   f.env.DB = db;
 });
 
+test('pinned local R2 requires actual matching replay bytes, not equal size or a repeated client digest', async t => {
+  const f = d1PartFixture(t);
+  const id = await f.init();
+  const expected = createHash('sha256').update(Buffer.alloc(3, 65)).digest('hex');
+  const first = await f.local(id, 1, {fill: 65});
+  assert.equal(first.status, 200);
+  assert.equal((await first.json()).sha256, expected);
+  assert.equal(f.migrated._db.prepare('SELECT sha256 FROM upload_parts WHERE upload_id=? AND chunk_index=1').get(id).sha256, expected);
+  const wrong = await f.local(id, 1, {fill: 66});
+  assert.equal(wrong.status, 400);
+  assert.equal((await wrong.json()).code, 'R2_PART_INVALID');
+  const same = await f.local(id, 1, {fill: 65});
+  assert.equal(same.status, 200);
+  assert.equal((await same.json()).reused, true);
+  assert.equal(f.counters.puts.length, 1);
+  assert.equal(f.counters.puts[0].sha256, expected);
+  const short = await f.local(id, 1, {bytes:new Uint8Array(2)});
+  assert.equal(short.status, 400);
+  assert.equal((await short.json()).code, 'CHUNK_BYTES_MISMATCH');
+  assert.equal(f.counters.puts.length, 1);
+
+  // An anomalous new pinned row without a trustworthy digest is not proof
+  // of equal content and cannot authorize replacement of its old ETag.
+  f.migrated._db.prepare('UPDATE upload_parts SET sha256=NULL WHERE upload_id=? AND chunk_index=1').run(id);
+  const unknown = await f.local(id, 1, {fill: 65});
+  assert.equal(unknown.status, 409);
+  assert.equal((await unknown.json()).code, 'UPLOAD_RESULT_UNKNOWN');
+  assert.equal(unknown.headers.get('Cache-Control'), 'no-store');
+  assert.equal(f.counters.puts.length, 1);
+  assert.equal(f.partCount(id), 1);
+  assert.ok(await f.kv.get(`upload:${id}`));
+  assert.deepEqual([f.counters.creates,f.counters.aborts,f.counters.deletes],[1,0,0]);
+});
+
+test('pinned R2 streaming replay validates actual bytes; unsupported incremental hash never PUTs', async t => {
+  // Portable harness for required CI: actual Workerd native streams are
+  // separately verified by scripts/verify/r2-pinned-local-stream.mjs.
+  const fixedDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'FixedLengthStream');
+  const digestDescriptor = Object.getOwnPropertyDescriptor(crypto, 'DigestStream');
+  class TestFixedLengthStream extends TransformStream {
+    constructor(size) {
+      let written=0;
+      super({
+        transform(value, controller) {
+          written += value.byteLength;
+          if (written > size) throw new Error('FixedLengthStream exceeded');
+          controller.enqueue(value);
+        },
+        flush() { if (written !== size) throw new Error('FixedLengthStream ended prematurely'); },
+      });
+    }
+  }
+  class TestDigestStream extends WritableStream {
+    constructor() {
+      const hash = createHash('sha256');
+      let finish, fail;
+      const digest = new Promise((resolve,reject) => { finish=resolve; fail=reject; });
+      super({
+        write(value) { hash.update(value); },
+        close() { finish(Uint8Array.from(hash.digest()).buffer); },
+        abort(reason) { fail(reason); },
+      });
+      this.digest=digest;
+    }
+  }
+  Object.defineProperty(globalThis,'FixedLengthStream',{value:TestFixedLengthStream,configurable:true});
+  Object.defineProperty(crypto,'DigestStream',{value:TestDigestStream,configurable:true});
+  t.after(() => {
+    if (fixedDescriptor) Object.defineProperty(globalThis,'FixedLengthStream',fixedDescriptor); else delete globalThis.FixedLengthStream;
+    if (digestDescriptor) Object.defineProperty(crypto,'DigestStream',digestDescriptor); else delete crypto.DigestStream;
+  });
+  const legacy = d1PartFixture(t);
+  const id = await legacy.init();
+  const bytes = () => new Uint8Array(3).fill(65);
+  const sha256 = createHash('sha256').update(bytes()).digest('hex');
+  const first = await legacy.local(id,1,{bytes:bytes()});
+  assert.equal(first.status,200);
+  assert.equal((await first.json()).sha256,sha256);
+  assert.equal((await legacy.local(id,1,{fill:66})).status,400);
+  const reuse = await legacy.local(id,1,{bytes:bytes()});
+  assert.equal((await reuse.json()).reused,true);
+  assert.equal(legacy.counters.puts.length,1);
+  const sampled = d1PartFixture(t,{fileId:'sha256-sample-v1-'+'f'.repeat(64)});
+  const sid = await sampled.init();
+  // The current sampled client SHA remains the first-write contract; no
+  // native digest is needed in that hot path, but a replay must digest.
+  Object.defineProperty(crypto,'DigestStream',{value:undefined,configurable:true});
+  await assertPartUnavailable(await legacy.local(id,0));
+  assert.equal(legacy.counters.puts.length,1);
+  assert.equal((await sampled.local(sid,1,{bytes:bytes(),sha256})).status,200);
+  await assertPartUnavailable(await sampled.local(sid,1,{bytes:bytes(),sha256}));
+  assert.equal(sampled.counters.puts.length,1);
+  Object.defineProperty(crypto,'DigestStream',{value:TestDigestStream,configurable:true});
+  const wrong = await sampled.local(sid,1,{fill:66,sha256});
+  assert.equal(wrong.status,400);
+  assert.equal((await wrong.json()).code,'R2_PART_INVALID');
+  assert.equal((await (await sampled.local(sid,1,{bytes:bytes(),sha256})).json()).reused,true);
+  assert.equal(sampled.counters.puts.length,1);
+});
+
+test('pre-pin local R2 legacy same-index upload behavior remains compatible', async t => {
+  const f = d1PartFixture(t);
+  const id = await f.init();
+  const task = JSON.parse(await f.kv.get(`upload:${id}`));
+  delete task.r2PartReceiptStore;
+  await f.kv.put(`upload:${id}`, JSON.stringify(task));
+  assert.equal((await f.local(id, 1, {fill:65})).status, 200);
+  assert.equal((await f.local(id, 1, {fill:66})).status, 200);
+  assert.equal(f.counters.puts.length, 2);
+  assert.notEqual(f.counters.puts[0].sha256, f.counters.puts[1].sha256);
+});
+
 test('D1-backed URL R2 chunk refuses a receipt outage before source fetch; stale KV cannot become an ACK', async t => {
   const f = d1PartFixture(t, {remote: true});
   const id = await f.init();
@@ -588,6 +705,38 @@ test('D1-backed URL R2 chunk refuses a receipt outage before source fetch; stale
   await assertPartUnavailable(await f.remote(id, 0));
   assert.equal(f.counters.sourceReads, 1);
   assert.equal(f.counters.puts.length, 1);
+});
+
+test('a pinned R2 URL receipt reuses only the original strong validator and fixed source geometry', async t => {
+  const f = d1PartFixture(t, {remote:true});
+  const id = await f.init();
+  assert.equal((await f.remote(id, 0)).status, 200);
+  assert.equal((await (await f.remote(id, 0)).json()).reused, true);
+  for (const overrides of [{url:'https://origin.example/other.bin'}, {validator:'"v2"'}, {validator:'W/"v1"'}]) {
+    const changed = await f.remote(id, 0, overrides);
+    assert.equal(changed.status, 409);
+    assert.equal((await changed.json()).code, 'SOURCE_CHANGED');
+  }
+  assert.equal(f.counters.sourceReads, 1);
+  assert.equal(f.counters.puts.length, 1);
+  // A missing part must not follow a different resource using the same
+  // validator string. ETags are scoped to the original resource.
+  let redirectReads = 0;
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    redirectReads++;
+    assert.equal(options.headers['If-Range'], '"v1"');
+    if (url === 'https://origin.example/file.bin') return new Response(null,
+      {status:302, headers:{Location:'https://origin.example/other.bin'}});
+    assert.equal(url, 'https://origin.example/other.bin');
+    return new Response(new Uint8Array(3), {status:206, headers:{ETag:'"v1"',
+      'Content-Range':`bytes ${5*MB}-${5*MB+2}/${5*MB+3}`}});
+  });
+  const redirected = await f.remote(id, 1);
+  assert.equal(redirected.status, 409);
+  assert.equal((await redirected.json()).code, 'SOURCE_CHANGED');
+  assert.equal(redirectReads, 2);
+  assert.equal(f.counters.puts.length, 1);
+  assert.equal(f.partCount(id), 1);
 });
 
 test('required D1 R2 readers cannot turn an unacknowledged or malformed SELECT into a legacy miss', async t => {
