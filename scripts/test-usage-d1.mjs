@@ -15,11 +15,13 @@
  *   [11] 计划缓存走 img_url 绑定（原来写死 env.KV 导致缓存永远失效）
  *   [12] resetAt 文案带上 D1
  *   [13] 未获取到统计不会伪造成零值；真实零值及独立来源保留
+ *   [14] R2 免费操作不扣 A/B，不能归类的操作不估算额度
  *
  * 运行：node scripts/test-usage-d1.mjs
  */
 
 import assert from 'node:assert/strict';
+import { usageReport } from '../assets/js/native-workspace/settings-reports.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -342,6 +344,41 @@ async function main() {
     assert.equal(partial.r2[0].storage.usedBytes, 0);
     assert.equal(partial.kv.storage.usedBytes, 0);
     check('[13] 未返回、异常和零值分开，其他可用数据保留', true);
+  }
+
+  console.log('[14] R2 操作按官方类别计数，未知操作不猜测');
+  {
+    const env = { R2_BUCKET_NAMES: 'fixture', CF_ACCOUNT_ID: 'acc', CF_API_TOKEN: 'fixture', CF_PLAN_TYPE: 'free' };
+    const report = async counts => {
+      globalThis.fetch = async (_url, init) => {
+        const isStorage = JSON.parse(init.body).query.includes('r2StorageAdaptiveGroups');
+        const account = isStorage
+          ? { r2StorageAdaptiveGroups: [{ max: { payloadSize: 10, metadataSize: 2, objectCount: 1, uploadCount: 0 } }] }
+          : { r2OperationsAdaptiveGroups: Object.entries(counts).map(([actionType, requests]) =>
+            ({ dimensions: { actionType }, sum: { requests } })) };
+        return jsonResp({ data: { viewer: { accounts: [account] } } });
+      };
+      const { status, body } = await call(env);
+      assert.equal(status, 200);
+      assert.equal(body.r2[0].storage.usedBytes, 12);
+      return body;
+    };
+    const known = (await report({ AbortMultipartUpload: 2, DeleteObject: 3, ListParts: 5 })).r2[0].operations;
+    assert.deepEqual([known.classA.used, known.classB.used, known.classA.remaining, known.classB.remaining],
+      [5, 0, 999995, 10000000]);
+    const more = (await report({ DeleteBucket: 11, PutBucketCors: 4, UploadPartCopy: 2, ListObjectsV1: 1, ListObjectsV2: 3,
+      GetObject: 4, GetBucketCors: 2, FutureAction: 0 })).r2[0].operations;
+    assert.deepEqual([more.classA.used, more.classB.used], [10, 6]);
+    const partial = await report({ GetObject: 7, PutObjectExperimental: 8, NewOperation: 2, DeleteObject: 1 });
+    const r2 = partial.r2[0];
+    assert.equal(r2.operations, null);
+    assert.equal(r2.unclassifiedOperations, 10);
+    assert.equal(JSON.stringify(r2).includes('PutObjectExperimental'), false);
+    const panel = usageReport(partial).sources[0];
+    assert.equal(panel.available, true);
+    assert.equal(panel.ops, null);
+    assert.ok(panel.details.some(m => /未归类/.test(m.label) && m.value === 10));
+    check('[14] 免费、已知、未知类别及其他容量信息', true);
   }
 
   console.log(`\n===== 结果: ${pass} 通过 / ${fail} 失败 =====`);
