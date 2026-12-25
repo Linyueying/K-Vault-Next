@@ -11,6 +11,8 @@ import {
   buildTelegramBotApiUrl,
   buildTelegramDirectLink,
   buildTelegramDirectId,
+  canPublishTelegramDirectUpload,
+  TELEGRAM_DIRECT_METADATA_REQUIRED_MESSAGE,
   getTelegramUploadMethodAndField,
   pickTelegramFileId,
   sendTelegramUploadNotice,
@@ -380,6 +382,13 @@ export async function onRequestPost(context) {
           },
         });
       }
+    }
+
+    // An explicit existing D1 match above needs no new provider write.
+    // Otherwise this single-object import must be able to publish a usable
+    // Telegram file reference before sending its bytes to the channel.
+    if (storage === 'telegram' && !canPublishTelegramDirectUpload(env)) {
+      return apiError('TELEGRAM_METADATA_REQUIRED', TELEGRAM_DIRECT_METADATA_REQUIRED_MESSAGE, 409);
     }
 
     // File name: custom > upstream basename.

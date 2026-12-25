@@ -524,6 +524,8 @@ curl -X POST "https://your-kvault-domain/api/v1/import" \
 
 源图读取及摘要完成后，显式查重重新核对当前 D1 权威；标记缺失、数据库变化或索引故障时同样返回 503 `DEDUP_INDEX_UNAVAILABLE`。此时可能已读取源图，但尚未写入目标存储，也不会读取旧 KV 查重回执。重试仍是内容查重，不提供请求键重放。
 
+Telegram 关闭元数据时，普通新导入须启用可用的签名直链，否则返回 409 `TELEGRAM_METADATA_REQUIRED`。源站可能已读取（显式查重需先计算内容指纹），但不会新发送到 Telegram；显式查重命中的已有 D1 文件仍直接返回，不新创建目标对象。已选择其他存储的导入不受此 Telegram 配置影响。
+
 SSRF 防护：仅允许 http/https；端口白名单 80 / 443 / 8080 / 8443；内网、环回、链路本地、CGNAT、云厂商 metadata 主机与字面 IP 一律拒绝（Docker 侧对每个 DNS 解析结果复检）；每一跳重定向都重新校验。
 
 ### 4.5 kvault_list_files
