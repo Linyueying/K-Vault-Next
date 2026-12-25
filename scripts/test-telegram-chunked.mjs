@@ -42,7 +42,7 @@ import { onRequestGet as getSettings, onRequestPost as saveSettings } from '../f
 import { getRecordWithKey } from '../functions/utils/file-record.js';
 import { applyShareOptions } from '../functions/utils/share-options.js';
 import { ensureSchema, resetSchemaCache } from '../functions/utils/schema.js';
-import { deleteTelegramMessagesBatch } from '../functions/utils/telegram.js';
+import { deleteTelegramMessagesBatch, parseSignedTelegramFileId } from '../functions/utils/telegram.js';
 import { prepareTelegramPart } from '../functions/utils/telegram-permit.js';
 import {
   CHUNK_SIZE_TELEGRAM,
@@ -2675,6 +2675,9 @@ for (const expired of [false, true]) {
 
 test('Telegram streams direct bytes and shares FloodWait with multipart clients', async t => {
   const { env } = makeEnv({ writeTgMeta: false });
+  // This transport/cooldown test intentionally omits metadata; use the
+  // supported signed-only receipt mode, not an unregistered unsigned ID.
+  env.TELEGRAM_LINK_MODE = 'signed';
   env.TG_UPLOAD_NOTIFY = "0";
   const telegram = createMockTelegramServer();
   t.mock.method(globalThis, 'fetch', telegram.mockFetch);
@@ -2685,7 +2688,13 @@ test('Telegram streams direct bytes and shares FloodWait with multipart clients'
         name: '归档.bin', size: payload.length, type: 'application/octet-stream', fields: {},
       })) },
   }), env));
-  assert.equal((await raw()).status, 200);
+  const first = await raw();
+  assert.equal(first.status, 200);
+  const published = (await first.json())[0];
+  assert.match(published.src, /^\/file\/tgs_/);
+  const signed = await parseSignedTelegramFileId(published.src.slice('/file/'.length), env);
+  assert.equal(signed.fileId, telegram.files.keys().next().value);
+  assert.equal(signed.fileSize, payload.length);
   assert.deepEqual([...telegram.files.values().next().value.bytes], [...payload]);
   telegram.setInject429Once(25);
   assert.equal((await raw()).headers.get('Retry-After'), '25');
