@@ -18,6 +18,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { getEventListeners } from 'node:events';
 import crypto from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 
@@ -43,7 +44,8 @@ import { getRecordWithKey } from '../functions/utils/file-record.js';
 import { applyShareOptions } from '../functions/utils/share-options.js';
 import { ensureSchema, resetSchemaCache } from '../functions/utils/schema.js';
 import { deleteTelegramMessagesBatch, parseSignedTelegramFileId } from '../functions/utils/telegram.js';
-import { prepareTelegramPart } from '../functions/utils/telegram-permit.js';
+import { prepareTelegramPart, waitForTelegramHandoff } from '../functions/utils/telegram-permit.js';
+import { requireOperationalD1 } from '../functions/utils/d1-authority.js';
 import {
   CHUNK_SIZE_TELEGRAM,
   TELEGRAM_WEB_UPLOAD_LIMIT,
@@ -2264,6 +2266,117 @@ test('Telegram pipeline accepts an early local body but forwards only after the 
   assert.equal((await send(uploadId, 1, null, attempt, opt)).status, 409);
   assert.equal(telegram.stats.sendDocumentCalls, 2);
 });
+
+// Model a previous local body already forwarded, with its provider receipt
+// delayed. Real SQLite drives the handoff and actual part route; the clock is
+// deterministic, and no provider call may leave this offline fixture.
+for (const [receiptAt,expected,pollDelay=0,failPoll=0] of [
+  [0,200],[3000,200],[4100,200],[7500,200],[9000,200],[11000,200],[12100,503],
+  [9000,200,100],[11700,409,340],[3000,500,0,3],
+]) {
+  test('Telegram pipeline bounded late handoff at '+receiptAt+'ms, D1 '+pollDelay+'ms, fault '+failPoll, async t => {
+    const {env,telegram,send}=localPermitFixture(t,0,['Date','setTimeout']);
+    t.after(()=>env.DB.sqlite.close());
+    assert.equal((await ensureSchema(env)).ok,true);
+    const marker='pipeline-late-fixture-'+receiptAt;
+    env.DB.sqlite.prepare('INSERT INTO deployment_d1_upgrade(singleton,database_id,ready_at) VALUES(1,?,?)').run(marker,Date.now());
+    await env.img_url.put('config:d1-authority',JSON.stringify({databaseId:marker,activatedAt:Date.now()}));
+    await requireOperationalD1(env);
+    const attempt=crypto.randomUUID();
+    const {body:{uploadId,firstPermit}}=await initWithFirstPermit(env,attempt);
+    assert.ok(firstPermit?.ticket);
+    const opt={pipeline:true,paced:true};
+    const started=Promise.withResolvers(), release=Promise.withResolvers();
+    const upstream=telegram.mockFetch;
+    let began, secondDispatchAt;
+    telegram.mockFetch=async(...args)=>{
+      if(String(args[0]).includes('/sendDocument')&&telegram.stats.sendDocumentCalls===1) secondDispatchAt=Date.now()-began;
+      const reply=await upstream(...args);
+      if(telegram.stats.sendDocumentCalls===1){
+        started.resolve();
+        await release.promise;
+      }
+      return reply;
+    };
+    const first=send(uploadId,0,firstPermit.ticket,attempt,opt);
+    await started.promise;
+    // The sender's channel spacing is already over when the next browser
+    // body arrives. This isolates the receipt polling budget itself.
+    t.mock.timers.tick(3200);
+    began=Date.now();
+    const polls=[];
+    const dbPrepare=env.DB.prepare.bind(env.DB);
+    t.mock.method(env.DB,'prepare',sql=>{
+      const stmt=dbPrepare(sql);
+      if(sql.startsWith('SELECT p.chunk_index,p.sending,p.ticket,p.sha256,p.until_ms,p.next_start_ms')){
+        const read=stmt.first.bind(stmt);
+        stmt.first=async(...args)=>{
+          const query=polls.push(Date.now()-began);
+          if(pollDelay)await new Promise(resolve=>setTimeout(resolve,pollDelay));
+          if(query===failPoll)throw Error('fixture D1 handoff read unavailable');
+          return read(...args);
+        };
+      }
+      return stmt;
+    });
+    let earlyReply, firstReply, settledAt;
+    const early=send(uploadId,1,null,attempt,opt).then(r=>{earlyReply=r;settledAt=Date.now()-began;return r;});
+    try {
+      for(let elapsed=0;elapsed<=12400;elapsed+=20){
+        if(elapsed===receiptAt){release.resolve();firstReply=await first;}
+        // Let a real SQLite read/receipt transaction finish before ticking.
+        await new Promise(resolve=>setImmediate(resolve));
+        if(earlyReply&&firstReply&&elapsed>=(polls.at(-1)||0)+pollDelay)break;
+        t.mock.timers.tick(20);
+      }
+      if(!firstReply){release.resolve();firstReply=await first;}
+      assert.equal(firstReply.status,200);
+      assert.ok(earlyReply,'hand-off must settle within its bounded clock');
+      const detail=JSON.stringify({receiptAt,pollDelay,failPoll,polls,settledAt,secondDispatchAt,status:earlyReply.status,code:earlyReply.body.code,sends:telegram.stats.sendDocumentCalls});
+      console.log('synthetic handoff timing:',detail);
+      assert.equal(earlyReply.status,expected,detail);
+      assert.ok(polls.length<=12,detail);
+      assert.ok(polls.every(at=>at>=0&&at<12000),detail);
+      if(expected===200)assert.ok(secondDispatchAt>=receiptAt&&secondDispatchAt<12000,detail);
+      else assert.ok(settledAt<=12000,detail);
+      if(receiptAt===3000&&expected===200)assert.deepEqual(polls,[0,80,240,560,1200,2200,3200],detail);
+      const receipts=env.DB.sqlite.prepare('SELECT chunk_index,size FROM upload_parts WHERE upload_id=? ORDER BY chunk_index').all(uploadId);
+      assert.deepEqual(receipts.map(row=>[row.chunk_index,row.size]),expected===200?[[0,MB],[1,MB]]:[[0,MB]],detail);
+      assert.equal(telegram.stats.sendDocumentCalls,expected===200?2:1,detail);
+      if(expected===503)assert.equal(earlyReply.body.code,'TG_TASK_BUSY',detail);
+      if(expected===409)assert.equal(earlyReply.body.code,'PREPARE_REQUIRED',detail);
+      if(expected===500)assert.match(earlyReply.body.error,/fixture D1 handoff read unavailable/);
+    } finally {
+      release.resolve();
+      await Promise.allSettled([first,early]);
+    }
+  });
+}
+
+for (const stop of ['abort','deadline']) {
+  test('Telegram pipeline pending D1 read ignores late rejection on '+stop, async t => {
+    t.mock.timers.enable({apis:['Date','setTimeout'],now:Date.now()});
+    const clock=Date.now();
+    const ctrl=new AbortController(), pending=Promise.withResolvers();
+    let reads=0;
+    const db={prepare(){return {bind(){return {first(){reads++;return pending.promise;}};}};}};
+    const waiting=waitForTelegramHandoff(db,{
+      uploadId:'local-fixture',ownerId:'local-owner',telegramChatId:'local-chat',
+    },1,'a'.repeat(64),crypto.randomUUID(),ctrl.signal);
+    assert.equal(reads,1);
+    assert.equal(getEventListeners(ctrl.signal,'abort').length,1);
+    if(stop==='abort')ctrl.abort();
+    else t.mock.timers.tick(12000);
+    assert.equal(await waiting,null);
+    assert.equal(Date.now()-clock,stop==='abort'?0:12000);
+    assert.equal(getEventListeners(ctrl.signal,'abort').length,0);
+    // The read-only D1 statement cannot be cancelled natively. Its late
+    // rejection must already have a handler, and no new poll can be started.
+    pending.reject(Error('fixture late D1 rejection'));
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(reads,1);
+  });
+}
 
 test('Telegram pipeline respects spacing, cancellation, live cooldown and single consumption', async t => {
   const { env, telegram, send } = localPermitFixture(t, 1000, ['Date','setTimeout']);

@@ -248,9 +248,31 @@ export async function waitForTelegramHandoff(db, task, index, sha256, attemptId,
       AND p.attempt=? AND p.chunk_index=s.next_index AND p.chunk_index IN (?,?)
       AND NOT EXISTS (SELECT 1 FROM telegram_upload_cooldowns c WHERE c.chat_id=s.chat_id AND c.until_ms>?)`);
   const deadline = Date.now() + 12000;
-  for (let poll = 0; poll < 12 && !signal.aborted; poll++) {
-    const slot = await lookup.bind(task.uploadId, task.ownerId, task.telegramChatId,
-      attemptId, index - 1, index, Date.now()).first();
+  const maxPolls = 12;
+  const finalReadAt = deadline - 150;
+  const readSlot = async () => {
+    // D1 does not expose cancellation for first(). Race only this read-only
+    // lookup; a late result cannot become a permit or start another poll.
+    let timer, stop;
+    const stopped = new Promise(resolve => {
+      stop = () => resolve(null);
+      timer = setTimeout(stop, Math.max(0, deadline - Date.now()));
+      signal.addEventListener('abort', stop, { once: true });
+    });
+    try {
+      if (signal.aborted || Date.now() >= deadline) return null;
+      return await Promise.race([
+        lookup.bind(task.uploadId, task.ownerId, task.telegramChatId,
+          attemptId, index - 1, index, Date.now()).first(),
+        stopped,
+      ]);
+    } finally {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', stop);
+    }
+  };
+  for (let poll = 0; poll < maxPolls && !signal.aborted && Date.now() < deadline; poll++) {
+    const slot = await readSlot();
     const now = Date.now();
     if (!slot || !slot.until_ms || (slot.sending && slot.until_ms <= now) || signal.aborted || now >= deadline) return null;
     const ready = slot.chunk_index === index;
@@ -259,7 +281,17 @@ export async function waitForTelegramHandoff(db, task, index, sha256, attemptId,
     // Don't keep polling during a known spacing interval. Leave enough time
     // for a final read near the boundary, then let consume recheck the lease.
     const remaining = slot.next_start_ms - now;
-    const delay = ready ? remaining : Math.max(remaining - 150, Math.min(1000, 80 * 2 ** poll));
+    let delay = remaining;
+    if (!ready) {
+      // Keep the quick first seven polls, then distribute the remaining
+      // reads across the tail instead of exhausting all twelve at 8.2s.
+      const pollsLeft = maxPolls - 1 - poll;
+      const untilFinalRead = finalReadAt - now;
+      if (!pollsLeft || untilFinalRead <= 0) return null;
+      const quick = Math.min(1000, 80 * 2 ** poll, untilFinalRead);
+      const tail = poll >= 6 ? Math.ceil(untilFinalRead / pollsLeft) : 0;
+      delay = Math.max(remaining - 150, quick, tail);
+    }
     if (delay > deadline - now) return null;
     if (delay > 0) await new Promise(resolve => {
       const done = () => {
@@ -270,7 +302,7 @@ export async function waitForTelegramHandoff(db, task, index, sha256, attemptId,
       const timer = setTimeout(done, delay);
       signal.addEventListener('abort', done, { once: true });
     });
-    if (ready) return signal.aborted ? null : slot.ticket;
+    if (ready) return signal.aborted || Date.now() >= deadline ? null : slot.ticket;
   }
   return null;
 }
