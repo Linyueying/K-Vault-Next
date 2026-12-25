@@ -25,7 +25,7 @@ Telegram / R2 / S3 / Discord / HuggingFace / WebDAV / GitHub 七种后端逐一�
 | `MINIMIZE_KV_WRITES` | 设为 `true` 时启用低 KV 写入策略（也会启用签名直链） | `true` |
 | `TELEGRAM_METADATA_MODE` | Telegram 元数据写入策略：`off` 关闭后台索引写入，默认写轻量索引 | `off` |
 | `TG_UPLOAD_NOTIFY` | 网页上传成功后，是否额外发送“直链+File ID”通知消息 | `true` |
-| `FILE_URL_SECRET` | 签名直链密钥（不填则回退到 `TG_Bot_Token`） | `random-long-secret` |
+| `FILE_URL_SECRET` | Telegram 签名直链密钥；仅 Telegram 签名可回退到 `TG_Bot_Token`。密码合集浏览器票据必须显式配置本项 | `random-long-secret` |
 
 **Webhook 部署步骤：**
 

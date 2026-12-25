@@ -341,9 +341,10 @@ async function main() {
     check('保持原顺序和别名；跳过缺失及回收站记录',
       normal.response.status === 200 && normal.body.expectedCount === 6 &&
       normal.body.files.map(f => f.fileName).join(',') === 'second,restored,restored,broken');
-    check('沿用文件行的元数据和实际下载 URL 转换',
+    check('沿用真实文件行元数据，签发不包含独立文件键的成员地址',
       normal.body.files[1]?.fileType === 'audio' && normal.body.files[1]?.telegramChunked === true &&
-      normal.body.files[1]?.fileUrl === '/file/r2%3Afirst');
+      /^\/file\/__kvault_internal\/bundle\/batch-members\/s1\.[a-f0-9]{64}$/.test(normal.body.files[1]?.fileUrl) &&
+      !JSON.stringify(normal.body.files).includes('r2%3Afirst'));
     env._db.prepare('UPDATE files SET storage_extra = NULL, file_name = ? WHERE id = ?').run('updated', 'first');
     check('下次打开立即读取新名称，不复用旧结果', (await read()).body.files[1]?.fileName === 'updated');
     failBatch = true;

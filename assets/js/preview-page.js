@@ -226,6 +226,12 @@
       }
 
       function handleAccessResponse(response) {
+        const localId = getLocalFileId(state.fileUrl);
+        if ((response.status === 401 || response.status === 403) && localId.startsWith("__kvault_internal/bundle/")) {
+          setFilePassword("");
+          showStatus("这个文件需要重新解锁", "请回到合集分享页，输入访问密码后再打开预览。", "error");
+          return true;
+        }
         if (getLocalFileId(state.fileUrl) &&
             (response.status === 401 || (response.status === 403 && state.password))) {
           const message = state.password ? "密码不正确，请重试。" : "";
@@ -249,7 +255,7 @@
         try {
           const parsed = new URL(url, window.location.origin);
           if (parsed.origin !== window.location.origin) return url;
-          if (!parsed.pathname.startsWith("/file/")) return url;
+          if (!parsed.pathname.startsWith("/file/") || parsed.pathname.startsWith("/file/__kvault_internal/bundle/")) return url;
           parsed.searchParams.set("password", password);
           return parsed.href;
         } catch {

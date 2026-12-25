@@ -308,6 +308,10 @@ async function harden(response, context, hotlinkEnabled = false) {
   }
 
   const pathname = normalizePathname(new URL(context.request.url).pathname).replace(/\/+$/, '').toLowerCase();
+  if (pathname.startsWith('/file/__kvault_internal/bundle/')) {
+    extra['Referrer-Policy'] = 'no-referrer';
+    extra['Cache-Control'] = 'private, no-store, no-transform, max-age=0';
+  }
   if (['/collect', '/collect.html', '/collect-admin', '/collect-admin.html'].includes(pathname)) {
     extra['Content-Security-Policy'] = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'; object-src 'none'";
     extra['Referrer-Policy'] = 'no-referrer';

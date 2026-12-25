@@ -42,6 +42,7 @@ import { d1Unavailable, isD1Required } from './d1-authority.js';
 import {
   isD1Enabled,
   getFileRecord,
+  rowToRecord,
   getFileRecordsByIds,
   putFileRecord,
   deleteFileRecord,
@@ -63,7 +64,7 @@ import {
 /** @typedef {import('./metadata-d1.js').D1FileRow} D1FileRow */
 /** @typedef {import('./metadata-d1.js').FileMetadata} FileMetadata */
 /** @typedef {import('./metadata-d1.js').FileWriteOptions} FileWriteOptions */
-/** @typedef {{name: string, metadata: FileMetadata}} ListedFile */
+/** @typedef {{name: string, metadata: FileMetadata, bundleRow?: number}} ListedFile */
 /** @typedef {{metadata: FileMetadata, value?: unknown}} FileRecord */
 /** @typedef {{record: FileRecord|null, kvKey: string, trashedAt?: number}} FileLookup */
 /** @typedef {{metadata: FileMetadata|null, value?: unknown}} RawKvFileRecord */
@@ -873,13 +874,15 @@ export async function listSharedRecords(env) {
  * @param {any} env
  * @param {string} folderPath - 已归一化的目录路径（'' 表示根目录）
  * @param {boolean} includeSubfolders
- * @returns {Promise<{files: ListedFile[], disabled?: boolean, error?: string}>}
+ * @param {{memberHints?:boolean, memberRow?:number}} [options] Internal row lookup for scoped folder streams.
+ * @returns {Promise<{files: ListedFile[], member?:FileLookup, disabled?: boolean, error?: string}>}
  */
-export async function listRecordsInFolder(env, folderPath, includeSubfolders = false) {
+export async function listRecordsInFolder(env, folderPath, includeSubfolders = false, options = {}) {
   if (!isD1Enabled(env)) return { files: [], disabled: true };
 
   const normalized = String(folderPath || '');
-  let sql = `SELECT * FROM files
+  const columns = options.memberHints ? 'files.*, rowid AS bundle_row' : '*';
+  let sql = `SELECT ${columns} FROM files
               WHERE is_folder = 0 AND trashed_at IS NULL
                 AND file_name IS NOT NULL AND file_name != ''`;
   const params = [];
@@ -893,16 +896,35 @@ export async function listRecordsInFolder(env, folderPath, includeSubfolders = f
   } else if (includeSubfolders) {
     sql += " AND (folder_path = ? OR folder_path LIKE ? ESCAPE '\\')";
     params.push(normalized, escapeLikePath(normalized) + '/%');
+    if (options.memberHints || options.memberRow !== undefined) {
+      // SQLite LIKE folds ASCII case. Public folder access must not include a differently cased sibling.
+      sql += ' AND (folder_path = ? OR substr(folder_path,1,length(?)) = ? COLLATE BINARY)';
+      params.push(normalized,normalized + '/',normalized + '/');
+    }
   } else {
     sql += ' AND folder_path = ?';
     params.push(normalized);
   }
 
-  sql += ' ORDER BY uploaded_at DESC';
+  if (options.memberRow !== undefined) {
+    sql += ' AND rowid = ?';
+    params.push(options.memberRow);
+  } else {
+    sql += ' ORDER BY uploaded_at DESC';
+  }
 
   try {
-    const rows = await env.DB.prepare(sql).bind(...params).all();
-    return { files: (rows?.results || []).map(d1FileToKey) };
+    const statement = env.DB.prepare(sql).bind(...params);
+    if (options.memberRow !== undefined) {
+      const row = await statement.first();
+      return row ? {files:[],member:{kvKey:row.kv_key || row.id,record:rowToRecord(row)}} : {files:[]};
+    }
+    const rows = await statement.all();
+    return { files: (rows?.results || []).map(row => {
+      const entry = d1FileToKey(row);
+      if (options.memberHints && Number.isSafeInteger(row.bundle_row) && row.bundle_row > 0) entry.bundleRow = row.bundle_row;
+      return entry;
+    }) };
   } catch (error) {
     if (await isD1Required(env)) throw d1Unavailable();
     console.warn('D1 listRecordsInFolder failed:', error?.message || error);

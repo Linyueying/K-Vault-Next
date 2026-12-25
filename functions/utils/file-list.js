@@ -20,8 +20,8 @@ import { inferFileType } from './file-type.js';
 export const INVALID_PREFIXES = ['session:', 'chunk:', 'upload:', 'temp:', 'idxt:', 'dlc:', 'trash-tree:', 'trash-tree-page:'];
 
 /** @typedef {import('./metadata-d1.js').FileMetadata} FileMetadata */
-/** @typedef {{name:string, metadata?: FileMetadata|null}} FileListKey */
-/** @typedef {{name:string, metadata:FileMetadata & {storageType:string, fileType:import('./file-type.js').FileType, folderPath:string}}} NormalizedFile */
+/** @typedef {{name:string, metadata?: FileMetadata|null, bundleRow?:number}} FileListKey */
+/** @typedef {{name:string, bundleRow?:number, metadata:FileMetadata & {storageType:string, fileType:import('./file-type.js').FileType, folderPath:string}}} NormalizedFile */
 
 /** @typedef {{ts:number, keys:FileListKey[], pending?:undefined}|{pending:Promise<FileListKey[]>, ts?:undefined, keys?:undefined}} ListCacheEntry */
 
