@@ -338,12 +338,20 @@ export async function onRequestGet(context) {
   // （早先这里带 `&& !storageFilter`，是因为 KV 快照没记 storage 维度；
   //   D1 不受该限制，保留该条件只会让筛选请求白白退化成全量扫描。）
   // ==========================================================================
+  // Ordinary HTTP already passed the root identity gate; the bound D1 is
+  // the source for this GET even if a concurrent admission invalidates the
+  // compatibility marker cache. Only historical direct tools can read fstat.
+  const required = isD1Enabled(env) || await isD1Required(env);
+  const unavailable = () => {
+    const response = folderIndexUnavailable();
+    response.headers.set('Cache-Control', 'no-store, max-age=0');
+    return response;
+  };
   const d1Stats = await listFolderStats(env, { storage: storageFilter });
-  const required = await isD1Required(env);
-  if (required && (d1Stats.disabled || d1Stats.error)) return folderIndexUnavailable();
+  if (required && (d1Stats.disabled || d1Stats.error)) return unavailable();
   if (!d1Stats.disabled && !d1Stats.error) {
     const markers = await listMarkers(env);
-    if (required && (markers.disabled || markers.error)) return folderIndexUnavailable();
+    if (required && (markers.disabled || markers.error)) return unavailable();
     const nodes = nodesFromFolderMap(d1Stats.folders, markers.folders || []);
     return baseResponse(nodes);
   }

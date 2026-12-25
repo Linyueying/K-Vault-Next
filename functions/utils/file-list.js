@@ -219,7 +219,7 @@ export async function listNormalizedFiles(env, options = {}) {
  * @param env
  * @param {{
  *   limit?: number, offset?: number, prefix?: string,
- *   storage?: string, sort?: string, folderPath?: string
+ *   storage?: string, sort?: string, folderPath?: string, requireD1?: boolean
  * }} options
  * @returns {Promise<{keys: NormalizedFile[], list_complete: boolean, cursor: string|null, source: 'd1'|'kv', total?: number, disabled?: boolean}>}
  */
@@ -228,9 +228,11 @@ export async function listFilesPage(env, options = {}) {
   const offset = Math.max(Number(options.offset) || 0, 0);
   const prefix = options.prefix || '';
 
-  // Prefix was a KV LIST selector before cutover. Do not hide unimported
-  // history until D1 is authoritative, but never consult the old index after cutover.
-  const indexedPrefix = Boolean(prefix) && await isD1Required(env);
+  // A normal bound route has already been admitted by the root identity gate.
+  // Its data source cannot change mid-request with the compatibility marker.
+  // Historical direct migration tools may still use the old prefix view.
+  const requireD1 = options.requireD1 === true;
+  const indexedPrefix = Boolean(prefix) && (requireD1 || await isD1Required(env));
   // ---------- 路径 A：D1（SQL 分页） ----------
   if (!prefix || indexedPrefix) {
     const page = await listRecordsPage(env, {
@@ -240,6 +242,7 @@ export async function listFilesPage(env, options = {}) {
       sort: options.sort,
       limit,
       offset,
+      requireD1,
     });
 
     if (!page.disabled) {
@@ -255,8 +258,8 @@ export async function listFilesPage(env, options = {}) {
         total: page.total,
       };
     }
-    if (indexedPrefix) throw d1Unavailable();
-    // 未完成迁移时保留原有 KV 兼容路径。
+    if (requireD1 || indexedPrefix) throw d1Unavailable();
+    // 未完成迁移的直接工具仍保留原有 KV 兼容路径。
   }
 
   // ---------- 路径 B：KV 兜底 ----------

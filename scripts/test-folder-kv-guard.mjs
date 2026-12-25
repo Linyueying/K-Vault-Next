@@ -30,6 +30,11 @@
  * 运行：node scripts/test-folder-kv-guard.mjs
  */
 import { makeMigratedEnv } from './test-utils.mjs';
+import { onRequest as rootMiddleware } from '../functions/_middleware.js';
+import { onRequest as manageMiddleware } from '../functions/api/manage/_middleware.js';
+import { recordD1Authority, requireOperationalD1 } from '../functions/utils/d1-authority.js';
+import { ensureSchema } from '../functions/utils/schema.js';
+import { invalidateFileList } from '../functions/utils/file-list.js';
 import {
   onRequestGet,
   onRequestPost,
@@ -431,6 +436,60 @@ console.log('[5] 降级态（D1 未绑定）：fresh=1 的写侧语义');
   await get({ img_url: kv3 }, '?storage=r2');
   check('★ storage 筛选 → 不写快照（快照无 storage 维度）',
     kv3._watch.fstatPut === 0, `实际 ${kv3._watch.fstatPut} 次`);
+}
+
+console.log('[6] 普通 root 已入场目录 GET 在并发标记不可见时保持绑定D1');
+for (const [label, query, fault, cached, healthy] of [
+  ['健康目录统计','',null,true,true],
+  ['统计失败且历史缓存存在','',sql=>sql.includes('GROUP BY folder_path'),true,false],
+  ['统计失败且历史缓存缺失','',sql=>sql.includes('GROUP BY folder_path'),false,false],
+  ['fresh=1 统计失败','?fresh=1',sql=>sql.includes('GROUP BY folder_path'),true,false],
+  ['storage=r2 统计失败','?storage=r2',sql=>sql.includes('GROUP BY folder_path'),true,false],
+  ['显式空目录标记查询失败','',sql=>sql.includes('SELECT id, folder_path, kv_key FROM files'),true,false],
+]) {
+  invalidateFileList();
+  const env={...makeMigratedEnv(),BASIC_USER:'fixture-admin',BASIC_PASS:'fixture-pass',DISABLE_RATE_LIMIT:'true'};
+  let hidden=false, concurrent, admitted=0;
+  const kv=new Map(), counters={list:0,fstatGet:0,fstatPut:0,fstatDelete:0};
+  env.img_url={
+    async get(key,type){if(hidden&&key==='config:d1-authority')return null;
+      const value=kv.get(key)?.value??null;return type==='json'&&value!==null?JSON.parse(value):value;},
+    async put(key,value,opts){if(key===FSTAT_KEY)counters.fstatPut++;kv.set(key,{value,metadata:opts?.metadata});},
+    async delete(key){if(key===FSTAT_KEY)counters.fstatDelete++;kv.delete(key);},
+    async getWithMetadata(key){if(key===FSTAT_KEY)counters.fstatGet++;return kv.get(key)||{value:null,metadata:null};},
+    async list(){counters.list++;return {keys:[{name:'r2:old',metadata:{fileName:'old.txt',TimeStamp:1,folderPath:'old-tree',storageType:'r2'}}],list_complete:true};},
+  };
+  if(!(await ensureSchema(env)).ok)throw Error('fixture schema unavailable');
+  env._db.prepare("INSERT INTO deployment_d1_upgrade(singleton,database_id,state,ready_at) VALUES(1,'fixture-folders','{}',1)").run();
+  await env.img_url.put('config:d1-migration','fixture-folders');
+  await recordD1Authority(env,'fixture-folders');await env.img_url.delete('config:d1-migration');await requireOperationalD1(env);
+  if(cached) await env.img_url.put(FSTAT_KEY,'',{metadata:{version:1,folders:{'old-cache':{count:9,marker:true}}}});
+  counters.fstatPut=0;
+  env._db.prepare("INSERT INTO files(id,kv_key,storage,file_name,folder_path,uploaded_at) VALUES('new','r2:new','r2','new.txt','new-tree',1)").run();
+  env._db.prepare("INSERT INTO files(id,kv_key,storage,file_name,folder_path,uploaded_at,is_folder) VALUES('folder:empty','folder:empty','folder','empty','empty',1,1)").run();
+  const before=JSON.stringify({files:env._db.prepare('SELECT * FROM files ORDER BY id').all(), cache:kv.get(FSTAT_KEY),marker:kv.get('config:d1-authority')});
+  const prepare=env.DB.prepare.bind(env.DB);
+  env.DB.prepare=sql=>{if(hidden&&fault&&fault(sql))throw Error('fixture directory query unavailable');return prepare(sql)};
+  const send=async transition=>{
+    const ctx={env,data:{},request:new Request('https://synthetic.invalid/api/manage/folders'+query,
+      {headers:{Authorization:'Basic '+btoa('fixture-admin:fixture-pass')}})};
+    ctx.next=()=>onRequestGet(ctx);
+    const response=await rootMiddleware({...ctx,next:async()=>{
+      admitted++;if(transition){hidden=true;concurrent=await send(false)}
+      return manageMiddleware[0]({...ctx,next:()=>manageMiddleware[1](ctx)});
+    }});
+    return {status:response.status,cache:response.headers.get('Cache-Control'),body:await response.json()};
+  };
+  const control=await send(false), result=await send(true);
+  check(label+'：新合法请求拒绝入场，原请求保持真实D1目录或503，零旧KV扫描/快照读写',
+    control.status===200&&control.body.folders?.map(f=>f.path).join(',')==='empty,new-tree'&&
+    concurrent.status===503&&concurrent.body.code==='D1_UNAVAILABLE'&&admitted===2&&
+    (healthy?result.status===200&&JSON.stringify(result.body)===JSON.stringify(control.body):
+      result.status===503&&result.body.success===false&&result.body.folders===undefined)&&
+    result.cache?.includes('no-store')&&Object.values(counters).every(n=>n===0)&&
+    JSON.stringify({files:env._db.prepare('SELECT * FROM files ORDER BY id').all(),cache:kv.get(FSTAT_KEY),marker:kv.get('config:d1-authority')})===before,
+    JSON.stringify({status:result.status,folders:result.body.folders?.map(f=>f.path),counters}));
+  env._db.close();
 }
 
 console.log(`\n===== ${pass} 通过 / ${fail} 失败 =====`);

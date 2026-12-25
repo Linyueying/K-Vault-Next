@@ -96,7 +96,6 @@
     {"rule":"sensitive-log","path":"functions/api/manage/folders.js","key":"570312b76d689258bf314aaa","count":1},
     {"rule":"sensitive-log","path":"functions/api/manage/folders.js","key":"8ebde8d597b33617bcff365e","count":1},
     {"rule":"sensitive-log","path":"functions/api/manage/folders.js","key":"e6603b214373eb79af19b276","count":1},
-    {"rule":"sensitive-log","path":"functions/api/manage/list.js","key":"148f3632915bf16d2414dc0f","count":1},
     {"rule":"sensitive-log","path":"functions/api/manage/settings.js","key":"64a259945137030fe737718a","count":1},
     {"rule":"sensitive-log","path":"functions/api/manage/settings.js","key":"79166298192dd47a9c5fc8aa","count":1},
     {"rule":"sensitive-log","path":"functions/api/manage/settings.js","key":"86b2c5fa2fd37b2a36cc0315","count":1},

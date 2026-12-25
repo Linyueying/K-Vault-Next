@@ -1,6 +1,5 @@
 // @ts-check
 import { browserFileQuery, listBrowserQuery } from '../../utils/browser-category.js';
-import { isD1Required } from '../../utils/d1-authority.js';
 ﻿import { d1FileToKey } from '../../utils/file-record.js';
 import { isD1Enabled } from '../../utils/metadata-d1.js';
 import { ensureSchema } from '../../utils/schema.js';
@@ -117,8 +116,7 @@ async function browseFiles(env, after) {
         after: rows.length > 200 ? rows[199].id : null,
       });
     } catch (error) {
-      if (after || await isD1Required(env)) return Response.json({ error: '文件索引暂时不可用，请重新加载。' }, { status: 503 });
-      console.warn('Admin browser index unavailable:', error.message);
+      return jsonResponse({ error: '文件索引暂时不可用，请重新加载。', code: 'D1_UNAVAILABLE' }, 503);
     }
   }
   const keys = (await listAllKeys(env)).filter(shouldIncludeKey).map(normalizeKey);
@@ -128,6 +126,10 @@ async function browseFiles(env, after) {
 export async function onRequest(context) {
   const { request, env } = context;
   const url = new URL(request.url);
+  // The root admits ordinary HTTP only with the confirmed bound database.
+  // Pin the selection to that binding, rather than rereading a mutable marker.
+  // No-DB direct fixtures/legacy tools retain their old compatibility view.
+  const requireD1 = isD1Enabled(env);
 
   if (!env.img_url) {
     return new Response(JSON.stringify({ error: 'KV binding img_url is not configured.' }), {
@@ -143,7 +145,7 @@ export async function onRequest(context) {
     const after = url.searchParams.get('after') || '';
     const query = browserFileQuery(url.searchParams);
     if (!query && (url.searchParams.has('favorite')||url.searchParams.has('storage'))) return Response.json({error:'查询范围或筛选参数无效。'},{status:400,headers:{'Cache-Control':'no-store'}});
-    return query ? listBrowserQuery(env, query, after, request.headers.get('X-KVault-Skip-Empty') === '1') : browseFiles(env, after);
+    return query ? listBrowserQuery(env, query, after, request.headers.get('X-KVault-Skip-Empty') === '1', { requireD1 }) : browseFiles(env, after);
   }
 
   const rawLimit = url.searchParams.get('limit');
@@ -172,11 +174,11 @@ export async function onRequest(context) {
   );
 
   const scope = { storage: storageFilter || undefined, folderPath: hasFolderFilter ? folderFilter : undefined, prefix };
-  const allKeys = await listFilesPage(env, { ...scope, limit, offset, sort }).catch(error => {
-    if (prefix) return null;
+  const allKeys = await listFilesPage(env, { ...scope, limit, offset, sort, requireD1 }).catch(error => {
+    if (prefix || requireD1) return null;
     throw error;
   });
-  if (!allKeys) return jsonResponse({ error: '文件索引暂时不可用，请重新加载。', code: 'D1_UNAVAILABLE' }, 503);
+  if (!allKeys || (requireD1 && allKeys.source !== 'd1')) return jsonResponse({ error: '文件索引暂时不可用，请重新加载。', code: 'D1_UNAVAILABLE' }, 503);
   const isD1Source = allKeys.source === 'd1';
 
   if (isD1Source) {
@@ -219,8 +221,11 @@ export async function onRequest(context) {
     const loadFallbackFiles = async (folderPath) => {
       if (folderPath === undefined && unscopedFiles) return unscopedFiles;
       const { listAllRecords } = await import('../../utils/file-record.js');
-      const full = await listAllRecords(env, { storage: scope.storage, folderPath, sort });
-      if (full.disabled) return null;
+      const full = await listAllRecords(env, { storage: scope.storage, folderPath, sort, requireD1 }).catch(error => {
+        if (requireD1) return null;
+        throw error;
+      });
+      if (!full || full.disabled) return null;
       const files = full.files.map(normalizeKey);
       if (folderPath === undefined) unscopedFiles = files;
       return files;
@@ -258,7 +263,9 @@ export async function onRequest(context) {
         const markers = await listMarkers(env);
         payload.folders = nodesFromFolderMap(folderStats.folders, markers.folders || []);
       } else {
-        payload.folders = buildFolderNodes(await loadFallbackFiles() ?? allKeys.keys, []);
+        const files = await loadFallbackFiles();
+        if (requireD1 && !files) return jsonResponse({ error: '目录统计暂时不可用，请重试。' }, 503);
+        payload.folders = buildFolderNodes(files ?? allKeys.keys, []);
       }
     }
 

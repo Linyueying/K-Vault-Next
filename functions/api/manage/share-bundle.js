@@ -52,6 +52,7 @@ import {
 import { listAllKeys, shouldIncludeKey, normalizeKey, normalizeFolderPath } from '../../utils/file-list.js';
 import { handleApiPreflight } from '../../utils/cors.js';
 import { listAuthoritativeFolderSnapshotKeys } from '../../utils/file-record.js';
+import { hasD1Binding } from '../../utils/d1-authority.js';
 
 const VALID_ACTIONS = new Set(['create', 'update', 'revoke']);
 
@@ -234,13 +235,15 @@ async function handleWrite(env, body, action) {
         scanned = 0;
         capped = false;
       } else {
-        // 快照模式：成员必须来自已确认的 D1 目录；迁移接管前保留旧 KV 视图。
+        // 普通已入场请求以实际 DB 绑定选择固定成员，不随兼容标记读取变化。
+        // 未绑定且尚未接管的历史直接工具保留旧 KV 视图。
         bundleType = BUNDLE_TYPE_FILES;
         folderPathValue = '';
         let snapshot;
         try {
           snapshot = await listAuthoritativeFolderSnapshotKeys(
-            env, folderSource, includeSubfoldersValue, MAX_BUNDLE_FILES
+            env, folderSource, includeSubfoldersValue, MAX_BUNDLE_FILES,
+            { requireD1: hasD1Binding(env) }
           );
         } catch (error) {
           if (error?.code !== 'D1_UNAVAILABLE') throw error;
