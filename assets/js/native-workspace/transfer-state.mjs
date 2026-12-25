@@ -517,7 +517,7 @@ export function createWorkspaceTransfers(workspace, hooks = {}) {
         row.detail=task.message || d.url.label(); row.retryable=!task.outcomeUnknown && task.retryable === true;
       } else {
         const result = await owner.client.upload(d.file,{folderPath:row.path,storage:row.storage,metricsQueuedAt:d.queued,
-          signal:abort.signal,shareOptions:d.share,retryOriginal:d.original || undefined,
+          signal:abort.signal,shareOptions:d.share,resumeSlot:d,retryOriginal:d.original || undefined,
           onDispatch:kind => { d.dispatch=kind; row.pauseable=false;
             // Fence an existing retry BEFORE sending, or refuse it when storage is unavailable.
             if(owner.role==='admin'&&d.original&&!recordFile(row,d,'failed',true))throw Error('无法保存原任务的防重发标记。');

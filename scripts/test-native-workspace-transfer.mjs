@@ -368,6 +368,61 @@ test('native multipart pause preserves original session; ambiguous cancel is not
   }
 });
 
+test('same-page resume pins the paused multipart, even when its persisted checkpoint is gone or replaced',async t=>{
+  const partSize=5*1024**2, size=partSize+17, original='a'.repeat(32), other='b'.repeat(32);
+  for(const scenario of ['evicted','replaced','original-expired','cancel-retry'])await t.test(scenario,async()=>{
+    let first=true, hash;
+    const sent=[],inits=[];
+    const f=rig({handle(path,body){
+      if(path.endsWith('/init')){
+        inits.push(body);
+        if(first)return Response.json({uploadId:original,chunkSize:partSize,totalChunks:2,storageMode:'r2'});
+        if(scenario==='original-expired'&&body.resumeOnly)return Response.json({code:'UPLOAD_EXPIRED'},{status:404});
+        const same=body.uploadId===original;
+        return Response.json({uploadId:same?original:other,chunkSize:partSize,totalChunks:2,storageMode:'r2',
+          uploadedChunks:same?[0]:[],parts:same?[{partNumber:1,etag:'p0'}]:[],partChecksums:same?{0:hash}:{}});
+      }
+      if(scenario==='cancel-retry'&&path.endsWith('/abort'))return Response.json({ok:true});
+      assert.ok(path.endsWith('/complete'));
+      return Response.json({src:'/file/resumed',size});
+    },write(xhr){
+      const index=Number(xhr.url.searchParams.get('chunkIndex'));
+      sent.push([xhr.url.searchParams.get('uploadId'),index]);
+      if(first&&index===1)return; // Pause while the second part is in flight.
+      const sha256=xhr.headers.get('X-Chunk-SHA256');
+      if(first)hash=sha256;
+      xhr.reply({success:true,partNumber:index+1,etag:'p'+index,sha256});
+    }});
+    await f.tx.drop([new File([new Uint8Array(size)],'resume.bin')],'original-folder');
+    await wait(()=>hash&&sent.some(([,i])=>i===1));
+    const row=f.tx.state.tasks[0];assert.ok(f.tx.pause(row));await f.tx.idle();
+    const key=[...f.prefs.keys()].find(k=>k.startsWith('adminChunkResume:'));
+    assert.ok(key);
+    if(scenario==='replaced'){
+      const foreign=JSON.parse(f.prefs.get(key));foreign.uploadId=other;
+      f.prefs.set(key,JSON.stringify(foreign));
+    }else f.prefs.delete(key);
+    if(scenario==='cancel-retry'){
+      assert.equal(await f.tx.cancel(row),true);assert.equal(row.status,'cancelled');
+    }
+    first=false;
+    assert.equal(f.tx.retry(row),true);await f.tx.idle();
+    const expected=scenario==='cancel-retry'?[undefined,undefined]:[original,true];
+    assert.deepEqual(inits.map(b=>[b.uploadId,b.resumeOnly]),[[undefined,undefined],expected],scenario);
+    assert.equal(inits[1].folderPath,'original-folder');
+    if(scenario==='original-expired'){
+      assert.equal(row.status,'unknown');assert.equal(f.tx.retry(row),false);
+      assert.equal(f.receipts.length,0);assert.equal(sent.length,2);
+    }else{
+      assert.equal(row.status,'done');assert.equal(f.receipts.length,1);
+      const expectedTail=scenario==='cancel-retry'?[[other,0],[other,1]]:[[original,1]];
+      assert.deepEqual(sent.slice(0,2).sort((a,b)=>a[1]-b[1]),[[original,0],[original,1]]);
+      assert.deepEqual(sent.slice(2).sort((a,b)=>a[1]-b[1]),expectedTail);
+      if(scenario==='replaced')assert.equal(JSON.parse(f.prefs.get(key)).uploadId,other);
+    }
+  });
+});
+
 test('URL private probes and data stay with authenticated endpoint; only NDJSON result counts',async()=>{
   for(const which of ['good','truncated','gateway','malicious-receipt','public']){
     const f=rig({role:which==='public'?'guest':'admin', handle(path,b){
