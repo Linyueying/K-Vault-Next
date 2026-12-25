@@ -575,14 +575,17 @@ export async function findFileOwnerBySlug(env, slug) {
 /**
  * @param {any} env - Pages 运行时绑定
  * @param {string} sha
- * @param {{ttlSeconds?: string|number, folderPath?: string}} [options]
+ * @param {{ttlSeconds?: string|number, folderPath?: string, strict?: boolean}} [options] - strict requires a usable D1 and a definitive query result
  * @returns {Promise<D1FileLookup|null>}
  */
 export async function findByContentSha(env, sha, options = {}) {
-  await ensureSchema(env);
-  if (!isD1Enabled(env) || !sha) return null;
+  const schema = await ensureSchema(env);
+  if (!sha) return null;
+  if (options.strict && (!isD1Enabled(env) || !schema?.ok)) throw new Error('Content index database unavailable');
+  if (!isD1Enabled(env)) return null;
 
   const ttlMs = Number(options.ttlSeconds) > 0 ? Number(options.ttlSeconds) * 1000 : 0;
+  const cutoff = ttlMs > 0 ? Date.now() - ttlMs : null;
   /** @type {(string|number|null)[]} */
   const params = [String(sha)];
   let sql = 'SELECT * FROM files WHERE content_sha = ? AND trashed_at IS NULL AND is_folder = 0';
@@ -590,17 +593,31 @@ export async function findByContentSha(env, sha, options = {}) {
     sql += ' AND folder_path IS ?';
     params.push(options.folderPath || null);
   }
-  if (ttlMs > 0) {
+  if (cutoff !== null) {
     sql += ' AND uploaded_at > ?';
-    params.push(Date.now() - ttlMs);
+    params.push(cutoff);
   }
   sql += ' ORDER BY uploaded_at DESC, id ASC LIMIT 1';
 
   try {
     const row = await env.DB.prepare(sql).bind(...params).first();
+    // D1 first() has no success envelope: a successful empty lookup is
+    // exactly null; query errors throw. Do not treat malformed results as
+    // an empty index or a candidate that can authorize a new provider write.
+    if (options.strict && row !== null && (
+      !row || typeof row !== 'object' || Array.isArray(row) ||
+      typeof row.id !== 'string' || !row.id.trim() ||
+      (row.kv_key !== null && (typeof row.kv_key !== 'string' || (row.kv_key !== '' && !row.kv_key.trim()))) ||
+      row.content_sha !== String(sha) || row.trashed_at !== null || row.is_folder !== 0 ||
+      typeof row.file_name !== 'string' || !Number.isSafeInteger(row.file_size) || row.file_size < 0 ||
+      !Number.isSafeInteger(row.uploaded_at) || (cutoff !== null && row.uploaded_at <= cutoff) ||
+      typeof row.storage !== 'string' ||
+      (options.folderPath !== undefined && row.folder_path !== (options.folderPath || null))
+    )) throw new Error('Invalid content index result');
     if (!row) return null;
     return { record: rowToRecord(row), kvKey: row.kv_key || row.id };
   } catch (error) {
+    if (options.strict) throw error;
     console.warn('D1 findByContentSha failed:', error?.message || error);
     return null;
   }

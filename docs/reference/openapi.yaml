@@ -112,12 +112,24 @@ paths:
           description: |
             Upload result. Legacy-compatible shape: `{ success, file, links }`.
             When `deduplicated: true` an identical file already existed and the
-            existing file's links are returned.
+            existing file's links are returned. A configured signed-only
+            Telegram upload without metadata has `links.delete: null` and
+            no new managed record.
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/PolicyDenied' }
         '409':
-          description: Conflicting/in-flight idempotency key, share conflict, or TG_RESULT_UNKNOWN. Check the target before another send.
+          description: |
+            Conflicting/in-flight idempotency key, share conflict, or
+            SHARE_METADATA_UNAVAILABLE. Telegram without metadata and
+            without usable signed links refuses new sends with
+            TELEGRAM_METADATA_REQUIRED (existing completed task receipts
+            and explicit D1 dedup hits can still return). TG_RESULT_UNKNOWN
+            or UPLOAD_RESULT_UNKNOWN means the target may have received the
+            file; check the original task and storage before another send.
+            UPLOAD_RESULT_UNKNOWN sets error.retryable to false.
         '413': { $ref: '#/components/responses/TooLarge' }
+        '503':
+          description: DEDUP_INDEX_UNAVAILABLE when current D1 authority or an explicit content lookup cannot be confirmed. No legacy KV lookup or new target provider write; retry the same request key.
   /api/v1/import:
     post:
       tags: [Assets]
@@ -162,6 +174,8 @@ paths:
           description: Unsupported media type (e.g. SVG) or MIME mismatch
         '502':
           description: Upstream transfer failed or source response was unusable
+        '503':
+          description: DEDUP_INDEX_UNAVAILABLE when current D1 authority or an explicit content lookup cannot be confirmed after reading the source. Source bytes may have been fetched; no legacy KV lookup or new target provider write.
   /upload:
     post:
       tags: [Workbench uploads]

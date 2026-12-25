@@ -3,6 +3,10 @@ import { test } from 'node:test';
 import { createHash } from 'node:crypto';
 import { onRequestPost as directUpload } from '../functions/upload.js';
 import { onRequestPost as upload } from '../functions/api/v1/upload.js';
+import { onRequest as uploadSiteMiddleware } from '../functions/_middleware.js';
+import { onRequest as uploadV1Middleware } from '../functions/api/v1/_middleware.js';
+import { createApiToken as createUploadReceiptToken } from '../functions/utils/api-token.js';
+import { parseSignedTelegramFileId } from '../functions/utils/telegram.js';
 import { onRequestPost as mirror } from '../functions/api/upload-from-url.js';
 import { onRequestPost as initChunks } from '../functions/api/chunked-upload/init.js';
 import { onRequestPost as uploadChunk } from '../functions/api/chunked-upload/chunk.js';
@@ -10,6 +14,9 @@ import { onRequestPost as completeChunks } from '../functions/api/chunked-upload
 import { writeBufferedObject } from '../functions/utils/buffered-upload.js';
 import { checkUploadPolicy } from '../functions/utils/policy-enforce.js';
 import { makeMigratedEnv } from './test-utils.mjs';
+import { seedExplicitDedupAuthority } from './fixtures/explicit-dedup-authority.mjs';
+import { getRecordWithKey } from '../functions/utils/file-record.js';
+import { findDuplicate } from '../functions/utils/dedup-index.js';
 
 const MB = 1024 * 1024;
 
@@ -19,7 +26,7 @@ function makeKv() {
     entries,
     async get(key, options) {
       const value = entries.get(key)?.value ?? null;
-      return options?.type === 'json' && value ? JSON.parse(value) : value;
+      return (options === 'json' || options?.type === 'json') && value ? JSON.parse(value) : value;
     },
     async getWithMetadata(key) {
       return entries.get(key) ?? { value: null, metadata: null };
@@ -138,6 +145,8 @@ function observeS3Upload(t, bytes, { rejectFirstHash = false } = {}) {
 
 test('v1 S3 signs the original bytes once and never uses a request-supplied fingerprint', async t => {
   const { env, counters, sha256 } = observeS3Upload(t, Buffer.from('test data'));
+  const migrated=makeMigratedEnv();t.after(()=>migrated._db.close());Object.assign(env,migrated);
+  await seedExplicitDedupAuthority(migrated._db,env.img_url);
   const data = { apiToken: { id: 'fixture' } };
   const wrong = '0'.repeat(64);
   const req = fields => {
@@ -151,8 +160,8 @@ test('v1 S3 signs the original bytes once and never uses a request-supplied fing
   assert.equal(response.status, 200);
   const { file } = await response.json();
   assert.deepEqual(counters, { fileHashes: 1, puts: 1 });
-  const { metadata } = await env.img_url.getWithMetadata(file.id);
-  assert.equal(metadata.contentSha, sha256);
+  const {record:{metadata}} = await getRecordWithKey(env,file.id,{fresh:true});
+  assert.equal(migrated._db.prepare('SELECT content_sha FROM files WHERE kv_key=?').get(file.id).content_sha,sha256);
   assert.equal(metadata.s3VersionId, 'fixture-version');
   const replayRequest = req({});
   replayRequest.headers.set('Idempotency-Key', 'once');
@@ -1277,6 +1286,7 @@ test('v1 ordinary duplicates retain independent records and optional dedup hits 
       t.after(() => migrated._db.close());
       const env = { ...migrated, img_url: makeKv(), KVAULT_REQUIRE_D1: '1',
         KV_LEGACY_WRITE: 'false' };
+      await seedExplicitDedupAuthority(migrated._db,env.img_url);
       let puts = 0;
       if (storage === 'r2') env.R2_BUCKET = { async put(key, file) {
         assert.equal(await file.text(), 'test data'); puts++;
@@ -1334,6 +1344,220 @@ test('v1 ordinary duplicates retain independent records and optional dedup hits 
   }
 });
 
+// Full Pages -> v1 Token middleware -> handler, with a matching authoritative
+// D1 identity and real SQLite rows. Only the content lookup is faulted.
+async function dedupAuthorityFixture(t, kind) {
+  const { onRequest: site } = await import('../functions/_middleware.js');
+  const { onRequest: v1 } = await import('../functions/api/v1/_middleware.js');
+  const { createApiToken } = await import('../functions/utils/api-token.js');
+  const { onRequestPost: importImage } = await import('../functions/api/v1/import.js');
+  const migrated = makeMigratedEnv();
+  t.after(() => migrated._db.close());
+  const kv=makeKv(), stored=new Map();
+  let mode='healthy', puts=0, deletes=0, queries=0, legacyReads=0, origins=0, faultAfterPut=false;
+  let originTransition=null,failMarker=false,markerReads=0,identityReads=0,legacyMetadataReads=0;
+  const lookup=/SELECT \* FROM files WHERE content_sha = \?/i;
+  const originalGet=kv.get.bind(kv);
+  kv.get=async (key, options) => {
+    if (String(key).startsWith('sha_dup:')) legacyReads++;
+    if(key==='config:d1-authority'||key==='config:d1-migration')markerReads++;
+    if(failMarker&&key==='config:d1-authority')throw new Error('fixture: current authority unreadable');
+    return originalGet(key, typeof options==='string' ? {type:options} : options);
+  };
+  const originalMetadata=kv.getWithMetadata.bind(kv);
+  kv.getWithMetadata=async key=>{if(key==='r2:stale-decoy')legacyMetadataReads++;return originalMetadata(key);};
+  const dbId='dedup-fixture-db';
+  migrated._db.prepare('INSERT INTO deployment_d1_upgrade(singleton,database_id,ready_at) VALUES (1,?,?)').run(dbId,Date.now());
+  await kv.put('config:d1-authority',JSON.stringify({databaseId:dbId,activatedAt:Date.now()}));
+  const bytes=kind==='import' ? Uint8Array.of(137,80,78,71,13,10,26,10,0,0,0,0) : Buffer.from('test data');
+  const sha=createHash('sha256').update(bytes).digest('hex');
+  const env={...migrated, img_url:kv, KVAULT_REQUIRE_D1:'1', KV_LEGACY_WRITE:'false',
+    DB:{...migrated.DB,prepare(sql){
+      if(/SELECT database_id, ready_at, CASE WHEN json_type/i.test(sql))identityReads++;
+      const statement=migrated.DB.prepare(sql);
+      if (!lookup.test(sql)) return statement;
+      queries++;
+      return {...statement,bind(...params){
+        const bound=statement.bind(...params);
+        return {...bound,async first(){
+          if (mode==='error') {
+            // SQLite itself raises a read error; unrelated writes and Token
+            // verification still succeed, like a scoped query outage.
+            migrated._db.prepare('SELECT * FROM fixture_missing_content_index').get();
+          }
+          if (mode==='undefined') return undefined;
+          if (mode==='malformed') return {success:false};
+          const row=await bound.first();
+          if (mode==='wrong-row' && row) return {...row,content_sha:'wrong-content'};
+          return row;
+        }};
+      }};
+    }},
+    R2_BUCKET:{
+      async put(key, body) {
+        const actual=new Uint8Array(await new Response(body).arrayBuffer());
+        assert.deepEqual(actual,new Uint8Array(bytes));
+        stored.set(key,actual); puts++;
+        if (faultAfterPut) mode='error';
+      },
+      async delete(key) { deletes++; stored.delete(key); },
+    },
+  };
+  if (kind==='import') t.mock.method(globalThis,'fetch',async url=>{
+    assert.equal(new URL(url).hostname,'origin.example');
+    origins++;
+    if(originTransition)await originTransition();
+    return new Response(bytes,{headers:{'Content-Type':'image/png','Content-Length':String(bytes.length)}});
+  });
+  const {token,record}=await createApiToken({name:'dedup-fixture',scopes:['upload'],
+    policies:{folderPrefix:'docs',allowedStorages:['r2']}},env);
+  // This old witness must not be used by an authoritative lookup failure or
+  // a genuine scoped miss.
+  await kv.put('sha_dup:'+sha,JSON.stringify({publicId:'r2:stale-decoy',size:bytes.length,storage:'r2'}));
+  const send=async ({deduplicate=true,folder='docs/one',key,extra={}}={})=>{
+    let request;
+    if(kind==='upload') {
+      request=uploadRequest({storage:'r2',folder,...(deduplicate?{deduplicate:'true'}:{}),...extra});
+      if(key) request.headers.set('Idempotency-Key',key);
+    } else {
+      request=new Request('https://example.test/api/v1/import',{method:'POST',
+        headers:{'Content-Type':'application/json'},body:JSON.stringify({storage:'r2',folder,deduplicate,
+          url:'https://origin.example/photo.png',...extra})});
+    }
+    request.headers.set('Authorization','Bearer '+token);
+    const pending=[];
+    const context={request,env,data:{},waitUntil(job){pending.push(Promise.resolve(job));}};
+    const handler=kind==='upload'?upload:importImage;
+    context.next=()=>v1({...context,next:()=>handler(context)});
+    // v1 shares and fills data on the context, never inject a fake token.
+    const response=await site(context);
+    await Promise.allSettled(pending);
+    return {response,body:await response.json()};
+  };
+  const lease=key=>migrated._db.prepare('SELECT state,status,response_json FROM api_idempotency WHERE token_id=? AND idem_key=?').get(record.id,key);
+  return {env,send,stored,sha,lease,setMode(value){mode=value;},setAfterPut(value){faultAfterPut=value;},
+    setOriginTransition(fn){originTransition=fn;},setMarkerFailure(value){failMarker=value;},
+    rowCount:()=>migrated._db.prepare('SELECT count(*) AS n FROM files WHERE is_folder=0').get().n,
+    counters:()=>({puts,deletes,queries,legacyReads,origins,markerReads,identityReads,legacyMetadataReads})};
+}
+
+for (const kind of ['upload','import']) {
+  test('v1 '+kind+' explicit dedup D1 outage is not a healthy miss or permission to publish another object', async t => {
+    const f=await dedupAuthorityFixture(t,kind);
+    const idempotencyKey=kind==='upload'?'confirmed-original':undefined;
+    const seed=await f.send({key:idempotencyKey});
+    assert.equal(seed.response.status,kind==='upload'?200:201,JSON.stringify(seed.body));
+    const firstId=kind==='upload'?seed.body.file.id:seed.body.data.file.id;
+    const providerKey=kind==='upload'?firstId.slice('r2:'.length):firstId;
+    assert.ok(f.stored.has(providerKey));
+    assert.equal(f.rowCount(),1);
+    assert.equal(f.counters().puts,1);
+    const saved=kind==='upload'?f.lease(idempotencyKey):undefined;
+    f.setMode('error');
+    if(kind==='upload'){
+      const before=f.counters().queries;
+      const replay=await f.send({key:idempotencyKey});
+      assert.equal(replay.response.status,200);
+      assert.equal(replay.response.headers.get('Idempotency-Replayed'),'true');
+      assert.deepEqual(replay.body,seed.body);
+      assert.equal(f.counters().queries,before);
+    }
+    for(const fault of ['error','undefined','malformed','wrong-row']){
+      f.setMode(fault);
+      const beforeOrigins=f.counters().origins;
+      const rejected=await f.send({key:kind==='upload'?'retry-original':undefined});
+      assert.equal(rejected.response.status,503,JSON.stringify({body:rejected.body,counts:f.counters(),rows:f.rowCount()}));
+      assert.equal(rejected.response.headers.get('Cache-Control'),'no-store');
+      assert.equal(rejected.response.headers.get('Retry-After'),'1');
+      assert.equal(rejected.body.error.code,'DEDUP_INDEX_UNAVAILABLE');
+      assert.equal(rejected.body.error.retryable,true);
+      assert.equal(f.counters().puts,1);
+      assert.equal(f.counters().deletes,0);
+      assert.equal(f.counters().legacyReads,0);
+      assert.equal(f.counters().origins,beforeOrigins+(kind==='import'?1:0));
+      assert.equal(f.stored.size,1);
+      assert.ok(f.stored.has(providerKey));
+      assert.equal(f.rowCount(),1);
+      if(kind==='upload'){
+        assert.equal(f.lease('retry-original'),undefined);
+        assert.deepEqual(f.lease(idempotencyKey),saved);
+      }
+    }
+    // Ordinary duplicates are deliberately separate logical files and do
+    // not depend on this optional index. No query even when the index fails.
+    const beforeOrdinary=f.counters().queries;
+    const independent=await f.send({deduplicate:false});
+    assert.equal(independent.response.status,kind==='upload'?200:201,JSON.stringify(independent.body));
+    assert.notEqual(kind==='upload'?independent.body.file.id:independent.body.data.file.id,firstId);
+    assert.equal(f.counters().queries,beforeOrdinary);
+    assert.equal(f.counters().puts,2);
+    assert.equal(f.rowCount(),2);
+    f.setMode('healthy');
+    const recovered=await f.send({key:kind==='upload'?'retry-original':undefined});
+    assert.equal(recovered.response.status,200);
+    assert.equal((kind==='upload'?recovered.body:recovered.body.data).deduplicated,true);
+    assert.equal(f.counters().puts,2);
+    if(kind==='upload') assert.equal(f.lease('retry-original').state,'completed');
+    // A real miss in another policy-authorized directory is allowed. If
+    // the index becomes unavailable only after dispatch, the existing
+    // publication/receipt path still completes; no fallback resend/delete.
+    f.setAfterPut(true);
+    const miss=await f.send({folder:'docs/two',key:kind==='upload'?'new-folder-task':undefined});
+    assert.equal(miss.response.status,kind==='upload'?200:201,JSON.stringify(miss.body));
+    assert.equal(f.counters().puts,3);
+    assert.equal(f.counters().deletes,0);
+    assert.equal(f.counters().legacyReads,0);
+    assert.equal(f.rowCount(),3);
+    if(kind==='upload'){
+      assert.equal(f.lease('new-folder-task').state,'completed');
+      const replay=await f.send({folder:'docs/two',key:'new-folder-task'});
+      assert.equal(replay.response.headers.get('Idempotency-Replayed'),'true');
+      assert.deepEqual(replay.body,miss.body);
+      assert.equal(f.counters().puts,3);
+    }
+  });
+}
+
+// A source may take longer than the isolated authority-cache lifetime. The
+// root admission was legal when it began; test only normal D1 consistency if
+// deployment configuration becomes unavailable/changes during that read.
+for(const mode of ['stable','missing','changed','unreadable']) {
+  for(const result of ['hit','miss'])test('v1 explicit import dedup rechecks current D1 after a long source read: '+mode+' '+result,async t=>{
+    let now=Date.now();t.mock.method(Date,'now',()=>now);
+    const f=await dedupAuthorityFixture(t,'import');delete f.env.KVAULT_REQUIRE_D1;
+    const seed=await f.send({folder:'docs/one'});assert.equal(seed.response.status,201);
+    const initialId=seed.body.data.file.id;assert.ok(f.stored.has(initialId));assert.equal(f.rowCount(),1);
+    await f.env.img_url.put('r2:stale-decoy','',{metadata:{folderPath:'docs/two',fileName:'stale.png',storageType:'r2',fileSize:12,TimeStamp:now}});
+    f.setOriginTransition(async()=>{
+      now+=11000;
+      if(mode==='missing')await f.env.img_url.delete('config:d1-authority');
+      if(mode==='changed')await f.env.img_url.put('config:d1-authority',JSON.stringify({databaseId:'different-fixture-db',activatedAt:now}));
+      if(mode==='unreadable')f.setMarkerFailure(true);
+    });
+    const before=f.counters(),final=await f.send({folder:result==='hit'?'docs/one':'docs/two'}),after=f.counters();
+    assert.equal(after.origins-before.origins,1,'the authorized handler actually read its synthetic source');
+    assert.equal(after.deletes,before.deletes);assert.equal(after.legacyReads,before.legacyReads);
+    assert.equal(after.legacyMetadataReads,before.legacyMetadataReads);assert.ok(f.stored.has(initialId));
+    assert.equal(final.response.headers.get('Cache-Control'),'no-store');
+    if(mode==='stable') {
+      assert.equal(final.response.status,result==='hit'?200:201,JSON.stringify(final.body));
+      assert.equal(final.body.data.deduplicated,result==='hit');
+      if(result==='hit')assert.equal(final.body.data.file.id,initialId);
+      assert.equal(after.puts-before.puts,result==='hit'?0:1);
+      assert.equal(f.rowCount(),result==='hit'?1:2);
+      assert.equal(after.markerReads-before.markerReads,4,'root admission plus one fresh parallel pair');
+      assert.equal(after.identityReads-before.identityReads,2,'root admission plus one fresh identity SELECT');
+      assert.equal(after.queries-before.queries,1);
+    } else {
+      assert.equal(final.response.status,503,JSON.stringify(final.body));assert.equal(final.body.error.code,'DEDUP_INDEX_UNAVAILABLE');
+      assert.equal(final.body.error.retryable,true);assert.equal(final.response.headers.get('Retry-After'),'1');
+      assert.equal(after.puts,before.puts);assert.equal(after.queries,before.queries);
+      assert.equal(f.rowCount(),1);assert.equal(f.stored.size,1);
+    }
+  });
+}
+
+
 test('v1 real metadata failure never becomes a confirmed receipt or an undeclared durable duplicate', async t => {
   for (const authoritative of [true,false]) {
     const migrated = makeMigratedEnv();
@@ -1356,7 +1580,7 @@ test('v1 real metadata failure never becomes a confirmed receipt or an undeclare
   }
 });
 
-test('v1 KV rollback retains ordinary duplicates and optional reuse', async t => {
+test('legacy internal v1 invocation preserves independent records but explicit dedup requires operational D1', async t => {
   const migrated = makeMigratedEnv();
   t.after(() => migrated._db.close());
   for (const DB of [undefined, migrated.DB]) {
@@ -1372,8 +1596,13 @@ test('v1 KV rollback retains ordinary duplicates and optional reuse', async t =>
     const first = await send({}), second = await send({});
     assert.notEqual(first.file.id, second.file.id);
     assert.equal(puts, 2);
-    assert.equal((await send({deduplicate:'true'})).deduplicated, true);
-    assert.equal(puts, 2);
+    const rejected=await upload({request:uploadRequest({storage:'r2',deduplicate:'true'}),env,data});
+    assert.equal(rejected.status,503);assert.equal((await rejected.json()).error.code,'DEDUP_INDEX_UNAVAILABLE');
+    assert.equal(puts,2);
+    // Old compatibility-only index callers are retained, but the ordinary
+    // v1 header/body opt-in cannot enter that path.
+    const legacy=await findDuplicate(env,createHash('sha256').update('test data').digest('hex'));
+    assert.ok([first.file.id,second.file.id].includes(legacy?.kvKey));
     assert.equal((await kv.getWithMetadata(first.file.id)).metadata.contentSha,
       (await kv.getWithMetadata(second.file.id)).metadata.contentSha);
   }
@@ -1407,6 +1636,7 @@ test('v1 D1 idempotency lease rejects simultaneous same-key calls; distinct conc
   const env={...migrated,img_url:makeKv(),KVAULT_REQUIRE_D1:'1',R2_BUCKET:{async put(){
     puts++; if(puts===1){entered();await paused;}
   }}};
+  await seedExplicitDedupAuthority(migrated._db,env.img_url);
   const send=key=>{
     const request=uploadRequest({storage:'r2',deduplicate:'true'});
     request.headers.set('Idempotency-Key',key);
@@ -1460,3 +1690,278 @@ test('v1 S3 registration failure rolls back the written object version only if a
   assert.deepEqual(calls[1],{method:'DELETE',path:calls[0].path,version:'test-version'});
   assert.equal(migrated._db.prepare('SELECT count(*) n FROM files').get().n,0);
 });
+
+
+let receiptFixtureNumber = 0;
+
+// Exercise the public site and v1 entry with a real scoped token, actual
+// multipart bytes and an operational D1 marker; all providers and KV are local.
+async function authoritativeV1ReceiptFixture(t, storage, { signed = false, metadata = 'on', receipt = 'normal' } = {}) {
+  const migrated = makeMigratedEnv();
+  t.after(() => migrated._db.close());
+  const fixture = ++receiptFixtureNumber;
+  const marker = `upload-receipt-fixture-${fixture}`;
+  const kv = makeKv();
+  const originalGet = kv.get.bind(kv);
+  const metadataReads = [], legacyShaReads = [], legacyWrites = [];
+  kv.get = (key, options) => {
+    if (key.startsWith('sha_dup:')) legacyShaReads.push(key);
+    return originalGet(key, options === 'json' ? {type:'json'} : options);
+  };
+  const originalMetadata = kv.getWithMetadata.bind(kv);
+  const originalPut = kv.put.bind(kv);
+  kv.getWithMetadata = async key => { metadataReads.push(key); return originalMetadata(key); };
+  kv.put = async (key, value, options) => {
+    if (options?.metadata?.storageType || key.startsWith('sha_dup:')) legacyWrites.push(key);
+    return originalPut(key, value, options);
+  };
+  migrated._db.prepare('INSERT INTO deployment_d1_upgrade(singleton,database_id,ready_at) VALUES(1,?,?)')
+    .run(marker, Date.now());
+  await kv.put('config:d1-authority', JSON.stringify({databaseId:marker, activatedAt:Date.now()}));
+  let writes = 0, fileQueries = 0;
+  const tgId = `telegram-receipt-fixture-${fixture}`;
+  const env = {
+    ...migrated, img_url:kv, KV_LEGACY_WRITE:'false',
+    DB:{ ...migrated.DB, prepare(sql) {
+      if (/^SELECT \* FROM files WHERE id = \? LIMIT 1/i.test(sql.trim())) fileQueries++;
+      return migrated.DB.prepare(sql);
+    }},
+    R2_BUCKET:{ async put(key, file) {
+      assert.equal(await file.text(), 'test data'); writes++;
+    }},
+    S3_ENDPOINT:'https://s3.example', S3_BUCKET:'fixture', S3_REGION:'us-east-1',
+    S3_ACCESS_KEY_ID:'fixture-key', S3_SECRET_ACCESS_KEY:'fixture-secret',
+    TG_BOT_TOKEN:'fixture', TG_CHAT_ID:'fixture', TG_UPLOAD_NOTIFY:'false',
+    CUSTOM_BOT_API_URL:'https://telegram.example', FILE_URL_SECRET:'fixture-signed-local',
+    TELEGRAM_LINK_MODE:signed ? 'signed' : 'plain', TELEGRAM_METADATA_MODE:metadata,
+  };
+  const {token} = await createUploadReceiptToken({name:'local upload receipt fixture', scopes:['upload'],
+    policies:{folderPrefix:'docs', allowedStorages:[storage]}}, env);
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    const target = new URL(url);
+    if (storage === 's3') {
+      assert.equal(target.hostname, 's3.example');
+      assert.equal(init.method, 'PUT');
+      assert.equal(Buffer.from(init.body).toString(), 'test data');
+      writes++; return new Response(null, {headers:{'x-amz-version-id':'fixture-version'}});
+    }
+    assert.equal(storage, 'telegram');
+    assert.equal(target.hostname, 'telegram.example');
+    assert.ok(target.pathname.endsWith('/sendDocument'));
+    const file = init.body.get('document');
+    assert.equal(await file.text(), 'test data');
+    writes++;
+    if (receipt === 'missing-provider-id') {
+      return Response.json({ok:true,result:{message_id:writes, document:{file_size:file.size}}});
+    }
+    // Fault injection at the provider boundary: force the already-admitted
+    // internal call to omit its expected metadata writer. This is not claiming
+    // that normal Pages request bindings change in the middle of a request.
+    if (receipt === 'missing-metadata-callback') env.TELEGRAM_METADATA_MODE = 'off';
+    return Response.json({ok:true,result:{message_id:writes,
+      document:{file_id:tgId,file_size:file.size}}});
+  });
+  async function send(idempotencyKey, fields = {}, name = 'file.txt') {
+    const body = new FormData();
+    body.set('file', new File(['test data'], name, {type:'text/plain'}));
+    body.set('storage', storage);
+    body.set('folderPath', 'docs');
+    for (const [key,value] of Object.entries(fields)) body.set(key,value);
+    const request = new Request('https://example.test/api/v1/upload',{
+      method:'POST', body, headers:{Authorization:'Bearer '+token,
+        'CF-Connecting-IP':`203.0.113.${100+fixture}`, ...(idempotencyKey ? {'Idempotency-Key':idempotencyKey} : {})},
+    });
+    const pending = [];
+    const context = {request,env,data:{},waitUntil(promise){pending.push(Promise.resolve(promise));}};
+    context.next = () => uploadV1Middleware({...context,next:()=>upload(context)});
+    const response = await uploadSiteMiddleware(context);
+    await Promise.allSettled(pending);
+    return {response,body:await response.json()};
+  }
+  const rows = () => migrated._db.prepare('SELECT * FROM files WHERE is_folder=0 ORDER BY kv_key').all();
+  const idem = key => migrated._db.prepare('SELECT state,status FROM api_idempotency WHERE idem_key=?').get(key);
+  const counts = () => ({writes,fileQueries,metadataReads:metadataReads.length,legacyShaReads:legacyShaReads.length,legacyWrites:legacyWrites.length});
+  return {env,kv,db:migrated._db,tgId,send,rows,idem,counts};
+}
+
+test('operational v1 metadata-on receipts come from the committed writer, not a KV or D1 readback', async t => {
+  for (const [storage,signed] of [['r2',false],['s3',false],['telegram',false],['telegram',true]]) {
+    await t.test(`${storage} ${signed ? 'signed' : 'ordinary'}`,async t=>{
+      const f = await authoritativeV1ReceiptFixture(t,storage,{signed});
+      const result = await f.send('same-task');
+      assert.equal(result.response.status,200,JSON.stringify(result.body));
+      assert.equal(result.response.headers.get('Cache-Control'),'no-store');
+      assert.equal(result.body.file.name,'file.txt');
+      assert.equal(result.body.file.size,9);
+      assert.equal(result.body.file.type,'text/plain');
+      assert.equal(result.body.file.storage,storage);
+      assert.equal(f.rows().length,1);
+      assert.equal(f.rows()[0].kv_key,result.body.file.id);
+      assert.equal(f.rows()[0].file_size,9);
+      assert.equal(f.rows()[0].content_sha,createHash('sha256').update('test data').digest('hex'));
+      assert.equal(result.body.links.delete,`https://example.test/api/v1/file/${encodeURIComponent(result.body.file.id)}`);
+      if (signed) {
+        const id=decodeURIComponent(new URL(result.body.links.download).pathname.slice('/file/'.length));
+        const parsed=await parseSignedTelegramFileId(id,f.env);
+        assert.equal(parsed.fileId,f.tgId);
+        assert.equal(parsed.fileSize,9);
+      }
+      assert.deepEqual(f.counts(),{writes:1,fileQueries:0,metadataReads:0,legacyShaReads:0,legacyWrites:0});
+      const replay=await f.send('same-task');
+      assert.equal(replay.response.status,200);
+      assert.equal(replay.response.headers.get('Idempotency-Replayed'),'true');
+      assert.deepEqual(replay.body,result.body);
+      assert.deepEqual(f.counts(),{writes:1,fileQueries:0,metadataReads:0,legacyShaReads:0,legacyWrites:0});
+    });
+  }
+});
+
+test('v1 signed metadata-off keeps the unindexed signed-only receipt and exact replay', async t => {
+  const f=await authoritativeV1ReceiptFixture(t,'telegram',{signed:true,metadata:'off'});
+  const result=await f.send('signed-only');
+  assert.equal(result.response.status,200);
+  assert.equal(result.body.file.name,'file.txt');
+  assert.equal(result.body.file.size,9);
+  assert.equal(result.body.file.storage,'telegram');
+  assert.equal(result.body.links.delete,null);
+  assert.equal(result.body.links.download,`https://example.test/file/${encodeURIComponent(result.body.file.id)}`);
+  assert.equal(result.body.links.share,`https://example.test/s/${encodeURIComponent(result.body.file.id)}`);
+  const parsed=await parseSignedTelegramFileId(result.body.file.id,f.env);
+  assert.equal(parsed.fileId,f.tgId);
+  assert.equal(parsed.fileSize,9);
+  assert.equal(f.rows().length,0);
+  assert.deepEqual(f.counts(),{writes:1,fileQueries:0,metadataReads:0,legacyShaReads:0,legacyWrites:0});
+  // A completed signed receipt remains valid even after an operator switches the
+  // configuration to unsigned; a new upload must not manufacture an index.
+  f.env.TELEGRAM_LINK_MODE='plain';
+  const replay=await f.send('signed-only');
+  assert.equal(replay.response.headers.get('Idempotency-Replayed'),'true');
+  assert.deepEqual(replay.body,result.body);
+  assert.deepEqual(f.counts(),{writes:1,fileQueries:0,metadataReads:0,legacyShaReads:0,legacyWrites:0});
+  const denied=await f.send('new-task');
+  assert.equal(denied.response.status,409);
+  assert.equal(denied.body.error.code,'TELEGRAM_METADATA_REQUIRED');
+  assert.equal(f.counts().writes,1);
+  assert.equal(f.idem('new-task'),undefined);
+});
+
+test('v1 legacy metadata-off and minimized-write flags still produce the signed-only receipt',async t=>{
+  const f=await authoritativeV1ReceiptFixture(t,'telegram');
+  delete f.env.TELEGRAM_METADATA_MODE;
+  f.env.TELEGRAM_SKIP_METADATA='1';
+  f.env.MINIMIZE_KV_WRITES='true';
+  const result=await f.send('legacy-signed-only');
+  assert.equal(result.response.status,200,JSON.stringify(result.body));
+  assert.equal(result.body.links.delete,null);
+  assert.equal((await parseSignedTelegramFileId(result.body.file.id,f.env)).fileId,f.tgId);
+  assert.equal(f.rows().length,0);
+  assert.deepEqual(f.counts(),{writes:1,fileQueries:0,metadataReads:0,legacyShaReads:0,legacyWrites:0});
+});
+
+test('v1 unsigned metadata-off refuses new sends without consulting old KV receipts or creating file rows', async t => {
+  const f=await authoritativeV1ReceiptFixture(t,'telegram',{metadata:'off'});
+  const oldKey=f.tgId+'.txt';
+  const historical={fileName:'previous-name.txt',fileSize:9,storageType:'telegram',
+    telegramFileId:f.tgId,folderPath:'docs',TimeStamp:Date.now()-1000};
+  await f.kv.put(oldKey,'',{metadata:historical});
+  const before=f.counts();
+  for (const [key,fields] of [['ordinary',{}],['check-then-miss',{deduplicate:'true'}]]) {
+    const denied=await f.send(key,fields);
+    assert.equal(denied.response.status,409,JSON.stringify(denied.body));
+    assert.equal(denied.response.headers.get('Cache-Control'),'no-store');
+    assert.equal(denied.body.error.code,'TELEGRAM_METADATA_REQUIRED');
+    assert.equal(f.idem(key),undefined,'no unused processing lease is left after pre-dispatch rejection');
+    assert.equal(f.rows().length,0);
+    assert.deepEqual(f.counts(),before);
+  }
+  assert.deepEqual(f.kv.entries.get(oldKey).metadata,historical,'legacy receipts are not purged or rewritten');
+});
+
+test('v1 unsigned metadata-off still returns an existing D1 dedup hit and prior task receipt', async t => {
+  const f=await authoritativeV1ReceiptFixture(t,'telegram');
+  const seed=await f.send('original',{},'previous-name.txt');
+  assert.equal(seed.response.status,200);
+  const saved=f.rows();
+  f.env.TELEGRAM_METADATA_MODE='off';
+  const before=f.counts();
+  const replay=await f.send('original',{},'previous-name.txt');
+  assert.equal(replay.response.headers.get('Idempotency-Replayed'),'true');
+  assert.deepEqual(replay.body,seed.body);
+  const reused=await f.send('explicit-reuse',{deduplicate:'true'});
+  assert.equal(reused.response.status,200);
+  assert.equal(reused.body.deduplicated,true);
+  assert.equal(reused.body.file.id,seed.body.file.id);
+  assert.equal(reused.body.file.name,'previous-name.txt');
+  const denied=await f.send('new-ordinary');
+  assert.equal(denied.response.status,409);
+  assert.equal(denied.body.error.code,'TELEGRAM_METADATA_REQUIRED');
+  assert.deepEqual(f.rows(),saved);
+  assert.deepEqual(f.counts(),before);
+});
+
+test('v1 previously completed protected task is replayed despite subsequent metadata-off configuration', async t => {
+  const f=await authoritativeV1ReceiptFixture(t,'telegram');
+  const share={slug:'local-protected-receipt',password:'fixture-pass'};
+  const seed=await f.send('protected-past',share);
+  assert.equal(seed.response.status,200,JSON.stringify(seed.body));
+  f.env.TELEGRAM_METADATA_MODE='off';
+  const before=f.counts();
+  const replay=await f.send('protected-past',share);
+  assert.equal(replay.response.status,200);
+  assert.equal(replay.response.headers.get('Idempotency-Replayed'),'true');
+  assert.deepEqual(replay.body,seed.body);
+  const denied=await f.send('protected-new',share);
+  assert.equal(denied.response.status,409);
+  assert.equal(denied.body.error.code,'SHARE_METADATA_UNAVAILABLE');
+  assert.deepEqual(f.counts(),before);
+  assert.equal(f.rows().length,1);
+});
+
+test('v1 successful provider response without expected metadata callback is not a success or blind retry', async t => {
+  for (const failJournal of [false,true]) {
+    await t.test(failJournal?'journal write unavailable':'unknown receipt journaled',async t=>{
+      const f=await authoritativeV1ReceiptFixture(t,'telegram',{receipt:'missing-metadata-callback'});
+      const oldKey=f.tgId+'.txt';
+      await f.kv.put(oldKey,'',{metadata:{fileName:'previous-name.txt',fileSize:9,
+        storageType:'telegram',folderPath:'docs',TimeStamp:Date.now()-1000}});
+      if(failJournal) f.db.exec("CREATE TRIGGER fixture_reject_unknown BEFORE UPDATE ON api_idempotency WHEN NEW.state='completed' BEGIN SELECT RAISE(ABORT,'fixture receipt journal unavailable'); END");
+      const before=f.counts();
+      const result=await f.send('unknown-task');
+      assert.equal(result.response.status,409,JSON.stringify(result.body));
+      assert.equal(result.response.headers.get('Cache-Control'),'no-store');
+      assert.equal(result.body.error.code,'UPLOAD_RESULT_UNKNOWN');
+      assert.equal(result.body.error.retryable,false);
+      assert.equal(f.rows().length,0,'a successfully sent object is not a confirmed D1 file');
+      assert.deepEqual(f.counts(),{...before,writes:before.writes+1});
+      assert.equal(f.idem('unknown-task')?.state,failJournal?'processing':'completed');
+      if(!failJournal) assert.equal(f.idem('unknown-task').status,409);
+      // Restore the otherwise legal configuration and immediately retry the
+      // same task. No new provider send is made, including on journal failure.
+      f.env.TELEGRAM_METADATA_MODE='on';
+      const replay=await f.send('unknown-task');
+      assert.equal(replay.response.status,409);
+      if(failJournal) assert.equal(replay.body.error.code,'IDEMPOTENCY_IN_PROGRESS');
+      else {
+        assert.equal(replay.response.headers.get('Idempotency-Replayed'),'true');
+        assert.deepEqual(replay.body,result.body);
+      }
+      assert.deepEqual(f.counts(),{...before,writes:before.writes+1});
+    });
+  }
+});
+
+test('v1 genuine Telegram unknown result retains its existing replay contract',async t=>{
+  const f=await authoritativeV1ReceiptFixture(t,'telegram',{receipt:'missing-provider-id'});
+  const first=await f.send('provider-unknown');
+  assert.equal(first.response.status,409);
+  assert.equal(first.body.error.code,'TG_RESULT_UNKNOWN');
+  assert.equal(f.idem('provider-unknown').state,'completed');
+  assert.equal(f.idem('provider-unknown').status,409);
+  const replay=await f.send('provider-unknown');
+  assert.equal(replay.response.headers.get('Idempotency-Replayed'),'true');
+  assert.deepEqual(replay.body,first.body);
+  assert.equal(f.rows().length,0);
+  assert.deepEqual(f.counts(),{writes:1,fileQueries:0,metadataReads:0,legacyShaReads:0,legacyWrites:0});
+});
+
+import './test-v1-idempotency-authority.mjs';
