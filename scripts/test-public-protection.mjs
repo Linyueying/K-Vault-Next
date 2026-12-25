@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { onRequest as middleware } from '../functions/_middleware.js';
+import { uninitializedD1, unusedKV } from './fixtures/deployment-binding-shapes.mjs';
 import { onRequest as file } from '../functions/file/[[path]].js';
 import { onRequest as fileInfo } from '../functions/api/file-info/[[path]].js';
 import { onRequest as shareInfo } from '../functions/api/share-info.js';
@@ -23,7 +24,7 @@ function makeEnv(data = {}, metadata = {}) {
   const writes = [];
   return {
     writes,
-    img_url: {
+    img_url: unusedKV({
       async get(key) { return values.get(key) ?? null; },
       async getWithMetadata(key) {
         return Object.hasOwn(metadata, key) ? { value: '', metadata: metadata[key] } : null;
@@ -36,7 +37,7 @@ function makeEnv(data = {}, metadata = {}) {
         writes.push(key);
         values.delete(key);
       },
-    },
+    }),
   };
 }
 
@@ -54,7 +55,7 @@ test('rate buckets have independent quotas, window resets and bounded memory', a
   t.mock.method(Date, 'now', () => now);
   const env = { ...makeEnv(), RATE_LIMIT_GLOBAL_MAX: '1' };
   const hit = (path) => middleware({
-    env,
+    env: {...env, DB:uninitializedD1()},
     request: request(path, '192.0.2.1'),
     next: () => new Response(null, { status: 200 }),
   });
@@ -165,7 +166,7 @@ test('hotlink settings apply immediately to file and thumbnail deliveries', asyn
   });
   let delivered = 0;
   const hit = (path, headers, method) => middleware({
-    env,
+    env: {...env, DB:uninitializedD1()},
     request: request(path, ip, headers, { method }),
     next: () => {
       delivered++;
@@ -210,7 +211,7 @@ test('consecutive public 404s open an IP cooldown without affecting management',
   let calls = 0;
   const ip = '192.0.2.5';
   const hit = (path, status = 404, from = ip) => middleware({
-    env,
+    env: {...env, DB:uninitializedD1()},
     request: request(path, from),
     next: () => {
       calls++;

@@ -5,6 +5,7 @@ import { onRequest as admin } from '../functions/api/admin/_middleware.js';
 import { onRequest as handler } from '../functions/api/admin/db-status.js';
 import { onRequestPost as webhook } from '../functions/api/telegram/webhook.js';
 import { makeMigratedEnv } from './test-utils.mjs';
+import { unusedKV } from './fixtures/deployment-binding-shapes.mjs';
 
 const now = Date.now() - 5 * 86400_000;
 const base = 'https://consistency-telegram.test/api/admin/db-status';
@@ -28,7 +29,7 @@ function fixture(t) {
   const api = new Map();
   const rejectWrite = () => assert.fail('this diagnostic must not write');
   const env = {DB,BASIC_USER:'fixture-admin',BASIC_PASS:password,TG_BOT_TOKEN:token,TG_CHAT_ID:'-4242',
-    img_url:{async get(key){return key==='config:d1-authority'?{databaseId:'fixture-db'}:null;},put:rejectWrite,delete:rejectWrite},
+    img_url:unusedKV({async get(key){return key==='config:d1-authority'?{databaseId:'fixture-db'}:null;},put:rejectWrite,delete:rejectWrite}),
     R2_BUCKET:{async head(){return null;},list(){return {objects:[],truncated:false};},get:rejectWrite,put:rejectWrite,delete:rejectWrite},
   };
   t.mock.method(globalThis,'fetch',async (input,init) => {

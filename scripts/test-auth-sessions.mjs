@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
 import { wrapAsD1 } from './test-utils.mjs';
 import { onRequest as middleware } from '../functions/_middleware.js';
+import { unusedKV, unusedD1 } from './fixtures/deployment-binding-shapes.mjs';
 import { onRequestPost as login } from '../functions/api/auth/login.js';
 import { onRequestPost as logout } from '../functions/api/auth/logout.js';
 import { onRequestDelete as revoke, onRequestGet as list } from '../functions/api/auth/sessions.js';
@@ -897,7 +898,7 @@ test('browser session confirmation ignores Basic credentials and malformed Basic
 
 test('login page blocks framing, inline scripts, form submissions and caching', async () => {
   for (const path of ['/login', '/login.html']) {
-    const response = await middleware(context({}, path));
+    const response = await middleware(context({DB:unusedD1(),img_url:unusedKV()}, path));
     assert.equal(response.headers.get('Cache-Control'), 'no-store');
     assert.equal(response.headers.get('X-Frame-Options'), 'DENY');
     assert.match(response.headers.get('Content-Security-Policy'), /script-src 'self';/);
