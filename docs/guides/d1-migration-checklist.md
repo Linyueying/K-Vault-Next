@@ -75,6 +75,8 @@ npm test
 node scripts/test-d1-upgrade-pages.mjs
 ```
 
+可选的 workerd 演练会从已接管的 0040 测试库重启，用旧文件下载作为新版的第一个 HTTP 请求，核对 0041 版本记录、非唯一索引、旧文件与分享，以及同指纹第二份文件的可读性。只使用临时本地绑定，不连接 Cloudflare 账户。
+
 本地测试不等于线上演练。发版前仍要在隔离预览验证绑定、旧数据和实际用户入口。
 
 [早期 D1 迁移记录（仅供查阅，不作当前操作指南）](https://github.com/Linyueying/K-Vault-Next/blob/c8f44c4956e45bb1b4fe56eb2165ffae71d04b47/docs/guides/d1-migration-checklist.md)
