@@ -25,7 +25,7 @@
 
 import { onRequest } from '../functions/api/manage/list.js';
 import { aggregateFileStats } from '../functions/utils/metadata-d1.js';
-import { computeStats, normalizeKey, inferFileType } from '../functions/utils/file-list.js';
+import { computeStats, normalizeKey, inferFileType, invalidateFileList } from '../functions/utils/file-list.js';
 import { listAllRecords } from '../functions/utils/file-record.js';
 import { makeMigratedEnv } from './test-utils.mjs';
 
@@ -259,6 +259,167 @@ console.log('[10] 管理列表：统计跟随目录和存储范围，不跟随�
   check('如果完整统计无法恢复，返回禁止缓存的 503 而非用当前页冒充统计',
     unavailable.status === 503 && unavailable.headers.get('Cache-Control')?.includes('no-store'),
     String(unavailable.status));
+}
+
+console.log('[11] 权威 D1 管理列表：字面 key 前缀与合法分页');
+{
+  const env = makeEnv(), prefix = 'r2:资料Mix%_';
+  let scans = 0, fault = '';
+  env.img_url = {
+    async get(key) { return key === 'config:d1-authority' ? { databaseId: 'fixture-authority', activatedAt: 10 } : null; },
+    async list() { scans++; return { list_complete: true, keys: [{ name: prefix + 'stale.txt',
+      metadata: { fileName: 'stale.txt', storageType: 'r2', TimeStamp: 1 } }] }; },
+  };
+  for (const row of [
+    { id:'a', kv_key:prefix+'a.png', file_name:'a.png', folder_path:null, file_size:20, file_type:'image', uploaded_at:20 },
+    { id:'b', kv_key:prefix+'b.txt', file_name:'b.txt', folder_path:'相册/子', file_size:10, file_type:'document', uploaded_at:30 },
+    { id:'c', kv_key:prefix+'c.png', file_name:'c.png', folder_path:'相册/子', file_size:10, file_type:'image', uploaded_at:30 },
+    { id:prefix+'null-key', kv_key:null, storage:'s3', file_name:'fallback.txt', folder_path:'归档', file_type:'document', uploaded_at:10 },
+    { id:prefix+'empty-key', kv_key:'', file_name:'empty.txt', folder_path:'归档', file_type:'document', uploaded_at:9 },
+    { id:prefix+'wrong-id', kv_key:'r2:elsewhere', file_name:'excluded-id.png', folder_path:'其他', uploaded_at:99 },
+    { id:'upper', kv_key:'r2:资料mix%_a.png', file_name:'case.png', folder_path:'其他', uploaded_at:99 },
+    { id:'pattern', kv_key:'r2:资料MixABa.png', file_name:'wildcard.png', folder_path:'其他', uploaded_at:99 },
+    { id:'archived', kv_key:prefix+'archived.png', file_name:'archived.png', folder_path:'回收', uploaded_at:99 },
+    { id:'folder:显式/空', kv_key:'folder:显式/空', is_folder:1, storage:'folder', folder_path:'显式/空', uploaded_at:1 },
+  ]) rawInsert(env, { file_type:'document', ...row });
+  env._db.prepare('UPDATE files SET trashed_at=88 WHERE id=?').run('archived');
+  const prepare=env.DB.prepare;
+  env.DB.prepare = sql => {
+    const kind = /COUNT\(\*\) AS total,/i.test(sql) ? 'stats' :
+      /COUNT\(\*\) AS n FROM files WHERE/i.test(sql) ? 'count' :
+      /GROUP BY folder_path/i.test(sql) ? 'folders' :
+      /SELECT id, folder_path, kv_key FROM files/i.test(sql) ? 'markers' :
+      /ORDER BY.+LIMIT \? OFFSET \?/is.test(sql) ? 'page' : '';
+    if (fault && fault === kind) throw Error('fixture D1 read unavailable');
+    if (fault === 'countReceipt' && kind === 'count') return {bind:()=>({async first(){return null}})};
+    if (fault === 'pageReceipt' && /ORDER BY.+LIMIT \? OFFSET \?/is.test(sql)) return {bind:()=>({async all(){return {success:false,results:[]}}})};
+    if (fault === 'statsReceipt' && kind === 'stats') return {bind:()=>({async first(){return {total:0}}})};
+    if (kind && ['NoSuccess','WrongSuccess','MalformedRow','WrongKey'].some(suffix => fault === kind + suffix)) {
+      const statement = prepare(sql);
+      return { bind(...params) {
+        const bound = statement.bind(...params);
+        return { ...bound, async all() {
+          const actual = await bound.all();
+          if (fault.endsWith('NoSuccess')) return { results: actual.results };
+          if (fault.endsWith('WrongSuccess')) return { ...actual, success: 'true' };
+          if (fault.endsWith('WrongKey')) return { ...actual, results: [{ ...actual.results[0], kv_key: 'other:out-of-scope' }] };
+          return { ...actual, results: [kind === 'page'
+            ? { ...actual.results[0], file_size: '12', uploaded_at: null }
+            : kind === 'folders' ? { path: 'fake-folder', n: 0 }
+            : { id: 'folder:bad', folder_path: 'fake-folder', kv_key: 42 }] };
+        }};
+      }};
+    }
+    return prepare(sql);
+  };
+  const read = query => {
+    invalidateFileList();
+    return onRequest({ env, request:new Request('https://fixture.invalid/api/manage/list?' + new URLSearchParams(query)) });
+  };
+  const result=await read({prefix,limit:'2',includeStats:'1',includeFolders:'1'}), body=await result.json();
+  check('按实际 key 字面匹配所有 D1 文件，包括未做 KV 镜像的记录；总计/统计同一范围',
+    result.status===200 && body.source==='d1' && body.total===5 && body.stats.total===5 &&
+    body.stats.byType.image===2 && body.stats.byStorage.r2===4 && body.stats.byStorage.s3===1 &&
+    body.keys.map(k=>k.name).join(',')===prefix+'b.txt,'+prefix+'c.png' && body.cursor==='2' && !body.list_complete);
+  check('目录树统计不含兄弟 key、回收记录和不匹配的空标记',
+    body.folders.some(f=>f.path==='相册/子'&&f.fileCount===2) &&
+    body.folders.some(f=>f.path==='归档'&&f.fileCount===2) &&
+    !body.folders.some(f=>['其他','回收','显式/空'].includes(f.path)));
+  const second=await (await read({prefix,limit:'2',cursor:'2'})).json();
+  const last=await (await read({prefix,limit:'2',cursor:'4'})).json();
+  check('翻页稳定、空或未填 kv_key 时仅以实际显示的 id 兜底，不重不漏',
+    second.keys.map(k=>k.name).join(',')===prefix+'a.png,'+prefix+'null-key' &&
+    last.list_complete && last.cursor===null && last.keys.length===1 && last.keys[0].name===prefix+'empty-key');
+  const scoped=await (await read({prefix,folderPath:'相册/子',storage:'r2',sort:'smallfirst',limit:'1',includeStats:'1',includeFolders:'1'})).json();
+  check('合法旧 smallfirst 与精确目录、存储、分页组合；目录树仍独立于当前目录分页',
+    scoped.total===2 && scoped.stats.total===2 && scoped.keys[0].name===prefix+'b.txt' &&
+    scoped.folders.some(f=>f.path==='归档'&&f.fileCount===1));
+  env._db.prepare("UPDATE files SET folder_path='' WHERE id=?").run(prefix+'empty-key');
+  const root=await (await read({prefix,folderPath:'',limit:'10',includeStats:'1'})).json();
+  check('显式空目录参数只选根，兼容 D1 NULL 和空字符串根记录', root.total===2 &&
+    root.stats.total===2 && root.keys[0].name===prefix+'a.png' && root.keys[1].name===prefix+'empty-key');
+  env._db.prepare("UPDATE files SET uploaded_at=80 WHERE id='a'").run();
+  const latest=await (await read({prefix,limit:'1'})).json();
+  const size=await (await read({prefix,limit:'1',sort:'sizeasc'})).json();
+  const small=await (await read({prefix,limit:'1',sort:'smallfirst'})).json();
+  const existingFallbackSort=await (await read({prefix,limit:'1',sort:'timeasc'})).json();
+  check('默认旧时间倒序、sizeasc/smallfirst 真正区分大小权重，未支持的旧排序仍按时间倒序',
+    latest.keys[0].name===prefix+'a.png' && size.keys[0].name===prefix+'b.txt' &&
+    small.keys[0].name===size.keys[0].name && existingFallbackSort.keys[0].name===latest.keys[0].name);
+  const empty=await (await read({prefix:"r2:quote' OR 1=1 --",includeStats:'1'})).json();
+  check('前缀参数绑定，注入文本只作字面值，无匹配返回真实0', empty.source==='d1' &&
+    empty.total===0 && empty.stats.total===0 && empty.keys.length===0);
+  const folder=await (await read({prefix:'folder:显式',includeFolders:'1',includeStats:'1'})).json();
+  check('只匹配目录标记的前缀：无文件但保留空子目录及其祖先',
+    folder.total===0 && folder.stats.total===0 && folder.folders.some(f=>f.path==='显式') &&
+    folder.folders.some(f=>f.path==='显式/空'&&f.fileCount===0) && !folder.folders.some(f=>f.path==='相册'));
+  const all=await (await read({prefix:''})).json(), noPrefix=await (await read({})).json();
+  check('空前缀与未传前缀采用同一现有 D1 分页口径', all.source==='d1' && all.total===noPrefix.total);
+  for (fault of ['count','stats','folders','markers','countReceipt','pageReceipt','statsReceipt']) {
+    const response=await read({prefix,includeStats:'1',includeFolders:'1'}).catch(()=>null);
+    check('D1 '+fault+' 故障：503 no-store，不显示陈旧 KV 或伪造空统计',
+      response?.status===503 && response.headers.get('Cache-Control')?.includes('no-store'));
+  }
+  for (fault of [
+    'pageNoSuccess','pageWrongSuccess','pageMalformedRow','pageWrongKey',
+    'foldersNoSuccess','foldersWrongSuccess','foldersMalformedRow',
+    'markersNoSuccess','markersWrongSuccess','markersMalformedRow','markersWrongKey',
+  ]) {
+    // Use a marker prefix when probing marker rows, so the valid pre-fault
+    // result is nonempty and its key can be checked respectively.
+    const requested = fault.startsWith('markers') ? 'folder:显式' : prefix;
+    const response=await read({prefix:requested,includeStats:'1',includeFolders:'1'}).catch(()=>null);
+    check('D1 '+fault+'：不接受缺失/错误确认或畸形行，返回503',
+      response?.status===503 && response.headers.get('Cache-Control')?.includes('no-store'));
+  }
+  fault='pageNoSuccess';
+  const legacyProjection=await read({});
+  check('空 prefix 沿用既有非前缀 D1 读取规则，不扩大此次回执变更',
+    legacyProjection.status === 200 && (await legacyProjection.json()).total === noPrefix.total);
+  fault='';
+  check('权威前缀及错误路径始终零 KV list', scans===0, String(scans));
+}
+{
+  const env=makeEnv();
+  env.img_url={async get(){return null},async list(){return {list_complete:true,keys:[
+    {name:'r2:pre-cutover',metadata:{fileName:'legacy.txt',TimeStamp:1,storageType:'r2'}},
+  ]}}};
+  invalidateFileList();
+  const r=await onRequest({env,request:new Request('https://fixture.invalid/api/manage/list?prefix=r2:pre-')});
+  const body=await r.json();
+  check('尚未完成迁移接管时，旧 prefix 的可读历史 KV 条目暂不隐藏',r.status===200 &&
+    body.source==='kv' && body.keys[0].name==='r2:pre-cutover');
+}
+{
+  const env=makeEnv(), prefix='r2:many-prefix/';
+  let scans=0, queries=0;
+  env.img_url={async get(){return null},async list(){scans++;return {list_complete:true,keys:[]}}};
+  env.KVAULT_REQUIRE_D1='1';
+  env._db.exec(`WITH RECURSIVE seq(n) AS (VALUES(0) UNION ALL SELECT n+1 FROM seq WHERE n<1003)
+     INSERT INTO files(id,kv_key,storage,file_name,uploaded_at,file_size,file_type)
+     SELECT 'id-many-'||n, 'r2:many-prefix/'||printf('%04d',n), 'r2','many.txt',10,n,'document' FROM seq`);
+  const parts=Array.from({length:120},(_,i)=>({i,fileId:'fixture-part-'+i+'-'.repeat(80),size:5}));
+  const manifest=JSON.stringify({telegramChunked:true,telegramChunkSize:5,telegramChunks:parts,telegramChatId:'fixture-chat'});
+  env._db.prepare("UPDATE files SET storage='telegram',storage_extra=? WHERE id='id-many-0'").run(manifest);
+  const compact=JSON.stringify({githubMode:'contents',githubPath:'fixture.txt'});
+  env._db.prepare("UPDATE files SET storage='github',storage_extra=? WHERE id='id-many-1'").run(compact);
+  const prepare=env.DB.prepare;
+  // Warm schema once before counting only the prefix list SQL.
+  await aggregateFileStats(env);
+  env.DB.prepare=sql=>{queries++;return prepare(sql)};
+  const get=async cursor=>(await onRequest({env,request:new Request('https://fixture.invalid/api/manage/list?'+new URLSearchParams({prefix,limit:'1000',cursor}))})).json();
+  const first=await get('0'), next=await get('1000');
+  check('旧 prefix 合法上限1000保留；1004条真实分页，无重复、无遗漏',
+    first.keys.length===1000 && first.total===1004 && first.cursor==='1000' && !first.list_complete &&
+    next.keys.length===4 && next.total===1004 && next.list_complete && next.cursor===null &&
+    new Set([...first.keys,...next.keys].map(k=>k.name)).size===1004);
+  check('每页仅COUNT及受限SELECT，共四条D1查询，零KV扫描',queries===4&&scans===0,JSON.stringify({queries,scans}));
+  const tg=first.keys[0]?.metadata || {}, git=first.keys[1]?.metadata || {};
+  check('1000条轻量列表不内嵌大分片清单；正常提供方小定位信息保留',
+    manifest.length>1024 && tg.telegramChunked===true && tg.telegramChunks===undefined &&
+    tg.telegramChatId==='fixture-chat' && git.githubMode==='contents' && git.githubPath==='fixture.txt');
+  check('完整分片清单只在显示投影省略，原 D1 行字节完全未改',
+    env._db.prepare("SELECT storage_extra FROM files WHERE id='id-many-0'").get().storage_extra===manifest);
 }
 
 console.log(`\n===== ${pass} 通过 / ${fail} 失败 =====`);

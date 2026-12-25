@@ -158,6 +158,10 @@ R2 读取当前绑定的原生对象元数据。S3 仅核对同一已记录节�
 - **提交前缀**：遵循 Conventional Commits（`feat:` / `fix:` / `style:` / `refactor:` / `perf:` / `docs:` / `chore:`）。
 - **开源协议**：本项目遵循 **GNU AGPL-3.0**（详见 [`LICENSE`](../LICENSE) 与 [`NOTICE`](../NOTICE)）。
 
+### 管理文件列表的键前缀
+
+`GET /api/manage/list?prefix=...` 在 D1 完成权威接管后按实际记录键（非空 `kv_key`，否则 `id`）使用 D1 字面前缀筛选，不回落旧 KV 镜像；前缀区分大小写，`%` 与 `_` 是字面字符。保留旧前缀请求的单页上限 1000、`sizeasc`/`smallfirst`、默认时间倒序；分页与统计按相同文件/存储/精确目录范围，目录树按匹配前缀的键及存储筛选，不受当前目录或分页限制。列表沿用轻量索引契约，大分片清单及超大额外数据不随列表返回，下载仍读取完整 D1 记录。D1 查询失败返回不可用而不扫描 KV；尚未完成权威接管的迁移兼容期仍保留旧前缀读取，待迁移范围退出后移除。
+
 ### 原生文件整理接口
 
 已验证管理员在「文件」中创建、改名或移动目录，沿用 `/api/manage/folders` 的 POST/PUT。文件改名和移动使用原管理路由的精确模式：`POST /api/manage/editName/:key` 的 JSON 为 `{exactFile,displayName}`（不带 `newName` 查询），`POST /api/manage/files/move-folder` 的 JSON 为 `{exactFile,targetFolderPath}`（不含 `ids` 或 `files`）。`exactFile` 包含实际列表的 `key/name/folder/time` 和存在时的 D1 `id`；请求不接受上传回执作文件标识。旧服务不认识这两种形状时会拒绝，不按同名文件猜测。旧调用保持原契约。
@@ -167,3 +171,7 @@ D1 的单文件写在 UPDATE 中核对精确键、名称、目录与上传时间
 ### 收藏写入
 
 `POST /api/manage/toggleLike/:id` 对已接管的 D1 文件按既有文件 ID／存储前缀别名解析主键，只在同一条 SQL 中切换活跃文件行的 `liked` 和更新时间，不重建文件记录。因此两个成功的并发切换各执行一次，也不会覆盖内容哈希、名称、目录、存储定位／分片清单或分享保护字段。只有成功写回执和对应行结果一致才返回原 `{success,liked,key}`；确认没有活跃文件行时返回 404，执行结果未知或回执不完整时返回不可缓存的 503 / `D1_UNAVAILABLE`。调用方应刷新核对结果，不自动再次切换。接管前的历史兼容分支不构成已接管业务的回退数据源。回归：`node scripts/test-file-record.mjs`。
+
+### 目录分享固定成员（兼容 API）
+
+管理员通过 `POST /api/manage/share-bundle` 提交 `folderPath` 和显式 `live:false` 时，已接管的部署以 D1 当前活跃文件行生成固定成员，保留 `includeSubfolders`、区分目录大小写和字面量路径，并沿用实际文件 key 的字节字典序。计数与最多 100 条成员 key 在同一条 SQL 读快照中获得：空目录或超过 100 个文件仍返回 400，超限时报告实际总数而不是截断；读取未确认、成员页不完整或身份异常返回 503 / `D1_UNAVAILABLE`，不会退回旧 KV 或写入／替换合集。文件选择完成后的正常移动、删除或上传仍遵循既有固定成员分享语义；这不是对文件内容的永久快照，也不改变成员访问权限。未完成接管时保留既有迁移兼容读取，默认实时文件夹分享和显式文件选择不改变。回归：`node scripts/test-bundles.mjs`。

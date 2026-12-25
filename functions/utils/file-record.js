@@ -305,6 +305,7 @@ export function d1FileToKey(row) {
  * @param {any} env
  * @param {{
  *   storage?: string,
+ *   prefix?: string,
  *   folderPath?: string,
  *   limit?: number,
  *   offset?: number,
@@ -737,7 +738,7 @@ export async function getRecordWithKey(env, fileId, options = {}) {
 /**
  * 取文件夹统计（D1 版，直接给出 buildFolderNodes 所需的 folders 映射）。
  * @param {any} env
- * @param {{storage?: string}} [options] - 可选的存储类型筛选，下推到 SQL
+ * @param {{storage?: string, prefix?:string}} [options] - 可选的存储类型筛选，下推到 SQL
  * @returns {ReturnType<typeof folderFileCounts>}
  */
 export async function listFolderStats(env, options = {}) {
@@ -908,5 +909,111 @@ export async function listRecordsInFolder(env, folderPath, includeSubfolders = f
     if (await isD1Required(env)) throw d1Unavailable();
     console.warn('D1 listRecordsInFolder failed:', error?.message || error);
     return { files: [], disabled: true, error: error?.message };
+  }
+}
+
+/**
+ * @typedef {Omit<import('./d1-authority.js').D1Statement,'bind'> & {
+ *   bind:(...params:(string|number)[])=>SnapshotStatement,
+ *   all:()=>Promise<unknown>
+ * }} SnapshotStatement
+ * @typedef {Omit<import('./d1-authority.js').D1AuthorityEnv,'DB'> & {
+ *   DB?:{prepare:(sql:string)=>SnapshotStatement}
+ * }} SnapshotEnv
+ */
+
+/**
+ * @param {unknown} value
+ * @returns {value is Record<string, unknown>}
+ */
+function isSnapshotObject(value) {
+  return Boolean(value && typeof value === 'object' && !Array.isArray(value));
+}
+
+/**
+ * Read the complete, bounded member selection for a fixed folder share.
+ * The count and ordered key page use a single SQLite statement (one read
+ * snapshot), including an explicit count row when the directory is empty.
+ * Do not use the live listing: its payload and order serve a different API.
+ *
+ * @param {SnapshotEnv} env
+ * @param {string} folderPath Normalized directory path.
+ * @param {boolean} includeSubfolders
+ * @param {number} limit Maximum members accepted by the caller.
+ * @returns {Promise<{total:number,fileIds:string[]}|null>} null only before D1 takeover.
+ */
+export async function listAuthoritativeFolderSnapshotKeys(env, folderPath, includeSubfolders, limit) {
+  try {
+    if (!(await isD1Required(env))) return null;
+    if (!isD1Enabled(env) || !Number.isSafeInteger(limit) || limit < 1) throw d1Unavailable();
+
+    /** @type {string[]} */
+    const params = [];
+    let filter = '';
+    if (!folderPath) {
+      if (!includeSubfolders) filter = " AND (folder_path IS NULL OR folder_path = '')";
+    } else if (includeSubfolders) {
+      // BINARY lexical interval for the literal '<folder>/' prefix. '/' is
+      // immediately before '0'; unlike LIKE, this preserves case, '%' and '_'.
+      filter = ' AND (folder_path = ? OR (folder_path >= ? AND folder_path < ?))';
+      params.push(folderPath, folderPath + '/', folderPath + '0');
+    } else {
+      filter = ' AND folder_path = ?';
+      params.push(folderPath);
+    }
+    const scope = `FROM files WHERE is_folder = 0 AND trashed_at IS NULL
+                  AND file_name IS NOT NULL AND file_name != ''${filter}`;
+    // Keep the count and top-N scans separate inside the statement so SQLite
+    // need not materialize all matching keys before applying the page limit.
+    const result = await env.DB.prepare(
+      `WITH totals AS (
+         SELECT COUNT(*) AS snapshot_total ${scope}
+       ), page AS (
+         SELECT id, COALESCE(NULLIF(kv_key, ''), id) AS file_key, folder_path
+         ${scope} ORDER BY file_key COLLATE BINARY, id COLLATE BINARY LIMIT ?
+       )
+       SELECT snapshot_total, page.id, page.file_key, page.folder_path
+       FROM totals LEFT JOIN page ON 1 = 1
+       ORDER BY page.file_key COLLATE BINARY, page.id COLLATE BINARY`
+    ).bind(...params, ...params, limit).all();
+
+    if (!isSnapshotObject(result) || result.success !== true || !Array.isArray(result.results)) {
+      throw d1Unavailable();
+    }
+    /** @type {unknown[]} */
+    const rows = result.results;
+    const head = rows[0];
+    if (!isSnapshotObject(head)) throw d1Unavailable();
+    const total = head.snapshot_total;
+    if (typeof total !== 'number' || !Number.isSafeInteger(total) || total < 0 ||
+        rows.length !== Math.max(1, Math.min(total, limit))) throw d1Unavailable();
+    if (total === 0) {
+      if (head.id !== null || head.file_key !== null || head.folder_path !== null) throw d1Unavailable();
+      return { total, fileIds: [] };
+    }
+
+    /** @type {string[]} */
+    const fileIds = [];
+    /** @type {Set<string>} */
+    const seen = new Set();
+    for (const row of rows) {
+      if (!isSnapshotObject(row) || row.snapshot_total !== total ||
+          typeof row.id !== 'string' || !row.id || typeof row.file_key !== 'string' || !row.file_key ||
+          deriveIndexId(row.file_key) !== row.id || seen.has(row.file_key) ||
+          (row.folder_path !== null && typeof row.folder_path !== 'string')) throw d1Unavailable();
+      const path = typeof row.folder_path === 'string' ? row.folder_path : '';
+      const matches = folderPath === ''
+        ? includeSubfolders || path === ''
+        : path === folderPath || (includeSubfolders && path.startsWith(folderPath + '/'));
+      if (!matches) throw d1Unavailable();
+      seen.add(row.file_key);
+      fileIds.push(row.file_key);
+    }
+
+    // A caller must reject total > limit; never pass a partial selection
+    // off as the set to persist.
+    return { total, fileIds: total <= limit ? fileIds : [] };
+  } catch {
+    throw d1Unavailable();
   }
 }

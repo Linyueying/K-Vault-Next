@@ -171,8 +171,12 @@ export async function onRequest(context) {
     String(url.searchParams.get('includeFolders') || '').toLowerCase()
   );
 
-  const scope = { storage: storageFilter || undefined, folderPath: hasFolderFilter ? folderFilter : undefined };
-  const allKeys = await listFilesPage(env, { ...scope, limit, offset, prefix, sort });
+  const scope = { storage: storageFilter || undefined, folderPath: hasFolderFilter ? folderFilter : undefined, prefix };
+  const allKeys = await listFilesPage(env, { ...scope, limit, offset, sort }).catch(error => {
+    if (prefix) return null;
+    throw error;
+  });
+  if (!allKeys) return jsonResponse({ error: '文件索引暂时不可用，请重新加载。', code: 'D1_UNAVAILABLE' }, 503);
   const isD1Source = allKeys.source === 'd1';
 
   if (isD1Source) {
@@ -224,8 +228,11 @@ export async function onRequest(context) {
 
     if (includeStats) {
       const { aggregateFileStats } = await import('../../utils/metadata-d1.js');
-      const agg = await aggregateFileStats(env, scope);
+      const agg = prefix
+        ? await aggregateFileStats(env, scope).catch(() => ({ disabled: true, stats: null }))
+        : await aggregateFileStats(env, scope);
       if (agg.disabled) {
+        if (prefix) return jsonResponse({ error: '文件统计暂时不可用，请重试。' }, 503);
         const files = await loadFallbackFiles(scope.folderPath);
         if (!files) return jsonResponse({ error: '文件统计暂时不可用，请重试。' }, 503);
         payload.stats = computeStats(files);
@@ -236,8 +243,18 @@ export async function onRequest(context) {
 
     if (includeFolders) {
       const { listFolderStats, listMarkers } = await import('../../utils/file-record.js');
-      const folderStats = await listFolderStats(env, { storage: storageFilter || undefined });
-      if (!folderStats.disabled) {
+      const folderOptions = { storage: scope.storage, prefix };
+      const folderStats = prefix
+        ? await listFolderStats(env, folderOptions).catch(() => ({ disabled: true, folders: {}, error: 'Folder counts unavailable' }))
+        : await listFolderStats(env, folderOptions);
+      if (prefix) {
+        // Matching explicit markers and their ancestors already belong to this
+        // prefix-scoped map. Do not append the unfiltered marker list.
+        if (folderStats.disabled || folderStats.error !== undefined) {
+          return jsonResponse({ error: '目录统计暂时不可用，请重试。' }, 503);
+        }
+        payload.folders = nodesFromFolderMap(folderStats.folders);
+      } else if (!folderStats.disabled) {
         const markers = await listMarkers(env);
         payload.folders = nodesFromFolderMap(folderStats.folders, markers.folders || []);
       } else {

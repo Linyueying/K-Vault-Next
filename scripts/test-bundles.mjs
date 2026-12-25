@@ -34,6 +34,9 @@ import {
 } from '../functions/utils/share-bundle.js';
 import { makeMigratedEnv } from './test-utils.mjs';
 import { onRequest as readShareInfo } from '../functions/api/share-info.js';
+import { onRequest as manageBundle } from '../functions/api/manage/share-bundle.js';
+import { invalidateFileList } from '../functions/utils/file-list.js';
+import { recordD1Authority, requireOperationalD1 } from '../functions/utils/d1-authority.js';
 
 let pass = 0;
 let fail = 0;
@@ -71,6 +74,222 @@ function seedFile(env, { id, folder = null, name = 'f.png' }) {
        file_size, folder_path, uploaded_at)
      VALUES (?,?,?,?,?,?,?,?,?)`
   ).run(id, `r2:${id}`, 0, 'r2', id, name, 100, folder, 1000);
+}
+
+// The new snapshot query is executed by SQLite, including its real COUNT and
+// ORDER/LIMIT. The shared fixture now models the normal all() success
+// receipt; only the targeted fault injector may replace that receipt.
+async function makeSnapshotEnv({ authoritative = true, force = false } = {}) {
+  invalidateFileList();
+  const env = makeEnv();
+  if (force) env.KVAULT_REQUIRE_D1 = '1';
+  else if (authoritative) {
+    env._db.prepare("INSERT INTO deployment_d1_upgrade(singleton,database_id,state,ready_at) VALUES(1,?,'{}',1)")
+      .run('snapshot-fixture');
+    const get = env.img_url.get.bind(env.img_url);
+    env.img_url.get = async (key, type) => {
+      const value = await get(key);
+      return type === 'json' && typeof value === 'string' ? JSON.parse(value) : value;
+    };
+    await env.img_url.put('config:d1-migration', 'snapshot-fixture');
+    await recordD1Authority(env, 'snapshot-fixture');
+    await env.img_url.delete('config:d1-migration');
+    await requireOperationalD1(env);
+  }
+  const trace = { lists: 0, queries: [], fault: null };
+  env.img_url.list = async ({ prefix = '', limit = 1000 } = {}) => {
+    trace.lists += 1;
+    const keys = [...env.img_url._map].filter(([name]) => name.startsWith(prefix))
+      .sort(([a], [b]) => Buffer.compare(Buffer.from(a), Buffer.from(b)))
+      .slice(0, limit).map(([name, entry]) => ({ name, metadata: entry.metadata }));
+    return { keys, list_complete: true };
+  };
+  const db = env.DB;
+  env.DB = {
+    ...db,
+    prepare(sql) {
+      const stmt = db.prepare(sql);
+      if (!sql.includes('snapshot_total')) return stmt;
+      return {
+        bind(...args) {
+          const bound = stmt.bind(...args);
+          return {
+            async all() {
+              const response = await bound.all();
+              trace.queries.push({ sql, args, rows: response.results.length });
+              return trace.fault ? trace.fault(response) : response;
+            },
+          };
+        },
+      };
+    },
+  };
+  return { env, trace };
+}
+
+async function snapshot(env, options = {}) {
+  const response = await manageBundle({
+    env,
+    request: new Request('https://local.test/api/manage/share-bundle', {
+      method: 'POST',
+      body: JSON.stringify({ slug: 'snapshot', live: false, folderPath: '', ...options }),
+    }),
+  });
+  return { response, body: await response.json() };
+}
+
+function persistedSnapshot(env, slug = 'snapshot') {
+  return env._db.prepare(
+    'SELECT file_id FROM bundle_files WHERE bundle_slug = ? ORDER BY position'
+  ).all(slug).map(row => row.file_id);
+}
+
+async function checkFolderSnapshots() {
+  console.log('[L] 权威 D1 目录快照：真实成员、完整计数、固定顺序和明确失败');
+  const folder = 'A%_中';
+  {
+    const { env, trace } = await makeSnapshotEnv();
+    seedFile(env, { id: 'z', folder, name: 'local.png' });
+    seedFile(env, { id: 'a', folder: folder + '/子' });
+    seedFile(env, { id: 'fallback', folder });
+    env._db.prepare("UPDATE files SET kv_key = '' WHERE id = 'fallback'").run();
+    seedFile(env, { id: 'null-key', folder });
+    env._db.prepare("UPDATE files SET kv_key = NULL WHERE id = 'null-key'").run();
+    seedFile(env, { id: 'moved', folder: 'elsewhere' });
+    seedFile(env, { id: 'trashed', folder });
+    env._db.prepare("UPDATE files SET trashed_at = 1000 WHERE id = 'trashed'").run();
+    seedFile(env, { id: 'folder-marker', folder });
+    env._db.prepare("UPDATE files SET is_folder = 1 WHERE id = 'folder-marker'").run();
+    seedFile(env, { id: 'unnamed', folder, name: '' });
+    for (const [id, fp] of [
+      ['case', 'a%_中/子'], ['wildcards', 'AXY中/子'], ['sibling', folder + '0/子'],
+      ['case-exact', 'a%_中'], ['unicode', 'A%_中间/子'],
+      ['root-null', null], ['root-empty', ''],
+    ]) seedFile(env, { id, folder: fp });
+
+    for (const key of ['r2:moved', 'r2:trashed', 'r2:old-only']) {
+      await env.img_url.put(key, '', { metadata: { fileName: key, TimeStamp: 1000, folderPath: folder } });
+    }
+    const expected = ['fallback', 'null-key', 'r2:a', 'r2:z'];
+    const created = await snapshot(env, { folderPath: folder, includeSubfolders: true });
+    check('D1-only 完整成员不漏选，陈旧 KV、回收站、相邻树和标记不入合集',
+      created.response.status === 200 && created.body.fileIds?.join(',') === expected.join(',') &&
+      created.body.scanned === 4 && created.body.fileCount === 4 && created.body.accepted === 4 &&
+      created.body.type === 'files' && created.body.live === false && created.body.capped === false &&
+      persistedSnapshot(env).join(',') === expected.join(','));
+    check('单一 D1 目录快照读取、权威路径零 KV LIST',
+      trace.queries.length === 1 && trace.queries[0].rows === 4 && trace.lists === 0);
+    const exact = await snapshot(env, { slug: 'exact', folderPath: folder });
+    check('非递归仅选本目录，保留实际 key 与裸 ID fallback',
+      exact.response.status === 200 && exact.body.fileIds?.join(',') === 'fallback,null-key,r2:z');
+    const root = await snapshot(env, { slug: 'root', folderPath: '' });
+    check('根目录同时匹配 NULL 和空串，不包括子目录',
+      root.response.status === 200 && root.body.fileIds?.join(',') === 'r2:root-empty,r2:root-null');
+    const all = await snapshot(env, { slug: 'all', includeSubfolders: true });
+    check('根目录递归包含全部活跃文件，不含隐藏标记和回收站',
+      all.response.status === 200 && all.body.fileCount === 12 && !all.body.fileIds?.includes('r2:trashed'));
+    const empty = await snapshot(env, { slug: 'empty', folderPath: 'no-such-folder' });
+    check('明确空快照仍返回400且不创建；实时空目录仍允许分享',
+      empty.response.status === 400 && empty.body.error === 'VALIDATION_FAILED' &&
+      persistedSnapshot(env, 'empty').length === 0 &&
+      env._db.prepare("SELECT COUNT(*) AS n FROM bundles WHERE slug = 'empty'").get().n === 0 &&
+      (await snapshot(env, { slug: 'empty-live', folderPath: 'no-such-folder', live: true })).response.status === 200);
+    seedFile(env, { id: 'later', folder });
+    env._db.prepare("UPDATE files SET folder_path = 'elsewhere' WHERE id = 'z'").run();
+    const read = await readShareInfo({ env, request: new Request('https://local.test/api/share-info?b=snapshot') });
+    const readBody = await read.json();
+    check('公开分享读取仍使用原 fileIds 协议，各实际成员可定位',
+      read.status === 200 && readBody.expectedCount === 4 &&
+      readBody.files.map(row => row.fileUrl).join(',') === expected.map(key => '/file/' + encodeURIComponent(key)).join(','));
+    check('创建后成员固定，目录后续变化不改已保存的快照',
+      persistedSnapshot(env).join(',') === expected.join(','));
+    for (const id of ['😁', 'z-e', '\uE000', 'A-e']) seedFile(env, { id, folder: 'key-order' });
+    const ordered = await snapshot(env, { slug: 'key-order', folderPath: 'key-order' });
+    check('非 ASCII key 按旧 KV 字节字典序（非 JS UTF-16 顺序）',
+      ordered.response.status === 200 && ordered.body.fileIds?.join(',') === ['r2:A-e','r2:z-e','r2:\uE000','r2:😁'].join(','));
+    env._db.close();
+  }
+  {
+    const { env, trace } = await makeSnapshotEnv({ force: true });
+    for (let i = 0; i < 100; i++) seedFile(env, { id: 'cap' + String(i).padStart(3, '0') });
+    const boundary = await snapshot(env);
+    check('恰好100个可创建，响应与持久化均完整',
+      boundary.response.status === 200 && boundary.body.fileCount === 100 &&
+      persistedSnapshot(env).length === 100 && trace.queries[0]?.rows === 100);
+    for (let i = 100; i < 137; i++) seedFile(env, { id: 'cap' + String(i).padStart(3, '0') });
+    const excess = await snapshot(env, { slug: 'too-many' });
+    check('137个明确拒绝、报告实际总数（不是101），不会截断到100或写入新合集',
+      excess.response.status === 400 && excess.body.messages?.[0]?.includes('137') &&
+      trace.queries[1]?.rows <= 100 && env._db.prepare("SELECT COUNT(*) AS n FROM bundles WHERE slug = 'too-many'").get().n === 0);
+    check('超过上限的更新不会替换原快照',
+      (await snapshot(env, { action: 'update' })).response.status === 400 &&
+      persistedSnapshot(env).length === 100 && trace.lists === 0);
+    env._db.close();
+  }
+  {
+    const { env, trace } = await makeSnapshotEnv();
+    seedFile(env, { id: 'one', folder: 'docs' });
+    seedFile(env, { id: 'two', folder: 'docs' });
+    await writeBundle(env, { slug: 'snapshot', fileIds: ['old-member'] });
+    for (const [label, fault] of [
+      ['D1异常', () => { throw new Error('fixture query unavailable'); }],
+      ['否定回执', r => ({ ...r, success: false })],
+      ['缺成功标记', r => ({ results: r.results })],
+      ['畸形成功标记', r => ({ ...r, success: 'true' })],
+      ['缺结果集', r => ({ success: true })],
+      ['缺计数行', r => ({ ...r, results: [] })],
+      ['错误计数类型', r => ({ ...r, results: r.results.map(row => ({ ...row, snapshot_total: '2' })) })],
+      ['截断页', r => ({ ...r, results: r.results.slice(0, 1) })],
+      ['重复成员', r => ({ ...r, results: [r.results[0], r.results[0]] })],
+      ['不同计数', r => ({ ...r, results: [{ ...r.results[0], snapshot_total: 1 }, r.results[1]] })],
+      ['键与索引身份不匹配', r => ({ ...r, results: [{ ...r.results[0], file_key: 'r2:elsewhere' }, r.results[1]] })],
+      ['不合法键', r => ({ ...r, results: [{ ...r.results[0], file_key: '' }, r.results[1]] })],
+      ['跨目录成员', r => ({ ...r, results: [{ ...r.results[0], folder_path: 'DOCS' }, r.results[1]] })],
+    ]) {
+      trace.fault = fault;
+      const result = await snapshot(env, { action: 'update', folderPath: 'docs' });
+      check(label + ' → 503、no-store、不退 KV、不覆盖既有合集',
+        result.response.status === 503 && result.body.error === 'D1_UNAVAILABLE' &&
+        result.response.headers.get('Cache-Control')?.includes('no-store') &&
+        persistedSnapshot(env).join(',') === 'old-member' && trace.lists === 0);
+    }
+    trace.fault = r => ({ ...r, results: [{ ...r.results[0], file_key: 'unexpected' }] });
+    check('空目录计数行畸形 → 503 而非假空400',
+      (await snapshot(env, { action: 'update', folderPath: 'empty' })).response.status === 503 &&
+      persistedSnapshot(env).join(',') === 'old-member');
+    trace.fault = null;
+    env._db.prepare("UPDATE files SET kv_key = 'r2:one' WHERE id = 'two'").run();
+    check('数据库真实重复 key 不被静默去重写出不完整合集',
+      (await snapshot(env, { action: 'update', folderPath: 'docs' })).response.status === 503 &&
+      persistedSnapshot(env).join(',') === 'old-member');
+    env._db.close();
+  }
+  {
+    const { env, trace } = await makeSnapshotEnv();
+    delete env.DB;
+    check('权威标记仍在但 D1 缺失 → 503，不扫旧KV也不写合集',
+      (await snapshot(env)).response.status === 503 && trace.lists === 0 &&
+      env.img_url._map.size === 1 && env._db.prepare('SELECT COUNT(*) AS n FROM bundles').get().n === 0);
+    env._db.close();
+  }
+  {
+    const { env, trace } = await makeSnapshotEnv({ authoritative: false });
+    env.img_url.get = async () => { throw new Error('fixture authority marker unavailable'); };
+    check('无法确认权威源 → 503，不将未知状态降级成KV',
+      (await snapshot(env)).response.status === 503 && trace.lists === 0 &&
+      env._db.prepare('SELECT COUNT(*) AS n FROM bundles').get().n === 0);
+    env._db.close();
+  }
+  {
+    const { env, trace } = await makeSnapshotEnv({ authoritative: false });
+    seedFile(env, { id: 'new-d1', folder: 'docs' });
+    await env.img_url.put('r2:legacy', '', { metadata: { fileName: 'old.png', TimeStamp: 1000, folderPath: 'docs' } });
+    const old = await snapshot(env, { folderPath: 'docs' });
+    check('未接管迁移期保留旧 KV 可见成员及原接口',
+      old.response.status === 200 && old.body.fileIds?.join(',') === 'r2:legacy' &&
+      trace.queries.length === 0 && trace.lists === 1);
+    env._db.close();
+  }
 }
 
 async function main() {
@@ -366,6 +585,8 @@ async function main() {
       (await read()).body.files.map(f => f.fileName).join(',') === 'second,updated,legacy,updated,broken' &&
       batched.length === 0);
   }
+
+  await checkFolderSnapshots();
 
   console.log(`\n===== 结果: ${pass} 通过 / ${fail} 失败 =====`);
   process.exit(fail === 0 ? 0 : 1);
