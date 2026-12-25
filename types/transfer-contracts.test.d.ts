@@ -2,7 +2,7 @@
 // imports these tests, and no assertions or compiler suppressions satisfy them.
 import type { R2FileLocator, S3FileLocator, TelegramManifestMetadata, Sha256Hex } from '../functions/utils/core-contracts.js';
 import type { handleR2File } from '../functions/utils/file-delivery/r2.js';
-import type { handleS3File } from '../functions/utils/file-delivery/http-providers.js';
+import type { handleS3File, handleDiscordFile, handleHFFile, handleWebDAVFile, handleGitHubFile } from '../functions/utils/file-delivery/http-providers.js';
 import type { handleTelegramFile } from '../functions/utils/file-delivery/telegram.js';
 import type { prepareR2Publication } from '../functions/utils/upload-completion/native-r2.js';
 import type { prepareNativeS3Publication } from '../functions/utils/upload-completion/native-s3.js';
@@ -17,6 +17,11 @@ type Prepared<T> = Exclude<Awaited<T>, Response>;
 type R2Read = Check<Same<Awaited<ReturnType<typeof handleR2File>>, Response>>;
 type S3Read = Check<Same<Awaited<ReturnType<typeof handleS3File>>, Response>>;
 type TelegramRead = Check<Same<Awaited<ReturnType<typeof handleTelegramFile>>, Response>>;
+type LocatedPhysicalReaders = Check<Same<
+  Parameters<typeof handleR2File | typeof handleS3File | typeof handleDiscordFile | typeof handleHFFile |
+    typeof handleWebDAVFile | typeof handleGitHubFile>['length'], 3
+>>;
+
 
 type R2Write = Check<Same<Prepared<ReturnType<typeof prepareR2Publication>>['extraMetadata'], R2FileLocator>>;
 type S3Write = Check<Same<Prepared<ReturnType<typeof prepareNativeS3Publication>>['extraMetadata'], S3FileLocator>>;
