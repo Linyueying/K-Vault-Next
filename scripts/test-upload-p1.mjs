@@ -3,6 +3,10 @@ import { test } from 'node:test';
 import { createHash } from 'node:crypto';
 import { onRequestPost as directUpload } from '../functions/upload.js';
 import { onRequestPost as upload } from '../functions/api/v1/upload.js';
+import { onRequest as uploadSiteMiddleware } from '../functions/_middleware.js';
+import { onRequest as uploadV1Middleware } from '../functions/api/v1/_middleware.js';
+import { createApiToken as createUploadReceiptToken } from '../functions/utils/api-token.js';
+import { parseSignedTelegramFileId } from '../functions/utils/telegram.js';
 import { onRequestPost as mirror } from '../functions/api/upload-from-url.js';
 import { onRequestPost as initChunks } from '../functions/api/chunked-upload/init.js';
 import { onRequestPost as uploadChunk } from '../functions/api/chunked-upload/chunk.js';
@@ -1685,4 +1689,277 @@ test('v1 S3 registration failure rolls back the written object version only if a
   assert.equal(calls.length,2);
   assert.deepEqual(calls[1],{method:'DELETE',path:calls[0].path,version:'test-version'});
   assert.equal(migrated._db.prepare('SELECT count(*) n FROM files').get().n,0);
+});
+
+
+let receiptFixtureNumber = 0;
+
+// Exercise the public site and v1 entry with a real scoped token, actual
+// multipart bytes and an operational D1 marker; all providers and KV are local.
+async function authoritativeV1ReceiptFixture(t, storage, { signed = false, metadata = 'on', receipt = 'normal' } = {}) {
+  const migrated = makeMigratedEnv();
+  t.after(() => migrated._db.close());
+  const fixture = ++receiptFixtureNumber;
+  const marker = `upload-receipt-fixture-${fixture}`;
+  const kv = makeKv();
+  const originalGet = kv.get.bind(kv);
+  const metadataReads = [], legacyShaReads = [], legacyWrites = [];
+  kv.get = (key, options) => {
+    if (key.startsWith('sha_dup:')) legacyShaReads.push(key);
+    return originalGet(key, options === 'json' ? {type:'json'} : options);
+  };
+  const originalMetadata = kv.getWithMetadata.bind(kv);
+  const originalPut = kv.put.bind(kv);
+  kv.getWithMetadata = async key => { metadataReads.push(key); return originalMetadata(key); };
+  kv.put = async (key, value, options) => {
+    if (options?.metadata?.storageType || key.startsWith('sha_dup:')) legacyWrites.push(key);
+    return originalPut(key, value, options);
+  };
+  migrated._db.prepare('INSERT INTO deployment_d1_upgrade(singleton,database_id,ready_at) VALUES(1,?,?)')
+    .run(marker, Date.now());
+  await kv.put('config:d1-authority', JSON.stringify({databaseId:marker, activatedAt:Date.now()}));
+  let writes = 0, fileQueries = 0;
+  const tgId = `telegram-receipt-fixture-${fixture}`;
+  const env = {
+    ...migrated, img_url:kv, KV_LEGACY_WRITE:'false',
+    DB:{ ...migrated.DB, prepare(sql) {
+      if (/^SELECT \* FROM files WHERE id = \? LIMIT 1/i.test(sql.trim())) fileQueries++;
+      return migrated.DB.prepare(sql);
+    }},
+    R2_BUCKET:{ async put(key, file) {
+      assert.equal(await file.text(), 'test data'); writes++;
+    }},
+    S3_ENDPOINT:'https://s3.example', S3_BUCKET:'fixture', S3_REGION:'us-east-1',
+    S3_ACCESS_KEY_ID:'fixture-key', S3_SECRET_ACCESS_KEY:'fixture-secret',
+    TG_BOT_TOKEN:'fixture', TG_CHAT_ID:'fixture', TG_UPLOAD_NOTIFY:'false',
+    CUSTOM_BOT_API_URL:'https://telegram.example', FILE_URL_SECRET:'fixture-signed-local',
+    TELEGRAM_LINK_MODE:signed ? 'signed' : 'plain', TELEGRAM_METADATA_MODE:metadata,
+  };
+  const {token} = await createUploadReceiptToken({name:'local upload receipt fixture', scopes:['upload'],
+    policies:{folderPrefix:'docs', allowedStorages:[storage]}}, env);
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    const target = new URL(url);
+    if (storage === 's3') {
+      assert.equal(target.hostname, 's3.example');
+      assert.equal(init.method, 'PUT');
+      assert.equal(Buffer.from(init.body).toString(), 'test data');
+      writes++; return new Response(null, {headers:{'x-amz-version-id':'fixture-version'}});
+    }
+    assert.equal(storage, 'telegram');
+    assert.equal(target.hostname, 'telegram.example');
+    assert.ok(target.pathname.endsWith('/sendDocument'));
+    const file = init.body.get('document');
+    assert.equal(await file.text(), 'test data');
+    writes++;
+    if (receipt === 'missing-provider-id') {
+      return Response.json({ok:true,result:{message_id:writes, document:{file_size:file.size}}});
+    }
+    // Fault injection at the provider boundary: force the already-admitted
+    // internal call to omit its expected metadata writer. This is not claiming
+    // that normal Pages request bindings change in the middle of a request.
+    if (receipt === 'missing-metadata-callback') env.TELEGRAM_METADATA_MODE = 'off';
+    return Response.json({ok:true,result:{message_id:writes,
+      document:{file_id:tgId,file_size:file.size}}});
+  });
+  async function send(idempotencyKey, fields = {}, name = 'file.txt') {
+    const body = new FormData();
+    body.set('file', new File(['test data'], name, {type:'text/plain'}));
+    body.set('storage', storage);
+    body.set('folderPath', 'docs');
+    for (const [key,value] of Object.entries(fields)) body.set(key,value);
+    const request = new Request('https://example.test/api/v1/upload',{
+      method:'POST', body, headers:{Authorization:'Bearer '+token,
+        'CF-Connecting-IP':`203.0.113.${100+fixture}`, ...(idempotencyKey ? {'Idempotency-Key':idempotencyKey} : {})},
+    });
+    const pending = [];
+    const context = {request,env,data:{},waitUntil(promise){pending.push(Promise.resolve(promise));}};
+    context.next = () => uploadV1Middleware({...context,next:()=>upload(context)});
+    const response = await uploadSiteMiddleware(context);
+    await Promise.allSettled(pending);
+    return {response,body:await response.json()};
+  }
+  const rows = () => migrated._db.prepare('SELECT * FROM files WHERE is_folder=0 ORDER BY kv_key').all();
+  const idem = key => migrated._db.prepare('SELECT state,status FROM api_idempotency WHERE idem_key=?').get(key);
+  const counts = () => ({writes,fileQueries,metadataReads:metadataReads.length,legacyShaReads:legacyShaReads.length,legacyWrites:legacyWrites.length});
+  return {env,kv,db:migrated._db,tgId,send,rows,idem,counts};
+}
+
+test('operational v1 metadata-on receipts come from the committed writer, not a KV or D1 readback', async t => {
+  for (const [storage,signed] of [['r2',false],['s3',false],['telegram',false],['telegram',true]]) {
+    await t.test(`${storage} ${signed ? 'signed' : 'ordinary'}`,async t=>{
+      const f = await authoritativeV1ReceiptFixture(t,storage,{signed});
+      const result = await f.send('same-task');
+      assert.equal(result.response.status,200,JSON.stringify(result.body));
+      assert.equal(result.response.headers.get('Cache-Control'),'no-store');
+      assert.equal(result.body.file.name,'file.txt');
+      assert.equal(result.body.file.size,9);
+      assert.equal(result.body.file.type,'text/plain');
+      assert.equal(result.body.file.storage,storage);
+      assert.equal(f.rows().length,1);
+      assert.equal(f.rows()[0].kv_key,result.body.file.id);
+      assert.equal(f.rows()[0].file_size,9);
+      assert.equal(f.rows()[0].content_sha,createHash('sha256').update('test data').digest('hex'));
+      assert.equal(result.body.links.delete,`https://example.test/api/v1/file/${encodeURIComponent(result.body.file.id)}`);
+      if (signed) {
+        const id=decodeURIComponent(new URL(result.body.links.download).pathname.slice('/file/'.length));
+        const parsed=await parseSignedTelegramFileId(id,f.env);
+        assert.equal(parsed.fileId,f.tgId);
+        assert.equal(parsed.fileSize,9);
+      }
+      assert.deepEqual(f.counts(),{writes:1,fileQueries:0,metadataReads:0,legacyShaReads:0,legacyWrites:0});
+      const replay=await f.send('same-task');
+      assert.equal(replay.response.status,200);
+      assert.equal(replay.response.headers.get('Idempotency-Replayed'),'true');
+      assert.deepEqual(replay.body,result.body);
+      assert.deepEqual(f.counts(),{writes:1,fileQueries:0,metadataReads:0,legacyShaReads:0,legacyWrites:0});
+    });
+  }
+});
+
+test('v1 signed metadata-off keeps the unindexed signed-only receipt and exact replay', async t => {
+  const f=await authoritativeV1ReceiptFixture(t,'telegram',{signed:true,metadata:'off'});
+  const result=await f.send('signed-only');
+  assert.equal(result.response.status,200);
+  assert.equal(result.body.file.name,'file.txt');
+  assert.equal(result.body.file.size,9);
+  assert.equal(result.body.file.storage,'telegram');
+  assert.equal(result.body.links.delete,null);
+  assert.equal(result.body.links.download,`https://example.test/file/${encodeURIComponent(result.body.file.id)}`);
+  assert.equal(result.body.links.share,`https://example.test/s/${encodeURIComponent(result.body.file.id)}`);
+  const parsed=await parseSignedTelegramFileId(result.body.file.id,f.env);
+  assert.equal(parsed.fileId,f.tgId);
+  assert.equal(parsed.fileSize,9);
+  assert.equal(f.rows().length,0);
+  assert.deepEqual(f.counts(),{writes:1,fileQueries:0,metadataReads:0,legacyShaReads:0,legacyWrites:0});
+  // A completed signed receipt remains valid even after an operator switches the
+  // configuration to unsigned; a new upload must not manufacture an index.
+  f.env.TELEGRAM_LINK_MODE='plain';
+  const replay=await f.send('signed-only');
+  assert.equal(replay.response.headers.get('Idempotency-Replayed'),'true');
+  assert.deepEqual(replay.body,result.body);
+  assert.deepEqual(f.counts(),{writes:1,fileQueries:0,metadataReads:0,legacyShaReads:0,legacyWrites:0});
+  const denied=await f.send('new-task');
+  assert.equal(denied.response.status,409);
+  assert.equal(denied.body.error.code,'TELEGRAM_METADATA_REQUIRED');
+  assert.equal(f.counts().writes,1);
+  assert.equal(f.idem('new-task'),undefined);
+});
+
+test('v1 legacy metadata-off and minimized-write flags still produce the signed-only receipt',async t=>{
+  const f=await authoritativeV1ReceiptFixture(t,'telegram');
+  delete f.env.TELEGRAM_METADATA_MODE;
+  f.env.TELEGRAM_SKIP_METADATA='1';
+  f.env.MINIMIZE_KV_WRITES='true';
+  const result=await f.send('legacy-signed-only');
+  assert.equal(result.response.status,200,JSON.stringify(result.body));
+  assert.equal(result.body.links.delete,null);
+  assert.equal((await parseSignedTelegramFileId(result.body.file.id,f.env)).fileId,f.tgId);
+  assert.equal(f.rows().length,0);
+  assert.deepEqual(f.counts(),{writes:1,fileQueries:0,metadataReads:0,legacyShaReads:0,legacyWrites:0});
+});
+
+test('v1 unsigned metadata-off refuses new sends without consulting old KV receipts or creating file rows', async t => {
+  const f=await authoritativeV1ReceiptFixture(t,'telegram',{metadata:'off'});
+  const oldKey=f.tgId+'.txt';
+  const historical={fileName:'previous-name.txt',fileSize:9,storageType:'telegram',
+    telegramFileId:f.tgId,folderPath:'docs',TimeStamp:Date.now()-1000};
+  await f.kv.put(oldKey,'',{metadata:historical});
+  const before=f.counts();
+  for (const [key,fields] of [['ordinary',{}],['check-then-miss',{deduplicate:'true'}]]) {
+    const denied=await f.send(key,fields);
+    assert.equal(denied.response.status,409,JSON.stringify(denied.body));
+    assert.equal(denied.response.headers.get('Cache-Control'),'no-store');
+    assert.equal(denied.body.error.code,'TELEGRAM_METADATA_REQUIRED');
+    assert.equal(f.idem(key),undefined,'no unused processing lease is left after pre-dispatch rejection');
+    assert.equal(f.rows().length,0);
+    assert.deepEqual(f.counts(),before);
+  }
+  assert.deepEqual(f.kv.entries.get(oldKey).metadata,historical,'legacy receipts are not purged or rewritten');
+});
+
+test('v1 unsigned metadata-off still returns an existing D1 dedup hit and prior task receipt', async t => {
+  const f=await authoritativeV1ReceiptFixture(t,'telegram');
+  const seed=await f.send('original',{},'previous-name.txt');
+  assert.equal(seed.response.status,200);
+  const saved=f.rows();
+  f.env.TELEGRAM_METADATA_MODE='off';
+  const before=f.counts();
+  const replay=await f.send('original',{},'previous-name.txt');
+  assert.equal(replay.response.headers.get('Idempotency-Replayed'),'true');
+  assert.deepEqual(replay.body,seed.body);
+  const reused=await f.send('explicit-reuse',{deduplicate:'true'});
+  assert.equal(reused.response.status,200);
+  assert.equal(reused.body.deduplicated,true);
+  assert.equal(reused.body.file.id,seed.body.file.id);
+  assert.equal(reused.body.file.name,'previous-name.txt');
+  const denied=await f.send('new-ordinary');
+  assert.equal(denied.response.status,409);
+  assert.equal(denied.body.error.code,'TELEGRAM_METADATA_REQUIRED');
+  assert.deepEqual(f.rows(),saved);
+  assert.deepEqual(f.counts(),before);
+});
+
+test('v1 previously completed protected task is replayed despite subsequent metadata-off configuration', async t => {
+  const f=await authoritativeV1ReceiptFixture(t,'telegram');
+  const share={slug:'local-protected-receipt',password:'fixture-pass'};
+  const seed=await f.send('protected-past',share);
+  assert.equal(seed.response.status,200,JSON.stringify(seed.body));
+  f.env.TELEGRAM_METADATA_MODE='off';
+  const before=f.counts();
+  const replay=await f.send('protected-past',share);
+  assert.equal(replay.response.status,200);
+  assert.equal(replay.response.headers.get('Idempotency-Replayed'),'true');
+  assert.deepEqual(replay.body,seed.body);
+  const denied=await f.send('protected-new',share);
+  assert.equal(denied.response.status,409);
+  assert.equal(denied.body.error.code,'SHARE_METADATA_UNAVAILABLE');
+  assert.deepEqual(f.counts(),before);
+  assert.equal(f.rows().length,1);
+});
+
+test('v1 successful provider response without expected metadata callback is not a success or blind retry', async t => {
+  for (const failJournal of [false,true]) {
+    await t.test(failJournal?'journal write unavailable':'unknown receipt journaled',async t=>{
+      const f=await authoritativeV1ReceiptFixture(t,'telegram',{receipt:'missing-metadata-callback'});
+      const oldKey=f.tgId+'.txt';
+      await f.kv.put(oldKey,'',{metadata:{fileName:'previous-name.txt',fileSize:9,
+        storageType:'telegram',folderPath:'docs',TimeStamp:Date.now()-1000}});
+      if(failJournal) f.db.exec("CREATE TRIGGER fixture_reject_unknown BEFORE UPDATE ON api_idempotency WHEN NEW.state='completed' BEGIN SELECT RAISE(ABORT,'fixture receipt journal unavailable'); END");
+      const before=f.counts();
+      const result=await f.send('unknown-task');
+      assert.equal(result.response.status,409,JSON.stringify(result.body));
+      assert.equal(result.response.headers.get('Cache-Control'),'no-store');
+      assert.equal(result.body.error.code,'UPLOAD_RESULT_UNKNOWN');
+      assert.equal(result.body.error.retryable,false);
+      assert.equal(f.rows().length,0,'a successfully sent object is not a confirmed D1 file');
+      assert.deepEqual(f.counts(),{...before,writes:before.writes+1});
+      assert.equal(f.idem('unknown-task')?.state,failJournal?'processing':'completed');
+      if(!failJournal) assert.equal(f.idem('unknown-task').status,409);
+      // Restore the otherwise legal configuration and immediately retry the
+      // same task. No new provider send is made, including on journal failure.
+      f.env.TELEGRAM_METADATA_MODE='on';
+      const replay=await f.send('unknown-task');
+      assert.equal(replay.response.status,409);
+      if(failJournal) assert.equal(replay.body.error.code,'IDEMPOTENCY_IN_PROGRESS');
+      else {
+        assert.equal(replay.response.headers.get('Idempotency-Replayed'),'true');
+        assert.deepEqual(replay.body,result.body);
+      }
+      assert.deepEqual(f.counts(),{...before,writes:before.writes+1});
+    });
+  }
+});
+
+test('v1 genuine Telegram unknown result retains its existing replay contract',async t=>{
+  const f=await authoritativeV1ReceiptFixture(t,'telegram',{receipt:'missing-provider-id'});
+  const first=await f.send('provider-unknown');
+  assert.equal(first.response.status,409);
+  assert.equal(first.body.error.code,'TG_RESULT_UNKNOWN');
+  assert.equal(f.idem('provider-unknown').state,'completed');
+  assert.equal(f.idem('provider-unknown').status,409);
+  const replay=await f.send('provider-unknown');
+  assert.equal(replay.response.headers.get('Idempotency-Replayed'),'true');
+  assert.deepEqual(replay.body,first.body);
+  assert.equal(f.rows().length,0);
+  assert.deepEqual(f.counts(),{writes:1,fileQueries:0,metadataReads:0,legacyShaReads:0,legacyWrites:0});
 });

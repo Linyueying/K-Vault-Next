@@ -82,9 +82,9 @@ curl "https://api.telegram.org/bot<YOUR_BOT_TOKEN>/getWebhookInfo"
 - `TELEGRAM_LINK_MODE=signed`（仅 Telegram 文件使用签名直链）
 - 或 `MINIMIZE_KV_WRITES=true`（同时影响分片上传任务写入策略）
 
-启用后，Telegram 文件默认仍会写入轻量 KV 索引（用于后台列表和管理操作），下载时通过签名参数直接解析 `file_id`，从而降低 KV 读写压力。设置 `TELEGRAM_METADATA_MODE=off` 时，签名 Telegram 上传会跳过 API 上传后的 KV 元数据探测：`password`、`expires_in`、`slug` 会被忽略，响应也不提供删除链接。设置 `MINIMIZE_KV_WRITES=true` 时，API Token 鉴权仍需读取 KV，但 `lastUsedAt` 仅在首次使用及之后至少间隔一小时才写回。
+启用签名直链后，Telegram 文件默认仍会登记元数据（已接管部署写入 D1 文件索引），供后台列表和管理操作使用。设置 `MINIMIZE_KV_WRITES=true` 时，API Token 鉴权仍需读取 KV，但 `lastUsedAt` 仅在首次使用及之后至少间隔一小时才写回。
 
-> **可选取舍：** 若你希望 Telegram 文件完全不写入 KV，请额外设置 `TELEGRAM_METADATA_MODE=off`。此时文件不会出现在后台列表，也无法使用依赖 KV 元数据的标签/黑白名单/删除流程。
+> **可选取舍：** 若希望使用不登记文件元数据的签名直链，可额外设置 `TELEGRAM_METADATA_MODE=off`（或旧配置 `TELEGRAM_SKIP_METADATA=1`），并配置可用签名直链。此类新文件不创建管理索引，不能使用依赖文件元数据的管理操作。REST `/api/v1/upload` 的无元数据签名回执保留原直链/分享链接、`links.delete: null`；新的 `password`、`expires_in`、`slug` 等需登记的分享设置返回 409，而非忽略。未启用可用签名直链时，新的 REST Telegram 上传在发送文件前返回 409 `TELEGRAM_METADATA_REQUIRED`；请启用元数据或配置签名直链。以前未登记却返回 200 的裸 ID 不代表存在可用的 D1 文件记录。此前已确认的任务回执及显式查重命中的 D1 文件仍可复用；不会清除历史记录，也不会自动改变配置。
 
 ### KV 存储（图片管理，必需）
 
