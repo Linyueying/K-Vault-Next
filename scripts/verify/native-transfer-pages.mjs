@@ -114,10 +114,17 @@ await withNavigationFixture(repo,fixture=>fixture.withPages(async env=>{
       const row=queueRow(page,filename);
       if(disposition==='resume') {
         await button(row,'暂停').click();await button(row,'继续').waitFor();
+        const pausedId=await page.evaluate(filename=>{
+          const key=Object.keys(localStorage).find(k=>k.startsWith('adminChunkResume:')&&JSON.parse(localStorage.getItem(k)).fileName===filename);
+          if(!key)return null;
+          const id=JSON.parse(localStorage.getItem(key)).uploadId;
+          localStorage.removeItem(key);return id;
+        },filename);
+        assert.ok(pausedId,'confirmed part had a persisted checkpoint before simulated eviction');
         chunkHold=null;h.release.resolve();const complete=stage(page,'complete');
         await button(row,'继续').click();assert.equal((await complete).status(),200);
         await row.getByText('上传完成',{exact:true}).waitFor();
-        assert.ok(inits.length>=2 && typeof inits.at(-1).uploadId==='string' && inits.at(-1).uploadId);
+        assert.equal(inits.at(-1).uploadId,pausedId);assert.equal(inits.at(-1).resumeOnly,true);
         await checkedRow(env.adminContext,name,big);
       }else{
         const aborted=stage(page,'abort');
