@@ -950,6 +950,52 @@ export async function updateShareOptions(env, id, kvKey, sharePatch) {
 }
 
 /**
+ * Rename the current active D1 file without reading or reconstructing a
+ * previous row. The primary key is the already-resolved historical file ID.
+ * @param {Partial<import('./schema.js').BoundMigrationEnv>} env
+ * @param {string} id Bare file ID.
+ * @param {string} name Validated requested file name.
+ * @returns {Promise<{status:200,key:string,fileName:string}|{status:404}|{status:503,attempted:boolean}>}
+ */
+export async function renameFileD1(env, id, name) {
+  const schema = await ensureSchema(env);
+  if (!schema.ok || !isD1Enabled(env)) return { status: 503, attempted: false };
+  if (!id) return { status: 404 };
+  let attempted = false;
+  try {
+    const statement = env.DB.prepare(
+      `UPDATE files SET file_name = ?, updated_at = ?
+       WHERE id = ? AND is_folder = 0 AND trashed_at IS NULL
+       RETURNING id, kv_key, file_name`
+    ).bind(name, now(), id);
+    attempted = true;
+    /** @type {unknown} */
+    const response = await statement.all();
+    if (!response || typeof response !== 'object' || Array.isArray(response) ||
+        !('success' in response) || response.success !== true ||
+        !('results' in response) || !Array.isArray(response.results) ||
+        !('meta' in response) || !response.meta || typeof response.meta !== 'object' ||
+        Array.isArray(response.meta) || !('changes' in response.meta)) return { status: 503, attempted };
+    const changes = response.meta.changes;
+    /** @type {unknown[]} */
+    const rows = response.results;
+    if (changes === 0 && rows.length === 0) return { status: 404 };
+    if (changes !== 1 || rows.length !== 1) return { status: 503, attempted };
+    const row = rows[0];
+    if (!row || typeof row !== 'object' || Array.isArray(row) ||
+        !('id' in row) || row.id !== id || !('kv_key' in row) ||
+        (row.kv_key !== null && typeof row.kv_key !== 'string') ||
+        !('file_name' in row) || row.file_name !== name) return { status: 503, attempted };
+    const key = typeof row.kv_key === 'string' && row.kv_key ? row.kv_key : id;
+    return { status: 200, fileName: name, key };
+  } catch {
+    // A rejected reply may follow a committed write. Do not infer a miss,
+    // insert an old record, or execute any additional metadata write.
+    return { status: 503, attempted };
+  }
+}
+
+/**
  * 局部更新文件元数据列（改文件名 / 改所在目录等）。
  *
  * ============================================================================

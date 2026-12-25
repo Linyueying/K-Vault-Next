@@ -2549,7 +2549,8 @@ const fragment = {
           '/api/manage/editName/' + encodeURIComponent(item.name) + '?newName=' + encodeURIComponent(val),
           { credentials: 'include' }
         ).then(r => r.json());
-        if (!r.success) throw new Error(KVault.errorMessage(r, '重命名失败'));
+        if (!r.success) throw new Error(r.error === 'D1_UNAVAILABLE' && typeof r.message === 'string' && r.message
+          ? r.message : KVault.errorMessage(r, '重命名失败'));
         item.metadata.fileName = val;
         this.showToast('重命名成功', 'success');
       } catch (e) {
