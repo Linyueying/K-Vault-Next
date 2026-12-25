@@ -36,7 +36,7 @@ import { makeMigratedEnv } from './test-utils.mjs';
 import { onRequest as readShareInfo } from '../functions/api/share-info.js';
 import { onRequest as manageBundle } from '../functions/api/manage/share-bundle.js';
 import { invalidateFileList } from '../functions/utils/file-list.js';
-import { recordD1Authority } from '../functions/utils/d1-authority.js';
+import { recordD1Authority, requireOperationalD1 } from '../functions/utils/d1-authority.js';
 
 let pass = 0;
 let fail = 0;
@@ -77,13 +77,25 @@ function seedFile(env, { id, folder = null, name = 'f.png' }) {
 }
 
 // The new snapshot query is executed by SQLite, including its real COUNT and
-// ORDER/LIMIT. D1's normal all() receipt includes success; other test queries
-// still use the unchanged shared fixture.
+// ORDER/LIMIT. The shared fixture now models the normal all() success
+// receipt; only the targeted fault injector may replace that receipt.
 async function makeSnapshotEnv({ authoritative = true, force = false } = {}) {
   invalidateFileList();
   const env = makeEnv();
   if (force) env.KVAULT_REQUIRE_D1 = '1';
-  else if (authoritative) await recordD1Authority(env, 'snapshot-fixture');
+  else if (authoritative) {
+    env._db.prepare("INSERT INTO deployment_d1_upgrade(singleton,database_id,state,ready_at) VALUES(1,?,'{}',1)")
+      .run('snapshot-fixture');
+    const get = env.img_url.get.bind(env.img_url);
+    env.img_url.get = async (key, type) => {
+      const value = await get(key);
+      return type === 'json' && typeof value === 'string' ? JSON.parse(value) : value;
+    };
+    await env.img_url.put('config:d1-migration', 'snapshot-fixture');
+    await recordD1Authority(env, 'snapshot-fixture');
+    await env.img_url.delete('config:d1-migration');
+    await requireOperationalD1(env);
+  }
   const trace = { lists: 0, queries: [], fault: null };
   env.img_url.list = async ({ prefix = '', limit = 1000 } = {}) => {
     trace.lists += 1;
@@ -103,7 +115,7 @@ async function makeSnapshotEnv({ authoritative = true, force = false } = {}) {
           const bound = stmt.bind(...args);
           return {
             async all() {
-              const response = { success: true, ...await bound.all() };
+              const response = await bound.all();
               trace.queries.push({ sql, args, rows: response.results.length });
               return trace.fault ? trace.fault(response) : response;
             },
