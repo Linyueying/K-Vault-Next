@@ -267,6 +267,135 @@ console.log('[4] DELETE 清空目录（D1 可用）');
     !exists.get('folder:Docs') && !!exists.get('folder:docs/nested'));
 }
 
+console.log('[4b] D1 目录清理以一次事务与真实回执为准');
+function activeFile(env, id = 'fixture-file', path = 'atomic') {
+  env._db.prepare("INSERT INTO files(id, folder_path, storage, file_name, file_size, storage_key, storage_extra, uploaded_at) VALUES (?, ?, 'r2', 'data.bin', 17, 'fixture-object', ?, 10)")
+    .run(id, path, '{"contentVersion":"fixture-version"}');
+}
+const atomicQuery = '?path=atomic&recursive=1';
+const inspectRows = env => env._db.prepare('SELECT * FROM files ORDER BY id').all();
+const makeAtomic = async (member = true) => {
+  const env = makeEnv();
+  await post(env, { path: 'atomic' });
+  if (member) activeFile(env);
+  return env;
+};
+for (const [label, trigger] of [
+  ['清空文件失败', "CREATE TRIGGER fail_clear BEFORE UPDATE OF folder_path ON files WHEN OLD.is_folder=0 BEGIN SELECT RAISE(ABORT,'fixture update failure'); END;"],
+  ['删除标记失败', "CREATE TRIGGER fail_marker_delete BEFORE DELETE ON files WHEN OLD.is_folder=1 BEGIN SELECT RAISE(ABORT,'fixture marker failure'); END;"],
+]) {
+  const env = await makeAtomic(), before = inspectRows(env);
+  env._db.exec(trigger);
+  const response = await del(env, atomicQuery);
+  check(label + '：503 不返回成功', response.status === 503 && (await response.json()).success === false);
+  check(label + '：整棵树事务回滚、文件与标记完全不变', JSON.stringify(inspectRows(env)) === JSON.stringify(before));
+  checkClean(label, env.img_url);
+}
+
+{
+  const env = await makeAtomic(), before = inspectRows(env);
+  let attempts = 0;
+  env.DB.batch = async () => {
+    attempts++;
+    return [{ success: false, meta: { changes: 0 } }, { success: true, meta: { changes: 0 } }];
+  };
+  const response = await del(env, atomicQuery);
+  check('批处理明确 success:false：503、原记录未变，不继续发起其他写操作',
+    response.status === 503 && attempts === 1 && JSON.stringify(inspectRows(env)) === JSON.stringify(before));
+}
+
+for (const [label, faulty] of [
+  ['写入已提交但回执丢失', () => { throw Error('fixture receipt lost'); }],
+  ['回执缺少真实受影响行数', receipt => receipt.map((item, i) => i === 0 ? { success: true } : item)],
+]) {
+  const env = await makeAtomic();
+  const batch = env.DB.batch;
+  let attempts = 0;
+  env.DB.batch = async statements => {
+    attempts++;
+    return faulty(await batch(statements));
+  };
+  const response = await del(env, atomicQuery);
+  const body = await response.json(), rows = inspectRows(env);
+  check(label + '：结果未确认，不重放或者猜测回执',
+    response.status === 503 && body.success === false && body.clearedFiles === undefined && attempts === 1);
+  check(label + '：实际已提交只能以重新读取确认，同时保留完整文件载荷定位',
+    rows.length === 1 && rows[0].id === 'fixture-file' && rows[0].folder_path === null &&
+    rows[0].storage_key === 'fixture-object' && rows[0].storage_extra === '{"contentVersion":"fixture-version"}');
+  checkClean(label, env.img_url);
+}
+
+{
+  // Simulate a concurrent insert immediately before the first mutation, including the
+  // old implementation's gap between checking an empty directory and deleting its marker.
+  const env = await makeAtomic(false);
+  const batch = env.DB.batch, prepare = env.DB.prepare;
+  let injected = false;
+  const inject = () => { if (!injected) { injected = true; activeFile(env, 'late-file', 'atomic/child'); } };
+  env.DB.batch = async statements => { inject(); return batch(statements); };
+  env.DB.prepare = sql => {
+    const stmt = prepare(sql);
+    if (!/^\s*DELETE FROM files/i.test(sql)) return stmt;
+    const bind = stmt.bind;
+    stmt.bind = (...args) => {
+      const bound = bind(...args), run = bound.run;
+      bound.run = async () => { inject(); return run.call(bound); };
+      return bound;
+    };
+    return stmt;
+  };
+  const response = await del(env, '?path=atomic');
+  check('非递归检查与写入之间出现新成员：409，不能删标记',
+    injected && response.status === 409 && inspectRows(env).some(row => row.id === 'folder:atomic'));
+  check('并发出现的文件不受影响', inspectRows(env).some(row => row.id === 'late-file' && row.folder_path === 'atomic/child'));
+}
+
+{
+  // A SELECT-shaped payload by itself is not a confirmed D1 transaction receipt.
+  const env = await makeAtomic(false), batch = env.DB.batch;
+  let attempts = 0;
+  env.DB.batch = async statements => {
+    attempts++;
+    const receipts = await batch(statements);
+    return [receipts[0], { results: receipts[1].results }];
+  };
+  const response = await del(env, '?path=atomic'), body = await response.json();
+  check('非递归标记已删除但状态回执缺 success：503 不猜测已确认',
+    attempts === 1 && response.status === 503 && body.code === 'FOLDER_CLEAR_UNCONFIRMED' &&
+    body.deletedMarkers === undefined && inspectRows(env).length === 0);
+}
+{
+  const env = makeEnv();
+  await post(env, { path: '资料/相册%_/子' });
+  await post(env, { path: '资料/相册%_前缀/子' });
+  activeFile(env, 'unicode-direct', '资料/相册%_');
+  activeFile(env, 'unicode-child', '资料/相册%_/子');
+  activeFile(env, 'unicode-sibling', '资料/相册%_前缀/子');
+  activeFile(env, 'unicode-pattern', '资料/相册AB/子');
+  const response = await del(env, '?' + new URLSearchParams({ path: '资料/相册%_', recursive: '1' }));
+  const body = await response.json(), row = id => inspectRows(env).find(item => item.id === id);
+  check('Unicode、百分号与下划线按二进制字面路径边界，计数不串目录',
+    response.status === 200 && body.clearedFiles === 2 && body.deletedMarkers === 1 &&
+    row('unicode-direct').folder_path === null && row('unicode-child').folder_path === null &&
+    row('unicode-sibling').folder_path === '资料/相册%_前缀/子' &&
+    row('unicode-pattern').folder_path === '资料/相册AB/子');
+}
+{
+  const env = await makeAtomic(false);
+  await post(env, { path: 'atomic/empty-child' });
+  check('非递归删除含显式空子目录仍是 409',
+    (await del(env, '?path=atomic')).status === 409);
+  check('缺少的目录：不虚构标记删除回执',
+    (await del(env, '?path=missing')).status === 404 && (await del(env, '?path=missing&recursive=1')).status === 404);
+  activeFile(env, 'implicit-file', 'implicit/sub');
+  const result = await del(env, '?path=implicit&recursive=1');
+  const body = await result.json();
+  check('隐式目录可递归清理：仅移文件，真实标记计数为0', result.status === 200 &&
+    body.clearedFiles === 1 && body.deletedMarkers === 0);
+  check('显式空子目录仍可单独非递归删除',
+    (await del(env, '?path=atomic/empty-child')).status === 200);
+}
+
 /* ============================================================
  * [5] 降级态：fresh=1 不得写回快照
  * ============================================================ */

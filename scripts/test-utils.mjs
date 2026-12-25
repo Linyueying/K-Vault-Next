@@ -87,7 +87,7 @@ export function wrapAsD1(db) {
       return { results: db.prepare(sql).all(...params) };
     },
     execute() {
-      if (/^\s*SELECT\b/i.test(sql)) return { results: db.prepare(sql).all(...params) };
+      if (/^\s*SELECT\b/i.test(sql)) return { success: true, results: db.prepare(sql).all(...params) };
       const { changes } = db.prepare(sql).run(...params);
       return { success: true, meta: { changes } };
     },
