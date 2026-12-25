@@ -134,6 +134,25 @@ export async function readBundleRecord(env, slug, { strict = false } = {}) {
 }
 
 /**
+ * D1 batch resolution alone does not confirm each statement. Only the
+ * unconditional header upsert and member insert have exact change counts;
+ * removing previous members may legitimately change zero rows.
+ * @param {unknown} result
+ * @param {number|null} expectedChanges
+ * @returns {boolean}
+ */
+function confirmedBundleStatement(result, expectedChanges) {
+  if (!result || typeof result !== 'object' || Array.isArray(result) ||
+      !('success' in result) || result.success !== true) {
+    return false;
+  }
+  if (expectedChanges === null) return true;
+  const meta = 'meta' in result ? result.meta : null;
+  return Boolean(meta && typeof meta === 'object' && !Array.isArray(meta) &&
+    'changes' in meta && meta.changes === expectedChanges);
+}
+
+/**
  * 写入 / 更新一个合集（upsert），快照型成员全量替换。
  *
  * 成员替换走"先删后插"而非逐条 upsert：合集创建时是一次性提交，
@@ -202,7 +221,22 @@ export async function writeBundleRecord(env, bundle) {
         'INSERT INTO bundle_files (bundle_slug, position, file_id) SELECT ?, key, value FROM json_each(?)'
       ).bind(slug, JSON.stringify(fileIds)));
     }
-    await env.DB.batch(statements);
+    /** @type {unknown} */
+    const response = await env.DB.batch(statements);
+    if (!Array.isArray(response) || response.length !== statements.length) {
+      throw new Error('D1 bundle write receipt incomplete');
+    }
+    /** @type {unknown[]} */
+    const receipts = response;
+    // SQLite counts the unconditional upsert as one change even when values
+    // are unchanged, and the INSERT uses the already de-duplicated fileIds.
+    // Missing/negative receipts do not authorize replay or compensation:
+    // the database may already have committed the entire batch.
+    if (!confirmedBundleStatement(receipts[0], 1) ||
+        !confirmedBundleStatement(receipts[1], null) ||
+        (type === 'files' && !confirmedBundleStatement(receipts[2], fileIds.length))) {
+      throw new Error('D1 bundle write receipt unconfirmed');
+    }
 
     return { ok: true };
   } catch (error) {
