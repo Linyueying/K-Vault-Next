@@ -73,7 +73,7 @@ uploading → object_ready → （写元数据）→ done
 - **本地片**：`POST /api/chunked-upload/chunk?uploadId=<id>&chunkIndex=<n>`。索引从 0 开始，正文是该片本身，通常为 `application/octet-stream`；浏览器发送定长 Blob，由运行时生成准确的 `Content-Length`。每个非末片等于计划片宽，末片等于剩余字节数。携带采样指纹的本地任务还要传 `X-Chunk-SHA256`。Telegram 转发需要有效许可，提前到达的相邻分片可在服务端[等待上一片交接许可](#本地分片提前发送)。
 - **不接受 FormData 分片**：坐标只放在表单里会返回 400；坐标、任务、归属校验通过后，若正文是 multipart 则返回 415。缺失/非法长度为 400 `CHUNK_LENGTH_MISSING`，与任务不符为 400 `CHUNK_SIZE_MISMATCH`。不猜测旧任务片宽。兼容既有存储记录不等于兼容旧请求格式。
 - **URL Range 片**：`POST /api/chunked-upload/url-chunk` 接收 JSON；由服务端按绑定的 URL、版本和范围取片。不能用本地正文填入该会话（409 `URL_CHUNK_REQUIRED`）。恢复 R2 时，只有有效片号、ETag 和适用的长度/校验记录才可跳过。
-- **完成**：`POST /api/chunked-upload/complete` 接收 JSON；完整的有序 `partChecksums` 与采样任务对应，R2 还使用有序 `{partNumber, etag}` 回执（片号从 1 开始）。网络进度 100% 不等于文件已发布，以完成响应里的 `src` 为准。遇到带有 `missingChunks` 的 `CHUNKS_INCOMPLETE` 只修复所列缺片，不重建整项。
+- **完成**：`POST /api/chunked-upload/complete` 接收 JSON；完整的有序 `partChecksums` 与采样任务对应，R2 还使用有序 `{partNumber, etag}` 回执（片号从 1 开始）。网络进度 100% 不等于文件已发布，以完成响应里的 `src` 为准。遇到带有 `missingChunks` 的 `CHUNKS_INCOMPLETE` 只修复所列缺片，不重建整项。原生 S3 分片若仅是回执暂不可读，查进度／续传返回 503 `S3_RESUME_RETRY`，完成返回 503 `S3_COMPLETE_RETRY`；用同一 `uploadId` 重试该操作，不重新发送分片。
 
 单请求转存和多请求 Range 的超时不是一套：probe 最长约 12 秒；单请求读取源站使用 45 秒空闲超时与 5 分钟源读取期限，目标写入另有处理；Range 源端取响应和逐次读取分别有 40 秒空闲限制。下游未请求下一块的背压，不当成源站无响应。恢复来源也不能自动重发一个结果不明的目标写入。
 

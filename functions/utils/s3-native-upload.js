@@ -215,7 +215,8 @@ function matchingReceipts(task, parts, receipts) {
  */
 export async function listNativeS3ResumeParts(env, task) {
   const { client, key, remoteId } = await openNativeMultipart(env, task);
-  const receipts = await listUploadedParts(env, task.uploadId, { mergeKv: true, totalChunks: task.totalChunks });
+  // An unreadable receipt store is not proof that S3 needs the part again.
+  const receipts = await listUploadedParts(env, task.uploadId, { mergeKv: true, strict: true, totalChunks: task.totalChunks });
   try {
     const parts = await client.listMultipartParts(key, remoteId, task.totalChunks);
     return matchingReceipts(task, parts, receipts);
@@ -324,7 +325,7 @@ export async function finalizeNativeS3(env, task, checksums) {
       if (error?.code !== 'NoSuchUpload') return retry();
       return await recoverNativeS3Object(client, key, task, checksums) || retry();
     }
-    const receipts = await listUploadedParts(env, task.uploadId, { mergeKv: true, totalChunks: task.totalChunks });
+    const receipts = await listUploadedParts(env, task.uploadId, { mergeKv: true, strict: true, totalChunks: task.totalChunks });
     const matched = new Map(matchingReceipts(task, parts, receipts).map(part => [part.partNumber, part]));
     const missingChunks = checksums.flatMap((hash, i) => matched.get(i + 1)?.sha256 === hash ? [] : [i]);
     if (missingChunks.length) return { response: Response.json({

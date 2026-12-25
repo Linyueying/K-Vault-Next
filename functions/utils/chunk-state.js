@@ -509,6 +509,9 @@ export async function listUploadedParts(env, uploadId, { mergeKv = false, includ
          WHERE upload_id = ?
          ORDER BY part_number ASC`
       ).bind(uploadId).all();
+      if (strict && (res?.success === false || !Array.isArray(res?.results))) {
+        throw new Error('Upload part database unavailable');
+      }
       for (const row of res?.results || []) {
         add(Number(row.part_number), row.etag, Number(row.size), row.sha256);
       }
