@@ -123,7 +123,8 @@ console.log('\n[场景6] putRecordIndex 传 metadata → 写 D1');
 }
 
 // Explicit registration still uses its complete provider metadata, never a stale KV
-// record or compact Telegram mirror. A registration failure keeps its existing result/throw contract.
+// record or compact Telegram mirror. A bound ordinary explicit registration
+// must confirm D1; the lower-level historical writer retains its result contract.
 {
   const kv = makeKV();
   const key = 'telegram:explicit-manifest-fixture.bin';
@@ -142,8 +143,12 @@ console.log('\n[场景6] putRecordIndex 传 metadata → 写 D1');
     result?.ok === true && JSON.stringify(record?.metadata?.telegramChunks) === JSON.stringify(metadata.telegramChunks));
   check('显式登记及权威读取不读取旧 KV 元数据', reads === 0);
   const collision = { metadata: { ...metadata, fileName: 'other-file.bin' } };
-  const failed = await putRecordIndex({ DB, img_url: kv }, 'telegram:explicit-duplicate-compat.bin', collision);
-  check('兼容期显式写入失败仍返回非 ok 回执', failed?.ok === false);
+  const legacy = await registerFileRecord({ DB, img_url: kv }, 'telegram:explicit-duplicate-compat.bin', collision.metadata);
+  check('历史内部低层登记失败仍返回非 ok 回执', legacy?.ok === false);
+  let boundUnavailable = false;
+  try { await putRecordIndex({ DB, img_url: kv }, 'telegram:explicit-duplicate-compat.bin', collision); }
+  catch (error) { boundUnavailable = error?.code === 'D1_UNAVAILABLE' && error?.status === 503; }
+  check('普通已绑定D1显式登记失败，无环境flag也拒绝且不回读 KV', boundUnavailable && reads === 0);
   let unavailable = false;
   try { await putRecordIndex(env, 'telegram:explicit-duplicate-required.bin', collision); }
   catch (error) { unavailable = error?.code === 'D1_UNAVAILABLE'; }

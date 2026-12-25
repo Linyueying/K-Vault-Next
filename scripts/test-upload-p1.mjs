@@ -2185,3 +2185,5 @@ test('v1 import explicit existing D1 content hit is preserved before unsigned me
   assert.equal(f.observed.telegram,1);
   assert.deepEqual(f.rows(),saved);
 });
+
+import './test-upload-publication-authority.mjs';

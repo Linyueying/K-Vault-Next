@@ -397,7 +397,8 @@ export async function registerFileRecord(env, kvKey, metadata, options = {}) {
 
 /**
  * 登记调用方显式提供的文件元数据。
- * 兼容模式缺 D1 时仍为 no-op；权威模式缺 D1 或登记失败时抛错。
+ * 兼容模式缺 D1 时仍为 no-op；普通部署有 D1 绑定时必须确认单行登记，
+ * 不因标记暂不可见而降级，强制模式缺 D1 也抛错。
  * 不再从旧 KV 副本回读隐式登记：副本可能属于已删除的文件，或缺少
  * D1 中最新的分享设置。维护迁移读取旧记录不经过这个隐式入口。
  *
@@ -418,13 +419,16 @@ export async function putRecordIndex(env, kvKey, options) {
   // 旧副本必须立刻失效，否则下载会在 TTL 内读到过期元数据。
   await forgetRecordCache(env, [String(kvKey), options?.id]).catch(() => {});
 
-  const required = await isD1Required(env);
+  // A bound D1 remains the registration authority even if the cached
+  // admission marker becomes temporarily invisible during a provider write.
+  // Missing D1 still respects the original flag/authority fence.
+  const required = isD1Enabled(env) || await isD1Required(env);
   if (!isD1Enabled(env)) {
     if (required) throw d1Unavailable();
     return;
   }
 
-  const result = await registerFileRecord(env, kvKey, options.metadata, options);
+  const result = await registerFileRecord(env, kvKey, options.metadata, { ...options, requireConfirmed: required });
   if (required && !result.ok) throw d1Unavailable();
   return result;
 }
