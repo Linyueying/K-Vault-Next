@@ -11,6 +11,7 @@ import {
 } from '../functions/utils/chunk-state.js';
 import { onRequestPost as initChunks, onRequestGet as getChunkStatus } from '../functions/api/chunked-upload/init.js';
 import { onRequestPost as uploadChunk } from '../functions/api/chunked-upload/chunk.js';
+import { onRequestPost as urlChunk } from '../functions/api/chunked-upload/url-chunk.js';
 import { onRequestPost as completeChunks } from '../functions/api/chunked-upload/complete.js';
 import { onRequestPost as abortChunks } from '../functions/api/chunked-upload/abort.js';
 import { onRequestPost as directUpload } from '../functions/upload.js';
@@ -409,6 +410,178 @@ test('KV fallback parallel listUploadedParts & R2-native cleanupTaskState avoids
   });
   assert.equal(r2Deletes.length, 0);
   assert.equal((await listUploadedParts(env, id)).length, 0);
+});
+
+// Fault injection targets only upload_parts, not the separate deployment gate or
+// the provider. Every request goes through the real chunked-upload handlers.
+function d1PartFixture(t, { remote = false } = {}) {
+  const migrated = makeMigratedEnv();
+  t.after(() => migrated._db.close());
+  const kv = makeKv(), counters = {creates: 0, puts: [], completes: 0, aborts: 0, deletes: 0, sourceReads: 0};
+  let fault = null, completedKey, multipartKey;
+  const receipts = new Map();
+  const fileSize = 5 * MB + 3;
+  const source = {url: 'https://origin.example/file.bin', validator: '"v1"'};
+  const payload = {fileName: 'file.bin', fileSize, totalChunks: 2, chunkSize: 5 * MB,
+    storageMode: 'r2', fileType: 'application/octet-stream', fileId: 'receipt-fixture', uploadProtocol: 2,
+    ...(remote ? {rangeSource: source} : {})};
+  const env = {img_url: kv, BASIC_USER: 'admin', BASIC_PASS: 'secret',
+    DB: {...migrated.DB, prepare(sql) {
+      if (fault === 'read' && /SELECT[\s\S]*FROM upload_parts/i.test(sql)) throw new Error('fixture: D1 part read unavailable');
+      if (fault === 'write' && /INSERT OR REPLACE INTO upload_parts/i.test(sql)) throw new Error('fixture: D1 part write unavailable');
+      const statement = migrated.DB.prepare(sql);
+      if (fault === 'lost-ack' && /INSERT OR REPLACE INTO upload_parts/i.test(sql)) {
+        return {...statement, bind(...args) {
+          const bound = statement.bind(...args);
+          return {...bound, async run() { await bound.run(); throw new Error('fixture: lost D1 acknowledgement'); }};
+        }};
+      }
+      return statement;
+    }}, R2_BUCKET: {
+      async createMultipartUpload(key) { counters.creates++; multipartKey = key; return {key, uploadId: 'fixture-multipart'}; },
+      resumeMultipartUpload(key, id) {
+        assert.equal(key, multipartKey); assert.equal(id, 'fixture-multipart');
+        return {
+          async uploadPart(partNumber, body) {
+            const bytes = typeof body?.getReader === 'function' ? await new Response(body).arrayBuffer() : body;
+            counters.puts.push({partNumber, size: bytes.byteLength});
+            return {partNumber, etag: 'fixture-etag-' + partNumber};
+          },
+          async complete(parts) { counters.completes++; completedKey = key; return {key, size: fileSize, etag: 'completed'}; },
+          async abort() { counters.aborts++; },
+        };
+      },
+      async head(key) { return key === completedKey ? {key, size: fileSize, etag: 'completed'} : null; },
+      async get(key) { return receipts.has(key) ? {json: () => JSON.parse(receipts.get(key))} : null; },
+      async put(key, value) { receipts.set(key, value); return {key, etag: 'receipt'}; },
+      async delete() { counters.deletes++; },
+    }};
+  if (remote) t.mock.method(globalThis, 'fetch', async (_url, options) => {
+    counters.sourceReads++;
+    const [, start, end] = options.headers.Range.match(/^bytes=(\d+)-(\d+)$/).map(Number);
+    return new Response(new Uint8Array(end - start + 1), {status: 206, headers: {
+      ETag: source.validator, 'Content-Range': `bytes ${start}-${end}/${fileSize}`,
+    }});
+  });
+  const post = (path, body) => ({request: new Request(`https://example.test/api/chunked-upload/${path}`, {
+    method: 'POST', headers: makeAuthHeaders({'Content-Type': 'application/json'}), body: JSON.stringify(body),
+  }), env});
+  const init = async () => {
+    const r = await initChunks(post('init', payload)); assert.equal(r.status, 200, await r.clone().text());
+    return (await r.json()).uploadId;
+  };
+  return {init, initialResponse: () => initChunks(post('init', payload)), env, kv, counters, migrated, fault: value => { fault = value; },
+    local: (id, i) => uploadChunk({request: makeChunkRequest(id, i, i ? 3 : 5 * MB), env}),
+    remote: (id, i) => urlChunk(post('url-chunk', {uploadId: id, chunkIndex: i, ...source})),
+    status: id => getChunkStatus({request: new Request(`https://example.test/api/chunked-upload/init?uploadId=${id}`, {headers: makeAuthHeaders()}), env}),
+    resume: id => initChunks(post('init', {...payload, uploadId: id, resumeOnly: true})),
+    complete: id => completeChunks(post('complete', {uploadId: id, parts: [1, 2].map(partNumber => ({partNumber, etag: 'fixture-etag-' + partNumber}))})),
+    partCount: id => migrated._db.prepare('SELECT COUNT(*) AS n FROM upload_parts WHERE upload_id=?').get(id).n,
+  };
+}
+
+async function assertPartUnavailable(response, code = 'R2_PART_RETRY') {
+  assert.equal(response.status, 503, await response.clone().text());
+  assert.equal(response.headers.get('Cache-Control'), 'no-store');
+  const body = await response.json();
+  assert.equal(body.code, code);
+  assert.equal(body.retryable, true);
+  assert.notEqual(body.success, true);
+}
+
+test('D1-backed R2 part read/write outage never acknowledges an unrecorded part or changes the session', async t => {
+  const f = d1PartFixture(t);
+  f.fault('read');
+  await assertPartUnavailable(await f.initialResponse(), 'R2_RESUME_RETRY');
+  assert.equal(f.counters.creates, 0, 'an unavailable D1 part table cannot open a provider multipart');
+  f.fault(null);
+  const id = await f.init();
+  f.fault('read');
+  await assertPartUnavailable(await f.local(id, 0));
+  assert.deepEqual(f.counters.puts, []);
+  f.fault('write');
+  await assertPartUnavailable(await f.local(id, 0));
+  assert.equal(f.partCount(id), 0);
+  assert.equal(await f.kv.get(`part-state:${id}:0`), null);
+  assert.ok(await f.kv.get(`upload:${id}`));
+  f.fault('read');
+  await assertPartUnavailable(await f.status(id), 'R2_RESUME_RETRY');
+  await assertPartUnavailable(await f.resume(id), 'R2_RESUME_RETRY');
+  await assertPartUnavailable(await f.complete(id), 'R2_COMPLETE_RETRY');
+  assert.deepEqual([f.counters.creates, f.counters.completes, f.counters.aborts, f.counters.deletes], [1, 0, 0, 0]);
+  f.fault(null);
+  assert.equal((await f.local(id, 0)).status, 200);
+  assert.equal(f.partCount(id), 1);
+  // A guessed/client-supplied ETag cannot stand in for a missing D1 receipt.
+  const beforeComplete = await f.complete(id);
+  assert.equal(beforeComplete.status, 409, await beforeComplete.clone().text());
+  assert.equal((await beforeComplete.json()).code, 'CHUNKS_INCOMPLETE');
+  assert.equal(f.counters.completes, 0);
+  assert.equal((await f.local(id, 1)).status, 200);
+  assert.equal(f.partCount(id), 2);
+  const resumed = await f.status(id);
+  assert.equal(resumed.status, 200);
+  assert.deepEqual((await resumed.json()).uploadedChunks, [0, 1]);
+  const completed = await f.complete(id);
+  assert.equal(completed.status, 200, await completed.clone().text());
+  assert.deepEqual(f.counters.puts.map(p => p.partNumber), [1, 1, 2]);
+  assert.deepEqual([f.counters.creates, f.counters.completes, f.counters.aborts, f.counters.deletes], [1, 1, 0, 0]);
+});
+
+test('D1-backed local R2 retry recovers a lost write acknowledgement without overwriting a recorded part', async t => {
+  const f = d1PartFixture(t);
+  const id = await f.init();
+  f.fault('lost-ack');
+  await assertPartUnavailable(await f.local(id, 0));
+  assert.equal(f.partCount(id), 1);
+  assert.equal(await f.kv.get(`part-state:${id}:0`), null);
+  assert.equal(f.counters.puts.length, 1);
+  f.fault(null);
+  const retry = await f.local(id, 0);
+  assert.equal(retry.status, 200, await retry.clone().text());
+  assert.equal((await retry.json()).etag, 'fixture-etag-1');
+  assert.equal(f.counters.puts.length, 1);
+  const db = f.env.DB;
+  f.env.DB = undefined;
+  await assertPartUnavailable(await f.local(id, 1));
+  assert.equal(f.counters.puts.length, 1);
+  f.env.DB = db;
+});
+
+test('D1-backed URL R2 chunk refuses a receipt outage before source fetch; stale KV cannot become an ACK', async t => {
+  const f = d1PartFixture(t, {remote: true});
+  const id = await f.init();
+  await f.kv.put(`part-state:${id}:0`, JSON.stringify({partNumber: 1, size: 5 * MB, etag: 'legacy-witness'}));
+  f.fault('read');
+  await assertPartUnavailable(await f.remote(id, 0));
+  assert.equal(f.counters.sourceReads, 0);
+  assert.deepEqual(f.counters.puts, []);
+  f.fault(null);
+  const sent = await f.remote(id, 0);
+  assert.equal(sent.status, 200, await sent.clone().text());
+  assert.equal((await sent.json()).etag, 'fixture-etag-1');
+  assert.equal(f.partCount(id), 1);
+  assert.equal(f.counters.sourceReads, 1);
+  const replay = await f.remote(id, 0);
+  assert.equal(replay.status, 200);
+  assert.equal((await replay.json()).reused, true);
+  assert.equal(f.counters.sourceReads, 1);
+  assert.equal(f.counters.puts.length, 1);
+  // The legacy witness was neither promoted nor removed by request-time read.
+  assert.ok(await f.kv.get(`part-state:${id}:0`));
+  // An existing pre-pin task can still reconcile that old witness, but only
+  // on a definitive healthy D1 miss (and the validated task/source/part size).
+  const task = JSON.parse(await f.kv.get(`upload:${id}`));
+  delete task.r2PartReceiptStore;
+  await f.kv.put(`upload:${id}`, JSON.stringify(task));
+  f.migrated._db.prepare('DELETE FROM upload_parts WHERE upload_id=?').run(id);
+  const legacy = await f.remote(id, 0);
+  assert.equal(legacy.status, 200);
+  assert.equal((await legacy.json()).etag, 'legacy-witness');
+  f.fault('read');
+  await assertPartUnavailable(await f.remote(id, 0));
+  assert.equal(f.counters.sourceReads, 1);
+  assert.equal(f.counters.puts.length, 1);
 });
 
 test('chunk.js: retries transient R2 uploadPart and classifies expired/invalid/retry errors', async () => {

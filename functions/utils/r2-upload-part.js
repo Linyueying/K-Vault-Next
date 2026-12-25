@@ -1,6 +1,7 @@
 // @ts-check
 import { classifyR2Error, retryR2Op } from './r2-retry.js';
-import { recordUploadedPart } from './chunk-state.js';
+import { getUploadedPart, recordUploadedPart } from './chunk-state.js';
+import { isD1Required } from './d1-authority.js';
 
 /** @typedef {import('./upload-metrics.js').UploadTiming} UploadTiming */
 
@@ -13,6 +14,7 @@ import { recordUploadedPart } from './chunk-state.js';
  * @property {unknown} [remoteSourceId] - Present for URL-import tasks
  * @property {{ key: string, uploadId: string }} r2Multipart - R2 multipart session
  * @property {number} [expiresAt] - Task expiry, epoch seconds
+ * @property {'d1'} [r2PartReceiptStore] - Immutable store for new D1-backed tasks.
  */
 
 /**
@@ -26,7 +28,32 @@ import { recordUploadedPart } from './chunk-state.js';
  * @property {ReadableStream<Uint8Array<ArrayBuffer>> | ArrayBuffer | null} [body] - Part bytes: a stream (streamed) or a buffer (retried)
  * @property {AbortSignal} [signal] - Abort signal from the incoming request
  * @property {UploadTiming} [timing] - Request timing recorder, when sampled
+ * @property {R2ReceiptOptions} [receiptOptions] - URL route already verified this same part before fetching the source.
  */
+
+/** @typedef {{strict:boolean,requireD1:boolean,allowLegacyKv:boolean}} R2ReceiptOptions */
+/**
+ * D1-backed R2 tasks must distinguish database failure from a healthy miss.
+ * Only older, unpinned contracts may consult their existing KV receipt after
+ * a healthy D1 read. The pin also survives a temporarily missing DB binding.
+ * @param {unknown} env - Delegated Pages runtime; isD1Required checks the authority marker.
+ * @param {{r2PartReceiptStore?:'d1'}} task
+ * @returns {Promise<R2ReceiptOptions>}
+ */
+export async function r2PartReceiptOptions(env, task) {
+  const bindings = /** @type {import('./d1-authority.js').D1AuthorityEnv} */ (env);
+  const pinned = task.r2PartReceiptStore === 'd1';
+  const requireD1 = pinned || typeof bindings?.DB?.prepare === 'function' || await isD1Required(bindings);
+  return {strict: requireD1, requireD1, allowLegacyKv: !pinned};
+}
+
+/** @param {'part'|'resume'|'complete'} stage */
+export function r2ReceiptUnavailable(stage) {
+  const code = stage === 'part' ? 'R2_PART_RETRY' : stage === 'resume' ? 'R2_RESUME_RETRY' : 'R2_COMPLETE_RETRY';
+  return Response.json({ error: 'R2 分片回执暂不可用，请重试同一上传任务。', code, retryable: true }, {
+    status: 503, headers: { 'Retry-After': '1', 'Cache-Control': 'no-store' },
+  });
+}
 
 /**
  * 502 is retryable for a remote range truncation, but only 503 emits Retry-After.
@@ -35,7 +62,7 @@ import { recordUploadedPart } from './chunk-state.js';
 function failure(status, code, error) {
   const retryable = status === 503 || status === 502;
   return Response.json({ error, code, retryable }, {
-    status, headers: status === 503 ? { 'Retry-After': '1' } : {},
+    status, headers: status === 503 ? { 'Retry-After': '1', 'Cache-Control': 'no-store' } : {},
   });
 }
 
@@ -96,10 +123,31 @@ async function streamPart(mp, partNumber, body, size, signal) {
  * @param {R2PartOptions} options - Part descriptor
  * @returns {Promise<Response>}
  */
-export async function uploadR2Part(env, task, { uploadId, chunkIndex, size, sha256, body, signal, timing }) {
+export async function uploadR2Part(env, task, { uploadId, chunkIndex, size, sha256, body, signal, timing, receiptOptions }) {
   const remote = Boolean(task.remoteSourceId);
   const streamed = isStreamBody(body);
   const partNumber = chunkIndex + 1;
+  let options;
+  try {
+    options = receiptOptions || await r2PartReceiptOptions(env, task);
+    // Local requests have not yet checked the D1 part table. URL requests did
+    // so before fetching their source; no redundant query in that hot path.
+    if (!receiptOptions && options.requireD1) {
+      const existing = await getUploadedPart(env, uploadId, chunkIndex, {...options, allowLegacyKv: false});
+      if (task.r2PartReceiptStore === 'd1' && existing) {
+        // A lost D1 acknowledgement may hide an already confirmed part. Do
+        // not overwrite its provider ETag and leave its old proof behind.
+        if (existing.partNumber !== partNumber || existing.size !== size || (existing.sha256 || null) !== (sha256 || null)) {
+          return failure(400, 'R2_PART_INVALID', '分片与已确认回执不一致。');
+        }
+        if (isStreamBody(body) && !body.locked) void body.cancel().catch(() => {});
+        return Response.json({ success: true, chunkIndex, partNumber, etag: existing.etag, size,
+          ...(sha256 ? {sha256} : {}), streamed: false, reused: true });
+      }
+    }
+  } catch {
+    return r2ReceiptUnavailable('part');
+  }
   let part;
   try {
     timing?.phase('storage');
@@ -121,8 +169,13 @@ export async function uploadR2Part(env, task, { uploadId, chunkIndex, size, sha2
 
   timing?.phase('receipt');
   const receipt = { partNumber, etag: part.etag, size, ...(sha256 ? { sha256 } : {}) };
-  const saved = await recordUploadedPart(env, uploadId, chunkIndex, receipt, task);
-  // Older local clients can supply the R2 ETag to complete even if KV is unavailable.
-  if (!saved.ok && (sha256 || remote)) return failure(503, 'R2_PART_RETRY', '分片回执保存失败');
+  let saved;
+  try { saved = await recordUploadedPart(env, uploadId, chunkIndex, receipt, task, options); }
+  catch { return r2ReceiptUnavailable('part'); }
+  // Even unsampled old clients must not receive an ACK if this D1-backed
+  // write was not confirmed. Retain the original multipart for same-part retry.
+  if ((options.requireD1 && (!saved.ok || saved.store !== 'd1')) || (!saved.ok && (sha256 || remote))) {
+    return r2ReceiptUnavailable('part');
+  }
   return Response.json({ success: true, chunkIndex, ...receipt, streamed, ...(remote ? { chunkBackend: 'r2', reused: false } : {}) });
 }
