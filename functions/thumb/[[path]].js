@@ -1,4 +1,6 @@
 // @ts-check
+import { parseBundleMember } from '../utils/bundle-member.js';
+import { BUNDLE_MEMBER_PREFIX } from '../utils/bundle-visitor.js';
 /**
  * GET /thumb/<fileKey> —— 图片缩略图读取端点
  *
@@ -59,6 +61,14 @@ export async function onRequest(context) {
 async function handle(context, headOnly) {
   const { request, env } = context;
   const key = parseFileKey(context.params);
+  // Third-party clients may mechanically replace /file/ with /thumb/. Never interpret a scoped alias as a raw thumbnail.
+  if (key.startsWith(BUNDLE_MEMBER_PREFIX)) {
+    if (!parseBundleMember(key)) return new Response(null,{status:404,headers:{'Cache-Control':'private, no-store'}});
+    const target = new URL('/file/' + key, request.url);
+    target.searchParams.set('thumbnail','1');
+    if (isThumbnailOnly(request)) target.searchParams.set('thumbOnly','1');
+    return new Response(null,{status:302,headers:{Location:target.href,'Cache-Control':'private, no-store','CDN-Cache-Control':'no-store'}});
+  }
 
   // key 解析不出来、或站点没绑 KV（缩略图无处可存）→ 直接交还原文件路径。
   if (!key || !env?.img_url?.get) return fallbackToFile(request, key);

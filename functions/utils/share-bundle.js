@@ -411,10 +411,11 @@ export async function deleteBundle(env, slug) {
  * @param env - Pages 环境。
  * @param folderPath - 目录路径（空串表示根目录）。
  * @param includeSubfolders - 是否包含子目录。
- * @param {{confirmed?:boolean}} [options] Explicitly confirmed rows for management listing.
+ * @param {{confirmed?:boolean, memberHints?:boolean}} [options] Confirmed management rows or public scoped member hints.
  * @returns {Promise<import('./file-list.js').NormalizedFile[]>} 归一化后的文件条目数组（每条含 `name` 与 `metadata`）。
  */
-export async function listFolderMembersLive(env, folderPath, includeSubfolders = false, { confirmed = false } = {}) {
+export async function listFolderMembersLive(env, folderPath, includeSubfolders = false, options = {}) {
+  const confirmed = Boolean(options.confirmed || (options.memberHints && hasD1Binding(env)));
   if (!env?.img_url) {
     if (confirmed) throw d1Unavailable();
     return [];
@@ -426,7 +427,7 @@ export async function listFolderMembersLive(env, folderPath, includeSubfolders =
   //   · KV 版靠"不落盘 + 2 秒缓存"，代价是每次全量 list()
   //   · D1 版每次直接查表，天然强一致，且同样不落任何快照
   // 因此 D1 路径反而是更严格的实时（KV 的 2 秒窗口消失了）。
-  const d1 = await listRecordsInFolder(env, normalized, includeSubfolders, { confirmed });
+  const d1 = await listRecordsInFolder(env, normalized, includeSubfolders, { ...options, confirmed });
   if (!d1.disabled) {
     return d1.files.map((entry) => normalizeKey(entry));
   }
