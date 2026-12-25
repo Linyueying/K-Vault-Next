@@ -541,3 +541,231 @@ test('same-content files stay independent across indexed folder trash and restor
   assert.ok(rows().every(row=>row.content_sha==='same-folder-content'&&row.trashed_at===null));
   assert.equal((await findDuplicate(env,'same-folder-content',{folderPath:restored.restoredPath})).kvKey,'r2:folder-a');
 });
+
+// Ordinary, authenticated GET only: a completed D1 page must not be confused
+// with missing data or an unavailable count. No real storage objects are used.
+async function trashPageFixture(t) {
+  const env = {
+    ...makeMigratedEnv(), img_url: fakeKv(), BASIC_USER: 'admin', BASIC_PASS: 'password',
+    DISABLE_RATE_LIMIT: 'true',
+  };
+  t.after(() => env._db.close());
+  const { ensureSchema } = await import('../functions/utils/schema.js');
+  const { recordD1Authority, requireOperationalD1 } = await import('../functions/utils/d1-authority.js');
+  assert.equal((await ensureSchema(env)).ok, true);
+  env._db.prepare("INSERT INTO deployment_d1_upgrade(singleton,database_id,state,ready_at) VALUES(1,?,'{}',1)")
+    .run('trash-page-fixture');
+  await env.img_url.put('config:d1-migration', 'trash-page-fixture');
+  await recordD1Authority(env, 'trash-page-fixture');
+  await env.img_url.delete('config:d1-migration');
+  await requireOperationalD1(env);
+  const trace = { pageReads: 0, countReads: 0, kvLists: 0, fault: null };
+  const prepare = env.DB.prepare.bind(env.DB);
+  env.DB.prepare = sql => {
+    const stmt = prepare(sql);
+    const combined = sql.includes('trash_total');
+    if (combined || sql.trimStart().startsWith('SELECT COALESCE(kv_key, id) AS id, file_name')) {
+      return { bind(...args) {
+        const bound = stmt.bind(...args);
+        return { async all() {
+          trace.pageReads++;
+          const receipt = { success: true, ...await bound.all() };
+          const fault = combined ? trace.fault?.combined : trace.fault?.page;
+          return fault ? fault(receipt) : receipt;
+        } };
+      } };
+    }
+    if (sql.trimStart().startsWith('SELECT (SELECT COUNT(*) FROM files') && sql.includes('FROM folder_trash')) {
+      return { async first() {
+        trace.countReads++;
+        const row = await stmt.first();
+        return trace.fault?.count ? trace.fault.count(row) : row;
+      } };
+    }
+    return stmt;
+  };
+  const list = env.img_url.list.bind(env.img_url);
+  env.img_url.list = async (...args) => { trace.kvLists++; return list(...args); };
+  const get = async (offset = 0) => {
+    const response = await manage(env, undefined, { offset });
+    return { status: response.status, body: await response.json(), cache: response.headers.get('Cache-Control') };
+  };
+  return { env, trace, get };
+}
+
+function seedTrashPageFile(env, id, {
+  key = 'r2:' + id, at = 1000, storage = 'r2', purge = 0, group = null,
+  marker = 0, updated = Date.now(), extra = '{}',
+} = {}) {
+  env._db.prepare(
+    `INSERT INTO files(id,kv_key,storage,storage_key,storage_extra,file_name,file_size,folder_path,
+      uploaded_at,trashed_at,purge_started,trash_group,is_folder,updated_at)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+  ).run(id,key,storage,'fixture-object-' + id,extra,id + '.bin',12,'目录%_',500,at,purge,group,marker,updated);
+}
+
+function seedTrashPageFolder(env, id, path, at, purging = 0) {
+  env._db.prepare('INSERT INTO folder_trash(id,original_path,trashed_at,purging) VALUES(?,?,?,?)')
+    .run(id,path,at,purging);
+}
+
+function assertUnconfirmedTrashPage(result) {
+  assert.equal(result.status, 503, JSON.stringify(result.body));
+  assert.equal(result.body.success, false);
+  assert.equal(result.body.error, 'D1_UNAVAILABLE');
+  assert.ok(result.cache?.includes('no-store'));
+  assert.equal(Object.hasOwn(result.body, 'entries'), false);
+  assert.equal(Object.hasOwn(result.body, 'total'), false);
+  assert.equal(Object.hasOwn(result.body, 'next'), false);
+}
+
+test('权威 D1 回收站 GET：完整50页、排序、真实空/超尾及历史 key fallback', async t => {
+  const { env, trace, get } = await trashPageFixture(t);
+  const expected = [];
+  for (let i = 0; i < 51; i++) {
+    const id = 'page-' + String(i).padStart(2, '0');
+    const at = 1000 + Math.floor(i/2);
+    // NULL and empty historical kv_key both identify their own D1 file ID.
+    const key = i === 1 ? null : i === 2 ? '' : 'r2:' + id;
+    seedTrashPageFile(env, id, { key, at, purge: i === 50 ? 1 : 0 });
+    expected.push({ id: key || id, at });
+  }
+  seedTrashPageFolder(env, 'tree:fixture-a', '目录甲%_', 1023, 1);
+  seedTrashPageFolder(env, 'tree:fixture-b', '目录乙', 1007);
+  expected.push({ id:'tree:fixture-a', at:1023 },{ id:'tree:fixture-b', at:1007 });
+  expected.sort((a,b) => b.at-a.at || (a.id<b.id?-1:a.id>b.id?1:0));
+  seedTrashPageFile(env, 'active-not-trash', { at:null });
+  seedTrashPageFile(env, 'hidden-member', { group:'tree:fixture-a' });
+  seedTrashPageFile(env, 'hidden-marker', { marker:1 });
+  await env.img_url.put('r2:stale-legacy', '', { metadata: { fileName:'stale',TimeStamp:500,trashedAt:2000 } });
+  const first=await get(), second=await get(50), beyond=await get(100);
+  for (const [result, ids, next] of [[first, expected.slice(0,50),50], [second,expected.slice(50),null], [beyond,[],null]]) {
+    assert.equal(result.status,200);
+    assert.equal(result.body.success,true);
+    assert.equal(result.body.total,53);
+    assert.deepEqual(result.body.entries.map(row=>({id:row.id,at:row.trashedAt})), ids);
+    assert.equal(result.body.next,next);
+    assert.ok(result.cache?.includes('no-store'));
+  }
+  const files=[...first.body.entries,...second.body.entries];
+  const folder=files.find(row=>row.id==='tree:fixture-a');
+  assert.deepEqual(folder,{id:'tree:fixture-a',kind:'folder',name:'目录甲%_',folderPath:'目录甲%_',trashedAt:1023,purging:true});
+  assert.equal(files.find(row=>row.id==='r2:page-50').purging,true);
+  assert.equal(trace.kvLists,0);
+  assert.equal(trace.pageReads,3);
+  assert.equal(trace.countReads,0,'count and selected page are read in the same SQL snapshot');
+});
+
+test('权威 D1 回收站 GET：明确空与回执异常的区别', async t => {
+  await t.test('实际空库仍200且明确总数0', async t => {
+    const { trace, get } = await trashPageFixture(t);
+    for(const offset of [0,99]){
+      const r=await get(offset);
+      assert.equal(r.status,200);
+      assert.deepEqual(r.body,{success:true,entries:[],total:0,next:null});
+    }
+    assert.equal(trace.kvLists,0);
+  });
+  await t.test('空库也必须有明确成功与空计数行，否定空页不是成功', async t => {
+    const { trace, get } = await trashPageFixture(t);
+    trace.fault = {
+      page: () => ({ success:false,results:[] }),
+      combined: () => ({ success:false,results:[] }),
+    };
+    assertUnconfirmedTrashPage(await get());
+    trace.fault = {
+      combined: r => ({ ...r, results: [{ ...r.results[0], folder_path:'unexpected' }] }),
+    };
+    assertUnconfirmedTrashPage(await get(99));
+    assert.equal(trace.kvLists,0);
+  });
+  const cases = [
+    ['page拒绝回执且缺结果', {
+      page: () => ({ success:false }), combined: () => ({ success:false }),
+    }],
+    ['page否定回执空数组', {
+      page: () => ({ success:false,results:[] }), combined: () => ({ success:false,results:[] }),
+    }],
+    ['page成功标记缺失', {
+      page:r=>({results:r.results}), combined:r=>({results:r.results}),
+    }],
+    ['page畸形成功标记', {
+      page:r=>({...r,success:'true'}), combined:r=>({...r,success:'true'}),
+    }],
+    ['page回复缺失', {
+      page:()=>undefined, combined:()=>undefined,
+    }],
+    ['查询异常', {
+      page:()=>{throw Error('fixture page unavailable');}, combined:()=>{throw Error('fixture page unavailable');},
+    }],
+    ['count确认行缺失', {
+      count:()=>null, combined:r=>({...r,results:r.results.map(({trash_total,...row})=>row)}),
+    }],
+    ['count异常', {
+      count:()=>{throw Error('fixture count unavailable');}, combined:()=>{throw Error('fixture count unavailable');},
+    }],
+    ['count类型错误字符串', {
+      count:()=>({total:'2'}), combined:r=>({...r,results:r.results.map(row=>({...row,trash_total:'2'}))}),
+    }],
+    ['count畸形负数', {
+      count:()=>({total:-1}), combined:r=>({...r,results:r.results.map(row=>({...row,trash_total:-1}))}),
+    }],
+    ['截断结果页', {
+      page:r=>({...r,results:r.results.slice(0,1)}), combined:r=>({...r,results:r.results.slice(0,1)}),
+    }],
+    ['丢失整个结果页', {
+      page:r=>({...r,results:[]}), combined:r=>({...r,results:[]}),
+    }],
+    ['行身份畸形', {
+      page:r=>({...r,results:[{...r.results[0],id:null},r.results[1]]}), combined:r=>({...r,results:[{...r.results[0],id:null},r.results[1]]}),
+    }],
+    ['行类别畸形', {
+      page:r=>({...r,results:[{...r.results[0],kind:'unknown'},r.results[1]]}), combined:r=>({...r,results:[{...r.results[0],kind:'unknown'},r.results[1]]}),
+    }],
+    ['重复成员', {
+      page:r=>({...r,results:[r.results[0],r.results[0]]}), combined:r=>({...r,results:[r.results[0],r.results[0]]}),
+    }],
+    ['回收时间畸形', {
+      page:r=>({...r,results:[{...r.results[0],trashed_at:0},r.results[1]]}), combined:r=>({...r,results:[{...r.results[0],trashed_at:0},r.results[1]]}),
+    }],
+    ['同页计数不一致', {
+      combined:r=>({...r,results:[{...r.results[0],trash_total:3},r.results[1]]}),
+      count:()=>({total:3}),
+    }],
+  ];
+  for (const [label, fault] of cases) {
+    await t.test(label, async t => {
+      const { env, trace, get } = await trashPageFixture(t);
+      seedTrashPageFile(env,'one');
+      seedTrashPageFile(env,'two');
+      trace.fault=fault;
+      const result=await get();
+      assertUnconfirmedTrashPage(result);
+      assert.equal(trace.kvLists,0);
+      assert.equal(env._db.prepare('SELECT COUNT(*) AS n FROM files WHERE trashed_at IS NOT NULL').get().n,2);
+    });
+  }
+});
+
+test('权威 D1 回收站 GET：保持原安全墓碑范围与现有镜像维护，列表503不代表维护回滚', async t => {
+  const { env, trace, get } = await trashPageFixture(t);
+  const old=Date.now()-2*24*60*60*1000;
+  seedTrashPageFile(env,'old-r2',{purge:2,updated:old});
+  seedTrashPageFile(env,'old-telegram',{storage:'telegram',purge:2,updated:old});
+  seedTrashPageFile(env,'old-moved-telegram',{purge:2,updated:old,extra:'{"movedFromTelegram":true}'});
+  seedTrashPageFile(env,'recent-r2',{purge:2});
+  seedTrashPageFile(env,'mirror-active');
+  env._db.prepare("INSERT INTO file_trash_mirror(file_id,pending) VALUES('mirror-active',1)").run();
+  await env.img_url.put('r2:mirror-active','fixture-retained-value',{metadata:{fileName:'mirror-active.bin',TimeStamp:500,folderPath:'目录%_'}});
+  trace.fault={page:()=>({success:false}),combined:()=>({success:false})};
+  const response=await get();
+  assertUnconfirmedTrashPage(response);
+  assert.equal(env._db.prepare("SELECT COUNT(*) AS n FROM files WHERE id='old-r2'").get().n,0);
+  assert.equal(env._db.prepare("SELECT COUNT(*) AS n FROM files WHERE id IN ('old-telegram','old-moved-telegram','recent-r2')").get().n,3);
+  assert.equal(env._db.prepare("SELECT pending FROM file_trash_mirror WHERE file_id='mirror-active'").get().pending,0);
+  const mirror=env.img_url.records.get('r2:mirror-active');
+  assert.equal(mirror.value,'fixture-retained-value');
+  assert.equal(mirror.metadata.trashedAt,1000);
+  assert.equal(mirror.metadata.trashMirror,true);
+  assert.equal(trace.kvLists,0);
+});

@@ -411,7 +411,20 @@ async function handleWrite(env, body, action) {
     }
   }
 
-  const saved = await writeBundle(env, nextBundle);
+  let saved;
+  try {
+    saved = await writeBundle(env, nextBundle);
+  } catch (error) {
+    if (error?.code !== 'D1_UNAVAILABLE') throw error;
+    // The transaction may have committed even if its receipt was lost.
+    // Do not generate another slug, replay the write or compensate by deletion.
+    return jsonResponse({
+      success: false,
+      error: 'D1_UNAVAILABLE',
+      message: '合集写入结果未确认，请刷新分享列表核对短链后再操作。',
+      slug,
+    }, 503);
+  }
 
   // 实时文件夹分享的成员数按目录实时统计（而非写死在 fileIds 里）。
   const liveFileCount =

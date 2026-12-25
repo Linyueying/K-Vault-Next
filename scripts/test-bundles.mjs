@@ -35,6 +35,7 @@ import {
 import { makeMigratedEnv } from './test-utils.mjs';
 import { onRequest as readShareInfo } from '../functions/api/share-info.js';
 import { onRequest as manageBundle } from '../functions/api/manage/share-bundle.js';
+import { ensureSchema } from '../functions/utils/schema.js';
 import { onRequest as rootMiddleware } from '../functions/_middleware.js';
 import { onRequest as listManagementBundles } from '../functions/api/manage/share-bundles.js';
 import { onRequest as manageMiddleware } from '../functions/api/manage/_middleware.js';
@@ -589,6 +590,172 @@ async function checkManagementBundleMemberSource() {
     old.body.bundles?.[0]?.fileCount === 1 && old.body.bundles?.[0]?.missingCount === 0);
 }
 
+async function makeBundleWriteEnv() {
+  const env = makeEnv();
+  env.KVAULT_REQUIRE_D1 = '1';
+  for (const id of ['one', 'two', 'three']) seedFile(env, { id, folder: 'docs', name: id + '.png' });
+  if (!(await ensureSchema(env)).ok) throw new Error('fixture schema unavailable');
+  const trace = { calls: 0, receipts: [], kvMutations: 0, fault: null };
+  const original = env.DB.batch.bind(env.DB);
+  env.DB.batch = async statements => {
+    trace.calls += 1;
+    const execute = async () => {
+      const receipts = await original(statements);
+      trace.receipts.push(receipts);
+      return receipts;
+    };
+    return trace.fault ? trace.fault(statements, execute) : execute();
+  };
+  for (const method of ['put', 'delete']) {
+    const original = env.img_url[method].bind(env.img_url);
+    env.img_url[method] = async (...args) => { trace.kvMutations += 1; return original(...args); };
+  }
+  return { env, trace };
+}
+
+async function writeThroughHandler(env, options) {
+  const response = await manageBundle({
+    env,
+    request: new Request('https://local.test/api/manage/share-bundle', {
+      method: 'POST',
+      body: JSON.stringify(options),
+    }),
+  });
+  return { response, body: await response.json() };
+}
+
+function savedMembers(env, slug) {
+  return env._db.prepare(
+    'SELECT file_id FROM bundle_files WHERE bundle_slug = ? ORDER BY position'
+  ).all(slug).map(row => row.file_id);
+}
+
+function isUnconfirmed(result) {
+  return result.response.status === 503 && result.body.success === false &&
+    result.body.error === 'D1_UNAVAILABLE' &&
+    result.response.headers.get('Cache-Control')?.includes('no-store') &&
+    typeof result.body.slug === 'string' && result.body.message?.includes('刷新分享列表') &&
+    !result.body.fileIds && !result.body.sharePath;
+}
+
+async function checkBundleWriteReceipts() {
+  console.log('[L] 合集写入：仅在批次回执完整且必要写入量确认时报告成功');
+  {
+    const { env, trace } = await makeBundleWriteEnv();
+    const create = await writeThroughHandler(env, {
+      slug: 'normal', fileIds: ['r2:two', 'r2:one', 'r2:two', 'one'], title: 'fixture',
+    });
+    check('正常创建保留原顺序/响应；D1 按实际 key 去重，确认2个成员写入',
+      create.response.status === 200 && create.body.fileIds?.join(',') === 'r2:two,r2:one,r2:one' &&
+      savedMembers(env, 'normal').join(',') === 'r2:two,r2:one' &&
+      trace.receipts[0].map(row => row.meta.changes).join(',') === '1,0,2');
+    const update = await writeThroughHandler(env, {
+      action: 'update', slug: 'normal', fileIds: ['r2:three'], title: 'changed',
+    });
+    check('正常更新原子清空旧成员，确认新集合回执及持久化',
+      update.response.status === 200 && update.body.fileIds?.join(',') === 'r2:three' &&
+      savedMembers(env, 'normal').join(',') === 'r2:three' &&
+      trace.receipts[1].map(row => row.meta.changes).join(',') === '1,2,1');
+    const clock = Date.now;
+    try {
+      Date.now = () => 1900000000000;
+      const liveCreate = await writeThroughHandler(env, { slug: 'live-empty', folderPath: 'empty' });
+      const liveNoop = await writeThroughHandler(env, { action: 'update', slug: 'live-empty' });
+      check('实时空目录正常创建和完全相同的设置更新均成功；清空0条合法',
+        liveCreate.response.status === 200 && liveNoop.response.status === 200 &&
+        liveNoop.body.type === 'folder' && liveNoop.body.fileCount === 0 &&
+        trace.receipts[2].map(row => row.meta.changes).join(',') === '1,0' &&
+        trace.receipts[3].map(row => row.meta.changes).join(',') === '1,0');
+    } finally {
+      Date.now = clock;
+    }
+    check('成功的真实 SQLite 操作每次只执行一次批次，无 KV 镜像写/删',
+      trace.calls === 4 && trace.kvMutations === 0);
+    env._db.close();
+  }
+  {
+    const { env, trace } = await makeBundleWriteEnv();
+    await writeBundle(env, { slug: 'original', fileIds: ['r2:one'], title: 'before' });
+    trace.fault = async statements => statements.map(() => ({ success: false, meta: { changes: 0 } }));
+    const create = await writeThroughHandler(env, { slug: 'not-created', fileIds: ['r2:two'] });
+    check('明确否定回执、不实际执行的合法 create 必须503且未写入',
+      isUnconfirmed(create) && create.body.slug === 'not-created' && savedMembers(env, 'not-created').length === 0 &&
+      env._db.prepare("SELECT COUNT(*) AS n FROM bundles WHERE slug = 'not-created'").get().n === 0);
+    const update = await writeThroughHandler(env, {
+      action: 'update', slug: 'original', fileIds: ['r2:two'], title: 'after',
+    });
+    check('明确失败 update 必须503，不虚报已换成员',
+      isUnconfirmed(update) && savedMembers(env, 'original').join(',') === 'r2:one' &&
+      env._db.prepare("SELECT title FROM bundles WHERE slug = 'original'").get().title === 'before' &&
+      trace.calls === 3 && trace.kvMutations === 0);
+
+    // This is a real SQLite statement error during the transaction, not a
+    // synthetic false batch receipt. The shared wrapper rolls back the batch.
+    trace.fault = null;
+    env._db.exec(`CREATE TRIGGER fixture_reject_member BEFORE INSERT ON bundle_files
+      WHEN NEW.file_id = 'r2:two' BEGIN SELECT RAISE(ABORT, 'fixture member write failed'); END`);
+    const rollback = await writeThroughHandler(env, {
+      action: 'update', slug: 'original', fileIds: ['r2:two'], title: 'after',
+    });
+    check('真实中途 SQL 错误整体回滚，仅一批次，原成员和头部完整保留',
+      isUnconfirmed(rollback) && savedMembers(env, 'original').join(',') === 'r2:one' &&
+      env._db.prepare("SELECT title FROM bundles WHERE slug = 'original'").get().title === 'before' &&
+      trace.calls === 4 && trace.kvMutations === 0);
+    env._db.close();
+  }
+  {
+    const { env, trace } = await makeBundleWriteEnv();
+    const cases = [
+      ['batch 结果丢失', () => undefined],
+      ['batch 数组截断', receipts => receipts.slice(0, 2)],
+      ['batch 多余结果', receipts => [...receipts, receipts[0]]],
+      ['批次中空洞', receipts => [receipts[0], , receipts[2]]],
+      ['头部成功标记缺失', receipts => [{ meta: receipts[0].meta }, receipts[1], receipts[2]]],
+      ['清空成员明确失败', receipts => [receipts[0], { success: false }, receipts[2]]],
+      ['清空成员畸形成功标记', receipts => [receipts[0], { success: 'true' }, receipts[2]]],
+      ['成员写入成功标记缺失', receipts => [receipts[0], receipts[1], { meta: receipts[2].meta }]],
+      ['头部写入量0', receipts => [{ success: true, meta: { changes: 0 } }, receipts[1], receipts[2]]],
+      ['头部写入量2', receipts => [{ success: true, meta: { changes: 2 } }, receipts[1], receipts[2]]],
+      ['成员写入量少于唯一集合', receipts => [receipts[0], receipts[1], { success: true, meta: { changes: 1 } }]],
+      ['成员写入量多于唯一集合', receipts => [receipts[0], receipts[1], { success: true, meta: { changes: 3 } }]],
+      ['成员写入量缺失', receipts => [receipts[0], receipts[1], { success: true, changes: 2 }]],
+      ['成员写入量类型错误', receipts => [receipts[0], receipts[1], { success: true, meta: { changes: '2' } }]],
+      ['真实提交后响应异常', () => { throw new Error('fixture response lost after commit'); }],
+    ];
+    for (let index = 0; index < cases.length; index++) {
+      const [label, transform] = cases[index];
+      const slug = 'unknown-' + index;
+      // Commit the real SQLite transaction, then corrupt/lose only the
+      // receipt. The caller must not infer either failure or success of the
+      // stored operation, retry or perform a compensating delete.
+      trace.fault = async (_statements, execute) => transform(await execute());
+      const before = trace.calls;
+      const result = await writeThroughHandler(env, { slug, fileIds: ['r2:two', 'r2:one'] });
+      check(label + ' → 未确认503，不重放/反删实际已提交成员',
+        isUnconfirmed(result) && savedMembers(env, slug).join(',') === 'r2:two,r2:one' &&
+        trace.calls === before + 1 && trace.kvMutations === 0 &&
+        (await readBundle(env, slug))?.fileIds.join(',') === 'r2:two,r2:one');
+    }
+    trace.fault = async (_statements, execute) => {
+      await execute();
+      return null;
+    };
+    const unknownUpdate = await writeThroughHandler(env, {
+      action: 'update', slug: 'unknown-0', fileIds: ['r2:three'],
+    });
+    check('提交后丢失 update 回执：不声称成功，不恢复旧成员或重复写',
+      isUnconfirmed(unknownUpdate) && savedMembers(env, 'unknown-0').join(',') === 'r2:three' &&
+      trace.calls === cases.length + 1 && trace.kvMutations === 0);
+    trace.fault = async (_statements, execute) => (await execute()).slice(0, 1);
+    const unknownLive = await writeThroughHandler(env, { slug: 'unknown-live', folderPath: 'empty' });
+    check('实时空目录的2条批次也要求完整回执，不反删已提交目录分享',
+      isUnconfirmed(unknownLive) && unknownLive.body.slug === 'unknown-live' &&
+      (await readBundle(env, 'unknown-live'))?.type === 'folder' &&
+      trace.calls === cases.length + 2 && trace.kvMutations === 0);
+    env._db.close();
+  }
+}
+
 async function main() {
   // ==========================================================================
   console.log('[A] 快照型合集 round-trip');
@@ -887,6 +1054,8 @@ async function main() {
   await checkBoundFolderSnapshotAfterAdmission();
   await checkConfirmedManagementBundleList();
   await checkManagementBundleMemberSource();
+
+  await checkBundleWriteReceipts();
 
   console.log(`\n===== 结果: ${pass} 通过 / ${fail} 失败 =====`);
   process.exit(fail === 0 ? 0 : 1);
