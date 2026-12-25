@@ -2154,6 +2154,60 @@ test('browser: desktop workbench keeps the same width when only the long view ne
   } finally {await browser.close();}
 });
 
+test('browser: failed transfers reveal the full reason without retrying the upload', {skip:!enabled,timeout:45_000},async()=>{
+  const browser=await createBrowser();
+  const fileName='note.txt', reason='上传失败：存储节点不接受此文件。错误编号 '+ 'X'.repeat(64);
+  try {
+    for(const [width,touch] of [[320,true],[390,true],[1440,false]]){
+      const {page,ctx,errors}=await pageFixture(browser,{width,hasTouch:touch,theme:width===320?'dark':'light'});
+      try {
+        page.setDefaultTimeout(5000);
+        await page.route('**/api/manage/upload/options',r=>r.fulfill({json:{options:[{
+          id:'r2',label:'R2',maxBytes:65536,directThreshold:65536,supportsChunkUpload:true}]}}));
+        let uploads=0;
+        await page.route('**/api/manage/upload/direct',r=>++uploads===1
+          ?r.fulfill({status:400,json:{error:reason,retryable:true}})
+          :r.fulfill({json:[{src:'/file/'+fileName,fileName,size:1}]}));
+        await page.goto(origin+'/?view=transfers');
+        const view=page.locator('[data-native-transfer-view]'),picker=page.waitForEvent('filechooser');
+        await view.getByRole('button',{name:'选择文件',exact:true}).click();
+        await (await picker).setFiles({name:fileName,mimeType:'text/plain',buffer:Buffer.from('x')});
+        const card=view.locator('li.ntx-card').filter({hasText:fileName});
+        await card.getByText('失败',{exact:true}).waitFor();
+        const retry=card.getByRole('button',{name:'重试',exact:true});
+        const summary=card.locator('summary').filter({hasText:reason});
+        assert.equal(await summary.count(),1,'failure reason has a disclosure');
+        const details=card.locator('details'),full=details.locator('p');
+        assert.equal(await full.isVisible(),false);
+        const snippet=summary.locator('.kv-transfer-card__detail');
+        assert.equal(await snippet.evaluate(el=>getComputedStyle(el).whiteSpace),'nowrap');
+        if(touch){
+          assert.ok(await snippet.evaluate(el=>el.scrollWidth>el.clientWidth),'fixture reproduces narrow clipping');
+          for(const target of [summary,retry]){
+            const box=await target.boundingBox();assert.ok(box.width>=44&&box.height>=44,'touch target');
+          }
+          await summary.tap();
+        }else{
+          assert.ok((await summary.boundingBox()).height<=26,'desktop failure keeps a compact footer');
+          await summary.focus();await page.keyboard.press('Enter');
+        }
+        await full.waitFor();
+        assert.equal(await full.textContent(),reason);
+        assert.ok(await full.evaluate(el=>el.scrollWidth<=el.clientWidth+1&&el.scrollHeight<=el.clientHeight+1));
+        assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+        assert.equal(uploads,1,'opening the reason must not repeat the upload');
+        if(touch)await summary.tap();else await page.keyboard.press('Space');
+        assert.equal(await full.isVisible(),false);
+        await retry.click();
+        await card.getByRole('link',{name:'打开文件',exact:true}).waitFor();
+        assert.equal(uploads,2);
+        assert.equal(await details.count(),0,'a successful retry clears the failure disclosure');
+        assert.deepEqual(errors,[]);
+      }finally{await ctx.close();}
+    }
+  }finally{await browser.close();}
+});
+
 test('browser: confirmed transfer actions share one surface and retain separate open and copy controls',
   {skip:!enabled,timeout:45_000},async()=>{
   const browser=await createBrowser();
