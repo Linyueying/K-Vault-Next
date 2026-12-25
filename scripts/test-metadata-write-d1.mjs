@@ -569,5 +569,37 @@ function seedExistingMoveMarker(env,{isFolder=1,key=null,trashedAt=null}={}){
   env._db.close();
 }
 
+// Exercise the shipped ordinary UI and its existing unknown transfer state.
+// The shared error helper historically prioritizes the string error code.
+{
+  const calls=[], finished=[], toasts=[];
+  let refreshes=0, cleared=0, rejected;
+  const reply={ success:false, error:'D1_UNAVAILABLE',
+    message:'已确认移动 1 个文件。目标目录标记未确认。请刷新文件列表核对后再操作，不要直接重复移动。',
+    moved:1, requested:2, stage:'marker', folderMarkerConfirmed:false };
+  let response={ok:false,status:503,json:async()=>reply};
+  const task={finish:state=>finished.push(state)};
+  const {methods}=readAdminOptions({
+    window:{KVaultTransferCenter:{begin:()=>task}},
+    KVault:{errorMessage:(payload,fallback)=>payload.error||fallback},
+    fetch:async(url,options)=>{calls.push({url,options});return response},
+  });
+  const app={...methods,refresh:async()=>{refreshes++},clearSelection:()=>{cleared++},showToast:(...args)=>toasts.push(args)};
+  const files=[{id:'one',name:'r2:one',metadata:{fileName:'one.bin',folderPath:'source'}},
+    {id:'two',name:'telegram:two',metadata:{fileName:'two.bin',folderPath:'source'}}];
+  try{await methods.moveTo.call(app,files,confirmedTarget)}catch(e){rejected=e.message}
+  check('普通移动 UI 显示已确认数量和刷新核对提示，传输状态unknown、不重复提交、不清选择或改本地路径',
+    calls.length===1&&calls[0].url==='/api/manage/files/move-folder'&&finished.length===1&&
+    finished[0].status==='unknown'&&finished[0].detail===reply.message&&rejected===reply.message&&
+    refreshes===0&&cleared===0&&toasts.length===0&&files.every(f=>f.metadata.folderPath==='source'));
+  try{await methods.requestMoveStep.call(app,task,'/api/manage/folders',{})}catch(e){rejected=e.message}
+  check('其它目录/R2 移动共用错误处理仍使用原错误优先级',
+    calls.length===2&&finished[1].status==='unknown'&&finished[1].detail==='D1_UNAVAILABLE'&&rejected==='D1_UNAVAILABLE');
+  response={ok:true,status:200,json:async()=>({success:true,requested:2,moved:2,notFound:[]})};
+  await methods.moveTo.call(app,files,confirmedTarget);
+  check('普通移动成功回执仍执行一次刷新和清选择',
+    calls.length===3&&finished[2].status==='done'&&refreshes===1&&cleared===1);
+}
+
 console.log(`\n===== 结果: ${pass} 通过 / ${fail} 失败 =====`);
 process.exit(fail === 0 ? 0 : 1);

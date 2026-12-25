@@ -1849,7 +1849,9 @@ const fragment = {
       }
       if (response.ok === false || result?.success !== true) {
         const unknown = response.status >= 500 || typeof result?.success !== 'boolean';
-        const detail = KVault.errorMessage(result, '未能确认移动结果');
+        const detail = url === '/api/manage/files/move-folder' && result?.error === 'D1_UNAVAILABLE' &&
+          typeof result.message === 'string' && result.message
+          ? result.message : KVault.errorMessage(result, '未能确认移动结果');
         task?.finish({status: unknown ? 'unknown' : 'failed', detail});
         throw new Error(detail);
       }
