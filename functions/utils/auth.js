@@ -15,11 +15,11 @@ export { createSession, deleteSession, generateSessionToken, resolveSessionPolic
 /** @typedef {{authenticated: true, reason: 'no-auth-required', user?: never, sessionId?: never, retryAfterMs?: never}} PublicAuthentication */
 /** @typedef {BasicIdentity & {reason: 'basic-auth', sessionId?: never, retryAfterMs?: never}} BasicAuthentication */
 /**
- * KV-backed sessions intentionally leave the D1-only identifiers absent.
+ * Session identities are projected from the verified D1 row.
  * @typedef {{
  *   authenticated: true, reason: 'session', user: string,
- *   sessionId: string|undefined, credentialTag: string|undefined,
- *   method: string|undefined, passkeyId: string|null|undefined,
+ *   sessionId: string, credentialTag: string,
+ *   method: string, passkeyId: string|null,
  *   createdAt: number, viewerTag?: string, retryAfterMs?: never
  * }} SessionAuthentication
  */
@@ -280,15 +280,15 @@ async function guardedBasicAttempt(request, env) {
 
 /**
  * Non-authorizing indication that two native workbench responses were issued for
- * the same verified session. KV has no row ID: use the exact random token that
- * verifySession just accepted, never a username, password or unverified header.
- * @param {Request} request @param {string|undefined} id @param {string} token
+ * the same verified session. Use the D1 row ID (preserve the existing
+ * D1 tag format), never a credential or unverified header.
+ * @param {Request} request @param {string} id
  * @returns {Promise<{viewerTag?:string}>}
  */
-async function workspaceContinuity(request, id, token) {
+async function workspaceContinuity(request, id) {
   const url = new URL(request.url);
   if (url.pathname !== '/api/auth/check' || url.searchParams.get('upload') !== '1') return {};
-  const data = JSON.stringify(['k-vault/workspace-continuity/v1', id ? 'd1' : 'kv', id || token]);
+  const data = JSON.stringify(['k-vault/workspace-continuity/v1', 'd1', id]);
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(data));
   return { viewerTag: Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2,'0')).join('') };
 }
@@ -327,7 +327,7 @@ async function authenticate(request, env, readOnlySession, guardBasic, recoveryB
         return {
           authenticated: true,
           reason: 'session',
-          ...(request.headers.get('X-KVault-Continuity') === '1' ? await workspaceContinuity(request, session.id, token) : {}),
+          ...(request.headers.get('X-KVault-Continuity') === '1' ? await workspaceContinuity(request, session.id) : {}),
           sessionId: session.id,
           credentialTag: session.credentialTag,
           method: session.method,

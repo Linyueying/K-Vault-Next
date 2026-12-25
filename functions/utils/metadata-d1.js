@@ -1151,6 +1151,96 @@ export async function moveFolderTree(env, sourcePath, targetPath) {
 }
 
 /**
+ * A missing or unsuccessful D1 write receipt is not the same as confirmed zero writes.
+ * @param {import('./schema.js').MigrationReceipt|undefined} result
+ * @returns {number|null}
+ */
+function confirmedFolderWriteCount(result) {
+  const meta = result?.meta;
+  if (typeof meta !== 'object' || meta === null || !('changes' in meta)) return null;
+  const count = meta.changes;
+  return result?.success === true && typeof count === 'number' && Number.isSafeInteger(count) && count >= 0
+    ? count : null;
+}
+
+/**
+ * Clear a confirmed D1 folder tree without deleting payloads. The non-recursive
+ * content guard is part of the DELETE, not an earlier read; all writes in the
+ * recursive branch belong to a single atomic D1 batch.
+ * @param {import('./schema.js').BoundMigrationEnv} env
+ * @param {string} path A normalized non-root folder path.
+ * @param {boolean} recursive
+ * @returns {Promise<{status:200, clearedFiles:number, deletedMarkers:number}|{status:404|409|503,error:string}>}
+ */
+export async function clearFolderTreeConfirmed(env, path, recursive) {
+  const schema = path && typeof env?.DB?.batch === 'function' ? await ensureSchema(env).catch(() => ({ ok: false })) : null;
+  /** @type {{status:503,error:string}} */
+  const unconfirmed = { status: 503, error: '目录清理结果未确认，请刷新核对原目录和根目录。' };
+  /** @type {{status:404,error:string}} */
+  const missing = { status: 404, error: '找不到该目录。' };
+  if (!schema?.ok) return unconfirmed;
+  // SQLite's BINARY range covers precisely the path + "/" prefix, not LIKE
+  // wildcards or case variants. The same scope is used for files and markers.
+  const subtree = '(folder_path = ? OR (folder_path >= ? AND folder_path < ?))';
+  const bounds = [path, path + '/', path + '0'];
+
+  try {
+    if (recursive) {
+      const receipts = await env.DB.batch([
+        env.DB.prepare(
+          `UPDATE files SET folder_path = NULL, updated_at = ?
+            WHERE is_folder = 0 AND trashed_at IS NULL AND ${subtree}`
+        ).bind(now(), ...bounds),
+        env.DB.prepare(
+          `DELETE FROM files WHERE is_folder = 1 AND trashed_at IS NULL AND ${subtree}`
+        ).bind(...bounds),
+      ]);
+      if (!Array.isArray(receipts) || receipts.length !== 2) return unconfirmed;
+      const clearedFiles = confirmedFolderWriteCount(receipts[0]);
+      const deletedMarkers = confirmedFolderWriteCount(receipts[1]);
+      if (clearedFiles === null || deletedMarkers === null) return unconfirmed;
+      if (!clearedFiles && !deletedMarkers) return missing;
+      return { status: 200, clearedFiles, deletedMarkers };
+    }
+
+    const files = `SELECT 1 FROM files WHERE is_folder = 0 AND trashed_at IS NULL AND ${subtree}`;
+    const children = `SELECT 1 FROM files WHERE is_folder = 1 AND trashed_at IS NULL
+      AND folder_path >= ? AND folder_path < ?`;
+    const receipts = await env.DB.batch([
+      env.DB.prepare(
+        `DELETE FROM files WHERE is_folder = 1 AND trashed_at IS NULL AND folder_path = ?
+          AND NOT EXISTS (${files}) AND NOT EXISTS (${children})`
+      ).bind(path, ...bounds, ...bounds.slice(1)),
+      // If nothing changed, distinguish an empty vanished tree from a blocked
+      // deletion within the same transaction snapshot.
+      env.DB.prepare(`SELECT EXISTS (${files}) AS hasFiles, EXISTS (${children}) AS hasChildren`)
+        .bind(...bounds, ...bounds.slice(1)),
+    ]);
+    if (!Array.isArray(receipts) || receipts.length !== 2) return unconfirmed;
+    const deletedMarkers = confirmedFolderWriteCount(receipts[0]);
+    const read = receipts[1];
+    if (deletedMarkers === null || read?.success !== true || !Array.isArray(read.results) ||
+        read.results.length !== 1) return unconfirmed;
+    const state = /** @type {unknown} */ (read.results[0]);
+    if (!state || typeof state !== 'object' || !('hasFiles' in state) || !('hasChildren' in state) ||
+        (state.hasFiles !== 0 && state.hasFiles !== 1) ||
+        (state.hasChildren !== 0 && state.hasChildren !== 1)) return unconfirmed;
+    if (state.hasFiles || state.hasChildren) {
+      if (deletedMarkers) return unconfirmed;
+      return { status: 409, error: state.hasFiles
+        ? 'Folder is not empty. Use recursive=1 to force.'
+        : 'Folder has child folders. Use recursive=1 to force.' };
+    }
+    if (!deletedMarkers) return missing;
+    return { status: 200, clearedFiles: 0, deletedMarkers };
+  } catch {
+    // D1 rolls back a failing batch. If the response was lost after commit,
+    // do not assume rollback or replay either half of the deletion.
+    return unconfirmed;
+  }
+}
+
+/**
  * 清空目录：把目录（含子目录）下所有文件的 folder_path 置空（移回根目录）。
  * 文件本体不删，与 KV 版语义一致。
  *

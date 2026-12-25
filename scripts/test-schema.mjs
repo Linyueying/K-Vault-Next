@@ -266,6 +266,25 @@ async function main() {
     }
   }
 
+  console.log('[9b] D1 目录清理首次调用先完成迁移，之后使用真实事务');
+  {
+    resetSchemaCache();
+    const env = emptyEnv();
+    const { clearFolderTreeConfirmed, upsertFolderMarker } = await import('../functions/utils/metadata-d1.js');
+    const missing = await clearFolderTreeConfirmed(env, 'cold-folder', true);
+    check('目录清理冷启动先建出 files 表，不存在的目录返回404',
+      missing.status === 404 && tables(env).includes('files'));
+    const marker = await upsertFolderMarker(env, 'cold-folder');
+    check('显式目录标记写入成功', marker.ok === true);
+    env._db.prepare("INSERT INTO files(id, storage, storage_key, file_name, folder_path, uploaded_at) VALUES ('cold-file','r2','fixture-object','data.bin','cold-folder/sub',1)").run();
+    const result = await clearFolderTreeConfirmed(env, 'cold-folder', true);
+    const rows = env._db.prepare('SELECT id, folder_path, storage_key FROM files ORDER BY id').all();
+    check('实际 D1 批处理返回已确认两个变更，不影响文件载荷定位',
+      result.status === 200 && result.clearedFiles === 1 && result.deletedMarkers === 1 &&
+      rows.length === 1 && rows[0].id === 'cold-file' && rows[0].folder_path === null &&
+      rows[0].storage_key === 'fixture-object');
+  }
+
   console.log('[10] schemaStatus 只读体检');
   {
     // 10a 空库：表都不存在、迁移全缺、healthy=false
@@ -355,7 +374,7 @@ async function main() {
 
     // 11c 旧的 GET 仍不写入，只有显式、同源 JSON POST 才建表
     resetSchemaCache();
-    const fresh = emptyEnv();
+    const fresh = { ...emptyEnv(), img_url: blank.img_url };
     const oldGet = await call(fresh, '?apply=1', 'GET');
     check('[11c] 旧 GET apply 返回 405 且不写入', oldGet.status === 405 && tables(fresh).length === 0);
     const crossed = await call(fresh, '?apply=1', 'POST', {
@@ -502,7 +521,7 @@ async function main() {
     const env = { ...prior, BASIC_USER: 'schema-test', BASIC_PASS: 'synthetic-only', img_url: {
       async get() { return null; }, list() {}, put() { throw new Error('unexpected KV write'); },
     } };
-    const full = { ...emptyEnv(), BASIC_USER: env.BASIC_USER, BASIC_PASS: env.BASIC_PASS };
+    const full = { ...emptyEnv(), BASIC_USER: env.BASIC_USER, BASIC_PASS: env.BASIC_PASS, img_url: env.img_url };
     const token = await createSession(full.BASIC_USER, full, new Request('https://example.test'), { durationMs: 60_000 });
     const row = full._db.prepare('SELECT * FROM auth_sessions').get();
     const fields = Object.keys(row);
