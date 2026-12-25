@@ -335,7 +335,7 @@ export async function listRecordsPage(env, options = {}) {
  * D1 未绑定时返回 `{ disabled: true }`，调用方回落 `listAllKeys`。
  *
  * @param {any} env
- * @param {{storage?: string, sort?: string, batchSize?: number}} options
+ * @param {{storage?: string, folderPath?: string, sort?: string, batchSize?: number}} options
  * @returns {Promise<{files: ListedFile[], total: number, disabled?: boolean, error?: string}>}
  */
 export async function listAllRecords(env, options = {}) {

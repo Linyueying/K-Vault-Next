@@ -171,25 +171,9 @@ export async function onRequest(context) {
     String(url.searchParams.get('includeFolders') || '').toLowerCase()
   );
 
-  const allKeys = await listFilesPage(env, {
-    limit,
-    offset,
-    prefix,
-    storage: storageFilter || undefined,
-    folderPath: hasFolderFilter ? folderFilter : undefined,
-    sort,
-  });
+  const scope = { storage: storageFilter || undefined, folderPath: hasFolderFilter ? folderFilter : undefined };
+  const allKeys = await listFilesPage(env, { ...scope, limit, offset, prefix, sort });
   const isD1Source = allKeys.source === 'd1';
-
-  // ==========================================================================
-  // 下面按「数据源」分流，只为计算 stats / folders 这两个额外块。
-  //
-  // 为什么分开写而不强行统一：
-  //   · D1 路径下 stats 可以由 SQL 聚合，但它要遍历「过滤后的全集」而非当前页，
-  //     为保持与 KV 路径口径严格一致，这里统一回落到内存计算。
-  //     差别在于 D1 路径不必重扫 KV，仅多一次全量 SQL 查询（有索引）。
-  //   · folders（文件夹树）本质需要全集，无法靠单页推导。
-  // ==========================================================================
 
   if (isD1Source) {
     // D1 路径：分页已在 SQL 完成，此处只补齐 stats / folders
@@ -225,23 +209,29 @@ export async function onRequest(context) {
       source: 'd1',
     };
 
-    // 兜底用的全量数据：只在 SQL 聚合失败时才真正加载。
-    // 正常路径不会走到 —— 分页能走 D1 说明 D1 可用，聚合没理由失败。
-    let fallbackFiles = null;
-    const loadFallbackFiles = async () => {
-      if (fallbackFiles) return fallbackFiles;
+    // 仅在聚合不可用时批量读 D1。目录树需要全盘路径，统计则必须与分页范围相同。
+    let unscopedFiles = null;
+    /** @param {string} [folderPath] */
+    const loadFallbackFiles = async (folderPath) => {
+      if (folderPath === undefined && unscopedFiles) return unscopedFiles;
       const { listAllRecords } = await import('../../utils/file-record.js');
-      const full = await listAllRecords(env, { storage: storageFilter || undefined, sort });
-      fallbackFiles = full.disabled ? allKeys.keys : full.files.map(normalizeKey);
-      return fallbackFiles;
+      const full = await listAllRecords(env, { storage: scope.storage, folderPath, sort });
+      if (full.disabled) return null;
+      const files = full.files.map(normalizeKey);
+      if (folderPath === undefined) unscopedFiles = files;
+      return files;
     };
 
     if (includeStats) {
       const { aggregateFileStats } = await import('../../utils/metadata-d1.js');
-      const agg = await aggregateFileStats(env, { storage: storageFilter || undefined });
-      // 回落到全量内存计算（而非当前页）——stats 的语义是全集统计，
-      // 用当前页算会让 total 变成页大小，与 KV 路径口径不一致。
-      payload.stats = agg.disabled ? computeStats(await loadFallbackFiles()) : agg.stats;
+      const agg = await aggregateFileStats(env, scope);
+      if (agg.disabled) {
+        const files = await loadFallbackFiles(scope.folderPath);
+        if (!files) return jsonResponse({ error: '文件统计暂时不可用，请重试。' }, 503);
+        payload.stats = computeStats(files);
+      } else {
+        payload.stats = agg.stats;
+      }
     }
 
     if (includeFolders) {
@@ -251,7 +241,7 @@ export async function onRequest(context) {
         const markers = await listMarkers(env);
         payload.folders = nodesFromFolderMap(folderStats.folders, markers.folders || []);
       } else {
-        payload.folders = buildFolderNodes(await loadFallbackFiles(), []);
+        payload.folders = buildFolderNodes(await loadFallbackFiles() ?? allKeys.keys, []);
       }
     }
 
@@ -305,9 +295,10 @@ export async function onRequest(context) {
 }
 
 /** 统一的 JSON 响应（no-store，后台数据不得被 CDN 缓存）。 */
-/** @param {unknown} payload */
-function jsonResponse(payload) {
+/** @param {unknown} payload @param {number} [status] */
+function jsonResponse(payload, status = 200) {
   return new Response(JSON.stringify(payload), {
+    status,
     headers: {
       'Content-Type': 'application/json',
       'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0',

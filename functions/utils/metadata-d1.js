@@ -606,6 +606,24 @@ export async function findByContentSha(env, sha, options = {}) {
   }
 }
 
+/** 列表总数、分页与统计必须使用同一套“真实文件”及精确目录条件。
+ * @param {{storage?: string, folderPath?: string}} options
+ * @returns {{whereSql: string, params: (string|null)[]}}
+ */
+function fileListScope(options) {
+  const where = ['trashed_at IS NULL', 'is_folder = 0', "file_name IS NOT NULL AND file_name != ''"];
+  /** @type {(string|null)[]} */
+  const params = [];
+  const storage = normalizeStorageFilter(options.storage);
+  if (storage) { where.push('storage = ?'); params.push(storage); }
+  if (options.folderPath !== undefined) {
+    // 省略目录表示全部；显式空串表示根目录，其 folder_path 存为 NULL。
+    where.push('folder_path IS ?');
+    params.push(options.folderPath === '' ? null : String(options.folderPath));
+  }
+  return { whereSql: `WHERE ${where.join(' AND ')}`, params };
+}
+
 /**
  * 列出文件（替代 KV 扫前缀 + cursor 分页）。
  *
@@ -633,23 +651,7 @@ export async function listFileRecords(env, options = {}) {
   const limit = Math.min(Math.max(Number(options.limit) || 50, 1), 200);
   const offset = Math.max(Number(options.offset) || 0, 0);
 
-  const where = ['trashed_at IS NULL'];
-  const params = [];
-  // 与 KV 路径的 matchStorage() 对齐：'kv' 与 'telegram' 同义，
-  // 不归一化会导致 ?storage=kv 拿 'kv' 去比对 'telegram' 而永远查空。
-  const storage = normalizeStorageFilter(options.storage);
-  if (storage) { where.push('storage = ?'); params.push(storage); }
-  if (options.folderPath !== undefined) {
-    // folderPath === '' 语义为"根目录"，对应表中 folder_path 为 NULL
-    where.push('folder_path IS ?');
-    params.push(options.folderPath === '' ? null : String(options.folderPath));
-  }
-  // 仅返回真实文件记录：
-  //   · is_folder = 0 排除文件夹标记行（0002 迁移引入）
-  //   · file_name 非空排除异常数据（正常写入路径不会产生）
-  where.push('is_folder = 0');
-  where.push("file_name IS NOT NULL AND file_name != ''");
-  const whereSql = `WHERE ${where.join(' AND ')}`;
+  const { whereSql, params } = fileListScope(options);
 
   // 排序白名单：绝不允许把外部输入拼进 SQL
   const SORTS = {
@@ -697,7 +699,7 @@ export async function listFileRecords(env, options = {}) {
  *     （与内存侧 hasOwnProperty 检查保持一致 —— 那边的实现就是忽略未知键）
  *
  * @param {any} env
- * @param {{storage?: string}} [options] - 可选的存储类型筛选
+ * @param {{storage?: string, folderPath?: string}} [options] - 与列表相同的存储及精确目录筛选
  * @returns {Promise<{stats: object|null, disabled?: boolean, error?: string}>}
  *   stats 形状与 computeStats() 完全一致；D1 不可用 / 查询失败时返回
  *   disabled=true，调用方应回落到内存计算。
@@ -706,17 +708,7 @@ export async function aggregateFileStats(env, options = {}) {
   await ensureSchema(env);
   if (!isD1Enabled(env)) return { stats: null, disabled: true };
 
-  const storage = normalizeStorageFilter(options.storage);
-  const where = [
-    'is_folder = 0',
-    'trashed_at IS NULL',
-    "file_name IS NOT NULL AND file_name != ''",
-  ];
-  const params = [];
-  if (storage) {
-    where.push('storage = ?');
-    params.push(storage);
-  }
+  const { whereSql, params } = fileListScope(options);
 
   // 一次扫描算完 12 个计数。
   // 用 SUM(CASE WHEN ...) 而不是 3 条 GROUP BY —— 后者会把全表扫三遍。
@@ -734,7 +726,7 @@ export async function aggregateFileStats(env, options = {}) {
       COALESCE(SUM(CASE WHEN storage = 'webdav'      THEN 1 ELSE 0 END), 0) AS webdav,
       COALESCE(SUM(CASE WHEN storage = 'github'      THEN 1 ELSE 0 END), 0) AS github
     FROM files
-   WHERE ${where.join(' AND ')}`;
+    ${whereSql}`;
 
   try {
     const row = await env.DB.prepare(sql).bind(...params).first();

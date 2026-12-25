@@ -23,6 +23,7 @@
  * 运行：node scripts/test-stats-aggregate.mjs
  */
 
+import { onRequest } from '../functions/api/manage/list.js';
 import { aggregateFileStats } from '../functions/utils/metadata-d1.js';
 import { computeStats, normalizeKey, inferFileType } from '../functions/utils/file-list.js';
 import { listAllRecords } from '../functions/utils/file-record.js';
@@ -194,6 +195,70 @@ console.log('[9] D1 未绑定 → disabled');
   const r = await aggregateFileStats({}, { storage: 'r2' });
   check('disabled = true', r.disabled === true);
   check('stats 为 null', r.stats === null);
+}
+
+console.log('[10] 管理列表：统计跟随目录和存储范围，不跟随分页');
+{
+  const env = makeEnv();
+  const records = [
+    ['root.txt', 'document', 'r2', null],
+    ['a.jpg', 'image', 'r2', 'photos'],
+    ['b.jpg', 'image', 'r2', 'photos'],
+    ['c.mp3', 'audio', 'telegram', 'photos'],
+    ['child.txt', 'document', 'r2', 'photos/child'],
+  ];
+  for (const [name, type, storage, folder] of records) {
+    rawInsert(env, { id:name, kv_key:name, file_name:name, file_type:type, storage, folder_path:folder });
+  }
+  let kvLists = 0;
+  const kv = { async list() {
+    kvLists++;
+    return {list_complete:true, keys:records.map(([name,,storage,folderPath]) => ({
+      name, metadata:{fileName:name, storageType:storage, folderPath, TimeStamp:1000},
+    }))};
+  }};
+  const read = async (bindings, query) => onRequest({
+    env:bindings, request:new Request('https://kvault.test/api/manage/list?limit=1&includeStats=1' + query),
+  });
+  const prepare = env.DB.prepare;
+  let failAggregate = false, failFullRead = false;
+  env.DB.prepare = sql => {
+    if (failAggregate && /COUNT\(\*\) AS total,/i.test(sql)) throw Error('fixture: aggregate unavailable');
+    if (failFullRead && /SELECT \* FROM files WHERE/i.test(sql)) {
+      const stmt = prepare(sql);
+      return { bind(...params) {
+        // The requested one-row list page works; only the multi-row recovery query fails.
+        if (params.at(-2) > 1) throw Error('fixture: recovery unavailable');
+        return stmt.bind(...params);
+      }};
+    }
+    return prepare(sql);
+  };
+  const d1 = {...env, img_url:{async list() {throw Error('unexpected KV scan on D1 path');}}};
+  for (const [query, expected] of [
+    ['',5], ['&folderPath=',1], ['&folder=photos',3],
+    ['&folderPath=photos&storage=r2&cursor=1',2], ['&folderPath=missing',0],
+  ]) {
+    const a = await (await read(d1,query)).json();
+    const b = await (await read({img_url:kv},query)).json();
+    check(`目录统计与 KV 一致：${query || '不指定目录'}`,
+      a.source === 'd1' && b.source === 'kv' && a.total === expected &&
+      a.stats.total === expected && JSON.stringify(a.stats) === JSON.stringify(b.stats),
+      JSON.stringify({total:a.total, stats:a.stats}));
+  }
+  check('KV 对照确实读取了存储数据', kvLists > 0);
+  failAggregate = true;
+  const recovered = await (await read(d1,'&folderPath=photos&storage=r2&cursor=1&includeFolders=1')).json();
+  check('聚合失败仍统计当前目录全部匹配项，不是当前页或全盘',
+    recovered.keys.length === 1 && recovered.total === 2 && recovered.stats.total === 2 &&
+    recovered.stats.byType.image === 2 && recovered.stats.byStorage.r2 === 2,
+    JSON.stringify(recovered.stats));
+  check('请求目录统计不改变完整目录树', recovered.folders.some(node => node.path === 'photos/child'));
+  failFullRead = true;
+  const unavailable = await read(d1,'&folderPath=photos&storage=r2');
+  check('如果完整统计无法恢复，返回禁止缓存的 503 而非用当前页冒充统计',
+    unavailable.status === 503 && unavailable.headers.get('Cache-Control')?.includes('no-store'),
+    String(unavailable.status));
 }
 
 console.log(`\n===== ${pass} 通过 / ${fail} 失败 =====`);
