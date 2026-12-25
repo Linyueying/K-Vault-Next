@@ -94,7 +94,17 @@ export const HomeView = {
     const recentAllowed=computed(()=>props.compact&&admin.value&&w.route.section==='home'&&!w.auth.covered&&!w.auth.checking);
     const recentPreference='kvault:home-recent-hidden';
     const recentHidden=ref(false);
-    try {recentHidden.value=win.localStorage.getItem(recentPreference)==='1';} catch { /* Keep a session-only choice. */ }
+    /** @param {StorageEvent} [event] */
+    function readRecentPreference(event) {
+      if(event && event.key!==recentPreference && event.key!==null)return;
+      try {
+        const prefs=win.localStorage;
+        if(!event||event.storageArea===prefs)recentHidden.value=prefs.getItem(recentPreference)==='1';
+      } catch { /* Keep the tab's choice if storage is unavailable. */ }
+    }
+    readRecentPreference();
+    win.addEventListener('storage',readRecentPreference);
+    win.Vue.onBeforeUnmount(()=>win.removeEventListener('storage',readRecentPreference));
     function toggleRecent() {
       recentHidden.value=!recentHidden.value;
       try {win.localStorage.setItem(recentPreference,recentHidden.value?'1':'0');} catch { /* Still usable without storage. */ }

@@ -14,10 +14,12 @@
  *   [10] 无 D1 且无 API → 维持原有 503 行为（不能因为加了 D1 就改变老行为）
  *   [11] 计划缓存走 img_url 绑定（原来写死 env.KV 导致缓存永远失效）
  *   [12] resetAt 文案带上 D1
+ *   [13] 未获取到统计不会伪造成零值；真实零值及独立来源保留
  *
  * 运行：node scripts/test-usage-d1.mjs
  */
 
+import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -282,6 +284,64 @@ async function main() {
     const env = { img_url: kvMock(), DB: d1Mock(migratedDb(), 1000), CF_PLAN_TYPE: 'free' };
     const { body } = await call(env);
     check('[12] 提到 D1 每日重置', String(body?.resetAt || '').includes('D1'), body?.resetAt);
+  }
+
+  console.log('[13] 报表区分真实零用量与未返回的账户、统计或计数');
+  {
+    const env = { DB: d1Mock(migratedDb(), 3456), img_url: kvMock(), KV_NAMESPACE_ID: 'ns',
+      R2_BUCKET_NAMES: 'fixture', D1_DATABASE_ID: 'db', CF_ACCOUNT_ID: 'acc', CF_API_TOKEN: 'fixture', CF_PLAN_TYPE: 'free' };
+    const snapshots = {
+      kvStorageAdaptiveGroups: [{ max: { keyCount: 0, byteCount: 0 } }],
+      r2StorageAdaptiveGroups: [{ max: { payloadSize: 0, metadataSize: 0, objectCount: 0, uploadCount: 0 } }],
+    };
+    const report = async reply => {
+      globalThis.fetch = async (_url, init) => {
+        const query = JSON.parse(init.body).query;
+        const name = query.match(/\b\w+AdaptiveGroups\b/)[0];
+        return reply(name, snapshots[name] ?? []);
+      };
+      const { status, body } = await call(env);
+      assert.equal(status, 200);
+      assert.equal(body.d1.storage.usedBytes, 3456, 'local D1 remains available independently');
+      return body;
+    };
+    const account = (fields, status = 200) => jsonResp({ data: { viewer: { accounts: [fields] } } }, status);
+    for (const reply of [
+      () => jsonResp({ data: { viewer: { accounts: [] } } }),
+      () => account({}),
+      (name, rows) => account({ [name]: rows }, 503),
+    ]) {
+      const { kv, r2, d1 } = await report(reply);
+      assert.ok(kv.error && r2[0].error && d1.analyticsError);
+      assert.equal(kv.operations, undefined);
+      assert.equal(r2[0].operations, undefined);
+      assert.equal(d1.operations, null);
+      assert.equal(d1.rowsSource, null);
+    }
+    const zero = await report((name, rows) => account({ [name]: rows }));
+    assert.equal(zero.kv.storage.usedBytes, 0);
+    assert.equal(zero.r2[0].storage.usedBytes, 0);
+    assert.equal(zero.kv.operations.read.used, 0);
+    assert.equal(zero.r2[0].operations.classA.used, 0);
+    assert.equal(zero.d1.operations.rowsRead.used, 0);
+    const validCounts = await report((name, rows) => account({ [name]: name === 'r2OperationsAdaptiveGroups'
+      ? [{ dimensions: { actionType: 'GetObject' }, sum: { requests: '7' } }] : rows }));
+    assert.equal(validCounts.r2[0].operations.classB.used, 7);
+    const invalidCounts = await report((name, rows) => account({ [name]: name === 'kvOperationsAdaptiveGroups'
+      ? [{ dimensions: {}, sum: { requests: 7 } }] : rows }));
+    assert.ok(invalidCounts.kv.error);
+    assert.equal(invalidCounts.kv.operations, undefined);
+    assert.equal(invalidCounts.r2[0].operations.classA.used, 0);
+    const noSnapshot = await report((name, rows) => account({ [name]: snapshots[name] ? [] : rows }));
+    assert.ok(noSnapshot.kv.error && noSnapshot.r2[0].error);
+    assert.equal(noSnapshot.d1.operations.rowsRead.used, 0);
+    const partial = await report((name, rows) => account({ [name]: name === 'd1AnalyticsAdaptiveGroups'
+      ? [{ sum: D1_SUM }, { sum: { ...D1_SUM, rowsRead: null } }] : rows }));
+    assert.ok(partial.d1.analyticsError);
+    assert.equal(partial.d1.operations, null, 'an incomplete sum is not a total');
+    assert.equal(partial.r2[0].storage.usedBytes, 0);
+    assert.equal(partial.kv.storage.usedBytes, 0);
+    check('[13] 未返回、异常和零值分开，其他可用数据保留', true);
   }
 
   console.log(`\n===== 结果: ${pass} 通过 / ${fail} 失败 =====`);
