@@ -495,6 +495,18 @@ async function handleUploadRequest(context) {
     );
   }
 
+    // Only the new-plan path has reached here. Every virtual Telegram
+    // upload (including one small part and signed-link configurations)
+    // needs a persisted manifest to complete. Keep the existing large-file
+    // early gate and all original-task/unknown-receipt recovery above intact.
+    if (isTelegramChunked && !shouldWriteTelegramMetadata(env)) {
+      return Response.json({
+        error: 'Telegram 虚拟分片必须持久化分片清单，即使只有一片。请恢复元数据写入；已有任务请保留原任务，恢复配置后继续。',
+        code: 'TELEGRAM_METADATA_REQUIRED',
+        retryable: false,
+      }, { status: 409, headers: { 'Cache-Control': 'no-store' } });
+    }
+
     // ============================================
     // 7. 单用户配额检查仍然同步，清理不参与配额或续传判断。
     // 并发/每日为软限制，KV 最终一致性下可能超限。
