@@ -357,9 +357,19 @@ export async function onRequestPost(context) {
     key: idempotencyKey,
     requestHash,
   };
-  const idempotency = idempotencyKey
-    ? await beginIdempotency(env, idempotencyContext)
-    : null;
+  function idempotencyUnavailable(resultUnknown = false) {
+    return apiError('D1_UNAVAILABLE', resultUnknown
+      ? '上传幂等回执暂无法确认，请保留原 Idempotency-Key，先核对文件列表，不要重新上传。'
+      : '上传幂等状态暂不可用，请保留原 Idempotency-Key 并稍后重试。', 503);
+  }
+  /** @type {Awaited<ReturnType<typeof beginIdempotency>>|null} */
+  let idempotency = null;
+  try {
+    if (idempotencyKey) idempotency = await beginIdempotency(env, idempotencyContext);
+  } catch (error) {
+    if (error?.code === 'D1_UNAVAILABLE') return idempotencyUnavailable();
+    throw error;
+  }
   if (idempotency?.state === 'completed') {
     return uploadJsonResponse(idempotency.body, idempotency.status, true);
   }
@@ -371,6 +381,25 @@ export async function onRequestPost(context) {
   }
 
   let idempotencySettled = false;
+  let idempotencyProviderStarted = false;
+  let idempotencyReceiptAttempted = false;
+  const d1Lease = idempotency?.state === 'acquired' && idempotency.backend === 'd1';
+  // A lost completion response may be committed. Never turn it into a fresh
+  // provider write or release the processing lease on the way out.
+  /** @param {unknown} body @param {number} [status] @returns {Promise<Response|null>} */
+  async function settleIdempotency(body, status = 200) {
+    if (idempotency?.state !== 'acquired') return null;
+    if (d1Lease) idempotencyReceiptAttempted = true;
+    try {
+      const result = await completeIdempotency(env, { ...idempotencyContext, lease: idempotency.lease, body, status });
+      if (d1Lease && result.ok !== true) return idempotencyUnavailable(true);
+      idempotencySettled = true;
+      return null;
+    } catch (error) {
+      if (d1Lease) return idempotencyUnavailable(true);
+      throw error;
+    }
+  }
 
   async function unknownUploadReceipt() {
     const response = apiError('UPLOAD_RESULT_UNKNOWN',
@@ -453,14 +482,8 @@ export async function onRequestPost(context) {
           },
           deduplicated: true,
         };
-        if (idempotency?.state === 'acquired') {
-          await completeIdempotency(env, {
-            ...idempotencyContext,
-            lease: idempotency.lease,
-            body: dedupBody,
-          });
-          idempotencySettled = true;
-        }
+        const unsettled = await settleIdempotency(dedupBody);
+        if (unsettled) return unsettled;
         return uploadJsonResponse(dedupBody);
       }
     }
@@ -485,6 +508,7 @@ export async function onRequestPost(context) {
     let metadataError;
     const uploadResponse = await uploadInternal(context, {
       parsedForm: formData,
+      ...(d1Lease ? { beforeStorage: () => { idempotencyProviderStarted = true; } } : {}),
       s3Fingerprint: storage === 's3' && contentSha256 ? { file, sha256: contentSha256, body: s3Body } : undefined,
       writeMetadata: async (targetEnv, key, originalMetadata) => {
         try {
@@ -520,16 +544,16 @@ export async function onRequestPost(context) {
       const message = uploadPayload?.error || uploadPayload?.message || '上传失败。';
       const status = resolveUploadErrorStatus(uploadResponse.status || 500, message);
       if (uploadPayload?.code === 'TG_RATE_LIMITED') {
+        // A confirmed Telegram rate rejection (or pre-dispatch cooldown)
+        // did not send a file. Keep the existing same-key retry behavior.
+        idempotencyProviderStarted = false;
         return apiError('TG_RATE_LIMITED', message, 429, { retryAfter: uploadPayload.retryAfter },
           { 'Retry-After': String(uploadPayload.retryAfter) });
       }
       if (uploadPayload?.code === 'TG_RESULT_UNKNOWN') {
         const response = apiError('TG_RESULT_UNKNOWN', message, 409);
-        if (idempotency?.state === 'acquired') {
-          await completeIdempotency(env, { ...idempotencyContext, lease: idempotency.lease,
-            status: response.status, body: await response.clone().json() });
-          idempotencySettled = true;
-        }
+        const unsettled = await settleIdempotency(await response.clone().json(), response.status);
+        if (unsettled) return unsettled;
         return response;
       }
       const code = status === 413 ? 'FILE_TOO_LARGE' : 'UPLOAD_FAILED';
@@ -587,21 +611,20 @@ export async function onRequestPost(context) {
       uploadedAt: uploadedAtValue,
     });
 
-    if (idempotency?.state === 'acquired') {
-      await completeIdempotency(env, {
-        ...idempotencyContext,
-        lease: idempotency.lease,
-        body: responseBody,
-      });
-      idempotencySettled = true;
-    }
+    const unsettled = await settleIdempotency(responseBody);
+    if (unsettled) return unsettled;
     return uploadJsonResponse(responseBody);
   } finally {
-    if (idempotency?.state === 'acquired' && !idempotencySettled) {
-      await releaseIdempotency(env, {
-        ...idempotencyContext,
-        lease: idempotency.lease,
-      });
+    // Only a definitely pre-storage failure (or confirmed rejection) may
+    // release a D1 lease. The existing legacy no-D1 behavior is unchanged.
+    if (idempotency?.state === 'acquired' && !idempotencySettled &&
+        !idempotencyProviderStarted && !idempotencyReceiptAttempted) {
+      try {
+        await releaseIdempotency(env, { ...idempotencyContext, lease: idempotency.lease });
+      } catch (error) {
+        if (d1Lease && error?.code === 'D1_UNAVAILABLE') return idempotencyUnavailable();
+        throw error;
+      }
     }
   }
 }

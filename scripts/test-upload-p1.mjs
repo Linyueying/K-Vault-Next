@@ -1963,3 +1963,5 @@ test('v1 genuine Telegram unknown result retains its existing replay contract',a
   assert.equal(f.rows().length,0);
   assert.deepEqual(f.counts(),{writes:1,fileQueries:0,metadataReads:0,legacyShaReads:0,legacyWrites:0});
 });
+
+import './test-v1-idempotency-authority.mjs';
