@@ -46,7 +46,7 @@ const send = (env,id) => call(env,chunk,bytes,'?uploadId='+id+'&chunkIndex=0', {
 const finish = (env,id) => call(env,complete,{uploadId:id,partChecksums:[digest]});
 
 // Production admission + normal Basic administrator + actual upload handler.
-async function rootCall(env, handler, body, qs = '', opts = {}) {
+async function rootCall(env, handler, body, qs = '', opts = {}, beforeHandler) {
   const route = new Map([[get, 'init'], [init, 'init'], [chunk, 'chunk'], [complete, 'complete']]).get(handler);
   assert.ok(route);
   const context = { env, request: new Request('https://fixture.invalid/api/chunked-upload/' + route + qs, {
@@ -54,7 +54,7 @@ async function rootCall(env, handler, body, qs = '', opts = {}) {
     headers: { Authorization: 'Basic ' + btoa(env.BASIC_USER + ':fixture'), ...opts },
     ...(body !== null && { body: handler === chunk ? body : JSON.stringify(body) }),
   }) };
-  const res = await root({ ...context, next: () => handler(context) });
+  const res = await root({ ...context, next: async () => { await beforeHandler?.(); return handler(context); } });
   return { ...await res.json(), status: res.status };
 }
 const withoutFlags = env => ({ ...env, KVAULT_REQUIRE_D1: undefined, UPLOAD_STAGED_SESSIONS_D1: undefined });
@@ -281,6 +281,46 @@ test('a failed staged fingerprint lookup without flags rejects rather than alloc
   assert.deepEqual([...entries], priorEntries);
   lookupFails = false;
   assert.equal((await rootCall(off, init, plan)).uploadId, id);
+  assert.equal(stagedCount(db), 1);
+  assert.deepEqual([...entries], priorEntries);
+  assert.equal(provider.puts, 0);
+});
+
+test('a concurrent authority cache invalidation must not bypass bound-D1 discovery', async t => {
+  const { env, db, entries } = fixture(t);
+  const provider = mockDavWrites(t);
+  const original = await rootCall(env, init, plan);
+  assert.equal(original.status, 200);
+  assert.match(original.uploadId, /^d1[0-9a-f]{32}$/);
+  const before = db.prepare('SELECT * FROM staged_upload_sessions').get();
+  const priorEntries = [...entries];
+  const off = withoutFlags(env);
+  let hidden = false;
+  const kvGet = env.img_url.get;
+  t.mock.method(env.img_url, 'get', async (key, ...args) => {
+    // Model temporary invisibility, not actual marker or accounting deletion.
+    // The unrelated best-effort recent-task list cannot prove session absence.
+    if (hidden && ['config:d1-authority', 'user-recent:admin'].includes(key)) return null;
+    return kvGet(key, ...args);
+  });
+  const outer = await rootCall(off, init, plan, '', {}, async () => {
+    // Root already admitted this request. Another valid request observes the
+    // missing marker and clears the shared authority cache on failure.
+    hidden = true;
+    const concurrent = await rootCall(off, init, plan);
+    assert.equal(concurrent.status, 503);
+    assert.equal(concurrent.code, 'D1_UNAVAILABLE');
+  });
+  assert.equal(outer.status, 503, JSON.stringify(outer));
+  assert.equal(outer.code, 'STAGED_COMMIT_UNAVAILABLE');
+  assert.equal(outer.retryable, true);
+  assert.deepEqual([...entries], priorEntries);
+  assert.equal(stagedCount(db), 1);
+  assert.deepEqual(db.prepare('SELECT * FROM staged_upload_sessions').get(), before);
+  assert.equal(provider.puts, 0);
+
+  hidden = false;
+  assert.equal((await rootCall(off, init, plan)).uploadId, original.uploadId);
   assert.equal(stagedCount(db), 1);
   assert.deepEqual([...entries], priorEntries);
   assert.equal(provider.puts, 0);

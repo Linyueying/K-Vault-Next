@@ -3,6 +3,8 @@ import test from 'node:test';
 import { createHash, createHmac } from 'node:crypto';
 import { installFixedLengthStream, makeMigratedEnv } from './test-utils.mjs';
 import { getUploadLimits } from '../functions/utils/upload-capabilities.js';
+import { advanceD1Upgrade } from '../functions/utils/d1-upgrade.js';
+import { requireOperationalD1 } from '../functions/utils/d1-authority.js';
 import { onRequest as download } from '../functions/file/[[path]].js';
 import { getRecordWithKey } from '../functions/utils/file-record.js';
 import { onRequestPost as init, onRequestGet as status } from '../functions/api/chunked-upload/init.js';
@@ -60,7 +62,7 @@ function mockKV() {
     async get(key, options) {
       if (this.rejectNextRead?.(key)) { this.rejectNextRead = null; throw new Error('fixture read unavailable'); }
       const value = entries.get(key)?.value ?? null;
-      return value !== null && options?.type === 'json' ? JSON.parse(value) : value;
+      return value !== null && (options === 'json' || options?.type === 'json') ? JSON.parse(value) : value;
     },
     async getWithMetadata(key) { return entries.get(key) || { value: null, metadata: null }; },
     async list({prefix = ''} = {}) {
@@ -185,6 +187,16 @@ function setup(t, { native = true, d1 = false } = {}) {
   return { env, image, remote: emulateS3(t) };
 }
 
+// Ordinary D1 fixtures use the real empty-database takeover procedure.
+async function readyD1(env) {
+  let result = await advanceD1Upgrade(env, 'start');
+  for (let i = 0; i < 5 && result.phase === 'checking'; i++) {
+    result = await advanceD1Upgrade(env, 'continue');
+  }
+  assert.equal(result.phase, 'ready', JSON.stringify(result));
+  await requireOperationalD1(env);
+}
+
 const partSize = 5 * MB;
 const fileName = 'fixture.pdf';
 function payload(parts, overrides = {}) {
@@ -226,6 +238,8 @@ async function upload(env, id, parts) {
 
 test('existing owner browser routes stream parts, resume from paginated provider receipts, and publish one ordinary protected-storage record', async t => {
   const { env, image, remote } = setup(t, { d1: true });
+  t.after(() => env._db.close());
+  await readyD1(env);
   const parts = standardParts();
   const shareOptions = { slug: 'native-fixture', password: 'fixture-password', expiresIn: 600 };
   const initial = await begin(env, parts, { shareOptions });
@@ -305,8 +319,12 @@ for (const outage of ['KV read', 'mixed D1/KV read', 'D1 read', 'failed D1 resul
   test(`native S3 receipt outage (${outage}) retries the same task instead of reporting missing parts`, async t => {
     const { env, image, remote } = setup(t, { d1: outage !== 'KV read' });
     if (env._db) t.after(() => env._db.close());
-    const parts = standardParts(), { uploadId } = await begin(env, parts);
     const mixed = outage === 'mixed D1/KV read';
+    if (env._db && !mixed) await readyD1(env);
+    // The mixed case models a historical optional-D1 contract, not an
+    // admitted ordinary production init today. Start that explicitly new
+    // contract in the old fixture, then test its unchanged known-ID receipts.
+    const parts = standardParts(), { uploadId } = await begin(env, parts, mixed ? { resume: false } : undefined);
     if (mixed) {
       // Optional D1: one interrupted receipt write really falls back to KV.
       env._db.exec("CREATE TEMP TRIGGER miss_receipt BEFORE INSERT ON upload_parts WHEN NEW.chunk_index=1 BEGIN SELECT RAISE(ABORT,'fixture'); END");
