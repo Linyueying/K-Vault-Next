@@ -43,7 +43,12 @@ async function withPages(databaseId, callback, persistRoot = localDir, bindKV = 
     scriptPath: bundle,
     compatibilityDate: '2026-05-03',
     compatibilityFlags: ['enable_request_signal'],
-    bindings: { BASIC_USER: 'fixture-admin', BASIC_PASS: password },
+    bindings: {
+      BASIC_USER: 'fixture-admin', BASIC_PASS: password,
+      API_CORS_ORIGINS: 'https://cors-fixture.invalid', MCP_ENABLED: 'true',
+      WEBDAV_SERVER_ENABLED: 'true', WEBDAV_SERVER_USERNAME: 'fixture-admin',
+      WEBDAV_SERVER_PASSWORD: password, WEBDAV_SERVER_BACKEND: 'r2',
+    },
     kvNamespaces: bindKV ? { img_url: kvId } : {},
     kvPersist: join(persistRoot, 'kv'),
     r2Buckets: { R2_BUCKET: 'kvault-upgrade-rehearsal' },
@@ -136,6 +141,47 @@ async function verifyMissingBindingsInBrowser(worker) {
     }
     console.log('PASS: Chromium missing-bindings notice on desktop and narrow screen, no application startup');
   }finally{await browser.close();}
+}
+
+async function verifyPreTakeoverMethods(call) {
+  const headers={Origin:'https://cors-fixture.invalid','Access-Control-Request-Method':'POST'};
+  for (const path of ['/dav/','/mcp','/api/v1/files','/api/collect']) {
+    const response=await call(path,{method:'OPTIONS',headers});
+    assert.equal(response.status,503,path);
+    assert.equal(response.headers.get('cache-control'),'no-store');
+    assert.equal(response.headers.get('access-control-allow-origin'),null);
+    assert.equal((await response.json()).code,'D1_UNAVAILABLE');
+  }
+  const head=await call(filePath,{method:'HEAD'});
+  assert.equal(head.status,503);
+  assert.equal(head.headers.get('cache-control'),'no-store');
+  assert.equal(head.headers.get('retry-after'),'30');
+  assert.equal(await head.text(),'');
+  // Valid-shaped collect credentials reach its own strict authority check;
+  // invalid credentials remain private 404 and do not query files/tokens.
+  for(const method of ['GET','POST']){
+    assert.equal((await call('/api/collect',{method})).status,404);
+    const blocked=await call('/api/collect',{method,headers:{Authorization:'Collect '+'a'.repeat(64)}});
+    assert.equal(blocked.status,503);
+    assert.match(blocked.headers.get('cache-control'),/no-store/);
+  }
+}
+
+async function verifyReadyMethods(call) {
+  for(const path of ['/mcp','/api/v1/files']){
+    const response=await call(path,{method:'OPTIONS',headers:{Origin:'https://cors-fixture.invalid','Access-Control-Request-Method':'POST'}});
+    assert.equal(response.status,204,path);
+    assert.equal(response.headers.get('access-control-allow-origin'),'https://cors-fixture.invalid');
+    assert.match(response.headers.get('access-control-allow-headers'),/Authorization/i);
+  }
+  const denied=await call('/dav/',{method:'OPTIONS'});
+  assert.equal(denied.status,401);
+  assert.match(denied.headers.get('www-authenticate'),/Basic/);
+  const dav=await call('/dav/',{method:'OPTIONS',headers:{Authorization:auth}});
+  assert.equal(dav.status,200);
+  assert.equal(dav.headers.get('dav'),'1, 2');
+  assert.match(dav.headers.get('allow'),/PROPFIND/);
+  assert.equal((await call('/api/collect',{method:'OPTIONS'})).status,405);
 }
 
 async function verifyDownload(call, path) {
@@ -267,10 +313,17 @@ try {
       createdAt: oldFile.TimeStamp, type: 'files', fileIds: [oldFile.r2Key, 'missing-file.txt'],
     } });
     assert.equal((await admin(call, upgrade)).phase, 'idle');
+    assert.equal((await call(filePath)).status,503);
+    assert.equal((await call(shareInfo)).status,503);
+    assert.equal((await call('/api/status',{headers:{Authorization:auth}})).status,503);
+    await verifyPreTakeoverMethods(call);
     assert.equal((await admin(call, upgrade, { action: 'start' })).phase, 'checking');
     assert.equal((await call(filePath)).status, 503);
     assert.equal((await admin(call, upgrade, { action: 'pause' })).phase, 'idle');
-    await verifyFile(call);
+    assert.equal((await call(filePath)).status,503);
+    assert.equal((await call(shareInfo)).status,503);
+    assert.ok((await env.img_url.getWithMetadata('r2:' + oldFile.r2Key)).metadata);
+    assert.ok(await env.R2_BUCKET.head(oldFile.r2Key));
     async function finishMigration() {
       await admin(call, upgrade, { action: 'start' });
       for (let step = 0; step < 25; step += 1) {
@@ -299,6 +352,8 @@ try {
     const state = await finishMigration();
     assert.equal(state?.phase, 'ready', JSON.stringify(state));
     assert.equal(state.cleanup.phase, 'idle');
+    await verifyReadyMethods(call);
+    console.log('PASS: pre-takeover OPTIONS and bodyless HEAD blocked; ready CORS and authenticated DAV preserved');
     await verifyFile(call);
     const removed = await admin(call, trash, { kind: 'folder', id: 'rehearsal', action: 'trash' });
     assert.equal(removed.success, true);
@@ -310,11 +365,18 @@ try {
     await verifyFile(call);
     console.log('PASS: dual-binding cutover, pause/restart, old link and directory restore');
   });
-  await withPages(wrongId, async call => {
+  await withPages(wrongId, async (call,worker) => {
+    const {DB}=await worker.getBindings();
+    // The local D1 runtime may lazily create its own _cf_METADATA table;
+    // compare application schema, not the binding implementation's metadata.
+    const tables=()=>DB.prepare("SELECT name FROM sqlite_master WHERE name <> '_cf_METADATA' ORDER BY name").all();
+    const before=(await tables()).results;
     assert.equal((await admin(call, upgrade)).phase, 'binding_mismatch');
+    assert.equal((await admin(call, upgrade,{action:'start'})).phase, 'binding_mismatch');
     assert.equal((await call(filePath)).status, 503);
     assert.equal((await call(shareInfo)).status, 503);
-    console.log('PASS: wrong D1 blocks file and share instead of reading old KV');
+    assert.deepEqual((await tables()).results,before);
+    console.log('PASS: wrong D1 blocks file and share, authorized upgrade cannot initialize wrong database');
   });
   await withPages(null, async call => {
     await verifyMissingBindings(call,['DB']);
@@ -343,11 +405,27 @@ try {
     assert.equal((await call(shareInfo)).status, 503);
     console.log('PASS: initialized wrong D1 cannot bypass the visible maintenance marker');
   });
-  await withPages(originalId, async (_call, worker) => {
+  await withPages(originalId, async (call, worker) => {
     const env = await worker.getBindings();
+    const maintenance = await env.img_url.get('config:d1-migration');
+    await env.img_url.delete('config:d1-migration');
+    const identity = () => env.DB.prepare('SELECT * FROM deployment_d1_upgrade').first();
+    const before = await identity();
+    for (const action of [undefined,{action:'continue'},{action:'cleanup'}]) {
+      assert.equal((await admin(call, upgrade,action)).phase,'binding_mismatch');
+    }
+    assert.equal((await call(filePath)).status,503);
+    assert.deepEqual(await identity(),before);
+    assert.equal(await env.img_url.get(authorityKey),null);
+    await env.img_url.put('config:d1-migration',maintenance);
     await env.img_url.put(authorityKey, savedAuthority);
     assert.equal(await env.img_url.get('config:legacy-fixture'), 'preserve');
     assert.ok((await env.img_url.getWithMetadata('r2:' + oldFile.r2Key)).metadata);
+    console.log('PASS: invisible authority AND maintenance cannot re-adopt a ready D1 via recovery');
+  });
+  await withPages(originalId, async call => {
+    assert.equal((await admin(call, upgrade)).phase,'ready');
+    await verifyFile(call);
   });
 } finally {
   await rm(localDir, { recursive: true, force: true });
