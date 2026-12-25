@@ -66,7 +66,8 @@ function authenticator() {
 }
 
 test('Passkey ceremonies enforce origin, RP ID, UP/UV, user ownership, counters, expiry and one-time challenges', async t => {
-  const env = { ...makeMigratedEnv(), BASIC_USER: username, BASIC_PASS: password, DISABLE_RATE_LIMIT: 'true' };
+  const env = { ...makeMigratedEnv(), BASIC_USER: username, BASIC_PASS: password, DISABLE_RATE_LIMIT: 'true',
+    img_url: { async get() { return null; }, async put() {}, async delete() {} } };
   t.after(() => env._db.close());
   const primary = 'k_vault_session=' + await createSession(username, env);
   const secondary = 'k_vault_session=' + await createSession(username, env);

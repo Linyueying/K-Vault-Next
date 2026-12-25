@@ -1,5 +1,6 @@
 // @ts-check
 import { ensureAuthSchema } from './schema.js';
+import { requireAuthD1Identity } from './auth-d1-identity.js';
 import { getSessionConfig, DEFAULT_SESSION_REMEMBER_HOURS } from './runtime-config.js';
 
 /** @typedef {import('./core-contracts.js').SessionMethod} SessionMethod */
@@ -18,7 +19,7 @@ import { getSessionConfig, DEFAULT_SESSION_REMEMBER_HOURS } from './runtime-conf
 /** @typedef {{prepare: (sql: string) => AuthStatement, batch: (statements: AuthStatement[]) => Promise<AuthDbWriteResult[]>}} AuthDatabase */
 /**
  * @typedef {{
- *   get: (key: string, options: {type: 'json'}) => Promise<unknown>,
+ *   get: (key: string, options?: string | {type: 'json'}) => Promise<unknown>,
  *   put: (key: string, value: string, options: {expirationTtl: number}) => Promise<unknown>,
  *   delete: (key: string) => Promise<unknown>
  * }} AuthKvBinding
@@ -90,6 +91,7 @@ function requireSessionDatabase(env) {
 /** @param {AuthEnv} env @returns {Promise<AuthDatabase>} */
 async function sessionDatabase(env) {
   const db = requireSessionDatabase(env);
+  await requireAuthD1Identity(env);
   if (!await ensureAuthSchema(env)) throw new Error('Session schema unavailable');
   // These operations use the primary binding directly, without replica bookmarks.
   return db;
@@ -165,6 +167,7 @@ export async function createSession(user, env, request, { method = 'password', p
 export async function verifySession(token, env, { readOnly = false } = {}) {
   if (!tokenPattern.test(token) || !env.BASIC_USER || !env.BASIC_PASS) return null;
   const db = readOnly ? requireSessionDatabase(env) : await sessionDatabase(env);
+  if (readOnly) await requireAuthD1Identity(env);
   const now = Date.now();
   const digest = await tokenDigest(token, env);
   // 只读校验：不再周期性 UPDATE last_seen_at，减少 D1 写入额度消耗。

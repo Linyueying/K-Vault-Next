@@ -1,3 +1,4 @@
+import './test-auth-d1-identity.mjs';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
@@ -31,6 +32,7 @@ import '../assets/js/vault-sync.js';
 const username = 'session-test';
 const password = 'synthetic-session-test-password';
 const origin = 'https://sessions.test';
+const emptyAuthKv = () => ({ async get() { return null; }, async put() {}, async delete() {} });
 
 function context(env, path, cookie, options = {}) {
   const request = new Request(new URL(path, origin), {
@@ -412,7 +414,9 @@ test('D1 login, read-only verify, remember-me, configurable TTL, API denial and 
   const sameRequest = context(env, vault, primary);
   const checks = await Promise.all([checkAuthentication(sameRequest), checkAuthentication(sameRequest)]);
   assert.ok(checks.every(auth => auth.authenticated));
-  assert.equal(queries.length, 1);
+  assert.equal(queries.length, 2);
+  assert.equal(queries.filter(sql => /FROM deployment_d1_upgrade/.test(sql)).length, 1);
+  assert.equal(queries.filter(sql => /FROM auth_sessions/.test(sql)).length, 1);
   db.prepare('UPDATE auth_sessions SET last_seen_at = 0 WHERE id = ?').run(current.id);
   await protectedRequest(primary);
   await protectedRequest(primary);
@@ -576,7 +580,7 @@ test('logout needs a confirmed D1 delete receipt, including an acknowledged zero
   const db = new DatabaseSync(':memory:');
   t.after(() => { invalidateRuntimeConfigCache(); db.close(); });
   const binding = wrapAsD1(db);
-  const env = { DB: binding, BASIC_USER: username, BASIC_PASS: password, DISABLE_RATE_LIMIT: 'true' };
+  const env = { DB: binding, img_url: emptyAuthKv(), BASIC_USER: username, BASIC_PASS: password, DISABLE_RATE_LIMIT: 'true' };
   const cookie = await signIn(env, 'Logout receipt');
   const quit = target => logout(context(target, '/api/auth/logout', cookie, { method: 'POST' }));
   for (const receipt of [
@@ -639,7 +643,7 @@ test('Vault stops future requests and cancels ongoing sync when a protected requ
 test('password login returns a retryable service error without replacing the session if issuance fails', async t => {
   const db = new DatabaseSync(':memory:');
   t.after(() => { invalidateRuntimeConfigCache(); db.close(); });
-  const env = { DB: wrapAsD1(db), BASIC_USER: username, BASIC_PASS: password, DISABLE_RATE_LIMIT: 'true' };
+  const env = { DB: wrapAsD1(db), img_url: emptyAuthKv(), BASIC_USER: username, BASIC_PASS: password, DISABLE_RATE_LIMIT: 'true' };
   const existing = await signIn(env, 'Existing browser');
   // An unsuccessful session insert must not send an invalid cookie to either browser.
   const original = env.DB.batch;
@@ -663,7 +667,7 @@ test('password login returns a retryable service error without replacing the ses
 test('a cold deployment reuses the complete auth schema even while unrelated migration writes are unavailable', async t => {
   const db = new DatabaseSync(':memory:');
   t.after(() => { invalidateRuntimeConfigCache(); db.close(); });
-  const env = { DB: wrapAsD1(db), BASIC_USER: username, BASIC_PASS: password, DISABLE_RATE_LIMIT: 'true' };
+  const env = { DB: wrapAsD1(db), img_url: emptyAuthKv(), BASIC_USER: username, BASIC_PASS: password, DISABLE_RATE_LIMIT: 'true' };
   const existing = await signIn(env, 'Before a new deployment');
   const binding = wrapAsD1(db);
   let migrationWrites = 0;
@@ -726,7 +730,7 @@ function holdGeneralMigration(binding, { holdProbe = false } = {}) {
 test('existing cookies and fresh login work while an unrelated upgrade is still running', async t => {
   const db = new DatabaseSync(':memory:');
   t.after(() => { invalidateRuntimeConfigCache(); db.close(); });
-  const env = { DB: wrapAsD1(db), BASIC_USER: username, BASIC_PASS: password, DISABLE_RATE_LIMIT: 'true' };
+  const env = { DB: wrapAsD1(db), img_url: emptyAuthKv(), BASIC_USER: username, BASIC_PASS: password, DISABLE_RATE_LIMIT: 'true' };
   const existing = await signIn(env, 'Existing same-origin browser');
   const held = holdGeneralMigration(wrapAsD1(db));
   const deployment = { ...env, DB: held.DB };
@@ -760,7 +764,7 @@ test('existing cookies and fresh login work while an unrelated upgrade is still 
 test('incomplete auth waits for the in-flight upgrade and fails closed if it fails', async t => {
   const db = new DatabaseSync(':memory:');
   t.after(() => { invalidateRuntimeConfigCache(); db.close(); });
-  const env = { DB: wrapAsD1(db), BASIC_USER: username, BASIC_PASS: password, DISABLE_RATE_LIMIT: 'true' };
+  const env = { DB: wrapAsD1(db), img_url: emptyAuthKv(), BASIC_USER: username, BASIC_PASS: password, DISABLE_RATE_LIMIT: 'true' };
   const cookie = await signIn(env, 'Browser before a migration');
   db.prepare("DELETE FROM schema_migrations WHERE version = '0027_passkeys'").run();
   const held = holdGeneralMigration(wrapAsD1(db));
@@ -864,7 +868,7 @@ test('workspace continuity is opt-in, per verified cookie and never authenticate
 test('login and logout validate request origin, JSON size and credential types before changing sessions', async t => {
   const db = new DatabaseSync(':memory:');
   t.after(() => { invalidateRuntimeConfigCache(); db.close(); });
-  const env = { DB: wrapAsD1(db), BASIC_USER: username, BASIC_PASS: password, DISABLE_RATE_LIMIT: 'true' };
+  const env = { DB: wrapAsD1(db), img_url: emptyAuthKv(), BASIC_USER: username, BASIC_PASS: password, DISABLE_RATE_LIMIT: 'true' };
   const payload = JSON.stringify({ user: username, pass: password, remember: false });
   const post = (body, headers = {}) => login(context(env, '/api/auth/login', null, {
     method: 'POST', headers: { 'Content-Type': 'application/json; charset=utf-8', Origin: origin, ...headers }, body,
@@ -894,13 +898,20 @@ test('login and logout validate request origin, JSON size and credential types b
   assert.deepEqual(await confirmed.json(), { authenticated: true, authRequired: true, passkeyAvailable: true });
 });
 
-test('concurrent password failures lock login and password step-up without KV and allow recovery', async t => {
+test('concurrent password failures lock login and password step-up when KV counters fail, and allow recovery', async t => {
   const db = new DatabaseSync(':memory:');
   t.after(() => { invalidateRuntimeConfigCache(); db.close(); });
   let now = Date.now();
   t.mock.method(Date, 'now', () => now);
   const user = 'local-lock-fixture';
-  const env = { DB: wrapAsD1(db), BASIC_USER: user, BASIC_PASS: password };
+  const env = { DB: wrapAsD1(db), BASIC_USER: user, BASIC_PASS: password, img_url: {
+    async get(key) {
+      if (key === 'config:d1-authority' || key === 'config:d1-migration') return null;
+      throw new Error('synthetic counter and config KV read failure');
+    },
+    async put() { throw new Error('synthetic counter KV write failure'); },
+    async delete() { throw new Error('synthetic counter KV delete failure'); },
+  } };
   const cookie = 'k_vault_session=' + await createSession(user, env);
   const post = (value, step = false) => {
     const body = step ? { action: 'step-password', target: 'passkey:add', password: value } : { username: user, password: value };
