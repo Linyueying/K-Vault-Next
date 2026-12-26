@@ -24,6 +24,10 @@
  */
 
 import { onRequest } from '../functions/api/manage/list.js';
+import { onRequest as rootMiddleware } from '../functions/_middleware.js';
+import { onRequest as manageMiddleware } from '../functions/api/manage/_middleware.js';
+import { ensureSchema } from '../functions/utils/schema.js';
+import { recordD1Authority } from '../functions/utils/d1-authority.js';
 import { aggregateFileStats } from '../functions/utils/metadata-d1.js';
 import { computeStats, normalizeKey, inferFileType, invalidateFileList, listFilesPage } from '../functions/utils/file-list.js';
 import { listAllRecords } from '../functions/utils/file-record.js';
@@ -378,6 +382,97 @@ console.log('[11] 权威 D1 管理列表：字面 key 前缀与合法分页');
     legacyProjection.status === 200 && (await legacyProjection.json()).total === noPrefix.total);
   fault='';
   check('权威前缀及错误路径始终零 KV list', scans===0, String(scans));
+}
+console.log('[12] 已接管管理前缀：非 Error 类型查询异常不等于成功空目录或空列表');
+{
+  const env = {...makeEnv(), BASIC_USER:'fixture-admin', BASIC_PASS:'fixture-pass', DISABLE_RATE_LIMIT:'true'};
+  const kv = new Map();
+  let scans = 0, fault = null, injected = 0;
+  env.img_url = {
+    async get(key, type) {
+      const value = kv.get(key) ?? null;
+      return value !== null && (type === 'json' || type?.type === 'json') ? JSON.parse(value) : value;
+    },
+    async put(key, value) { kv.set(key, value); },
+    async delete(key) { kv.delete(key); },
+    async getWithMetadata(key) { return {value:kv.get(key)??null,metadata:null}; },
+    async list() {
+      scans++;
+      return {list_complete:true, keys:[{name:'r2:prefix-old', metadata:{fileName:'old.txt', fileSize:1, TimeStamp:1, storageType:'r2', folderPath:'old-cache'}}]};
+    },
+  };
+  if (!(await ensureSchema(env)).ok) throw Error('fixture schema unavailable');
+  env._db.prepare("INSERT INTO deployment_d1_upgrade(singleton,database_id,state,ready_at) VALUES(1,'fixture-prefix-errors','{}',1)").run();
+  await env.img_url.put('config:d1-migration', 'fixture-prefix-errors');
+  await recordD1Authority(env, 'fixture-prefix-errors');
+  await env.img_url.delete('config:d1-migration');
+  rawInsert(env, {id:'f1',kv_key:'r2:prefix-new',file_name:'new.txt',file_type:'document',folder_path:'docs/sub'});
+  rawInsert(env, {id:'folder:marked/empty',kv_key:'folder:marked/empty',storage:'folder',is_folder:1,file_type:'document',folder_path:'marked/empty'});
+  const snapshot = JSON.stringify(env._db.prepare('SELECT * FROM files ORDER BY id').all());
+  const prepare = env.DB.prepare.bind(env.DB);
+  env.DB.prepare = sql => {
+    const kind = /COUNT\(\*\) AS total,/i.test(sql) ? 'stats' :
+      /COUNT\(\*\) AS n FROM files WHERE/i.test(sql) ? 'count' :
+      /GROUP BY folder_path/i.test(sql) ? 'folders' :
+      /SELECT id, folder_path, kv_key FROM files/i.test(sql) ? 'markers' :
+      /ORDER BY.+LIMIT \? OFFSET \?/is.test(sql) ? 'page' : '';
+    if (!fault || fault.kind !== kind) return prepare(sql);
+    injected++;
+    if (fault.sync) throw fault.value;
+    const wrap = statement => ({
+      ...statement,
+      bind: (...args) => wrap(statement.bind(...args)),
+      // The statement rejects without returning any result. Rejections need
+      // not be Error objects (including null/undefined).
+      async all() { throw fault.value; },
+      async first() { throw fault.value; },
+    });
+    return wrap(prepare(sql));
+  };
+  const read = async prefix => {
+    invalidateFileList();
+    const query = new URLSearchParams({prefix,includeStats:'1',includeFolders:'1'});
+    const ctx = {env, data:{}, request:new Request('https://fixture.invalid/api/manage/list?' + query,
+      {headers:{Authorization:'Basic ' + btoa('fixture-admin:fixture-pass')}})};
+    ctx.next = () => onRequest(ctx);
+    const response = await rootMiddleware({...ctx,next:()=>manageMiddleware[0]({...ctx,next:()=>manageMiddleware[1](ctx)})});
+    return {status:response.status,cache:response.headers.get('Cache-Control'),body:await response.json()};
+  };
+  const filePrefix = 'r2:prefix-', markerPrefix = 'folder:marked';
+  const file = await read(filePrefix), marker = await read(markerPrefix), empty = await read('r2:no-match');
+  check('真实管理 HTTP 对照：文件前缀有文件和目录、标记前缀有空目录、无匹配是真实空',
+    file.status===200 && file.body.source==='d1' && file.body.total===1 && file.body.keys[0]?.name==='r2:prefix-new' &&
+    file.body.stats.total===1 && file.body.folders.some(f=>f.path==='docs/sub'&&f.fileCount===1) &&
+    marker.status===200 && marker.body.total===0 && marker.body.stats.total===0 &&
+    marker.body.folders.some(f=>f.path==='marked/empty'&&f.fileCount===0) &&
+    empty.status===200 && empty.body.source==='d1' && empty.body.total===0 && empty.body.stats.total===0 &&
+    empty.body.keys.length===0 && empty.body.folders.length===0);
+  for (const kind of ['count','page','folders','markers','stats']) {
+    const prefix = kind === 'markers' ? markerPrefix : filePrefix;
+    const expected = kind === 'markers' ? marker.body : file.body;
+    for (const [label, sync, value] of [
+      ['同步字符串抛出', true, 'fixture non-Error'],
+      ['异步 null 拒绝', false, null],
+      ['异步 undefined 拒绝', false, undefined],
+    ]) {
+      const before = injected;
+      fault = {kind,sync,value};
+      const failed = await read(prefix);
+      check('已接管前缀 '+kind+' '+label+'：实际异常返回503 no-store，不返回部分或伪空数据',
+        injected===before+1 && failed.status===503 && failed.cache?.includes('no-store') &&
+          typeof failed.body.error==='string' && failed.body.keys===undefined && failed.body.folders===undefined &&
+          failed.body.total===undefined && failed.body.stats===undefined,
+        JSON.stringify(failed));
+      fault = null;
+      const recovered = await read(prefix);
+      check('已接管前缀 '+kind+' '+label+' 后恢复原真实结果',
+        recovered.status===200 && JSON.stringify(recovered.body)===JSON.stringify(expected));
+    }
+  }
+  check('异常与恢复始终零 KV list，实际 D1 数据和接管标记原样保留',
+    scans===0 && JSON.stringify(env._db.prepare('SELECT * FROM files ORDER BY id').all())===snapshot &&
+    kv.has('config:d1-authority'));
+  env._db.close();
 }
 {
   const env=makeEnv();
