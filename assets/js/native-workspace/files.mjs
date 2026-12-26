@@ -811,7 +811,15 @@ export const FilesView = {
       filterOpen.value=!filterOpen.value;
       if(filterOpen.value)void Vue.nextTick(()=>browser.document.querySelector('#nf-file-filters :is(.kv-choice-trigger,select)')?.focus({preventScroll:true}));
     };
-    const applySort=next=>{if(next!==sort.value&&Object.hasOwn(fileSorts,next))change({sort:next});};
+    const applySort=next=>{
+      if(next===sort.value||!Object.hasOwn(fileSorts,next))return;
+      change({sort:next});
+      if(workspace.route.sort!==next)return;
+      // Remember explicit choices in the existing local preference. Reading a
+      // bookmark or restoring history must not overwrite the device default.
+      rememberedSort.value=next;
+      try{localStorage.setItem('sort',next);}catch{/* preference optional */}
+    };
     const viewChoices=compact=>h('div',{class:'kv-segment nf-view-toggle',role:'group','aria-label':'显示选项'},[['grid','平铺视图'],['list','列表视图']].map(([id,label])=>
       button(compact?[glyph(id),h('span',label)]:glyph(id),e=>{if(compact)menu.close(true);switchMode(id,e);},{class:'kv-segment__item','aria-label':label,title:label,'aria-pressed':String(mode.value===id)})));
     const mobileTools=()=>h('div',{class:'nf-mobile-tools',role:'group','aria-label':'文件显示设置'},[
