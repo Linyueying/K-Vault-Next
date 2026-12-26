@@ -1,7 +1,8 @@
 // @ts-check
 // Gate the public bundle URL before any provider, conditional/HEAD, thumbnail or shared-cache path.
 import { parseBundleMember, resolveBundleMember } from '../bundle-member.js';
-import { hasBundleVisitorKey, hasBundleVisitor, issueBundleVisitor, visitorPassword } from '../bundle-visitor.js';
+import { hasBundleVisitor, issueBundleVisitor, visitorPassword } from '../bundle-visitor.js';
+import { readBundleVisitorKey } from '../bundle-visitor-key.js';
 import { readBundle, isBundleExpired } from '../share-bundle.js';
 import { checkFilePassword, checkBundlePassword } from '../public-share-password.js';
 import { getThumb } from '../thumb-store.js';
@@ -33,7 +34,7 @@ function denied(result,label) {
   if(result.state === 'invalid') return errorResponse(label + ' password invalid',403);
   return null;
 }
-const unavailable = () => errorResponse('Protected bundle access requires FILE_URL_SECRET',503);
+const unavailable = () => errorResponse('Protected bundle access requires a configured or initialized signing key',503);
 
 /** @param {Parameters<typeof readBundle>[0]} env @param {Request} request @param {string} path
  * @param {(hit:Lookup,request:Request)=>Promise<Response>} stream @returns {Promise<Response>} */
@@ -53,28 +54,29 @@ export async function serveBundleMember(env,request,path,stream) {
     const bundle = await readBundle(env,target.slug);
     if (!bundle) return errorResponse('Bundle not found',404);
     if (isBundleExpired(bundle)) return errorResponse('Bundle link has expired',410);
+    const visitorKey=await readBundleVisitorKey(env);
     if (bundle.passwordHash) {
-      if (!hasBundleVisitorKey(env)) return unavailable();
-      if (!await hasBundleVisitor(request,env,bundle)) {
+      if (visitorKey.kind==='public') return unavailable();
+      if (!await hasBundleVisitor(request,visitorKey,bundle)) {
         // API clients may supply an explicit header. A copied member URL is not a password credential.
         const reject = denied(await checkBundlePassword(request,bundle,visitorPassword(request,'Share')),'Bundle');
         if (reject) return reject;
       }
     }
 
-    const hit = await resolveBundleMember(env,bundle,target);
+    const hit = await resolveBundleMember(env,bundle,target,visitorKey);
     const meta = hit?.record?.metadata;
     if (!meta) return errorResponse('Bundle member not found',404);
     if (Number(meta.shareExpiresAt || 0) > 0 && Date.now() > Number(meta.shareExpiresAt)) return errorResponse('File link has expired',410);
     const lock = meta.sharePasswordHash ? {key:hit.kvKey,hash:meta.sharePasswordHash,salt:meta.sharePasswordSalt || ''} : null;
-    if (lock && (unlock || !await hasBundleVisitor(request,env,bundle,lock))) {
+    if (lock && (unlock || !await hasBundleVisitor(request,visitorKey,bundle,lock))) {
       const reject = denied(await checkFilePassword(request,hit.kvKey,meta,visitorPassword(request,'File')),'File');
       if (reject) return reject;
     }
     if (unlock) {
       if (!lock) return new Response(null,{status:204});
-      if (!hasBundleVisitorKey(env)) return unavailable();
-      return new Response(null,{status:204,headers:{'Set-Cookie':await issueBundleVisitor(request,env,bundle,lock)}});
+      if (visitorKey.kind==='public') return unavailable();
+      return new Response(null,{status:204,headers:{'Set-Cookie':await issueBundleVisitor(request,visitorKey,bundle,lock)}});
     }
 
     if (url.searchParams.get('thumbnail') === '1') {

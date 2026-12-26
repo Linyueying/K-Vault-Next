@@ -6,7 +6,7 @@ const count=v=>typeof v==='number' && Number.isFinite(v) && v>=0?v:null;
 const safeText=(v,max)=>typeof v==='string'?v.slice(0,max):'';
 const opsLabels={read:'读取',write:'写入',delete:'删除',list:'列举',classA:'A 类操作',classB:'B 类操作',rowsRead:'读取行',rowsWritten:'写入行'};
 // Known business tables only: arbitrary SQL/error/provider text is not a display label.
-export const USAGE_TABLES=Object.freeze(('files bundles bundle_files api_tokens token_stats pastes audit_logs airdrop_sessions airdrop_stats file_thumbs api_idempotency '+
+export const USAGE_TABLES=Object.freeze(('files bundles bundle_files bundle_visitor_key api_tokens token_stats pastes audit_logs airdrop_sessions airdrop_stats file_thumbs api_idempotency '+
   'airdrop_join_limits show_entries upload_parts vault_records telegram_upload_guards webdav_mount file_trash_mirror auth_sessions auth_passkeys auth_passkey_transactions folder_trash '+
   'deployment_d1_upgrade deployment_d1_imported airdrop_temp_cleanup file_r2_moves telegram_upload_cooldowns telegram_upload_sessions telegram_channel_permits collect_bucket '+
   'collect_links collect_entries collect_multipart collect_multipart_parts collect_preferences staged_upload_sessions guest_upload_daily airdrop_room_daily').split(' '));

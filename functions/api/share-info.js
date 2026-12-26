@@ -35,7 +35,8 @@
  */
 
 import { bundleMemberUrl } from '../utils/bundle-member.js';
-import { hasBundleVisitorKey, issueBundleVisitor, visitorPassword } from '../utils/bundle-visitor.js';
+import { issueBundleVisitor, visitorPassword } from '../utils/bundle-visitor.js';
+import { readBundleVisitorKey } from '../utils/bundle-visitor-key.js';
 import { deriveIndexId, getRecordWithKey, tryReadAuthoritativeBundleMembers } from '../utils/file-record.js';
 import { d1Unavailable, isD1Required } from '../utils/d1-authority.js';
 import { getFileRecord, isD1Enabled } from '../utils/metadata-d1.js';
@@ -259,8 +260,9 @@ async function respondBundle(env, slug, url, request) {
     }
 
 
-    if (bundle.passwordHash && !hasBundleVisitorKey(env)) {
-      return jsonResponse({error:'BUNDLE_VISITOR_KEY_REQUIRED',message:'密码合集尚未配置访问签名密钥，请联系分享者配置 FILE_URL_SECRET。'},503);
+    const visitorKey=await readBundleVisitorKey(env);
+    if (bundle.passwordHash && visitorKey.kind==='public') {
+      return jsonResponse({error:'BUNDLE_VISITOR_KEY_REQUIRED',message:'密码合集尚未初始化访问签名密钥，请联系分享者保存合集设置或配置 FILE_URL_SECRET。'},503);
     }
 
     // ---------- 4. 组装成员清单 ----------
@@ -277,7 +279,7 @@ async function respondBundle(env, slug, url, request) {
           fileType: member.metadata.fileType || 'document',
           telegramChunked: member.metadata.telegramChunked === true,
           memberPasswordRequired: Boolean(member.metadata.sharePasswordHash),
-          fileUrl: await bundleMemberUrl(env,bundle,member.name,member.bundleRow ? 'd'+member.bundleRow : 'k'+index),
+          fileUrl: await bundleMemberUrl(env,bundle,member.name,member.bundleRow ? 'd'+member.bundleRow : 'k'+index,visitorKey),
         });
       }
     } else {
@@ -298,7 +300,7 @@ async function respondBundle(env, slug, url, request) {
             fileType: record.metadata.fileType || 'document',
             telegramChunked: record.metadata.telegramChunked === true,
             memberPasswordRequired: Boolean(record.metadata.sharePasswordHash),
-            fileUrl: await bundleMemberUrl(env,bundle,fileId,'s'+index),
+            fileUrl: await bundleMemberUrl(env,bundle,fileId,'s'+index,visitorKey),
           });
         } catch (error) {
           if (authoritative) throw error;
@@ -343,11 +345,12 @@ async function respondBundle(env, slug, url, request) {
       expiresAt: bundle.expiresAt || null,
       passwordProtected: Boolean(bundle.passwordHash),
       createdAt: bundle.createdAt || null,
-    },200,bundle.passwordHash ? {'Set-Cookie':await issueBundleVisitor(request,env,bundle)} : {});
+    },200,bundle.passwordHash ? {'Set-Cookie':await issueBundleVisitor(request,visitorKey,bundle)} : {});
   } catch (error) {
     if (error?.code === 'D1_UNAVAILABLE') {
       return jsonResponse({ error: error.code, message: error.message }, 503);
     }
+    if(error?.code==='BUNDLE_VISITOR_KEY_UNAVAILABLE') return jsonResponse({error:error.code,message:error.message},503);
     console.error('share-info bundle error:', error);
     return jsonResponse(
       { error: 'SHARE_INFO_FAILED', message: '分享信息获取失败。' },

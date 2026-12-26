@@ -8,13 +8,16 @@ import {extname} from 'node:path';
 import {createFixture,fixtures,groupPass,memberPass} from './bundle-member-fixture.mjs';
 import {onRequest as middleware} from '../functions/_middleware.js';
 import {onRequest as shortlink} from '../functions/s/[slug].js';
+import {onRequest as manageAuth} from '../functions/api/manage/_middleware.js';
+import {onRequest as manageBundle} from '../functions/api/manage/share-bundle.js';
 
 const required=process.env.KVAULT_FIRST_PAINT_BROWSER || process.env.KVAULT_PLAYWRIGHT_MODULE;
-test('browser: scoped share member password, thumbnail, preview, download and independent file lock', {
+for(const keyMode of ['explicit v1','automatic D1 v2'])test('browser: scoped share member password, thumbnail, preview, download and independent file lock ('+keyMode+')', {
   skip:!required && 'Set KVAULT_PLAYWRIGHT_MODULE to run Chromium',
 },async t=>{
   const {chromium}=await import(process.env.KVAULT_PLAYWRIGHT_MODULE || 'playwright-core');
-  const f=await createFixture(); t.after(f.close);
+  const automatic=keyMode==='automatic D1 v2';
+  const f=await createFixture(automatic?{secret:''}:{}); t.after(f.close);
   const types={'.html':'text/html; charset=utf-8','.mjs':'text/javascript','.js':'text/javascript','.css':'text/css',
     '.woff2':'font/woff2','.woff':'font/woff','.png':'image/png','.ico':'image/x-icon','.svg':'image/svg+xml'};
   const log=[];
@@ -42,6 +45,28 @@ test('browser: scoped share member password, thumbnail, preview, download and in
   t.after(()=>{server.closeAllConnections();return new Promise(resolve=>server.close(resolve));});
   const browser=await chromium.launch({executablePath:process.env.CHROME_PATH,args:['--no-sandbox','--disable-dev-shm-usage']});
   t.after(()=>browser.close());
+  if(automatic){
+    await t.test('pending protected bundle asks the sharer to save settings, not the visitor to configure a secret',async t=>{
+      const context=await browser.newContext();t.after(()=>context.close());
+      await context.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
+      const page=await context.newPage();page.setDefaultTimeout(7000);
+      await page.goto(origin+'/s/scope-a');
+      await page.getByPlaceholder('访问密码').fill(groupPass);
+      await page.getByRole('button',{name:'解锁',exact:true}).click();
+      await page.getByText(/请联系分享者重新保存合集设置/).waitFor();
+      assert.equal(f.env._db.prepare('SELECT state FROM bundle_visitor_key').get().state,0);
+    });
+    // Legitimate local operator saves the existing bundle through actual root
+    // and management authentication. Never initialize in a visitor request.
+    Object.assign(f.env,{BASIC_USER:'fixture-admin',BASIC_PASS:'synthetic-local-password'});
+    const request=new Request(origin+'/api/manage/share-bundle',{method:'POST',
+      headers:{'Content-Type':'application/json','Authorization':'Basic '+btoa('fixture-admin:synthetic-local-password'),'Origin':origin},
+      body:JSON.stringify({action:'update',slug:'scope-a'})});
+    const route={request,env:f.env,params:{},data:{},waitUntil(){},next:()=>manageBundle(route)};
+    const result=await middleware({...route,next:()=>manageAuth[0]({...route,next:()=>manageAuth[1](route)})});
+    assert.equal(result.status,200);
+    assert.equal(f.env._db.prepare('SELECT state FROM bundle_visitor_key').get().state,1);
+  }
   for(const [device,options] of Object.entries({
     desktop:{viewport:{width:1280,height:800}},
     mobile:{viewport:{width:390,height:844},hasTouch:true,isMobile:true},
@@ -62,6 +87,8 @@ test('browser: scoped share member password, thumbnail, preview, download and in
     const browserCookie=(await context.cookies()).find(c=>c.name==='kv_bundle_visit');
     assert.ok(browserCookie?.httpOnly && browserCookie.secure && browserCookie.sameSite==='Strict');
     assert.equal(browserCookie.path,'/file/__kvault_internal/bundle/scope-a/');
+    assert.equal(browserCookie.value.startsWith('v2.'),automatic);
+    assert.equal(memberPath.includes('.v2.'),automatic);
     assert.equal(await page.evaluate(()=>document.cookie.includes('kv_bundle_visit')),false);
     await imageRow.getByRole('button',{name:'预览 '+fixtures[0].name}).click();
     await page.locator('dialog.ql-dialog[open]').waitFor();

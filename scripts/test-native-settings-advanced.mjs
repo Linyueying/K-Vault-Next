@@ -157,6 +157,8 @@ test('usage and Airdrop reports use local handlers on explicit open, no live pro
     const a=await lane(t,'storage');await a.hub.open('usage');assert.ok(a.hub.s.loaded,a.hub.s.message);
     const d1=a.hub.s.data.sources.find(s=>s.label==='D1');assert.ok(d1.tables.some(r=>r.name==='files'&&r.rows===0));
     assert.deepEqual([...USAGE_TABLES].sort(),TABLES.filter(x=>x!=='schema_migrations').sort());
+    assert.deepEqual(d1.tables.find(r=>r.name==='bundle_visitor_key'),{name:'bundle_visitor_key',rows:1});
+    assert.equal(JSON.stringify(d1).includes('signing_key'),false);
     assert.equal(d1.analyticsUnavailable,true);assert.equal(d1.details.find(m=>m.label==='读查询次数').value,null);
     const b=await lane(t,'security');await b.hub.open('airdrop',{range:30});assert.ok(b.hub.s.data.loaded);
     assert.equal(b.hub.s.data.range,30);assert.equal(b.hub.s.data.total,0);b.hub.prepare('clear');assert.ok(b.hub.s.review.includes('所有'));

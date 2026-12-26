@@ -53,6 +53,7 @@ import { listAllKeys, shouldIncludeKey, normalizeKey, normalizeFolderPath } from
 import { handleApiPreflight } from '../../utils/cors.js';
 import { listAuthoritativeFolderSnapshotKeys } from '../../utils/file-record.js';
 import { hasD1Binding } from '../../utils/d1-authority.js';
+import { ensureBundleVisitorKey } from '../../utils/bundle-visitor-key.js';
 
 const VALID_ACTIONS = new Set(['create', 'update', 'revoke']);
 
@@ -116,6 +117,7 @@ export async function onRequest(context) {
       return jsonResponse({success:false,error:error.code,message:error.message},409);
     }
     if(error?.code==='D1_UNAVAILABLE') return jsonResponse({success:false,error:error.code,message:'合集操作未确认，请刷新分享列表核对后再操作。'},503);
+    if(error?.code==='BUNDLE_VISITOR_KEY_UNAVAILABLE') return jsonResponse({success:false,error:error.code,message:error.message},503);
     console.error('Share bundle error:', error);
     return jsonResponse({ success: false, error: error?.message || 'Unknown error' }, 500);
   }
@@ -415,6 +417,9 @@ async function handleWrite(env, body, action) {
     }
   }
 
+  // Only this authorized, fully validated create/update can initialize the
+  // dedicated key. Public requests and revocation remain read-only for it.
+  await ensureBundleVisitorKey(env);
   let saved;
   try {
     // The old documented newSlug behavior is an alias copy, not an atomic

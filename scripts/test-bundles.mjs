@@ -88,6 +88,10 @@ function seedFile(env, { id, folder = null, name = 'f.png' }) {
 async function makeSnapshotEnv({ authoritative = true, force = false } = {}) {
   invalidateFileList();
   const env = makeEnv();
+  // These fixtures isolate snapshot/membership routing, not signing-key setup.
+  // Explicit local signing keeps that independent of the key initializer's
+  // stricter fresh-identity requirement (including the post-admission marker test).
+  env.FILE_URL_SECRET = 'synthetic-explicit-bundle-key';
   if (force) env.KVAULT_REQUIRE_D1 = '1';
   else if (authoritative) {
     env._db.prepare("INSERT INTO deployment_d1_upgrade(singleton,database_id,state,ready_at) VALUES(1,?,'{}',1)")
@@ -671,6 +675,8 @@ async function checkManagementBundleMemberSource() {
 
 async function makeBundleWriteEnv() {
   const env = makeEnv();
+  // The receipt injector concerns the bundle/member transaction, not key initialization.
+  env.FILE_URL_SECRET = 'synthetic-explicit-bundle-key';
   env.KVAULT_REQUIRE_D1 = '1';
   for (const id of ['one', 'two', 'three']) seedFile(env, { id, folder: 'docs', name: id + '.png' });
   if (!(await ensureSchema(env)).ok) throw new Error('fixture schema unavailable');
@@ -1110,6 +1116,9 @@ async function main() {
   console.log('[K] 分享页批量读取已确认由 D1 管理的文件快照');
   {
     const env = makeEnv();
+    // This direct historical fixture toggles strict routing without performing
+    // an operational takeover. Its independent explicit key preserves old reads.
+    env.FILE_URL_SECRET = 'synthetic-explicit-bundle-key';
     env.KVAULT_REQUIRE_D1 = '1';
     for (const id of ['first', 'second', 'trashed', 'broken']) seedFile(env, { id, name: id });
     env._db.prepare('UPDATE files SET trashed_at = 1000 WHERE id = ?').run('trashed');

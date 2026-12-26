@@ -1603,7 +1603,11 @@ setTimeout(function () {
         var data = body || {};
 
         if (status === 503 && data.error === 'BUNDLE_VISITOR_KEY_REQUIRED') {
-          this.showError('合集暂不可用', '请联系分享者配置 FILE_URL_SECRET 后再试。');
+          this.showError('合集暂不可用', '请联系分享者重新保存合集设置，或配置 FILE_URL_SECRET 后再试。');
+          return;
+        }
+        if (status === 503 && data.error === 'BUNDLE_VISITOR_KEY_UNAVAILABLE') {
+          this.showError('合集暂不可用', '访问签名密钥暂不可用，请联系分享者检查原数据库或密钥配置。');
           return;
         }
         if (status === 200) {
