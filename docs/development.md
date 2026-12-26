@@ -46,7 +46,9 @@ npx wrangler pages dev ./ \
 - **作用范围：** 票据是按路径隔离的 host-only、HttpOnly、Secure、SameSite=Strict Cookie，最长 12 小时且不超过合集有效期。改密码、撤销合集、移除成员或移出实时目录后，后续请求重新判定。不能撤回已经下载或已开始响应的字节，不能让文件过去独立公开的地址变成私有。需要文件本身受限时，应同时配置独立文件保护。没有做全盘私有化、删除旧链接或数据迁移。
 - **兼容与回退：** 旧独立 `/file/:id`（包括已有单文件保护）继续走原有契约。D1 实时目录用受当前目录条件约束的索引点查；D1 行号只是定位提示，不是独立文件 ID 或授权。普通 HTTP 请求必须通过 D1 接管门禁，不退回旧 KV；旧内部兼容工具读取 KV 时仍需复核当前元数据，跨节点延迟受 KV 最终一致性约束。回退此代码保留文件和新增密钥表，不应删除表或回写密钥；不支持相应版本的旧代码无法读取新版成员地址，旧页面会重新显示旧式文件地址，因此回退不保留新的合集访问保证。
 
-本地真实 Workerd 验收可运行 [合集密钥隔离演练](../scripts/verify/bundle-visitor-key-local.mjs)（`node scripts/verify/bundle-visitor-key-local.mjs`，使用临时 D1/KV/R2；不连接真实 Cloudflare 资源）。
+与显式环境密钥相比，自动模式每个已准入的合集读取还要重新读取两项 KV 权威/维护标记并查询实际 D1 身份和密钥状态（本地回环夹具额外两次 KV 读取、两次 D1 查询，不跨请求缓存）。多路 Range 较多时应评估目标套餐配额和延迟，显式环境密钥可减少这部分读取。
+
+本地真实 Workerd 验收可运行 [合集密钥隔离演练](../scripts/verify/bundle-visitor-key-local.mjs)（`node scripts/verify/bundle-visitor-key-local.mjs`）。演练停止临时 Workerd 后复制完整 D1/KV/R2，再恢复至独立临时目录并核对原密钥、站点身份、票据和文件哈希，也核对初始化前的旧备份无法恢复后续票据。这是隔离的本地备份证据，并非真实 Cloudflare 资源、计费或远程恢复验收。
 
 Telegram 虚拟分片只有在保存分片凭据后才确认成功。D1 通过自动迁移的
 `telegram_upload_guards` 表协调分片、完成和取消；旧版 KV 兼容协议中，完成链接仍固定，

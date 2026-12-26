@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {createHash,randomBytes} from 'node:crypto';
-import {mkdtemp,rm,writeFile} from 'node:fs/promises';
+import {cp,mkdir,mkdtemp,rm,writeFile} from 'node:fs/promises';
 import {createRequire} from 'node:module';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
@@ -26,17 +26,28 @@ const groupHeader={'X-Share-Password':group};
 const visitorCookie=response=>response.headers.get('set-cookie')?.split(';',1)[0] || '';
 let worker,unexpected=0;
 const adminPath='/api/manage/share-bundle',upgrade='/api/admin/d1-upgrade';
-async function start({explicit='',database=dbId,mode=''}={}) {
-  await worker?.dispose();
+async function stop(){
+  await worker?.dispose();worker=undefined;
+}
+// Copy a coherent, stopped-state snapshot of all three local bindings. Never
+// copy a live SQLite/WAL directory or overwrite the source/backup directory.
+async function copyState(from,to){
+  assert.ok(from===temp||from.startsWith(temp+'/'));
+  assert.ok(to.startsWith(temp+'/')&&from!==to);
+  await mkdir(to);
+  for(const name of ['d1','kv','r2']) await cp(join(from,name),join(to,name),{recursive:true,errorOnExist:true,force:false});
+}
+async function start({explicit='',database=dbId,mode='',persistRoot=temp}={}) {
+  await stop();
   worker=new Miniflare({
     modules:true,modulesRoot:out,rootPath:temp,scriptPath:join(out,mode?'fault-wrapper.js':'index.js'),
     modulesRules:[{type:'ESModule',include:['**/*.js']}],
     host:'127.0.0.1',cf:false,compatibilityDate:'2026-05-03',compatibilityFlags:['enable_request_signal'],
     bindings:{BASIC_USER:user,BASIC_PASS:pass,...(explicit?{FILE_URL_SECRET:explicit}:{}),
       ...(mode?{FIXTURE_KEY_WRITE_FAULT:mode}:{})},
-    kvNamespaces:{img_url:'0000000000000000000000000000006a'},kvPersist:join(temp,'kv'),
-    d1Databases:{DB:database},d1Persist:join(temp,'d1'),
-    r2Buckets:{R2_BUCKET:'bundle-visitor-key-fixture'},r2Persist:join(temp,'r2'),
+    kvNamespaces:{img_url:'0000000000000000000000000000006a'},kvPersist:join(persistRoot,'kv'),
+    d1Databases:{DB:database},d1Persist:join(persistRoot,'d1'),
+    r2Buckets:{R2_BUCKET:'bundle-visitor-key-fixture'},r2Persist:join(persistRoot,'r2'),
     serviceBindings:{ASSETS:()=>new Response(null,{status:404})},
     outboundService:()=>{unexpected++;return new Response(null,{status:502});}
   });
@@ -133,6 +144,11 @@ try {
   await checkBytes(explicitPath,payload,{Cookie:explicitCookie});
   await assertPending();
   console.log('PASS real Workerd explicit config v1 with actual D1 takeover, uploads and scoped bytes; dedicated key pending');
+  // Snapshot the actual site before key initialization, including its old
+  // protected/public bundle records rather than synthesizing fresh data.
+  const beforeBackup=join(temp,'before-key-backup');
+  await stop();
+  await copyState(temp,beforeBackup);
 
   await start();
   status(await list('legacy-protected',groupHeader),503,'legacy protected pending');
@@ -197,7 +213,46 @@ try {
   await start();await checkBytes(path,payload,{Cookie:cookie});
   assert.equal(unexpected,0);
   console.log('PASS real Workerd wrong empty D1 binding refuses reads/writes/schema creation; original storage restoration and explicit v1 config continuity; D1 key unchanged; unexpected outbound=0');
+
+  const activeBackup=join(temp,'active-key-backup'),activeRestore=join(temp,'active-key-restored');
+  const beforeRestore=join(temp,'before-key-restored');
+  await stop();
+  await copyState(temp,activeBackup); // original complete site -> immutable local backup
+  await copyState(activeBackup,activeRestore); // backup -> separate restored state
+  await start({persistRoot:activeRestore});
+  const restoredIdentity=await (await db()).prepare('SELECT database_id,ready_at FROM deployment_d1_upgrade WHERE singleton=1').first();
+  assert.equal(restoredIdentity.database_id,key.database_id);
+  assert.ok(restoredIdentity.ready_at>0);
+  const restoredKv=await worker.getKVNamespace('img_url');
+  assert.equal((await restoredKv.get('config:d1-authority','json')).databaseId,key.database_id);
+  assert.deepEqual(await keyRow(),key);
+  await checkBytes(path,payload,{Cookie:cookie});
+  await checkBytes(memberPath,lockedBytes,{Cookie:cookie+'; '+visitorCookie(unlock)});
+  await checkBytes(oldPublic,payload);
+  console.log('PASS real Workerd coherent stopped D1/KV/R2 backup restored into a separate local state; owner, original key, v2/member grants and stored hashes all match');
+
+  await stop();
+  await copyState(beforeBackup,beforeRestore);
+  await start({persistRoot:beforeRestore});
+  await assertPending();
+  status(await list('legacy-protected',groupHeader),503,'pre-key backup cannot restore later grant');
+  status(await request(path,{headers:{Cookie:cookie}}),503,'old v2 unavailable before explicit initialization');
+  await checkBytes(oldPublic,payload);
+  await assertPending();
+  status(await update('legacy-protected'),200,'explicit admin initializes restored pre-key state');
+  const replacement=await keyRow();
+  assert.equal(replacement.state,1);assert.notEqual(replacement.signing_key,key.signing_key);
+  assert.equal(replacement.database_id,key.database_id);
+  status(await request(path,{headers:{Cookie:cookie}}),401,'old grant is not valid for different key');
+  const refreshed=await list('legacy-protected',groupHeader),freshPath=await pathFor(refreshed.clone(),'normal.txt');
+  assert.notEqual(generation(freshPath),generation(path));
+  status(await request(path,{headers:{Cookie:visitorCookie(refreshed)}}),404,'pre-key restore cannot regenerate original locator');
+  await checkBytes(freshPath,payload,{Cookie:visitorCookie(refreshed)});
+  // The recovery target never modified the source or either backup.
+  await start();assert.deepEqual(await keyRow(),key);await checkBytes(path,payload,{Cookie:cookie});
+  assert.equal(unexpected,0);
+  console.log('PASS real Workerd older pre-key backup needs explicit admin initialization, cannot reproduce original v2 grant/locator; new authorized receipt works and source state remains intact; external=0');
 }finally{
-  try {await worker?.dispose();}
+  try {await stop();}
   finally{await rm(temp,{recursive:true,force:true});}
 }
