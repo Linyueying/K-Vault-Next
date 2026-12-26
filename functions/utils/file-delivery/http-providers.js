@@ -7,6 +7,7 @@ import { getGitHubFile } from '../github.js';
 import { getHuggingFaceFile } from '../huggingface.js';
 import { createS3Client } from '../s3client.js';
 import { getWebDAVFile, headWebDAVFile } from '../webdav.js';
+import { matchesIfRange } from './conditions.js';
 import {
   addResponseHeaders,
   errorResponse,
@@ -45,8 +46,12 @@ export async function handleS3File(context, fileId, record) {
     }
   }
 
+  // The route publishes its own metadata-derived validators, not the S3 object's ETag.
+  // On a stale If-Range, fetch the current complete object rather than its new tail.
   const rangeHeader = request.headers.get('Range');
-  const upstream = await s3.getObject(s3Key, rangeHeader ? { range: rangeHeader } : {});
+  const range = rangeHeader && matchesIfRange(request.headers.get('If-Range'),
+    context.__kvEntityTag, context.__kvLastModifiedMs) ? rangeHeader : null;
+  const upstream = await s3.getObject(s3Key, range ? { range } : {});
 
   if (!upstream) return errorResponse('File not found in S3', 404);
 
