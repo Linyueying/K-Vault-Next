@@ -2380,7 +2380,7 @@
         }
         publish("update", patch);
       },
-      finish: function (outcome, writable, reviewRoute, retry) {
+      finish: function (outcome, writable, reviewRoute, retry, knownTotal) {
         if (outcome.kind === "duplicate") { discard("已有下载任务，未重复启动"); return; }
         queued = false;
         if (!handle) return;
@@ -2390,7 +2390,10 @@
           patch = { status: "done", bytes: outcome.size, total: outcome.size, progress: 100,
             detail: writable ? "已写入所选文件" : "已接收完整文件，保存位置请查看浏览器下载记录" };
         } else if (kind === "handed-off" || kind === "guided") {
+          // An ordinary size-budget handoff can already know the actual file length.
+          // Preserve that observation without marking any bytes received or saved.
           patch = { status: "handed-off", progress: null,
+            ...(Number.isSafeInteger(knownTotal) && knownTotal > 0 ? { total: knownTotal } : {}),
             detail: kind === "guided" ? "请在系统浏览器继续下载，当前页面无法获取进度"
               : outcome.method === "telegram-live" ? "已交付浏览器，请在下载列表查看保存结果"
               : outcome.method === "blob" ? "文件已交给浏览器保存，请查看下载记录"
@@ -2527,9 +2530,9 @@
       var key = null;
       var live = false;
 
-      function result(kind, detail) {
+      function result(kind, detail, knownTotal) {
         var outcome = Object.assign({ kind: kind }, detail);
-        observation?.finish(outcome, writable, reviewRoute, !url || input.loadBlob || input.blob != null ? null : function () { return schedule(input); });
+        observation?.finish(outcome, writable, reviewRoute, !url || input.loadBlob || input.blob != null ? null : function () { return schedule(input); }, knownTotal);
         return outcome;
       }
 
@@ -2700,7 +2703,8 @@
             ? "文件已不在 Telegram，已切换浏览器原生下载"
             : "已切换浏览器原生下载，请查看浏览器下载记录";
           note(explanation, "info", undefined, true);
-          return result("handed-off", { method: "native", reason: answer.reason, message: explanation });
+          return result("handed-off", { method: "native", reason: answer.reason, message: explanation },
+            answer.reason === "exceeds-blob-budget" ? answer.totalBytes : undefined);
         }
         note("下载完成", "success", undefined, true);
         return result("saved", { size: answer.size, details: answer });

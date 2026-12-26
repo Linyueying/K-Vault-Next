@@ -494,6 +494,26 @@ test('the admin card pauses, resumes and cancels the same Range job without fall
   assert.equal(page.calls.filter(r => r.method === 'HEAD').length, 1);
 });
 
+test('ordinary browser fallback shows the confirmed size instead of stale listing metadata', async () => {
+  const center = downloadHistory();
+  const page = testPage({ path: '/admin/files', center, respond: req => {
+    assert.equal(req.method, 'HEAD');
+    return new Response(null, { headers: { 'Content-Length': String(largeFile), 'X-KVault-Storage': 'r2' } });
+  } });
+  const result = await page.run({ url: '/file/ordinary-large.bin', fileName: 'ordinary-large.bin',
+    accelerated: true, size: 42, file: { metadata: { storageType: 'r2', fileSize: 42 } } });
+  assert.deepEqual([result.kind, result.method, result.reason], ['handed-off', 'native', 'exceeds-blob-budget']);
+  assert.equal(Object.hasOwn(result, 'size'), false, 'presentation does not change the native handoff outcome');
+  assert.deepEqual(page.calls.map(call => call.method), ['HEAD']);
+  assert.equal(page.anchors.length, 1);
+  assert.equal(page.anchors[0].download, 'ordinary-large.bin');
+  assert.equal(center.rows.length, 1);
+  const row = center.rows[0];
+  assert.deepEqual([row.total, row.status, row.progress], [largeFile, 'handed-off', null]);
+  assert.equal(row.bytes, undefined, 'no managed bytes were received');
+  assert.match(row.detail, /浏览器下载记录/);
+});
+
 test('ordinary local writer failure preserves the known save error in transfer feedback', async () => {
   for (const [fault, detail] of [
     [new DOMException('local fixture pressure', 'QuotaExceededError'), /可用存储不足.*保存位置/],
