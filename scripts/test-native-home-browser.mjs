@@ -908,6 +908,53 @@ test('browser: desktop search clears the real list, restores history and respect
   } finally {await browser.close();}
 });
 
+test('browser: clearing an empty local search preserves the directory and a usable keyboard focus',
+  {skip:!enabled,timeout:35_000},async t=>{
+  const browser=await createBrowser();
+  try {
+    for(const width of [390,1440])await t.test(String(width),async()=>{
+      const {page,ctx,errors}=await pageFixture(browser,{width,theme:width===390?'dark':'light'});
+      try {
+        page.setDefaultTimeout(5000);
+        const path='学习笔记',term='无匹配关键字';
+        const reads=[];
+        await page.route('**/api/manage/folders',r=>r.fulfill({json:{folders:[{path,fileCount:1}]}}));
+        await page.route('**/api/manage/list?*',r=>{
+          const p=new URL(r.request().url()).searchParams;reads.push([p.get('folder'),p.get('scope'),p.get('q')]);
+          const keys=!p.has('q')&&p.get('folder')===path?[{name:'notes.txt',metadata:{fileName:'学习笔记.txt',folderPath:path,storageType:'r2',TimeStamp:1000,fileSize:5}}]:[];
+          return r.fulfill({json:{keys,after:null}});
+        });
+        await page.goto(origin+'/?view=files&folder='+encodeURIComponent(path)+'&q='+encodeURIComponent(term));
+        const files=page.locator('.nf-browser'),field=files.getByRole('searchbox',{name:'搜索文件名'}),toggle=files.getByRole('button',{name:'展开搜索',exact:true});
+        const missing=files.getByText('没有匹配的文件',{exact:true}),row=files.getByText('学习笔记.txt',{exact:true});
+        await missing.waitFor();
+        const active=()=>page.evaluate(()=>({tag:document.activeElement?.tagName,label:document.activeElement?.getAttribute('aria-label')}));
+        const snapshots=[];
+        await files.getByRole('button',{name:'清除',exact:true}).press('Enter');
+        await row.waitFor();
+        snapshots.push(await active());
+        const params=new URL(page.url()).searchParams;
+        assert.equal(params.get('folder'),path);
+        assert.equal(params.has('q'),false);
+        if(width<960)await toggle.press('Enter');
+        await field.fill(term);
+        await field.press('Enter');
+        await missing.waitFor();
+        await field.fill('');
+        await field.press('Enter');
+        await row.waitFor();
+        snapshots.push(await active());
+        assert.equal(new URL(page.url()).searchParams.get('folder'),path);
+        assert.equal(new URL(page.url()).searchParams.has('q'),false);
+        assert.deepEqual(reads,[[path,'folder',term],[path,'folder',null],[path,'folder',term],[path,'folder',null]]);
+        const expected=width<960?{tag:'BUTTON',label:'展开搜索'}:{tag:'INPUT',label:'搜索文件名'};
+        assert.deepEqual(snapshots,[expected,expected]);
+        assert.deepEqual(errors,[]);
+      }finally{await ctx.close();}
+    });
+  }finally{await browser.close();}
+});
+
 test('browser: changing only the file type keeps the submitted keyword and other all-library filters',
   {skip:!enabled,timeout:60_000},async t=>{
   const browser=await createBrowser();
