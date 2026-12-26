@@ -405,6 +405,8 @@ export const FilesView = {
     const entries = computed(() => {
       const term = route.value.q.trim().toLowerCase();
       const dirs = !showsFolders(route.value,cross.value) || !state.folderReady ? [] : (children.value.get(route.value.path) || []).filter(node => !term || node.name.toLowerCase().includes(term));
+      // Name descending applies to the displayed directories too, not the shared navigation tree.
+      if(sort.value==='nameDesc')dirs.sort((a,b)=>byName(b.name,a.name));
       const files = state.rows.slice().sort((a,b) => {
         const order=sort.value,field=order.startsWith('size')?'fileSize':'TimeStamp';
         const delta=order.startsWith('name')?0:(Number(a.metadata[field])||0)-(Number(b.metadata[field])||0);

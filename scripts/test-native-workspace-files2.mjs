@@ -264,6 +264,42 @@ test('vendored Vue render: native component routes, private actions, preview reu
   assert.equal(registry.download,null); assert.equal(button('下载'),undefined); assert.equal(registry.closed,true);
 });
 
+test('vendored Vue render: ordinary folder and file names both honor descending order, with directories first', async t => {
+  const sandbox={}; runInNewContext(readFileSync(new URL('../assets/vendor/vue.runtime.global.prod.js',import.meta.url),'utf8'),sandbox);
+  const {Vue}=sandbox;
+  const globals={Vue,KVault:{fileIconClass:()=> 'kv-file-icon',formatBytes:n=>n+' B',showToast(){}},
+    location:new URL('https://kv.test/')};
+  for(const [key,value] of Object.entries(globals)){
+    const old=Object.getOwnPropertyDescriptor(globalThis,key); Object.defineProperty(globalThis,key,{configurable:true,value});
+    t.after(()=>old?Object.defineProperty(globalThis,key,old):delete globalThis[key]);
+  }
+  const requests=[];
+  const folders=['资料10','资料2','资料1','资料2/子目录'].map(path=>({path,fileCount:0}));
+  const files=['文件10.txt','文件2.txt','文件1.txt'].map(name=>item(name));
+  const ws=Vue.reactive({route:{...home(),sort:'nameAsc'},auth:{status:'admin',epoch:1},
+    verifiedFetch:async url=>{requests.push(url);return response(url.includes('/folders')?{success:true,folders}:page(files));},
+    href(section,patch){return '/?'+new URLSearchParams({view:section,...patch});},
+    navigate(section,patch){Object.assign(this.route,patch,{section});},uploadTo(){}});
+  const effect=Vue.effectScope(); t.after(()=>effect.stop());
+  const render=effect.run(()=>FilesView.setup({workspace:ws,compact:false}));
+  function nodes(){const out=[];const visit=n=>{if(!n||typeof n!=='object')return;if(Array.isArray(n))return n.forEach(visit);
+    out.push(n);if(typeof n.children?.default==='function')visit(n.children.default());else visit(n.children);};visit(render());return out;}
+  const displayed=()=>nodes().filter(n=>n.type==='li'&&/^(dir:|file:)/u.test(n.key||'')).map(n=>n.key);
+  const ascending=['dir:资料1','dir:资料2','dir:资料10','file:文件1.txt','file:文件2.txt','file:文件10.txt'];
+  const descending=['dir:资料10','dir:资料2','dir:资料1','file:文件10.txt','file:文件2.txt','file:文件1.txt'];
+  const sort=async value=>{
+    const select=nodes().find(n=>n.type==='select'&&n.props['aria-label']==='排序方式');
+    select.props.onChange({currentTarget:{value}});await Vue.nextTick();
+    assert.equal(ws.route.sort,value);
+  };
+  await Vue.nextTick();await tick();assert.equal(requests.length,2);
+  assert.deepEqual(displayed(),ascending);
+  await sort('nameDesc');assert.deepEqual(displayed(),descending);
+  await sort('nameAsc');assert.deepEqual(displayed(),ascending);
+  await sort('dateDesc');assert.deepEqual(displayed(),ascending,'time order keeps the existing directory-first ascending names');
+  assert.equal(requests.length,2,'display sorting neither fetches another page nor reloads the tree');
+});
+
 async function waitForRead(requests,n) {
   for(let i=0;requests.length<n&&i<200;i++)await new Promise(resolve=>setTimeout(resolve,10));
   assert.equal(requests.length,n);
