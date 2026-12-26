@@ -966,6 +966,25 @@ test('upload capsules summarize bursts without private data and retire on cover 
   assert.equal(messages.length,2);
 });
 
+for(const mixed of [true,false])test('ordinary local size refusals are included in the upload capsule: '+(mixed?'mixed results':'all rejected'),async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const messages=[];
+  const options=[{...nodes[0],maxBytes:2,directThreshold:2,supportsChunkUpload:false}];
+  const f=rig({options,write:req=>req.reply([{src:'/file/ordinary-receipt',size:req.body.get('file').size}])});
+  f.ws.feedback=(...args)=>messages.push(args);
+  const files=[new File(['big'],'private-large.txt'),new File([mixed?'x':'more'],'another.txt')];
+  try{
+    await f.tx.drop(files,'ordinary');await f.tx.idle();
+    assert.deepEqual(f.tx.state.tasks.map(r=>r.status),mixed?['failed','done']:['failed','failed']);
+    assert.equal(f.xhrs.length,mixed?1:0);
+    assert.equal(f.receipts.length,mixed?1:0);
+    assert.match(f.tx.state.tasks[0].detail,/超过所选存储节点的上限/);
+    assert.deepEqual(messages,[]);
+    t.mock.timers.tick(250);
+    assert.deepEqual(messages,mixed?[['上传成功，1 项上传失败，请查看传输队列。','error']]:[['2 项上传失败，请查看传输队列。','error']]);
+  }finally{f.tx.dispose();}
+});
+
 test('URL preflight and admission share validation and snapshot the selected overflow destination',async()=>{
   const f=rig({handle:()=>Response.json({ok:true,rangeChunked:false,size:24})});
   const {state}=f.tx;
