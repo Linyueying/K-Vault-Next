@@ -2320,6 +2320,54 @@ test('browser: device theme switches immediately and survives reload',
   } finally {await browser.close();}
 });
 
+test('browser: local motion preference retains a visible keyboard focus ring in forced colors',
+  {skip:!enabled,timeout:25_000},async t=>{
+  const browser=await createBrowser();
+  try {
+    for(const [width,scheme] of [[390,'dark'],[1440,'light']])await t.test(width+' '+scheme,async()=>{
+      const {page,ctx,errors}=await pageFixture(browser,{width,theme:scheme});
+      try {
+        await page.emulateMedia({forcedColors:'active',colorScheme:scheme,reducedMotion:'reduce'});
+        page.setDefaultTimeout(4500);
+        const writes=[];
+        page.on('request',r=>{if(['POST','PUT','PATCH','DELETE'].includes(r.method()))writes.push(new URL(r.url()).pathname);});
+        await page.goto(origin+'/?view=settings');
+        await page.getByRole('link',{name:/本机偏好/}).click();
+        const input=page.getByRole('switch',{name:'界面动效',exact:true}),row=page.locator('label[for=ns-live]');
+        await input.waitFor();
+        await row.scrollIntoViewIfNeeded();
+        await page.mouse.move(0,0);
+        await input.focus();
+        await page.keyboard.press('Shift+Tab');
+        const appearance=()=>input.evaluate(el=>{
+          const style=getComputedStyle(el.nextElementSibling);
+          return {focused:el===document.activeElement,focusVisible:el.matches(':focus-visible'),
+            ring:style.outlineStyle,width:parseFloat(style.outlineWidth)};
+        });
+        assert.equal(await page.evaluate(()=>matchMedia('(forced-colors: active)').matches),true);
+        const before=await appearance(),beforePixels=await row.screenshot({animations:'disabled'});
+        await page.keyboard.press('Tab');
+        const after=await appearance(),afterPixels=await row.screenshot({animations:'disabled'});
+        assert.equal(before.focused,false);
+        assert.equal(after.focused,true);
+        assert.equal(after.focusVisible,true);
+        assert.equal(before.ring,'none');
+        assert.equal(after.ring,'solid');
+        assert.ok(after.width>=2);
+        assert.ok(!beforePixels.equals(afterPixels),'the visible row must distinguish keyboard focus');
+        const checked=await input.isChecked();
+        await page.keyboard.press('Space');
+        assert.equal(await input.isChecked(),!checked);
+        assert.equal(await page.evaluate(()=>localStorage.getItem('liveEngine')),checked?'0':'1');
+        await page.keyboard.press('Space');
+        assert.equal(await input.isChecked(),checked);
+        assert.deepEqual(writes,[],'local appearance preferences must not write site settings');
+        assert.deepEqual(errors,[]);
+      }finally{await ctx.close();}
+    });
+  }finally{await browser.close();}
+});
+
 test('browser: file upload queue shows sent bytes, speed and ETA before the receipt',
   {skip:!enabled,timeout:30_000},async()=>{
   const browser=await createBrowser();
