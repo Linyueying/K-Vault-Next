@@ -333,7 +333,7 @@ html[data-theme=dark] .nf-view .nf-folder-switcher { --kv-corner-fill:#334155 }
 }
 .nf-active-filters .nf-glyph { width:12px; height:12px }
 .nf-view .nf-active-filters button.nf-clear { background:transparent; color:var(--text-muted) }
-.nf-view .nf-context-actions:empty,.nf4-specialties:not(:has(button,p,span)){display:none}
+.nf4-specialties:not(:has(button,p,span)){display:none}
 
 /* One work area: selection status above Files and four thumb-sized commands below it. */
 .nf-selection-header {

@@ -2961,7 +2961,7 @@ test('browser: batch recycle exits before HTTP, preserves focus, rolls back only
         const visible=()=>page.locator('.nf-entry[data-ql-key]:not([inert])').evaluateAll(rows=>rows.map(el=>el.dataset.qlKey));
         assert.equal(reads,2);
         if(outcome==='partial'){
-          await page.getByText(/已确认 1 项/).waitFor();
+          await page.locator('.nf-note').getByText(/已确认 1 项/).waitFor();
           assert.deepEqual(await visible(),['b','c','d']);
           await page.getByRole('button',{name:'刷新文件列表核对'}).click();
           await page.getByRole('button',{name:'我已核对，不自动继续'}).waitFor();

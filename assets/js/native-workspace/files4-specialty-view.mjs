@@ -10,7 +10,8 @@ import {createFileSpecialties,MAX_SELECTION,mayMoveTelegram,planMixedSelection,s
  * readReady:()=>boolean, mayWrite?:()=>boolean, showFavoriteToggle?:boolean, openTrash?:(e:any)=>void,
  * fileSelected?:()=>File[], toggleFile?:(row:File)=>void, clearFiles?:()=>void,
  * moveSelected?:(items:Selection[],e:any)=>void, copySelected?:(files:File[])=>unknown,
- * downloadSelected?:(files:File[])=>unknown, focusSelection?:()=>void
+ * downloadSelected?:(files:File[])=>unknown, focusSelection?:()=>void,
+ * shareSelected?:(e:any)=>void, shareCount?:()=>number
  * }} Access */
 
 /** Native Files-owned controls. These build VNodes only and do not create a second app or own navigation.
@@ -136,6 +137,8 @@ export function useFileSpecialties(ws,access){
               {disabled:!ofFiles.length||!canStart()||!access.downloadSelected}),
             dockButton('批量移入回收站','trash-can','回收',e=>stage('trash',members(),e),{disabled:!chosen.length||!canStart(),class:'is-danger'}),
             ...commandMenu.render('batch','更多批量操作',()=>active()&&members().length>0,()=>[{
+              share:btn(`分享所选（${access.shareCount?.()??ofFiles.length}）`,e=>{if(canStart())access.shareSelected?.(e);},
+                {disabled:(access.shareCount?.()??ofFiles.length)<2||!canStart()||!access.shareSelected}),
               link:btn('复制链接',()=>{const rows=fileMembers();if(canStart()&&rows.length)void access.copySelected?.(rows);},
                 {disabled:!ofFiles.length||!canStart()||!access.copySelected}),
               hide:btn('清空选择',clearBatch),
