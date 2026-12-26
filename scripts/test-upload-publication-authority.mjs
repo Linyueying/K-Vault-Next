@@ -2,6 +2,10 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { onRequest as root } from '../functions/_middleware.js';
 import { onRequest as manage } from '../functions/api/manage/_middleware.js';
+import { onRequest as v1 } from '../functions/api/v1/_middleware.js';
+import { onRequest as manageShare } from '../functions/api/manage/share/[id].js';
+import { onRequest as v1Share } from '../functions/api/v1/file/[[path]]/share.js';
+import { createApiToken } from '../functions/utils/api-token.js';
 import { onRequestPost as upload, onRequestGet as options } from '../functions/api/manage/upload/[operation].js';
 import { advanceD1Upgrade } from '../functions/utils/d1-upgrade.js';
 import { putRecordIndex } from '../functions/utils/file-record.js';
@@ -46,13 +50,14 @@ async function fixture(t) {
   let ready = await advanceD1Upgrade(env, 'start');
   for (let i=0;i<5&&ready.phase==='checking';i++) ready=await advanceD1Upgrade(env,'continue');
   assert.equal(ready.phase,'ready',JSON.stringify(ready));
-  async function call(operation, storageMode='r2', { historicalDirect = false } = {}) {
+  async function call(operation, storageMode='r2', { historicalDirect = false, shareFields = {} } = {}) {
     let body = null;
     if (operation==='direct') {
       body = new FormData();
       body.set('file',new File(['fixture bytes'],'normal.txt',{type:'text/plain'}));
       body.set('storageMode',storageMode);
-    } else if (operation==='url') body=JSON.stringify({url:'https://source.fixture.invalid/normal.txt',storageMode});
+      for (const [key,value] of Object.entries(shareFields)) body.set(key,value);
+    } else if (operation==='url') body=JSON.stringify({url:'https://source.fixture.invalid/normal.txt',storageMode,...shareFields});
     const jobs = [];
     const context = { env, data:{}, params:{operation}, waitUntil(job){jobs.push(job);},
       request:new Request('https://fixture.invalid/api/manage/upload/'+operation,{
@@ -69,6 +74,20 @@ async function fixture(t) {
     await Promise.allSettled(jobs);
     return {status:res.status,body:await res.json()};
   }
+  async function callShare(route, key, patch, token = '') {
+    const request = new Request('https://fixture.invalid' +
+      (route === 'v1' ? '/api/v1/file/'+encodeURIComponent(key)+'/share' : '/api/manage/share/'+encodeURIComponent(key)), {
+      method: route === 'v1' ? 'PATCH' : 'POST',
+      headers: { Authorization: route === 'v1' ? 'Bearer '+token : 'Basic '+btoa('fixture-admin:fixture'),
+        Origin:'https://fixture.invalid', 'Content-Type':'application/json', Accept:'application/json' },
+      body: JSON.stringify(patch),
+    });
+    const context = { request, env, data:{}, params: route === 'v1' ? {path:[key]} : {id:key} };
+    const next = () => route === 'v1' ? v1Share(context) : manageShare(context);
+    const run = i => { if(i===manage.length)return next();context.next=()=>run(i+1);return manage[i](context); };
+    const response = await root({...context,next:()=>route==='v1' ? v1({...context,next}) : run(0)});
+    return { status:response.status, body:await response.json(), cache:response.headers.get('Cache-Control') };
+  }
   async function invalidateAuthority() {
     visible = false;
     // Another legitimate management request independently sees missing
@@ -77,7 +96,7 @@ async function fixture(t) {
     assert.equal(other.status,503);
     assert.equal(other.body.code,'D1_UNAVAILABLE');
   }
-  return { env,kv,db:migrated._db,objects,deleted,call,invalidateAuthority,
+  return { env,kv,db:migrated._db,objects,deleted,call,callShare,invalidateAuthority,
     get writes(){return writes;},afterProvider(fn){providerStarted=fn;},restore(){visible=true;} };
 }
 
@@ -242,3 +261,119 @@ test('explicit historical compact Telegram mirror retains the value manifest and
     if(DB) assert.deepEqual(JSON.parse(files(migrated._db)[0].storage_extra).telegramChunks,metadata.telegramChunks);
   }
 });
+
+// An ordinary admitted request remains D1-only even after another request
+// cannot see the authority marker. The share-aware writer is a different
+// callback from the plain publisher tested above.
+for (const operation of ['direct','url']) {
+  test('ordinary '+operation+' with share settings confirms D1 before any old mirror, including an in-flight marker outage', async t => {
+    const f=await fixture(t), shareFields={password:'fixture-share-pass',slug:'fixture-publication',expires_in:'120'};
+    f.afterProvider(f.invalidateAuthority);
+    let urlPuts=0,urlDeletes=0;
+    if (operation==='url') {
+      Object.assign(f.env,{WEBDAV_BASE_URL:'https://dav.fixture.invalid',WEBDAV_USERNAME:'fixture',WEBDAV_PASSWORD:'fixture'});
+      t.mock.method(globalThis,'fetch',async(input,opts={})=>{
+        const origin=new URL(input).origin;
+        if(origin==='https://source.fixture.invalid'){
+          assert.equal(opts.method||'GET','GET');
+          return new Response('fixture bytes',{headers:{'Content-Type':'text/plain','Content-Length':'13'}});
+        }
+        assert.equal(origin,'https://dav.fixture.invalid');
+        if(opts.method==='PUT'){urlPuts++;assert.equal(await new Response(opts.body).text(),'fixture bytes');
+          await f.invalidateAuthority();return new Response(null,{status:201,headers:{ETag:'"fixture"'}});}
+        assert.equal(opts.method,'DELETE');urlDeletes++;return new Response(null,{status:204});
+      });
+    }
+    const storageMode=operation==='url'?'webdav':'r2';
+    rejectFileInsert(f.db);
+    const failed=await f.call(operation,storageMode,{shareFields});
+    assert.equal(failed.status,409,JSON.stringify(failed.body));
+    assert.equal(files(f.db).length,0);
+    assert.deepEqual(oldMetadata(f.kv),[]);
+    assert.ok(![...f.kv.entries].some(([key])=>key.startsWith('share_slug:')));
+    assert.equal(operation==='url'?urlPuts:f.writes,1);
+    assert.equal(f.objects.size,0);
+    assert.equal(operation==='url'?urlDeletes:f.deleted.length,1);
+    f.restore();
+    f.db.exec('DROP TRIGGER fixture_reject_file');
+    const ok=await f.call(operation,storageMode,{shareFields});
+    assert.equal(ok.status,200,JSON.stringify(ok.body));
+    const row=f.db.prepare('SELECT share_slug,share_password_hash,share_password_salt,share_expires_at FROM files').get();
+    assert.equal(row.share_slug,'fixture-publication');
+    assert.ok(row.share_password_hash && row.share_password_salt && row.share_expires_at > Date.now());
+    assert.equal(operation==='url'?urlPuts:f.writes,2);
+    assert.equal(f.objects.size,operation==='url'?0:1);
+    assert.equal(operation==='url'?urlDeletes:f.deleted.length,1);
+    assert.deepEqual(oldMetadata(f.kv),[]);
+    assert.ok(![...f.kv.entries].some(([key])=>key.startsWith('share_slug:')));
+    f.restore();
+  });
+}
+
+for (const route of ['manage','v1']) {
+  test('ordinary '+route+' share updates only acknowledge confirmed one-row D1 writes', async t => {
+    const f=await fixture(t);
+    const key='r2:existing-share.txt', other='r2:other-share.txt';
+    const metadata={storageType:'r2',r2Key:'existing-share.txt',fileName:'existing-share.txt',fileSize:7,
+      TimeStamp:1700000000000,folderPath:'docs',contentSha:'fixture-sha',shareSlug:'old-slug',
+      sharePasswordSalt:'fixture-old-salt',sharePasswordHash:'fixture-old-hash',shareTitle:'keep-title'};
+    assert.equal((await putRecordIndex(f.env,key,{metadata})).ok,true);
+    assert.equal((await putRecordIndex(f.env,other,{metadata:{...metadata,r2Key:'other-share.txt',
+      fileName:'other-share.txt',shareSlug:'occupied-slug'}})).ok,true);
+    const token=route==='v1'?(await createApiToken({name:'fixture share editor',scopes:['share'],
+      policies:{folderPrefix:'docs',allowedStorages:['r2']}},f.env)).token:'';
+    const read=()=>f.db.prepare('SELECT * FROM files WHERE kv_key=?').get(key);
+    const before=read();
+    let shape=null, lost=false;
+    const prepare=f.env.DB.prepare;
+    t.mock.method(f.env.DB,'prepare',sql=>{
+      const stmt=prepare(sql);
+      if(!/^\s*UPDATE files SET .*share_/i.test(sql))return stmt;
+      return {...stmt,bind(...args){
+        const bound=stmt.bind(...args);
+        return {...bound,async run(){
+          if(lost) { await bound.run(); throw Error('fixture share reply lost'); }
+          return shape===null?bound.run():shape;
+        }};
+      }};
+    });
+    // A rejected result may still carry an untrustworthy changes count. Only
+    // the real D1 success flag and exactly one affected row prove this patch.
+    for(const reply of [{success:false,meta:{changes:1}},{meta:{changes:1}},
+      {success:true,changes:1},{success:true,meta:{changes:2}},{success:true,meta:{changes:0}}]){
+      shape=reply;
+      const bad=await f.callShare(route,key,{action:'update',slug:'new-slug',password:'fixture-new-password'},token);
+      assert.equal(bad.status,500,JSON.stringify({reply,body:bad.body}));
+      assert.equal(bad.body.success,false);
+      assert.deepEqual(read(),before);
+      assert.deepEqual(oldMetadata(f.kv),[]);
+      assert.ok(![...f.kv.entries].some(([name])=>name.startsWith('share_slug:')));
+    }
+    shape=null;
+    // Existing, confirmed unique conflict remains a 409.
+    const conflict=await f.callShare(route,key,{action:'update',slug:'occupied-slug'},token);
+    assert.equal(conflict.status,409);
+    assert.deepEqual(read(),before);
+    const updated=await f.callShare(route,key,{action:'update',slug:'new-slug',expiresIn:120},token);
+    assert.equal(updated.status,200,JSON.stringify(updated.body));
+    assert.equal(read().share_slug,'new-slug');
+    assert.ok(read().share_expires_at>Date.now());
+    for(const field of ['content_sha','folder_path','file_name','storage_key','share_password_hash','share_title'])
+      assert.equal(read()[field],before[field],field);
+    // A lost response after committing is not treated as a confirmed update
+    // or as permission to write a shadow mirror/replay it automatically.
+    lost=true;
+    const uncertain=await f.callShare(route,key,{action:'update',slug:'lost-reply-slug'},token);
+    assert.equal(uncertain.status,500);
+    assert.equal(read().share_slug,'lost-reply-slug');
+    assert.deepEqual(oldMetadata(f.kv),[]);
+    assert.ok(![...f.kv.entries].some(([name])=>name.startsWith('share_slug:')));
+    lost=false;
+    const revoked=await f.callShare(route,key,{action:'revoke'},token);
+    assert.equal(revoked.status,200,JSON.stringify(revoked.body));
+    assert.equal(read().share_slug,null);assert.equal(read().share_password_hash,null);
+    assert.equal(read().content_sha,before.content_sha);
+    assert.equal(read().folder_path,before.folder_path);
+    assert.deepEqual(oldMetadata(f.kv),[]);
+  });
+}

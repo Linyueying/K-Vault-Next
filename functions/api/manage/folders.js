@@ -11,6 +11,7 @@ import {
 // 下推给 SQL 之后也要用同一份转换，两处必须产出完全一致的目录树。
 import { invalidateFileList, listAllKeys as listSharedKeys, nodesFromFolderMap } from '../../utils/file-list.js';
 import { clearFolderTreeConfirmed } from '../../utils/metadata-d1.js';
+import { moveFolderTreeToAbsentTarget } from '../../utils/folder-move-confirmed.js';
 
 /** D1 是否可用（绑定名 DB）。 */
 function isD1Enabled(env) {
@@ -456,10 +457,16 @@ export async function onRequestPut(context) {
   }
 
   const body = await request.json().catch(() => ({}));
-  const sourcePath = normalizeFolderPath(body.sourcePath || body.path || '');
-  const targetPath = normalizeFolderPath(body.targetPath || body.newPath || '');
+  const requireAbsentTarget = body?.requireAbsentTarget === true;
+  // Native callers nest exact paths so an older service cannot ignore the
+  // absence flag and silently merge them using its unguarded PUT.
+  const input = requireAbsentTarget && Object.hasOwn(body, 'exactFolder') ? body.exactFolder : body;
+  const rawSource = input?.sourcePath || input?.path || '';
+  const rawTarget = input?.targetPath || input?.newPath || '';
+  const sourcePath = normalizeFolderPath(rawSource);
+  const targetPath = normalizeFolderPath(rawTarget);
 
-  if (!sourcePath || !targetPath) {
+  if (!sourcePath || !targetPath || (requireAbsentTarget && (rawSource !== sourcePath || rawTarget !== targetPath))) {
     return json({ success: false, error: 'sourcePath and targetPath are required.' }, 400);
   }
   if (sourcePath === targetPath) {
@@ -467,6 +474,20 @@ export async function onRequestPut(context) {
   }
   if (folderStartsWith(targetPath, sourcePath)) {
     return json({ success: false, error: 'targetPath cannot be inside sourcePath.' }, 400);
+  }
+
+  if (requireAbsentTarget) {
+    const result = await moveFolderTreeToAbsentTarget(env, sourcePath, targetPath);
+    // An unconfirmed transaction might already have committed; invalidate
+    // the display cache without trying the older unguarded move again.
+    if (result.status === 200 || result.status === 503) invalidateFileList();
+    const response = result.status === 200
+      ? json({success:true, sourcePath, targetPath, updatedFiles:result.updatedFiles,
+          updatedMarkers:result.updatedMarkers, source:'d1', requireAbsentTarget:true})
+      : json({success:false, error:result.error, ...(result.status === 409 ? {code:'FOLDER_TARGET_EXISTS'} : {}),
+          ...(result.status === 503 ? {code:'FOLDER_MOVE_UNCONFIRMED'} : {})}, result.status);
+    response.headers.set('Cache-Control', 'no-store');
+    return response;
   }
 
   // ==========================================================================

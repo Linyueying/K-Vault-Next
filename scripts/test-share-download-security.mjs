@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { clearTgFilePathMemoryCache, onRequest } from '../functions/file/[[path]].js';
+import { onRequest as readShareInfo } from '../functions/api/share-info.js';
 import { registerFileRecord } from '../functions/utils/file-record.js';
 import { buildPasswordFields } from '../functions/utils/share-options.js';
 import { buildBundlePasswordFields, writeBundle } from '../functions/utils/share-bundle.js';
@@ -15,7 +16,7 @@ async function protectedDownload(t, kind) {
   clearTgFilePathMemoryCache();
   const records = new Map();
   const env = {
-    ...makeMigratedEnv(), TG_BOT_TOKEN: '12345:LOCAL_DOWNLOAD_TEST',
+    ...makeMigratedEnv(), FILE_URL_SECRET: 'local-only-test-signing-secret', TG_BOT_TOKEN: '12345:LOCAL_DOWNLOAD_TEST',
     img_url: {
       async get(key) { return records.get(key)?.value ?? null; },
       async getWithMetadata(key) { return records.get(key) ?? null; },
@@ -35,6 +36,8 @@ async function protectedDownload(t, kind) {
     assert.equal(options.redirect, 'manual');
     assert.equal(url.searchParams.has('password'), false, 'share credentials must not reach Telegram');
     assert.equal(url.searchParams.has('b'), false);
+    const sent = new Headers(options.headers);
+    for (const name of ['Cookie','X-Share-Password','X-File-Password','X-KVault-Share-Password','X-KVault-File-Password']) assert.equal(sent.has(name),false);
     if (url.pathname.endsWith('/getFile')) {
       const id = url.searchParams.get('file_id');
       assert.ok(chunks.some(chunk => chunk.fileId === id), 'unexpected upstream file lookup');
@@ -65,24 +68,35 @@ async function protectedDownload(t, kind) {
     telegramChunked: true, telegramChunks: chunks,
     ...(kind === 'single' ? await buildPasswordFields(password) : {}),
   });
-  const address = new URL(`https://vault.test/file/${encodeURIComponent(key)}`);
+  let address = new URL(`https://vault.test/file/${encodeURIComponent(key)}`);
   address.searchParams.set('dl', '1');
   address.searchParams.set('downloadSource', 'share');
-  if (kind === 'bundle') {
+  let cookie='';
+  if (kind === 'bundle' || kind === 'scoped') {
     await writeBundle(env, {
       slug: 'protected-download-bundle', type: 'files', fileIds: [key],
       ...(await buildBundlePasswordFields(password)),
     });
-    address.searchParams.set('b', 'protected-download-bundle');
+    if (kind === 'scoped') {
+      const result = await readShareInfo({env,request:new Request('https://vault.test/api/share-info?b=protected-download-bundle',{headers:{'X-Share-Password':password}})});
+      assert.equal(result.status,200);
+      cookie=result.headers.get('Set-Cookie').split(';')[0];
+      address=new URL((await result.json()).files[0].fileUrl,address);
+      address.searchParams.set('dl','1');
+      address.searchParams.set('downloadSource','share');
+    } else address.searchParams.set('b', 'protected-download-bundle');
     const record = env._db.prepare('SELECT share_password_hash FROM files WHERE kv_key = ?').get(key);
     assert.ok(!record.share_password_hash, 'the bundle gate must protect an otherwise public member');
   }
   async function request({ method = 'GET', credential = password, headers = {} } = {}) {
     const url = new URL(address);
-    if (credential !== null) url.searchParams.set('password', credential);
+    if (kind === 'scoped') {
+      if (credential === password) headers = {...headers,Cookie:cookie};
+      else if (credential !== null) headers = {...headers,'X-Share-Password':credential};
+    } else if (credential !== null) url.searchParams.set('password', credential);
     const background = [];
     const response = await onRequest({
-      env, params: { path: key },
+      env, params: { path: kind === 'scoped' ? url.pathname.slice('/file/'.length).split('/') : key },
       request: new Request(url, { method, headers }),
       waitUntil(promise) { background.push(promise); },
     });
@@ -92,7 +106,7 @@ async function protectedDownload(t, kind) {
   return { request, origin, originBodies, chunks, env };
 }
 
-for (const kind of ['single', 'bundle']) {
+for (const kind of ['single', 'bundle', 'scoped']) {
   test(`protected ${kind} Telegram startup only warms the authorized first path`, async t => {
     const { request, origin, originBodies, env } = await protectedDownload(t, kind);
     env.TG_DOWNLOAD_PATH_PREFETCH = '1';
