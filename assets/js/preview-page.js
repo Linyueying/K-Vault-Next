@@ -24,6 +24,7 @@
       const PACKAGE_BYTES = 32 * 1024 * 1024;
       const MAX_ENTRIES = 8192;
       const FONT_EXTS = new Set(["ttf", "otf", "woff", "woff2"]);
+      const FONT_PREVIEW_BYTES = 16 * 1024 * 1024;
       const EMAIL_EXTS = new Set(["eml", "msg", "mbox"]);
       const DRAWING_EXTS = new Set(["drawio", "dio", "excalidraw", "mermaid", "mmd", "plantuml", "puml"]);
       const GEO_EXTS = new Set(["geojson", "kml", "gpx", "shp"]);
@@ -1281,6 +1282,49 @@
           .replace(/\0.*$/g, "");
       }
 
+      /** Read a complete font, retaining at most the font-specific budget.
+       * @param {Response} response
+       * @param {AbortSignal} signal
+       * @returns {Promise<ArrayBuffer>}
+       */
+      async function readFontPreviewBytes(response, signal) {
+        const lengthHeader = response.headers.get("Content-Length");
+        const length = lengthHeader === null ? null : /^\d+$/.test(lengthHeader) ? Number(lengthHeader) : NaN;
+        const range = /^bytes 0-(\d+)\/(\d+)$/i.exec(response.headers.get("Content-Range") || "");
+        const total = range ? Number(range[2]) : null;
+        const completeRange = response.status === 206 && total !== null && Number.isSafeInteger(total) &&
+          total > 0 && Number(range[1]) === total - 1 && (length === null || length === total);
+        const expected = completeRange ? total : length;
+        const encoded = response.headers.get("Content-Encoding");
+        // HTTP Content-Length describes the encoded body. Fetch decodes it;
+        // CORS can also hide Content-Encoding. Count actual decoded bytes.
+        const identity = (!encoded || encoded.toLowerCase() === "identity") && (response.type !== "cors" || encoded !== null);
+        if (!response.body || (response.status !== 200 && !completeRange) ||
+            (expected !== null && (!Number.isSafeInteger(expected) || expected > FONT_PREVIEW_BYTES))) {
+          response.body?.cancel().catch(() => {});
+          throw new Error("字体不完整或超出预览上限");
+        }
+        const reader = response.body.getReader();
+        const parts = [];
+        let size = 0, finished = false;
+        try {
+          while (true) {
+            signal.throwIfAborted();
+            const { done, value } = await reader.read();
+            if (done) { finished = true; break; }
+            size += value.byteLength;
+            if (size > FONT_PREVIEW_BYTES) throw new Error("字体超出预览上限");
+            parts.push(value);
+          }
+          signal.throwIfAborted();
+          if (!size || (identity && expected !== null && size !== expected)) throw new Error("字体不完整");
+        } finally {
+          if (!finished) reader.cancel().catch(() => {});
+          reader.releaseLock();
+        }
+        return new Blob(parts).arrayBuffer();
+      }
+
       async function renderFont() {
         showStatus("正在加载字体样张", "字体只会临时注册到当前预览页。");
         if (!("FontFace" in window)) {
@@ -1288,17 +1332,32 @@
           return;
         }
 
+        const signal = previewRequests.signal;
+        const limitMessage = "仅支持完整且不超过 16 MiB 的字体预览，请下载后打开。";
+        if (state.fileSize > FONT_PREVIEW_BYTES) {
+          showStatus("此字体超出在线预览上限", limitMessage, "info");
+          return;
+        }
         const response = await fetchFileContent("字体");
-        const blob = await response.blob();
-        const objectUrl = URL.createObjectURL(blob);
+        let bytes;
+        try {
+          bytes = await readFontPreviewBytes(response, signal);
+        } catch {
+          signal.throwIfAborted();
+          showStatus("此字体无法在线预览", limitMessage, "info");
+          return;
+        }
+        signal.throwIfAborted();
         const family = `KVaultPreviewFont${Date.now()}`;
 
         try {
-          const face = new FontFace(family, `url(${objectUrl})`);
+          // Binary FontFace sources need no blob: URL or expanded CSP.
+          const face = new FontFace(family, bytes);
           await face.load();
+          signal.throwIfAborted();
           document.fonts.add(face);
         } catch (error) {
-          URL.revokeObjectURL(objectUrl);
+          signal.throwIfAborted();
           showStatus("字体加载失败", error.message || "浏览器无法解析该字体文件。", "error");
           return;
         }

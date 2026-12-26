@@ -29,6 +29,18 @@ const enabled = process.env.KVAULT_PREVIEW_BROWSER || process.env.KVAULT_PLAYWRI
 test('local photo, EPUB and archive previews', { skip: !enabled && 'Needs Chromium' }, async t => {
   const { chromium } = await import(process.env.KVAULT_PLAYWRIGHT_MODULE || 'playwright-core');
   const requests = [], errors = [];
+  const fontSample = await readFile(new URL('../assets/vendor/fontawesome/webfonts/fa-regular-400.woff2', import.meta.url));
+  const fontLimit = 16 * 1024 * 1024;
+  const oversizedFont = fontLimit + 1024 * 1024;
+  const fontRequests = [];
+  const fonts = new Map([
+    ['font-valid.woff2', { body: fontSample }],
+    ['font-complete.woff2', { body: fontSample, range: `bytes 0-${fontSample.length - 1}/${fontSample.length}` }],
+    ['font-partial.woff2', { body: fontSample, range: `bytes 0-${fontSample.length - 1}/${fontSample.length + 1}` }],
+    ['font-encoded.woff2', { body: gzipSync(fontSample), encoded: true }],
+    ['font-known-large.woff2', { large: true }],
+    ['font-unknown-large.woff2', { large: true, unknown: true }],
+  ]);
   const deployed = await readFile(new URL('../_headers', import.meta.url), 'utf8');
   const cspByPath = new Map(['/preview.html', '/assets/js/preview-photo-worker.js',
     '/assets/js/preview-directory-worker.js'].map(path => [path,
@@ -39,6 +51,26 @@ test('local photo, EPUB and archive previews', { skip: !enabled && 'Needs Chromi
       requests.push(pathname);
       if (pathname.startsWith('/file/')) {
         const name = pathname.slice(6);
+        const font = fonts.get(name);
+        if (font) {
+          fontRequests.push([name, req.method]);
+          const headers = { 'content-type': 'font/woff2' };
+          if (!font.unknown) headers['content-length'] = font.large ? oversizedFont : font.body.length;
+          if (font.encoded) headers['content-encoding'] = 'gzip';
+          if (req.method === 'HEAD') return res.writeHead(200, headers).end();
+          if (font.range) headers['content-range'] = font.range;
+          res.writeHead(font.range ? 206 : 200, headers);
+          if (!font.large) return res.end(font.body);
+          // Deliberately oversized synthetic stream, at a pace that allows
+          // the bounded reader to cancel before the entire payload is sent.
+          const chunk = Buffer.alloc(64 * 1024);
+          for (let sent = 0; sent < oversizedFont && !res.destroyed; sent += chunk.length) {
+            res.write(chunk);
+            await new Promise(resolve => setTimeout(resolve, 2));
+          }
+          if (!res.destroyed) res.end();
+          return;
+        }
         const file = samples.get(name);
         if (!file) return res.writeHead(404).end();
         return res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': file.length })
@@ -115,6 +147,71 @@ test('local photo, EPUB and archive previews', { skip: !enabled && 'Needs Chromi
       assert.ok((await page.locator('.archive-name').allTextContents()).includes(name), id + ' ' + await page.locator('#viewer').textContent());
       assert.equal(await page.locator('.archive-row :is(a,button)').count(), 0);
     }
+  });
+  // Inspect font body reads, not process RSS or in-flight network bytes.
+  await page.addInitScript(() => {
+    const originalFetch = window.fetch;
+    window.fontRead = { bytes: 0, cancelled: 0, blobs: 0 };
+    window.fetch = async (...args) => {
+      const result = await originalFetch(...args);
+      if (!new URL(result.url).pathname.startsWith('/file/font-') || args[1]?.method === 'HEAD') return result;
+      const stream = result.body;
+      const originalReader = stream.getReader.bind(stream);
+      stream.getReader = (...readerArgs) => {
+        const reader = originalReader(...readerArgs);
+        const read = reader.read.bind(reader), cancel = reader.cancel.bind(reader);
+        reader.read = async () => {
+          const item = await read();
+          window.fontRead.bytes += item.value?.byteLength || 0;
+          return item;
+        };
+        reader.cancel = (...cancelArgs) => {
+          window.fontRead.cancelled++;
+          return cancel(...cancelArgs);
+        };
+        return reader;
+      };
+      const blob = result.blob.bind(result);
+      result.blob = async () => {
+        window.fontRead.blobs++;
+        const value = await blob();
+        window.fontRead.bytes += value.size;
+        return value;
+      };
+      return result;
+    };
+  });
+  await t.test('small valid, complete 206 and compression-decoded fonts still load', async () => {
+    for (const id of ['font-valid.woff2', 'font-complete.woff2', 'font-encoded.woff2']) {
+      await open(id);
+      await page.locator('.font-sample').waitFor();
+      assert.match(await page.locator('#viewer').textContent(), /已加载/);
+      assert.equal((await page.evaluate(() => window.fontRead)).bytes, fontSample.length);
+      assert.ok(await page.evaluate(() => [...document.fonts].some(face => face.family.startsWith('KVaultPreviewFont') && face.status === 'loaded')));
+    }
+  });
+  await t.test('partial 206 never renders even if the prefix itself happens to be a valid font', async () => {
+    await open('font-partial.woff2');
+    await page.locator('.status.info, .status.error, .font-sample').first().waitFor();
+    assert.match(await page.locator('#viewer').textContent(), /16 MiB.*下载/);
+    assert.equal(await page.locator('.font-sample').count(), 0);
+  });
+  await t.test('known oversized font requires no body GET', async () => {
+    await open('font-known-large.woff2');
+    await page.locator('.status.info, .status.error').first().waitFor();
+    assert.deepEqual(fontRequests.filter(([name]) => name === 'font-known-large.woff2').map(([, method]) => method), ['HEAD']);
+    assert.match(await page.locator('#viewer').textContent(), /16 MiB.*下载/);
+  });
+  await t.test('unknown oversized font stops during the stream instead of constructing a full blob', async () => {
+    await open('font-unknown-large.woff2');
+    await page.locator('.status.info, .status.error').first().waitFor();
+    const reading = await page.evaluate(() => window.fontRead);
+    assert.ok(reading.bytes > fontLimit && reading.bytes < oversizedFont, JSON.stringify(reading));
+    assert.equal(reading.cancelled, 1);
+    assert.equal(reading.blobs, 0);
+    assert.match(await page.locator('#viewer').textContent(), /16 MiB.*下载/);
+    assert.equal(await page.locator('.font-sample').count(), 0);
+    assert.deepEqual(fontRequests.filter(([name]) => name === 'font-unknown-large.woff2').map(([, method]) => method), ['HEAD', 'GET']);
   });
   assert.equal(requests.includes('/never-load.js'), false);
   assert.deepEqual(errors, []);
