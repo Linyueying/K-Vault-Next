@@ -1091,13 +1091,15 @@ async function runUsageStats(env, days, since, hasDetail) {
          MAX(created_at) AS lastAt
        FROM airdrop_stats WHERE created_at >= ?`
     ).bind(since).first(),
+    // The longest management range is 30 rolling 24-hour periods. Its
+    // inclusive UTC date buckets can span 31 calendar dates.
     env.DB.prepare(
       `SELECT date(created_at / 1000, 'unixepoch') AS day,
               COUNT(*) AS total,
               SUM(CASE WHEN outcome = 'completed' THEN 1 ELSE 0 END) AS completed,
               SUM(CASE WHEN outcome = 'completed' THEN file_size ELSE 0 END) AS bytes
        FROM airdrop_stats WHERE created_at >= ?
-       GROUP BY day ORDER BY day DESC LIMIT 14`
+       GROUP BY day ORDER BY day DESC LIMIT 31`
     ).bind(since).all(),
     // 明细查询带新旧两套列。迁移 M0012 只需成功执行一次，之后恒走新结构；
     // 未执行（如迁移尚未生效）时自动退回旧结构，绝不因"多了几列"让整个统计接口失败。
