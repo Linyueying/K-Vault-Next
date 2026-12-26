@@ -56,8 +56,11 @@ export function organizerCommand(op,input,has){
   const create=k==='create';
   return {kind:k,target,lock:'organize-folder:'+source,subject:create?'父目录：'+label(source):source,warning:create?adding+' 新目录：'+target:
     '整棵目录「'+source+'」及其内容将变为「'+target+'」。'+(move?moving:'旧目录路径将不再可用。'),
-    url:'/api/manage/folders',method:create?'POST':'PUT',body:create?{path:target}:{sourcePath:source,targetPath:target},
-    success(b){insist(b?.success===true&&(create?b.path===target:b.sourcePath===source&&b.targetPath===target&&count(b.updatedFiles)&&count(b.updatedMarkers)&&b.updatedFiles+b.updatedMarkers>0));
+    url:'/api/manage/folders',method:create?'POST':'PUT',
+    // Older services do not read nested exactFolder paths, so they reject
+    // rather than ignoring the absence requirement and merging directories.
+    body:create?{path:target}:{requireAbsentTarget:true,exactFolder:{sourcePath:source,targetPath:target}},
+    success(b){insist(b?.success===true&&(create?b.path===target:b.requireAbsentTarget===true&&b.sourcePath===source&&b.targetPath===target&&count(b.updatedFiles)&&count(b.updatedMarkers)&&b.updatedFiles+b.updatedMarkers>0));
       return {toast:create?'文件夹已创建。':move?'文件夹已移动。':'文件夹已重命名。',...(!create?{source,target}:{})};}};
 }
 
