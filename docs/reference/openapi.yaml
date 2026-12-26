@@ -548,6 +548,11 @@ paths:
         Implemented once in `utils/share-options.js` and shared with the
         `kvault_manage_share` MCP tool.
 
+        Download-count limits are retired: historical count/limit fields are
+        retained for data compatibility, but downloads neither enforce nor
+        increment them. Use password or expiry instead; do not send
+        `maxDownloads` / `max_downloads`.
+
         Note the file `id` may itself contain `/` (e.g. `gh:blog/2026/a.png`);
         the endpoint strips the trailing `/share` before resolving the id.
       parameters:
@@ -568,7 +573,6 @@ paths:
                 title: { type: string }
                 description: { type: string }
                 expiresIn: { type: integer, minimum: 0, description: 'Seconds; 0 = never expires' }
-                maxDownloads: { type: integer, minimum: 0, description: '0 = unlimited' }
       responses:
         '200': { description: 'Share state after the operation (includes links.share / links.download)' }
         '400': { $ref: '#/components/responses/BadRequest' }

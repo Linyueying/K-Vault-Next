@@ -294,10 +294,12 @@ curl -s -X POST "https://your-kvault-domain/mcp" \
 
 | 你传的 | 效果 |
 | :--- | :--- |
-| 不传 `maxDownloads` | 保持原有次数限制 |
-| `"maxDownloads": 0` | **清除**次数限制（变为不限） |
+| 不传 `expiresIn` | 保持原有有效期 |
+| `"expiresIn": 0` | **清除**有效期限制 |
 | `"password": ""` | **清除**密码 |
 | `"slug": ""` | **清除**自定义短链（回落自动 slug） |
+
+**下载次数限制已退役。** REST、MCP 和 Web 新建或修改分享均不支持设置下载次数。历史元数据中的上限和计数字段为迁移兼容保留，不代表当前访问限制：下载不会按次数拒绝或累计。请使用访问密码和有效期保护分享，不要依赖旧的 `maxDownloads` / `max_downloads` 参数。
 
 > 这层语义由 `utils/share-options.js` 集中实现，REST 与 MCP 共用同一份逻辑。`runManageShare` 只把**实际出现在 args 里**的字段转发给端点——漏掉这层过滤，`update` 就会退化成 `create`，把用户没提的限制悄悄清掉。
 
@@ -561,7 +563,7 @@ curl -H "Authorization: Bearer $KVAULT_API_TOKEN" \
 # 创建 / 覆盖（scope: share）
 curl -X PATCH "https://your-kvault-domain/api/v1/file/<id>/share" \
   -H "Authorization: Bearer $KVAULT_API_TOKEN" -H 'Content-Type: application/json' \
-  -d '{"action":"create","slug":"promo","expiresIn":3600,"maxDownloads":5,"password":"s3cret","title":"标题"}'
+  -d '{"action":"create","slug":"promo","expiresIn":3600,"password":"s3cret","title":"标题"}'
 
 # 增量修改：只改传入字段（scope: share）
 curl -X PATCH "https://your-kvault-domain/api/v1/file/<id>/share" \
@@ -570,7 +572,7 @@ curl -X PATCH "https://your-kvault-domain/api/v1/file/<id>/share" \
 # 清除限制：空串 / 0
 curl -X PATCH "https://your-kvault-domain/api/v1/file/<id>/share" \
   -H "Authorization: Bearer $KVAULT_API_TOKEN" -H 'Content-Type: application/json' \
-  -d '{"action":"update","password":"","maxDownloads":0}'
+  -d '{"action":"update","password":"","expiresIn":0}'
 
 # 取消分享（scope: share）
 curl -X PATCH "https://your-kvault-domain/api/v1/file/<id>/share" \
