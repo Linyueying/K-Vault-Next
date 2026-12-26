@@ -174,6 +174,12 @@ export function useFileOrganizer(ws,ctx){
       };
       if(!writes.stage(command,valid)){error.value='无法提交，请先核对上次操作。';return;}
       if(cfg.kind.startsWith('move-'))void writes.confirm();
+      else {
+        // The editor and its focused control are replaced by the review. Focus the
+        // existing heading, not the write button, so keyboard focus stays in the dialog.
+        const confirmation=a.confirmation,n=stamp;
+        void nextTick(()=>{if(n===stamp&&panel.value&&op.value===cfg&&a.confirmation===confirmation&&admitted())head.value?.focus({preventScroll:true});});
+      }
     }catch(e){error.value=e.message||'请核对输入。';}
   }
   const file=(row,e,kind)=>open({kind,row},e);
@@ -249,6 +255,12 @@ export function useFileOrganizer(ws,ctx){
       ]
     ]);
   }
+  function returnToEditor(){
+    const cfg=op.value,n=stamp;
+    writes.discard();
+    // The input is remounted; keep the edited draft and continue typing there.
+    void nextTick(()=>{if(n===stamp&&panel.value&&op.value===cfg&&!a.confirmation&&admitted())input.value?.focus({preventScroll:true});});
+  }
   function render(){
     if(!panel.value||!admitted())return null;
     const cfg=op.value,k=cfg?.kind,move=k?.startsWith('move-'),confirm=a.confirmation;
@@ -268,7 +280,7 @@ export function useFileOrganizer(ws,ctx){
         reviewed.value&&btn('我已核对，不自动重试',()=>{setNeedsReview.value=false;report.value=null;close();writes.reviewed();})]):
       report.value?null:confirm?h('div',{class:'nf3-confirm'},[
         msg(confirm.warning),
-        dialogActions(writes.discard,btn(k==='create'?'确认新建':'确认重命名',writes.confirm,{class:'btn btn--primary'}),'返回修改')
+        dialogActions(returnToEditor,btn(k==='create'?'确认新建':'确认重命名',writes.confirm,{class:'btn btn--primary'}),'返回修改')
       ]):editing?editor(cfg,move):null
     ]);
   }

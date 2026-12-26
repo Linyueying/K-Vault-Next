@@ -1686,6 +1686,65 @@ test('browser: Files morphs visible icons once, preserves keys, and sorts withou
   } finally {await browser.close();}
 });
 
+test('browser: file and folder naming reviews keep keyboard focus and the edited draft inside the dialog',
+  {skip:!enabled,timeout:45_000},async t=>{
+  const browser=await createBrowser();
+  try {
+    for(const [width,theme] of [[320,'dark'],[390,'light'],[1440,'light']])await t.test(width+' '+theme,async()=>{
+      const {page,ctx,errors}=await pageFixture(browser,{width,theme,hasTouch:width<960});
+      try {
+        page.setDefaultTimeout(5000);
+        const fileName='项目资料-较长文件名称-可编辑示例.pdf',folderName='项目资料目录';
+        const writes=[];
+        page.on('request',r=>{if(['POST','PUT','PATCH','DELETE'].includes(r.method()))writes.push(new URL(r.url()).pathname);});
+        await page.route('**/api/manage/folders*',r=>r.fulfill({json:{success:true,folders:[{path:folderName,fileCount:0}]}}));
+        await page.route('**/api/manage/list?*',r=>r.fulfill({json:{keys:[{name:'fixture.pdf',metadata:{
+          fileName,fileType:'document',folderPath:'',storageType:'r2',TimeStamp:1000,fileSize:1234}}],after:null}}));
+        await page.goto(origin+'/?view=files');
+        const files=page.locator('.nf-browser');
+        const row=files.getByRole('button',{name:'文件操作：'+fileName,exact:true});
+        const folder=files.getByRole('button',{name:'目录操作：'+folderName,exact:true});
+        await row.waitFor();
+        const review=async({open,command,title,label,initial,draft,confirm})=>{
+          await open.press('Enter');
+          await files.getByRole('button',{name:command,exact:true}).click();
+          const dialog=page.getByRole('dialog',{name:title,exact:true});
+          const input=dialog.getByLabel(label,{exact:true});
+          await input.waitFor();
+          assert.equal(await input.inputValue(),initial);
+          assert.ok(await input.evaluate(el=>el===document.activeElement),'the editor initially owns keyboard focus');
+          await input.fill(draft);
+          await input.press('Enter');
+          const next=dialog.getByRole('button',{name:confirm,exact:true}),back=dialog.getByRole('button',{name:'返回修改',exact:true});
+          await next.waitFor();
+          const heading=dialog.getByRole('heading',{name:title,exact:true});
+          assert.ok(await heading.evaluate(el=>el===document.activeElement),'review focuses its heading, not the write button or page');
+          assert.deepEqual(writes,[]);
+          await back.press('Enter');
+          await input.waitFor();
+          assert.equal(await input.inputValue(),draft,'returning to edit must preserve the draft');
+          assert.ok(await input.evaluate(el=>el===document.activeElement),'return to edit restores input focus');
+          // The returned field takes ordinary keyboard edits immediately.
+          await input.press('End');
+          await input.press('ArrowLeft');
+          await page.keyboard.type('X');
+          assert.notEqual(await input.inputValue(),draft);
+          await page.keyboard.press('Escape');
+          await dialog.waitFor({state:'detached'});
+          assert.ok(await open.evaluate(el=>el===document.activeElement),'cancel still returns focus to the original opener');
+          assert.deepEqual(writes,[]);
+        };
+        await review({open:row,command:'重命名',title:'重命名文件',label:'新名称',initial:fileName,draft:'修改后的资料.pdf',confirm:'确认重命名'});
+        if(width===390){
+          await review({open:folder,command:'重命名文件夹',title:'重命名文件夹',label:'新名称',initial:folderName,draft:'修改后的目录',confirm:'确认重命名'});
+          await review({open:files.getByRole('button',{name:'添加',exact:true}),command:'新建文件夹',title:'新建文件夹',label:'新文件夹名称',initial:'',draft:'新文件夹示例',confirm:'确认新建'});
+        }
+        assert.deepEqual(errors,[]);
+      }finally{await ctx.close();}
+    });
+  }finally{await browser.close();}
+});
+
 test('browser: Files commands float above list and grid, restore focus and retire on cover or Back',
   {skip:!enabled,timeout:50_000},async()=>{
   const browser=await createBrowser();
