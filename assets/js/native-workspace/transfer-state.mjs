@@ -607,7 +607,7 @@ export function createWorkspaceTransfers(workspace, hooks = {}) {
         const node=choice(option,file.size);
         const row=newRow('file',file.name,file.size,paths.get(file)??path,node.id);
         if (file.size>node.maxBytes && !(node.id==='s3' && owner.role==='admin')) {
-          row.status='failed';row.detail='文件超过所选存储节点的上限';owner.observer?.update(row);continue;
+          row.status='failed';row.detail='文件超过所选存储节点的上限';owner.observer?.update(row);report(owner,'failed');continue;
         }
         row.shareRequested=!!(share?.slug || share?.password || share?.expires_in);
         internals.set(row.id,{owner,file,share,directoryDrop:paths.has(file),queued:performance.now()});
