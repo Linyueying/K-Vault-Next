@@ -112,33 +112,50 @@ export function rowToBundle(row, fileIds = []) {
  * @returns {Promise<BundleRecord|null>} D1 不可用时返回 null（调用方回落 KV）
  */
 export async function readBundleRecord(env, slug, { strict = false } = {}) {
-  await ensureSchema(env);
+  const schema = await ensureSchema(env);
   if (!isD1Enabled(env) || !slug) return null;
 
   try {
-    const row = await env.DB.prepare('SELECT * FROM bundles WHERE slug = ?')
-      .bind(String(slug))
-      .first();
-    if (!row) return null;
+    const key = String(slug);
+    if (strict) {
+      if (!schema.ok) throw d1Unavailable();
+      // Each confirmed bundle definition is a single D1 read transaction.
+      // CROSS JOIN keeps the unique header lookup as the outer loop: an
+      // absent or live folder header has no persisted member range to scan.
+      const receipts = await env.DB.batch([
+        env.DB.prepare('SELECT * FROM bundles WHERE slug = ?').bind(key),
+        env.DB.prepare(
+          'SELECT m.file_id FROM bundles b CROSS JOIN bundle_files m ' +
+          "WHERE b.slug = ? AND b.type = 'files' AND m.bundle_slug = b.slug " +
+          'ORDER BY m.position ASC, m.file_id ASC'
+        ).bind(key),
+      ]);
+      if (!Array.isArray(receipts) || receipts.length !== 2) throw d1Unavailable();
+      const [headers, members] = receipts;
+      if (headers?.success !== true || !Array.isArray(headers.results) || headers.results.length > 1 ||
+          headers.results.some(row => !isBundleListingRow(row) || row.slug !== key) ||
+          members?.success !== true || !Array.isArray(members.results) ||
+          members.results.some(row => !row || typeof row !== 'object' || Array.isArray(row) ||
+            !Object.hasOwn(row, 'file_id') || typeof row.file_id !== 'string' || !row.file_id.trim()) ||
+          new Set(members.results.map(row => row.file_id)).size !== members.results.length) {
+        throw d1Unavailable();
+      }
+      const row = headers.results[0];
+      if ((!row || row.type === 'folder') && members.results.length) throw d1Unavailable();
+      return rowToBundle(row || null, rowsToFileIds(members.results));
+    }
 
-    // 只有快照型需要取成员；实时型成员是动态列举的，不落库
+    // Explicit historical callers retain the old sequential read behaviour.
+    const row = await env.DB.prepare('SELECT * FROM bundles WHERE slug = ?')
+      .bind(key).first();
+    if (!row) return null;
     let fileIds = [];
     if (row.type !== 'folder') {
       const members = await env.DB.prepare(
         'SELECT file_id FROM bundle_files WHERE bundle_slug = ? ORDER BY position ASC, file_id ASC'
-      ).bind(String(slug)).all();
-      // A receipt that failed or cannot prove the complete current
-      // membership is not authorization. Historical direct non-strict
-      // reads retain their compatibility behavior.
-      if (strict && (members?.success !== true || !Array.isArray(members.results) ||
-          members.results.some(row => !row || typeof row !== 'object' || Array.isArray(row) ||
-            !Object.hasOwn(row, 'file_id') || typeof row.file_id !== 'string' || !row.file_id.trim()) ||
-          new Set(members.results.map(row => row.file_id)).size !== members.results.length)) {
-        throw d1Unavailable();
-      }
+      ).bind(key).all();
       fileIds = rowsToFileIds(members?.results);
     }
-
     return rowToBundle(row, fileIds);
   } catch (error) {
     if (strict) throw error;
@@ -345,7 +362,7 @@ function isBundleListingMember(value) {
  *
  * 与 KV 版的区别：KV 要先枚举 `bundle_slug:` 前缀（分页扫），再逐个
  * `getWithMetadata` 读本体（N 次读）。这里两条 SQL 搞定：
- * 一条取全部合集，一条取全部成员后按 slug 分组。
+ * 一条取全部合集，一条取全部成员后按 slug 分组；正式查询通过同一只读事务。
  *
  * @param {any} env
  * @param {{confirmed?:boolean}} [options] Require complete, well-shaped query receipts for management listing.
@@ -357,21 +374,30 @@ export async function listBundleRecords(env, { confirmed = false } = {}) {
   if (confirmed && !schema.ok) return { bundles: [], error: 'Bundle index unavailable' };
 
   try {
-    const rows = await env.DB.prepare(
+    const headersQuery = env.DB.prepare(
       'SELECT * FROM bundles ORDER BY created_at DESC'
-    ).all();
+    );
+    const membersQuery = () => env.DB.prepare(
+      'SELECT bundle_slug, file_id FROM bundle_files ORDER BY bundle_slug ASC, position ASC, file_id ASC'
+    );
+    let rows, memberRows;
+    if (confirmed) {
+      const receipts = await env.DB.batch([headersQuery, membersQuery()]);
+      if (!Array.isArray(receipts) || receipts.length !== 2) return { bundles: [], error: 'Bundle index unavailable' };
+      [rows, memberRows] = receipts;
+    } else {
+      rows = await headersQuery.all();
+    }
     if (confirmed && (rows?.success !== true || !Array.isArray(rows.results) ||
         rows.results.some(row => !isBundleListingRow(row)) ||
         new Set(rows.results.map(row => row.slug)).size !== rows.results.length)) {
       return { bundles: [], error: 'Bundle index unavailable' };
     }
     const all = rows?.results || [];
-    if (!all.length) return { bundles: [] };
-
-    // 一次性取全部成员，按 slug 分组 —— 避免 N+1 次查询
-    const memberRows = await env.DB.prepare(
-      'SELECT bundle_slug, file_id FROM bundle_files ORDER BY bundle_slug ASC, position ASC, file_id ASC'
-    ).all();
+    if (!confirmed) {
+      if (!all.length) return { bundles: [] };
+      memberRows = await membersQuery().all();
+    }
 
     if (confirmed && (memberRows?.success !== true || !Array.isArray(memberRows.results) ||
         memberRows.results.some(row => !isBundleListingMember(row)) ||
