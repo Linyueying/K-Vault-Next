@@ -480,6 +480,32 @@ for (const width of [1100, 360, 320]) {
     await sortButton.click();
     await sortPanel.waitFor();
     const before = await list.locator('.vault-row:not(.is-folder) .row-name').allTextContents();
+    if (width !== 320) {
+      // Arm before committing the sort. A real 280ms FLIP can finish while
+      // Playwright waits for the popover to hide; its completion remains evidence.
+      await page.evaluate(() => {
+        const animate = Element.prototype.animate;
+        const motions = [];
+        window.fileSortMotions = motions;
+        window.restoreSortMotionObserver = () => { Element.prototype.animate = animate; };
+        Element.prototype.animate = function (...args) {
+          const animation = animate.apply(this, args);
+          if (this.matches('.vault-row:not(.is-folder)[data-file-entry]')) {
+            const frames = animation.effect?.getKeyframes() ?? [];
+            const first = frames[0]?.transform, last = frames.at(-1)?.transform;
+            if (first && last && animation.effect.getTiming().duration === 280) {
+              const from = new DOMMatrixReadOnly(first), to = new DOMMatrixReadOnly(last);
+              if (Math.hypot(from.m41, from.m42) > 0.5 && to.isIdentity) {
+                const observation = { finished: false };
+                motions.push(observation);
+                animation.finished.then(() => { observation.finished = true; }, () => {});
+              }
+            }
+          }
+          return animation;
+        };
+      });
+    }
     if (width === 1100) {
       await page.keyboard.press('Home');
       await page.keyboard.press('Enter');
@@ -489,8 +515,11 @@ for (const width of [1100, 360, 320]) {
     await sortPanel.waitFor({ state: 'hidden' });
     await files.getByRole('button', { name: '排序方式：按名称降序' }).waitFor();
     if (width !== 320) {
-      await page.waitForFunction(() => [...document.querySelectorAll('.vault-row[data-file-entry]')]
-        .some(el => el._kvFlipAnim?.playState === 'running'));
+      try {
+        await page.waitForFunction(() => window.fileSortMotions.some(motion => motion.finished));
+      } finally {
+        await page.evaluate(() => window.restoreSortMotionObserver());
+      }
     }
     assert.deepEqual(await list.locator('.vault-row:not(.is-folder) .row-name').allTextContents(), before.reverse());
     assert.equal(await page.evaluate(() => localStorage.getItem('sort')), 'nameDesc');
