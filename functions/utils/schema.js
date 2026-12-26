@@ -1020,6 +1020,22 @@ const M0044_AIRDROP_ROOM_QUOTA = [
   END`,
 ];
 
+// This pending sentinel is created exactly once. A missing row on an
+// existing table is missing key state, not permission to generate again.
+// Do not replay this DDL as an idempotent table repair.
+const M0045_BUNDLE_VISITOR_KEY = [
+  `CREATE TABLE bundle_visitor_key (
+    singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+    state INTEGER NOT NULL CHECK(state IN (0,1)),
+    database_id TEXT,
+    signing_key TEXT,
+    CHECK((state=0 AND database_id IS NULL AND signing_key IS NULL) OR
+          (state=1 AND database_id IS NOT NULL AND length(database_id)>0 AND
+           signing_key IS NOT NULL AND length(signing_key)=64 AND signing_key NOT GLOB '*[^0-9a-f]*'))
+  )`,
+  `INSERT INTO bundle_visitor_key(singleton,state) VALUES(1,0)`,
+];
+
 export const MIGRATIONS = [
   { id: '0001_files', statements: M0001_FILES },
   {
@@ -1121,6 +1137,7 @@ export const MIGRATIONS = [
     guard: { type: 'column', table: 'bundles', column: 'mutation_generation' },
     atomic: true, statements: M0043_BUNDLE_MUTATION_GENERATION },
   { id: '0044_airdrop_room_quota', atomic: true, statements: M0044_AIRDROP_ROOM_QUOTA },
+  { id: '0045_bundle_visitor_key', atomic: true, statements: M0045_BUNDLE_VISITOR_KEY },
 ];
 
 /**
@@ -1272,6 +1289,15 @@ async function runMigrations(env) {
           const shape = await inspectAirdropColumns(env, repair);
           if (!shape.constraints[repair.table]) throw new Error(`D1 Airdrop base table incomplete: ${repair.table}`);
         }
+      }
+
+      // Manual schema setup/ledger restoration can leave the table present
+      // without this migration marker. Preserve its existing row (or absence)
+      // instead of recreating the pending sentinel and silently resetting a key.
+      if (migration.id === '0045_bundle_visitor_key' &&
+          (await tableInfo(env, 'bundle_visitor_key')).size) {
+        await markApplied(env, migration.id);
+        continue;
       }
 
       // guard：不幂等的语句需先确认前置条件
