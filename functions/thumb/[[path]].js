@@ -140,6 +140,7 @@ async function handle(context, headOnly) {
   );
   if (guarded) headers.set('CDN-Cache-Control', 'no-store');
 
+  if (headOnly) discardBody(thumb.body);
   return new Response(headOnly ? null : thumb.body, { status: 200, headers });
 }
 
