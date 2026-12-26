@@ -29,7 +29,8 @@ Options:
   --check                         Check required binding declarations in an existing JSONC file (read-only).
   --write                         Create a NEW configuration file; never overwrite an existing path.
                                   Without either flag, print a new candidate to stdout.
-  --config <path>                 Config path. Defaults to ./wrangler.jsonc.
+  --config <path>                 Explicit relative paths use the current directory.
+                                  Defaults to wrangler.jsonc in the script repository.
   --project-name <name>           Cloudflare Pages project name. Defaults to k-vault.
   --output-dir <path>             Pages build output directory. Defaults to ".".
   --compatibility-date <date>     Workers compatibility date. Defaults to today.
@@ -119,7 +120,9 @@ function parseArgs(argv) {
     throw new Error('Unknown argument. Run with --help for supported options.');
   }
 
-  options.configPath = path.resolve(repoRoot, options.configPath);
+  // The default is already absolute. Resolve only explicit relative input
+  // against the caller directory, as a normal CLI path.
+  options.configPath = path.resolve(options.configPath);
   options.r2Jurisdiction = String(options.r2Jurisdiction || '').trim().toLowerCase();
   return options;
 }
@@ -287,13 +290,20 @@ function validateBindingSet(config, label) {
   return issues;
 }
 
+function validCompatibilityDate(value) {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const date = new Date(value + 'T00:00:00.000Z');
+  // Date can normalize impossible days (e.g. February 30), so round-trip.
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
+}
+
 function validateConfig(config) {
   if (!object(config)) return ['Config is not a JSON object.'];
   const issues = [];
   if (!nonempty(config.name)) issues.push('Missing or invalid "name".');
   if (!nonempty(config.pages_build_output_dir)) issues.push('Missing or invalid "pages_build_output_dir".');
-  if (typeof config.compatibility_date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(config.compatibility_date)) {
-    issues.push('compatibility_date must use YYYY-MM-DD format.');
+  if (!validCompatibilityDate(config.compatibility_date)) {
+    issues.push('compatibility_date must be a valid calendar date in YYYY-MM-DD format.');
   }
   issues.push(...validateBindingSet(config, 'default'));
 
@@ -310,6 +320,9 @@ function validateConfig(config) {
         issues.push(`${label} must be a configuration object.`);
         continue;
       }
+      if (Object.hasOwn(env, 'compatibility_date') && !validCompatibilityDate(env.compatibility_date)) {
+        issues.push(`${label}: compatibility_date must be a valid calendar date in YYYY-MM-DD format.`);
+      }
       if (!nonInheritable.some(key => Object.hasOwn(env, key))) continue;
       for (const key of nonInheritable) {
         if (Object.hasOwn(config, key) && !Object.hasOwn(env, key)) {
@@ -320,6 +333,28 @@ function validateConfig(config) {
     }
   }
   return issues;
+}
+
+// Only compare valid declarations, after validateConfig succeeds. An
+// undeclared preview does not prove that the owner uses one. An explicitly
+// configured preview inherits top-level bindings unless it overrides a
+// non-inheritable key; in that case validation has required a complete set.
+function previewReuseWarnings(config) {
+  if (!object(config.env) || !Object.hasOwn(config.env, 'preview')) return [];
+  const effective = name => {
+    const env = config.env[name];
+    return object(env) && nonInheritable.some(key => Object.hasOwn(env, key)) ? env : config;
+  };
+  const production = effective('production'), preview = effective('preview');
+  const binding = (env, list, name) => env[list].find(item => item?.binding === name);
+  const checks = [
+    ['img_url', 'kv_namespaces', entry => entry.id.toLowerCase()],
+    ['DB', 'd1_databases', entry => entry.database_id.toLowerCase()],
+    ['R2_BUCKET', 'r2_buckets', entry => JSON.stringify([entry.bucket_name,(entry.jurisdiction || '').toLowerCase()])],
+  ];
+  return checks.flatMap(([name,list,identity]) => identity(binding(production,list,name)) === identity(binding(preview,list,name))
+    ? [`Warning: production and preview declare the same ${name} resource identifier. Use separate resources for isolated previews.`]
+    : []);
 }
 
 function pathPresent(pathname) {
@@ -372,6 +407,7 @@ function main() {
       process.exitCode = 1;
       return;
     }
+    for (const warning of previewReuseWarnings(config)) console.warn(warning);
     console.log('Cloudflare Pages R2 config check passed (local binding declarations only).');
     console.log('Actual resource existence, access, deployment settings and D1 readiness were not verified.');
     return;
@@ -390,7 +426,7 @@ function main() {
       if (error?.code === 'EEXIST') throw new Error('Refusing to overwrite an existing configuration.');
       throw new Error('Could not create the new configuration file.');
     }
-    console.log(`Created ${path.relative(repoRoot, options.configPath)}`);
+    console.log(`Created ${path.relative(process.cwd(), options.configPath)}`);
     console.log('Review before deploying: Pages will use an enabled config as the source of truth. Preserve original bindings and isolate previews.');
     return;
   }
