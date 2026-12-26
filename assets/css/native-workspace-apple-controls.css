@@ -283,4 +283,30 @@ html[data-perf=low] .nv-body :is(.nf-view,.ntx-inline,.nshare) .kv-segment__item
   .nf-browser .nf-list--list .nf-entry { min-height:72px }
   .nf-browser .nf-list--list .nf-identity strong { font-size:.95rem }
   .nf-browser .nf-list--list .nf-identity small { font-size:var(--fs-sm); color:var(--text-muted) }
+  /* Four independent 44px actions on one row; only the title may compress. */
+  .nf-browser .nf-pathline--compact { justify-content:flex-end; flex-wrap:nowrap; gap:0 }
+  .nf-browser .nf-pathline--compact > button { inline-size:44px; flex:0 0 44px; border-radius:var(--r-sm) }
+  .nf-browser .nf-pathline--compact > button.nf-quick-refresh { color:var(--primary-text) }
+  .nf-browser .nf-pathline--compact > button.nf-quick-add { background:color-mix(in srgb,var(--primary) 12%,transparent); color:var(--primary-text); border-radius:12px }
+  .nf-pathline--compact > .nf-crumbs,.nf-pathline--compact > .nf-cross-label { min-width:0; gap:0 }
+  .nf-pathline--compact > .nf-crumbs > li:first-child:not(:last-child) { flex:0 0 44px; width:44px }
+  .nf-pathline--compact > .nf-crumbs > li:first-child:not(:last-child) > button { justify-content:flex-start; min-width:44px }
+  .nf-pathline--compact > .nf-crumbs > li:first-child:not(:last-child) > button span { position:absolute; inline-size:1px; block-size:1px; overflow:hidden; clip-path:inset(50%) }
+  .nf-pathline--compact > .nf-crumbs > li:last-child { flex:1 1 0; min-width:0; justify-content:flex-start }
+  .nf-pathline--compact .nf-tree { width:100% }
+  .nf-view .nf-pathline--compact .nf-tree .nf-nav-item { width:100%; justify-content:flex-start; min-width:0; max-width:100%; gap:4px }
+  .nf-pathline--compact .nf-tree .nf-nav-item span { min-width:0; text-overflow:ellipsis; overflow:hidden }
+  .nf-pathline--compact .nf-cross-label button { flex:0 0 44px; min-width:44px; overflow:hidden; font-size:0 }
+  .nf-pathline--compact .nf-cross-label button .nf-glyph { width:20px; height:20px }
+  .nf-pathline--compact .nf-cross-label strong { min-width:0; white-space:nowrap }
+  .nf-mobile-tools { display:grid; gap:var(--sp-1); padding:var(--sp-1); border-block-end:1px solid var(--nv-hairline); margin-block-end:var(--sp-1) }
+  .nf-menu-setting { display:flex; align-items:center; justify-content:space-between; gap:var(--sp-2); min-width:0; padding-inline:var(--sp-2); font-size:var(--fs-sm); font-weight:600; color:var(--text-sub) }
+  .nf-menu-setting > span:first-child { flex:none }
+  .nf-mobile-tools .nf-file-sort { flex:1; margin:0; display:flex; justify-content:flex-end }
+  .nf-mobile-tools .nf-file-sort :is(.kv-choice-trigger,select) { min-width:0; max-width:100%; min-height:44px; font-size:var(--fs-sm) }
+  .nv-body .nf-browser .nf-mobile-tools .nf-view-toggle { padding:2px; gap:2px; background:var(--nf-fill) }
+  .nv-body .nf-browser .nf-mobile-tools .nf-view-toggle button.kv-segment__item { display:flex; align-items:center; gap:3px; min-width:44px; min-height:44px; width:auto; padding-inline:6px; font-size:var(--fs-xs) }
+  .nv-body .nf-browser .nf-mobile-tools .nf-view-toggle button[aria-pressed=true] { display:flex; color:var(--primary-text); background:rgba(var(--primary-rgb),.12) }
+  .nf-mobile-tools .nf-view-toggle .nf-glyph { width:15px; height:15px }
+
 }

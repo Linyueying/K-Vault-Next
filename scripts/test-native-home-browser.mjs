@@ -63,6 +63,147 @@ async function pageFixture(browser,{width=360,theme='dark',auth=role.admin,seedT
   return {ctx,page,requests,errors};
 }
 
+// Compact Files intentionally puts the same display/selection controls in its native command menu.
+async function openFileTools(page) {
+  const more=page.locator('.nf-directory-more');
+  if(!await more.count())return;
+  if(await more.getAttribute('aria-expanded')!=='true')await more.click();
+  await page.getByRole('dialog',{name:'更多操作',exact:true}).waitFor();
+}
+async function startFileSelection(page) {
+  await openFileTools(page);
+  await page.locator('.nf-browser').getByRole('button',{name:'选择',exact:true}).click();
+}
+
+test('browser: compact Files uses one four-action toolbar and keeps every display command operable',
+  {skip:!enabled,timeout:75_000},async t=>{
+  const browser=await createBrowser();
+  try {
+    for(const [width,theme] of [[320,'dark'],[360,'light'],[390,'dark'],[1440,'light']])await t.test(width+' '+theme,async()=>{
+      const {page,ctx,errors}=await pageFixture(browser,{width,theme,hasTouch:width<960});
+      try {
+        const compact=width<960;
+        page.setDefaultTimeout(5000);
+        await page.addInitScript(()=>localStorage.setItem('adminViewMode','list'));
+        const long='一个很长很长很长很长的文件夹名称用于检查单行截断';
+        const rows=['z.txt','a.png'].map((name,i)=>({name,metadata:{fileName:name,fileType:i?'image':'document',folderPath:'',storageType:'r2',TimeStamp:1000-i,fileSize:45}}));
+        let reads=[];
+        await page.route('**/api/manage/folders*',r=>r.fulfill({json:{success:true,folders:[{path:long,fileCount:0}]}}));
+        await page.route('**/api/manage/list?*',r=>{
+          const query=new URL(r.request().url()).searchParams;
+          reads.push(query);
+          return r.fulfill({json:{success:true,keys:query.get('folder')?[]:rows.filter(row=>!query.has('type')||query.get('type')===row.metadata.fileType),after:null}});
+        });
+        await page.goto(origin+'/?view=files');
+        const files=page.locator('.nf-browser'),pathline=files.locator('.nf-pathline');
+        await files.getByText('z.txt',{exact:true}).waitFor();
+        const refresh=files.getByRole('button',{name:'刷新文件列表',exact:true});
+        const idle=()=>files.locator('.nf-sync').waitFor({state:'detached'});
+        await idle();
+        const geometry=()=>pathline.evaluate(el=>{
+          const buttons=[...el.querySelectorAll(':scope > button')].map(node=>({name:node.getAttribute('aria-label'),rect:node.getBoundingClientRect().toJSON(),
+            background:getComputedStyle(node).backgroundColor,color:getComputedStyle(node).color}));
+          const title=el.querySelector('.nf-crumbs,.nf-cross-label').getBoundingClientRect();
+          const b=el.getBoundingClientRect();
+          return {buttons,title:title.toJSON(),bar:b.toJSON(),within:document.documentElement.scrollWidth<=innerWidth,
+            primary:getComputedStyle(el).getPropertyValue('--primary-text').trim()};
+        });
+        if(compact){
+          const assertSingle=async()=>{
+            const result=await geometry();
+            assert.deepEqual(result.buttons.map(b=>b.name),['展开搜索','刷新文件列表','添加','更多操作']);
+            assert.ok(result.within);
+            assert.ok(result.title.right<=result.buttons[0].rect.left+.5&&result.title.width>0,result);
+            assert.ok(result.buttons.every((b,i)=>b.rect.width>=44&&b.rect.height>=44&&b.rect.x>=result.bar.x-.5&&b.rect.right<=result.bar.right+.5&&Math.abs(b.rect.y-result.buttons[0].rect.y)<.5&&(!i||result.buttons[i-1].rect.right<=b.rect.left+.5)),result);
+            assert.notEqual(result.buttons[2].background,'rgba(0, 0, 0, 0)');
+            assert.notEqual(result.buttons[1].color,result.buttons[0].color);
+            assert.equal(await files.locator('.nf-classic-actions').count(),0);
+          };
+          await assertSingle();
+          assert.equal(await files.getByRole('button',{name:'选择',exact:true}).count(),0);
+          const title=files.getByRole('button',{name:'全部文件，目录树'});
+          await title.click();
+          await files.getByRole('button',{name:long,exact:true}).waitFor();
+          await page.keyboard.press('Escape');
+          await files.locator('.nf-folder-switcher').waitFor({state:'detached'});
+          await files.getByRole('button',{name:'展开搜索'}).tap();
+          await files.getByRole('searchbox',{name:'搜索文件名'}).waitFor();
+          assert.ok(await files.getByRole('searchbox',{name:'搜索文件名'}).evaluate(el=>el===document.activeElement));
+          await files.getByRole('button',{name:'关闭搜索'}).tap();
+          await files.getByRole('button',{name:'添加',exact:true}).tap();
+          await files.getByRole('dialog',{name:'添加',exact:true}).getByRole('button',{name:'上传文件',exact:true}).waitFor();
+          await page.keyboard.press('Escape');
+          await files.getByRole('dialog',{name:'添加',exact:true}).waitFor({state:'detached'});
+          await files.getByRole('button',{name:'打开文件夹 '+long}).tap();
+          await files.getByRole('button',{name:long+'，目录树'}).waitFor();await idle();
+          await assertSingle();
+          await files.getByRole('button',{name:'返回 根目录'}).tap();
+          await files.getByText('z.txt',{exact:true}).waitFor();await idle();
+        }else{
+          assert.ok(await files.locator('.nf-classic-actions').isVisible());
+          assert.ok(await files.getByRole('link',{name:'回收站',exact:true}).isVisible());
+          assert.equal(await files.locator('.nf-directory-more').count(),0);
+        }
+        const n=reads.length;
+        await refresh.click();await page.waitForFunction(()=>!document.querySelector('.nf-sync'));await idle();
+        assert.ok(reads.length>n,'refresh must perform a fresh list read');
+        await openFileTools(page);
+        const sort=files.locator('.nf-file-sort .kv-choice-trigger');
+        await sort.press('ArrowDown');
+        const sorter=files.getByRole('radiogroup',{name:'排序方式'});
+        await sorter.getByText('按名称升序').click();
+        await files.locator('.nf-list .nf-entry[data-file-origin]').first().getByText('a.png',{exact:true}).waitFor();
+        await openFileTools(page);
+        assert.match(await files.locator('.nf-file-sort .kv-choice-trigger').getAttribute('aria-label'),/按名称升序/);
+        await files.getByRole('button',{name:'平铺视图',exact:true}).click();
+        await files.locator('.nf-list--grid').waitFor();
+        await openFileTools(page);
+        assert.equal(await files.getByRole('button',{name:'平铺视图',exact:true}).getAttribute('aria-pressed'),'true');
+        await files.getByRole('button',{name:'列表视图',exact:true}).click();
+        await files.locator('.nf-list--list').waitFor();
+        await startFileSelection(page);
+        const done=files.getByRole('button',{name:'退出选择',exact:true});
+        await done.waitFor();
+        assert.ok(await done.evaluate(el=>el===document.activeElement));
+        await files.getByRole('checkbox',{name:'批量选择：a.png'}).check();
+        await files.getByRole('checkbox',{name:'批量选择：z.txt'}).check();
+        // #253's relocated share command must coexist with the new top-level More.
+        const batch=files.getByRole('group',{name:'批量操作',exact:true});
+        assert.equal(await files.getByRole('button',{name:'分享所选（2）',exact:true}).count(),0);
+        const writes=[];
+        const recordWrite=r=>{if(['POST','PUT','PATCH','DELETE'].includes(r.method()))writes.push(r.url());};
+        page.on('request',recordWrite);
+        await batch.getByRole('button',{name:'更多批量操作',exact:true}).click();
+        await files.getByRole('dialog',{name:'更多批量操作',exact:true}).getByRole('button',{name:'分享所选（2）',exact:true}).click();
+        const share=files.getByRole('dialog',{name:'合集与目录分享',exact:true});
+        await share.getByRole('heading',{name:'创建文件合集',exact:true}).waitFor();
+        assert.ok(await share.getByText('选中的 2 个文件',{exact:true}).isVisible());
+        await page.keyboard.press('Escape');
+        await share.waitFor({state:'detached'});
+        assert.deepEqual(writes,[],'preview/cancel of the moved share command must not write');
+        page.off('request',recordWrite);
+        await done.click();
+        const start=compact?files.locator('.nf-directory-more'):files.locator('.nf-select-mode');
+        assert.ok(await start.evaluate(el=>el===document.activeElement));
+        await openFileTools(page);
+        await files.getByRole('button',{name:'筛选',exact:true}).click();
+        await files.getByRole('button',{name:'文件类型：全部类型'}).click();
+        await files.getByRole('radiogroup',{name:'文件类型'}).getByText('图片',{exact:true}).click();
+        await files.getByRole('button',{name:'移除筛选：图片'}).waitFor();await idle();
+        assert.equal(reads.at(-1).get('type'),'image');
+        await files.getByRole('button',{name:'移除筛选：图片'}).click();
+        await idle();
+        await openFileTools(page);
+        await files.getByRole(compact?'button':'link',{name:'回收站',exact:true}).click();
+        await page.locator('.nf-bin-panel').waitFor();
+        await page.getByRole('link',{name:'全部文件',exact:true}).click();
+        await files.getByText('z.txt',{exact:true}).waitFor();
+        assert.deepEqual(errors,[]);
+      }finally{await ctx.close();}
+    });
+  }finally{await browser.close();}
+});
+
 test('browser: collect groups destination and creation, clears only the selected revoked record after confirmation',
   {skip:!enabled,timeout:30_000},async()=>{
   const browser=await createBrowser();
@@ -638,7 +779,7 @@ test('browser: batch download reaches the browser without a session check while 
     })),after:null}}));
     await page.goto(origin+'/?view=files');
     const shell=page.locator('.nf-browser');
-    await shell.getByRole('button',{name:'选择',exact:true}).click();
+    await startFileSelection(page);
     for(const name of names)await shell.getByRole('checkbox',{name:'批量选择：'+name}).check();
     const first=page.waitForEvent('download');
     await shell.getByRole('button',{name:'下载所选文件'}).click();
@@ -795,7 +936,8 @@ test('browser: changing only the file type keeps the submitted keyword and other
         const files=page.locator('.nf-browser');
         await files.getByText('期末.txt',{exact:true}).waitFor();
         const activate=el=>width<960?el.tap():el.click();
-        await activate(files.getByRole('button',{name:'筛选',exact:true}));
+        await openFileTools(page);
+        await activate(files.getByRole('button',{name:/^筛选(?:（\d+）)?$/}));
         const selectType=async(label)=>{
           await activate(files.getByRole('button',{name:/^文件类型：/}));
           await activate(files.getByRole('radiogroup',{name:'文件类型'}).getByText(label,{exact:true}));
@@ -1206,6 +1348,7 @@ test('browser: Files replaces folders in place without stale rows, a second vert
     await page.keyboard.press('Escape');
     await page.locator('.file-action-dialog').waitFor({state:'detached'});
     for(const mode of ['grid','list']){
+      await openFileTools(page);
       await tap(page.locator('.nf-view-toggle button').nth(mode==='grid'?0:1));
       await page.locator('.nf-list--'+mode+' .nf-entry').nth(39).waitFor();
       await page.waitForFunction(()=>!document.querySelector('.nf-item-enter-active,[data-nv-enter]'));
@@ -1275,6 +1418,7 @@ test('browser: a search replaces its results without painting departing rows und
     await page.goto(origin+'/?view=files');
     await page.getByText('before.txt',{exact:true}).waitFor();
     for(const mode of ['grid','list']){
+      await openFileTools(page);
       await page.locator('.nf-view-toggle button').nth(mode==='grid'?0:1).click();
       const result=await page.evaluate(async()=>{
         const form=document.querySelector('form.nf-search'),input=form.querySelector('input');
@@ -1476,6 +1620,7 @@ test('browser: retained file tiles and rows stay in place on every frame of tab 
               drift=Math.max(drift,Math.abs(scrollY-y),...coords().map((v,i)=>Math.abs(v-expected[i]-(i>=3?pose.m42:0))));
             } while(sheet.getAnimations().some(a=>a.id==='nf-return'));
           }
+          const more=find('.nf-directory-more');if(more){more.click();await window.Vue.nextTick();}
           const select=find('.nf-file-sort select');
           select.value='dateAsc';select.dispatchEvent(new Event('change',{bubbles:true}));
           await window.Vue.nextTick();
@@ -1508,20 +1653,21 @@ test('browser: Files morphs visible icons once, preserves keys, and sorts withou
     assert.equal(cold,0,'no per-row entrance on the primary read');
     const measured=await page.evaluate(async()=>{
       const el=s=>document.querySelector(s),tick=()=>window.Vue.nextTick();
+      const tools=async()=>{const more=el('.nf-directory-more');if(more&&more.getAttribute('aria-expanded')!=='true'){more.click();await tick();}};
       const row=el('.nf-content .nf-entry'), sheet=el('.nf-content');
-      el('.nf-view-toggle button:last-child').click(); await tick();
+      await tools();el('.nf-view-toggle button:last-child').click(); await tick();
       const effects=()=>sheet.getAnimations({subtree:true}).filter(a=>a.id);
       const anim=effects().find(a=>a.id==='nf-icon');
       const unchanged=row===el('.nf-content .nf-entry')&&!sheet.getAnimations().length;
       const duration=anim.effect.getTiming().duration;
-      el('.nf-view-toggle button:first-child').click(); await tick();
+      await tools();el('.nf-view-toggle button:first-child').click(); await tick();
       const cancelled=anim.playState==='idle';
       const icons=effects().filter(a=>a.id==='nf-icon');
       const bounded=icons.length>0&&icons.length<40&&new Set(icons.map(a=>a.effect.target)).size===icons.length;
       await Promise.allSettled(effects().map(a=>a.finished));
       el('.nf-bottom button').click(); await tick();
       const size=sheet.querySelectorAll('.nf-entry').length;
-      const selected=el('.nf-file-sort select');
+      await tools();const selected=el('.nf-file-sort select');
       selected.value='dateAsc'; selected.dispatchEvent(new Event('change',{bubbles:true})); await tick();
       const moves=effects().filter(a=>a.id==='nf-move');
       return {duration,unchanged,cancelled,bounded,size,moved:moves.length>0&&moves.every(a=>
@@ -1678,6 +1824,7 @@ test('browser: Files keeps the original glyphs and order across layouts, selecti
         const icons=()=>page.locator('.nf-entry .nf-icon').evaluateAll(nodes=>nodes.map(el=>[
           el.dataset.family,el.querySelector('i').className,el.nextElementSibling.querySelector('strong').textContent
         ]));
+        await openFileTools(page);
         const sort=page.locator('.nf-file-sort .kv-choice-trigger');
         await sort.press('ArrowDown');
         assert.equal(await sort.getAttribute('aria-expanded'),'true');
@@ -1687,10 +1834,11 @@ test('browser: Files keeps the original glyphs and order across layouts, selecti
         assert.deepEqual(original.map(([family])=>family),['folder','pdf','archive','audio']);
         const folder=page.locator('.nf-dir');
         const height=await folder.evaluate(el=>el.offsetHeight);
-        await page.locator('.nf-select-mode').click();
+        await startFileSelection(page);
         await folder.locator('input').check();
         assert.equal(await folder.evaluate(el=>el.offsetHeight),height);
         await page.getByRole('button',{name:'退出选择'}).click();
+        await openFileTools(page);
         const animated=await page.evaluate(async()=>{
           document.querySelector('.nf-view-toggle button:last-child').click();
           await window.Vue.nextTick();
@@ -1698,6 +1846,7 @@ test('browser: Files keeps the original glyphs and order across layouts, selecti
         });
         assert.equal(animated,motion==='no-preference');
         assert.deepEqual(await icons(),original);
+        await openFileTools(page);
         await page.locator('.nf-view-toggle button').first().click();
         await page.locator('.nf-list--grid').first().waitFor();
         assert.deepEqual(await icons(),original);
@@ -1747,11 +1896,18 @@ test('browser: classic Files toolbar, filters, selection bar and directional vie
         }
         await page.waitForFunction(()=>!document.querySelector('.nf-searchline').getAnimations().length);
         const search=await files.locator('.nf-search').boundingBox();
-        const actions=await files.locator('.nf-classic-actions').boundingBox();
-        assert.ok(search.y+search.height<=actions.y && search.width>actions.width*.75);
-        if(width<960)await files.getByRole('button',{name:'关闭搜索'}).click();
+        if(width<960){
+          const path=await files.locator('.nf-pathline').boundingBox();
+          assert.ok(search.y>=path.y+path.height&&search.width>path.width*.75);
+          assert.equal(await files.locator('.nf-classic-actions').count(),0);
+          await files.getByRole('button',{name:'关闭搜索'}).click();
+        }else{
+          const actions=await files.locator('.nf-classic-actions').boundingBox();
+          assert.ok(search.y+search.height<=actions.y && search.width>actions.width*.75);
+        }
         assert.equal(await files.evaluate(el=>el.scrollWidth<=el.clientWidth),true);
         for(const mode of ['list','grid']){
+          await openFileTools(page);
           const effect=await files.evaluate(async(el,mode)=>{
             el.querySelectorAll('.nf-view-toggle button')[mode==='list'?1:0].click();
             await window.Vue.nextTick();
@@ -1762,7 +1918,7 @@ test('browser: classic Files toolbar, filters, selection bar and directional vie
           assert.deepEqual(effect,[true,'none',motion!=='reduce']);
         }
         assert.equal(await files.locator('.nf-bottom').count(),0,'a complete list has no duplicate selection footer');
-        await files.getByRole('button',{name:'选择',exact:true}).click();
+        await startFileSelection(page);
         await files.locator('[data-file-origin] .nf-main').click();
         assert.equal(await files.locator('.nf-bottom').count(),0,'selection does not add a second footer');
         const bar=files.locator('.nf-selection-bar');
@@ -1780,7 +1936,8 @@ test('browser: classic Files toolbar, filters, selection bar and directional vie
         await files.getByRole('button',{name:'退出选择'}).click();
         await bar.waitFor({state:'detached'});
         assert.equal(reads.length,1);
-        await files.locator('.nf-filter-trigger').click();
+        await openFileTools(page);
+        await files.locator(width<960?'.nf-menu-filter':'.nf-filter-trigger').click();
         const types=files.getByRole('button',{name:'文件类型：全部类型'});
         await types.click();
         await files.getByRole('radiogroup',{name:'文件类型'}).getByText('图片').click();
@@ -1839,7 +1996,6 @@ test('browser: same-query Files refresh releases fresh rows during sparse reads 
         if(!empty)assert.ok(before>0);
         refresh=true;
         // Do not let a locator's automatic scroll-to-button hide a page clamp.
-        if(width<960)await moreMenu.evaluate(el=>el.click());
         await button.evaluate(el=>el.click());
         await page.locator('.nf-sync').waitFor();
         assert.equal(await page.locator('.nf-content[inert] .nf-entry').count(),empty?0:40);
@@ -2753,7 +2909,6 @@ test('browser: right-hand file selection controls stay separate from menus in li
         const menu=file.getByRole('button',{name:'文件操作：设计素材.png'});
         const control=file.getByRole('checkbox',{name:'批量选择：设计素材.png'});
         const dirControl=folder.getByRole('checkbox',{name:'批量选择：项目资料'});
-        const selection=page.locator('.nf-select-mode');
         await file.waitFor();
         assert.equal(await control.count(),0);
 
@@ -2761,7 +2916,7 @@ test('browser: right-hand file selection controls stay separate from menus in li
         assert.equal(await page.getByRole('button',{name:/加入所选|移出所选/}).count(),0);
         await page.keyboard.press('Escape');
         assert.equal(await control.count(),0);
-        await selection.click();
+        await startFileSelection(page);
 
         const verifyLayout=async()=>{
           const box=await control.boundingBox(), dots=await menu.boundingBox();
@@ -2782,6 +2937,7 @@ test('browser: right-hand file selection controls stay separate from menus in li
         await dirControl.click();
         assert.ok(await dirControl.isChecked());
 
+        await openFileTools(page);
         await page.getByRole('button',{name:'平铺视图',exact:true}).click();
         await page.locator('.nf-list--grid:not(.nf-skeleton)').waitFor();
         await verifyLayout();
@@ -2830,6 +2986,7 @@ test('browser: lightweight batch bar replaces only the mobile dock and preserves
         const move=bar.getByRole('button',{name:'批量移动'}),trash=bar.getByRole('button',{name:'批量移入回收站'});
         const commands=page.getByRole('dialog',{name:'更多批量操作'});
         await shell.locator('.nf-entry[data-file-origin]').waitFor();
+        await openFileTools(page);
         await start.focus();await start.press('Enter');
         await done.waitFor();
         assert.ok(await done.evaluate(el=>el===document.activeElement));
@@ -2878,7 +3035,7 @@ test('browser: lightweight batch bar replaces only the mobile dock and preserves
         await done.click();
         await bar.waitFor({state:'detached'});
         assert.ok(await nav.isVisible());
-        assert.ok(await start.evaluate(el=>el===document.activeElement));
+        assert.ok(await (width<960?shell.locator('.nf-directory-more'):start).evaluate(el=>el===document.activeElement));
         assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
         assert.deepEqual(errors,[]);
       }finally{await ctx.close();}
@@ -2919,7 +3076,7 @@ test('browser: batch recycle exits before HTTP, preserves focus, rolls back only
         await page.goto(origin+'/?view=files');
         await page.locator('.nf-entry[data-ql-key=d]').waitFor();
         if(mode==='low')await page.evaluate(()=>document.documentElement.dataset.perf='low');
-        await page.getByRole('button',{name:'选择',exact:true}).click();
+        await startFileSelection(page);
         for(const name of ['a','b','c'])await page.getByRole('checkbox',{name:'批量选择：'+name,exact:true}).check();
         const trash=page.getByRole('button',{name:'批量移入回收站'});
         await trash.click();
@@ -2951,6 +3108,9 @@ test('browser: batch recycle exits before HTTP, preserves focus, rolls back only
             moving:retained.getAnimations().some(a=>a.id==='nf-move')};
         });
         await entered.promise;
+        const waiting=page.locator('.toast-stack .toast').filter({hasText:'等待服务器回执'});
+        await waiting.waitFor();
+        assert.equal(await page.locator('.nf-note').getByText('等待服务器回执…',{exact:true}).count(),0,'#253 keeps waiting status solely in the progress capsule');
         assert.deepEqual(snapshot,{kept:true,focus:'退出选择',live:['d'],exits:mode==='normal'?3:0,
           dialogStable:true,anchored:true,together:true,softened:true,clear:true,moving:mode==='normal'});
         assert.equal(await page.getByText(/已确认将.*移入回收站/).count(),0);
@@ -3003,7 +3163,7 @@ test('browser: batch exits survive concurrent pagination and fast receipts, not 
       entry:{kind:'file',id:r.request().postDataJSON().id,trashedAt:1234}}}));
     await page.goto(origin+'/?view=files');
     await page.locator('.nf-entry[data-ql-key=item-0]').waitFor();
-    await page.getByRole('button',{name:'选择',exact:true}).click();
+    await startFileSelection(page);
     for(const i of [0,1])await page.getByRole('checkbox',{name:'批量选择：item-'+i,exact:true}).check();
     const more=page.getByRole('button',{name:'读取下一批'});
     await more.evaluate(button=>button.click());
@@ -3027,7 +3187,7 @@ test('browser: batch exits survive concurrent pagination and fast receipts, not 
     await page.route('**/api/manage/list?*',r=>r.fulfill({json:{keys:keys.slice(0,2),after:null}}));
     await page.reload();
     await page.locator('.nf-entry[data-ql-key=item-0]').waitFor();
-    await page.getByRole('button',{name:'选择',exact:true}).click();
+    await startFileSelection(page);
     for(const i of [0,1])await page.getByRole('checkbox',{name:'批量选择：item-'+i,exact:true}).check();
     await page.getByRole('button',{name:'批量移入回收站'}).click();
     const completed=await page.getByRole('dialog',{name:'确认批量回收'}).getByRole('button',{name:'确认回收 2 项'}).evaluate(async button=>{
@@ -3088,7 +3248,7 @@ test('browser: a single recycle previews only the confirmed row, preserves undo 
         if(outcome==='newer'){
           await page.keyboard.press('Escape');
           await dialog.waitFor({state:'detached'});
-          assert.ok(await page.locator('.nf-select-mode').evaluate(el=>document.activeElement===el));
+          assert.ok(await page.locator(width<960?'.nf-directory-more':'.nf-select-mode').evaluate(el=>document.activeElement===el));
           const newer={name:key,metadata:{...keys[index].metadata,fileName:'新版本',TimeStamp:999}};
           await page.route('**/api/manage/list?*',r=>r.fulfill({json:{keys:[newer],after:null}}));
           await page.getByRole('button',{name:'刷新文件列表',exact:true}).click();
