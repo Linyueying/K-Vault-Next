@@ -425,7 +425,7 @@
       activeAbort: null
     };
 
-    var airdropSend = { code: '', token: '', files: [], node: '', timer: null, uploading: false };
+    var airdropSend = { code: '', token: '', files: [], node: '', timer: null, uploading: false, expiresAt: 0 };
     var airdropRecv = { code: '', token: '', timer: null, downloading: false };
 
     var $ = function (id) { return document.getElementById(id); };
@@ -838,7 +838,7 @@
     function stopAirdropSend(silent) {
       if (airdropSend.timer) { clearInterval(airdropSend.timer); airdropSend.timer = null; }
       var prevCode = airdropSend.code, prevToken = airdropSend.token;
-      airdropSend.code = ''; airdropSend.token = ''; airdropSend.files = []; airdropSend.uploading = false;
+      airdropSend.code = ''; airdropSend.token = ''; airdropSend.files = []; airdropSend.uploading = false; airdropSend.expiresAt = 0;
       if (!silent && prevCode && prevToken) {
         fetch('/api/airdrop/cancel', window.KVaultAirdropWire.jsonPost({ code: prevCode, token: prevToken })).catch(function () {});
       }
@@ -917,6 +917,7 @@
         airdropSend.token = data.senderToken;
         airdropSend.files = files;
         airdropSend.node = state.airdropNode || data.backend || 'r2';
+        airdropSend.expiresAt = Number(data.expiresAt) || 0;
 
         var shareUrl = location.origin + '/index2.html?airdrop=' + encodeURIComponent(data.code);
         var total = files.reduce(function (a, f) { return a + f.size; }, 0);
@@ -966,6 +967,7 @@
           return;
         }
         var s = data.session;
+        if (s.expiresAt) airdropSend.expiresAt = Number(s.expiresAt) || airdropSend.expiresAt;
         if (s.status === 'linked' && !airdropSend.uploading) {
           airdropSend.uploading = true;
           uploadAirdropFiles();
@@ -993,11 +995,20 @@
           var fd = new FormData();
           fd.append('file', f, f.name);
           var url = window.KVaultAirdropWire.upload(code, token, node, isFinal);
-          var sent = await KVaultUploadEngine.fetchJson(url, { request: window.KVaultAirdropWire.request({ method: 'POST', body: fd }),
-            parse: function (res) { return res.json().catch(function () { return {}; }); } });
-          if (airdropSend.code !== code || airdropSend.token !== token) return;
-          if (!window.KVaultAirdropWire.confirmed(sent.response, sent.data)) {
-            throw new Error((sent.data && sent.data.error) || ('发送失败 (HTTP ' + sent.response.status + ')'));
+          var sent = await window.KVaultAirdropWire.sendPendingFile(async function () {
+            var result = await KVaultUploadEngine.fetchJson(url, { request: window.KVaultAirdropWire.request({ method: 'POST', body: fd }),
+              parse: function (res) { return res.json().catch(function () { return {}; }); } });
+            return { status: result.response.status, ok: result.response.ok, data: result.data, retryAfter: result.response.headers.get('Retry-After') };
+          }, {
+            telegram: node === 'telegram', active: () => airdropSend.code === code && airdropSend.token === token,
+            expiresAt: () => airdropSend.expiresAt,
+            onWaiting: seconds => { if ($('adSendStatus')) $('adSendStatus').textContent = seconds
+              ? 'Telegram 频道冷却，等待 ' + seconds + ' 秒后继续当前文件：' + f.name
+              : '正在发送 (' + (i + 1) + '/' + files.length + ')：' + f.name + '…'; },
+          });
+          if (!sent || airdropSend.code !== code || airdropSend.token !== token) return;
+          if (!window.KVaultAirdropWire.confirmed(sent, sent.data)) {
+            throw new Error((sent.data && sent.data.error) || ('发送失败 (HTTP ' + sent.status + ')'));
           }
         }
         if ($('adSendStatus')) $('adSendStatus').textContent = '已送达中转，等待对方下载完成…';

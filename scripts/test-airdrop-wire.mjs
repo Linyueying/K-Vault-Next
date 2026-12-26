@@ -95,3 +95,82 @@ test('backend node descriptors keep display/limit separate from the transport ke
   ]);
   assert.equal(new URL(wire.upload('123456','fixture',values[0].key,true),'https://fixture.invalid').searchParams.get('node'),'r2');
 });
+
+function withCooldownClock({onWaitTick}={}) {
+  let now=1000;
+  const fixture={window:{},Date:class extends Date { static now(){return now;} },
+    setTimeout(callback,delay){ now+=delay; onWaitTick?.(now); queueMicrotask(callback); return 1; }};
+  vm.runInNewContext(code,fixture);
+  return {clock:()=>now,wire:fixture.window.KVaultAirdropWire};
+}
+const cooldown = (seconds=2) => ({status:429,ok:false,retryAfter:String(seconds),
+  data:{code:'TG_RATE_LIMITED',retryable:true,retryAfter:seconds}});
+const sent = {status:200,ok:true,retryAfter:null,data:{ok:true}};
+
+test('only confirmed explicit Telegram cooldown retries the current file after Retry-After',async()=>{
+  const {wire:api,clock}=withCooldownClock(); const requests=[],waits=[];
+  for(const name of ['first','second','third']){
+    let attempts=0;
+    const result=await api.sendPendingFile(async()=>{
+      requests.push([name,clock()]);
+      return name==='second' && attempts++===0?cooldown(2):sent;
+    },{telegram:true,active:()=>true,expiresAt:()=>20_000,onWaiting:seconds=>waits.push([name,seconds])});
+    assert.equal(result,sent);
+  }
+  assert.deepEqual(requests,[['first',1000],['second',1000],['second',3000],['third',3000]]);
+  assert.deepEqual(waits,[['second',2],['second',1],['second',0]]);
+});
+
+test('ambiguous receipts, non-Telegram requests, unrelated 429, and invalid or disagreeing retry headers never retry',async()=>{
+  const {wire:api}=withCooldownClock();
+  for(const [attempt,telegram] of [
+    [{...cooldown(),retryAfter:null},true],
+    [{...cooldown(),retryAfter:'1'},true],
+    [{...cooldown(),retryAfter:'2.0'},true],
+    [{...cooldown(),data:{code:'RATE_LIMITED',retryAfter:2,retryable:true}},true],
+    [{...cooldown(),data:{code:'TG_RATE_LIMITED',retryAfter:2}},true],
+    [{...cooldown(),data:{...cooldown().data,ok:true}},true],
+    [{...cooldown(),status:503},true],
+    [{status:200,ok:true,retryAfter:null,data:{}},true],
+    [cooldown(),false],
+  ]){
+    let attempts=0;
+    const result=await api.sendPendingFile(async()=>{attempts++;return attempt;},
+      {telegram,active:()=>true,expiresAt:()=>20_000,onWaiting:()=>assert.fail('unexpected wait')});
+    assert.equal(result,attempt);assert.equal(attempts,1);
+  }
+  let attempted=0;
+  await assert.rejects(api.sendPendingFile(async()=>{attempted++;throw new TypeError('lost send response');},
+    {telegram:true,active:()=>true,expiresAt:()=>20_000,onWaiting:()=>assert.fail('unexpected wait')}),/lost send response/);
+  assert.equal(attempted,1);
+});
+
+test('cooldown retries are bounded by actual room expiry, max attempts, ownership and a shorter incoming expiry',async()=>{
+  for(const expiry of [0,1000,3000]){
+    const {wire:api}=withCooldownClock();let attempts=0;
+    await assert.rejects(api.sendPendingFile(async()=>{attempts++;return cooldown(2);},
+      {telegram:true,active:()=>true,expiresAt:()=>expiry,onWaiting:()=>assert.fail('no valid room wait')}),/房间剩余时间/);
+    assert.equal(attempts,1);
+  }
+  {
+    const {wire:api,clock}=withCooldownClock(), times=[];
+    await assert.rejects(api.sendPendingFile(async()=>{times.push(clock());return cooldown(1);},
+      {telegram:true,active:()=>true,expiresAt:()=>20_000,onWaiting:()=>{}}),/自动重试已停止/);
+    assert.deepEqual(times,[1000,2000,3000]);
+  }
+  for(const shorter of [false,true]){
+    let active=true,expires=20_000,attempts=0;
+    const {wire:api}=withCooldownClock({onWaitTick(now){if(now>=1400){if(shorter)expires=1900;else active=false;}}});
+    const result=api.sendPendingFile(async()=>{attempts++;return cooldown(2);},
+      {telegram:true,active:()=>active,expiresAt:()=>expires,onWaiting:()=>{}});
+    if(shorter)await assert.rejects(result,/房间剩余时间/);
+    else assert.equal(await result,null);
+    assert.equal(attempts,1);
+  }
+  {
+    let active=true,attempts=0;const {wire:api}=withCooldownClock();
+    assert.equal(await api.sendPendingFile(async()=>{attempts++;active=false;return cooldown(1);},
+      {telegram:true,active:()=>active,expiresAt:()=>20_000,onWaiting:()=>assert.fail('stale response')}),null);
+    assert.equal(attempts,1);
+  }
+});

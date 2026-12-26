@@ -54,7 +54,7 @@ async function pageFixture(browser,{width=360,theme='dark',auth=role.admin,seedT
     if(url.pathname==='/api/manage/settings')return route.fulfill({json:{success:true}});
     if(url.pathname.startsWith('/api/'))return route.fulfill({json:{}});
     const file=url.pathname==='/'?'/index.html':url.pathname==='/promo'?'/promo.html':url.pathname;
-    if(!/^\/(?:assets\/[A-Za-z0-9_.\/-]+|index\.html|promo\.html|login\.html|share\.html)$/.test(file)||file.includes('..'))return route.fulfill({status:404});
+    if(!/^\/(?:assets\/[A-Za-z0-9_.\/-]+|index2?\.html|promo\.html|login\.html|share\.html)$/.test(file)||file.includes('..'))return route.fulfill({status:404});
     try {
       const body=await readFile(path.join(ROOT,file.slice(1)));
       return route.fulfill({body,contentType:mime[path.extname(file)]||'application/octet-stream'});
@@ -2858,6 +2858,112 @@ test('browser: native file dialogs, sharing and site settings use one capsule pe
         await management.getByRole('button',{name:'关闭此项'}).click();
         await management.getByRole('button',{name:'影像展作品'}).waitFor();
         assert.deepEqual(writes,['folder','revoke','settings']);
+        assert.deepEqual(errors,[]);
+      }finally{await ctx.close();}
+    }
+  }finally{await browser.close();}
+});
+
+test('browser: AirDrop sender retries only the explicitly rejected current file, not prior receipts',
+  {skip:!enabled,timeout:30_000},async()=>{
+  const browser=await createBrowser();
+  const auth={...role.admin,airdrop:{enabled:true,nodes:[{key:'telegram',label:'Telegram',maxBytes:1024}]}};
+  try {
+    for (const cancel of [false,true]) {
+      const {page,ctx,errors}=await pageFixture(browser,{width:390,auth});
+      try {
+        page.setDefaultTimeout(6000);
+        const expiry=Date.now()+60_000, requests=[];
+        let state='linked', cancelled=0;
+        await page.route('**/api/airdrop/create',r=>r.fulfill({json:{ok:true,code:'135790',senderToken:'local-fixture',
+          expiresAt:expiry,pairingExpiresAt:expiry}}));
+        await page.route('**/api/airdrop/status*',r=>r.fulfill({json:{ok:true,session:{status:state,expiresAt:expiry}}}));
+        await page.route('**/api/airdrop/cancel',r=>{cancelled++;state='cancelled';return r.fulfill({json:{ok:true}});});
+        await page.route('**/api/airdrop/upload*',r=>{
+          const query=new URL(r.request().url()).searchParams;
+          const name=/filename="([^"]+)"/.exec(r.request().postDataBuffer().toString())[1];
+          requests.push({name,final:query.get('final'),node:query.get('node'),code:query.get('code')});
+          if(requests.length===2)return r.fulfill({status:429,headers:{'Retry-After':'2'},
+            json:{code:'TG_RATE_LIMITED',retryable:true,retryAfter:2,error:'Telegram 频道冷却，稍后重试'}});
+          state=query.get('final')==='1'?'uploaded':'uploading';
+          return r.fulfill({json:{ok:true}});
+        });
+        await page.goto(origin+'/');
+        await page.locator('[data-global-airdrop]').click();
+        const panel=page.getByRole('dialog',{name:'隔空投送',exact:true});
+        await panel.getByRole('button',{name:/发送文件/}).click();
+        await panel.getByRole('button',{name:'从本地选取'}).waitFor();
+        await panel.locator('input[type="file"]').setInputFiles([
+          {name:'first.txt',mimeType:'text/plain',buffer:Buffer.from('one')},
+          {name:'second.txt',mimeType:'text/plain',buffer:Buffer.from('two')},
+        ]);
+        await panel.getByRole('button',{name:'发送 2 个文件',exact:true}).click();
+        await panel.getByText(/Telegram 频道冷却，等待.*当前文件/).waitFor();
+        assert.equal(Number(await panel.getByRole('progressbar',{name:'上传进度'}).getAttribute('value')),0.5);
+        assert.deepEqual(requests.map(r=>r.name),['first.txt','second.txt']);
+        if(cancel){
+          await panel.getByRole('button',{name:'取消投送',exact:true}).click();
+          await page.waitForTimeout(2200);
+          assert.equal(cancelled,1);
+          assert.deepEqual(requests.map(r=>r.name),['first.txt','second.txt']);
+        }else{
+          await panel.getByText('文件已就绪，等待对方接收。').waitFor();
+          assert.deepEqual(requests.map(({name,final,node,code})=>[name,final,node,code]),[
+            ['first.txt','0','telegram','135790'],['second.txt','1','telegram','135790'],['second.txt','1','telegram','135790'],
+          ]);
+          assert.equal(cancelled,0);
+        }
+        assert.deepEqual(errors,[]);
+      }finally{await ctx.close();}
+    }
+  }finally{await browser.close();}
+});
+
+test('browser: compatible index2 AirDrop retries only the same rejected multipart file or stops outside TTL',
+  {skip:!enabled,timeout:30_000},async()=>{
+  const browser=await createBrowser();
+  const auth={...role.admin,airdrop:{enabled:true,nodes:[{key:'telegram',label:'Telegram',maxBytes:1024}]}};
+  try {
+    for (const tooLong of [false,true]) {
+      const {page,ctx,errors}=await pageFixture(browser,{width:390,auth});
+      try {
+        page.setDefaultTimeout(6000);
+        const expiry=Date.now()+30_000, requests=[];
+        let state='linked';
+        await page.route('**/api/airdrop/create',r=>r.fulfill({json:{ok:true,code:'135791',senderToken:'local-fixture',
+          backend:'telegram',expiresAt:expiry,pairingExpiresAt:expiry,maxBytes:1024}}));
+        await page.route('**/api/airdrop/status*',r=>r.fulfill({json:{ok:true,session:{status:state,expiresAt:expiry,fileCount:2,downloadedCount:0}}}));
+        await page.route('**/api/airdrop/upload*',r=>{
+          const query=new URL(r.request().url()).searchParams;
+          const name=/filename="([^"]+)"/.exec(r.request().postDataBuffer().toString())[1];
+          requests.push([name,query.get('final'),query.get('node'),query.get('code')]);
+          if(requests.length===2){
+            const seconds=tooLong?45:2;
+            return r.fulfill({status:429,headers:{'Retry-After':String(seconds)},
+              json:{code:'TG_RATE_LIMITED',retryable:true,retryAfter:seconds,error:'Telegram 频道冷却，稍后重试'}});
+          }
+          state=query.get('final')==='1'?'uploaded':'uploading';
+          return r.fulfill({json:{ok:true}});
+        });
+        await page.goto(origin+'/index2.html');
+        await page.locator('#dockAirdrop').click();
+        await page.locator('#adChooseBtn').waitFor();
+        await page.locator('#airdropFileInput').setInputFiles([
+          {name:'first.txt',mimeType:'text/plain',buffer:Buffer.from('one')},
+          {name:'second.txt',mimeType:'text/plain',buffer:Buffer.from('two')},
+        ]);
+        const info=page.locator('#adSendStatus');
+        if(tooLong){
+          await info.getByText(/频道冷却超过房间剩余时间.*新建房间/).waitFor();
+          assert.deepEqual(requests.map(r=>r[0]),['first.txt','second.txt']);
+        }else{
+          await info.getByText(/Telegram 频道冷却，等待.*当前文件/).waitFor();
+          assert.deepEqual(requests.map(r=>r[0]),['first.txt','second.txt']);
+          await info.getByText(/已送达中转，等待对方下载/).waitFor();
+          assert.deepEqual(requests,[
+            ['first.txt','0','telegram','135791'],['second.txt','1','telegram','135791'],['second.txt','1','telegram','135791'],
+          ]);
+        }
         assert.deepEqual(errors,[]);
       }finally{await ctx.close();}
     }
