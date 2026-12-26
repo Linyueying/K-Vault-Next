@@ -1,5 +1,6 @@
 // @ts-check
 import { d1Unavailable, hasD1Binding, isD1Required } from './d1-authority.js';
+import { shareMutationChanged, shareSlugConflict } from './share-mutation.js';
 /**
  * 合集分享（bundle share）—— 把多个文件聚合成**一个**分享链接。
  *
@@ -304,9 +305,11 @@ export async function readBundle(env, slug) {
  * @returns 实际写入的合集对象。
  * @throws 当 `env` 未配置 KV 绑定。
  */
-async function persistBundle(env, metadata) {
+async function persistBundle(env, metadata, mutation) {
   if (hasD1Binding(env) || await isD1Required(env)) {
-    const saved = await writeBundleRecord(env, metadata);
+    const saved = await writeBundleRecord(env, metadata, mutation);
+    if(saved.changed) throw shareMutationChanged();
+    if(saved.conflict) throw shareSlugConflict();
     if (!saved.ok) throw d1Unavailable();
   } else {
     const { slug } = metadata;
@@ -318,7 +321,8 @@ async function persistBundle(env, metadata) {
   return metadata;
 }
 
-export async function writeBundle(env, bundle) {
+/** @param env @param bundle @param {import('./bundle-store.js').BundleMutation} [mutation] */
+export async function writeBundle(env, bundle, mutation) {
   if (!env?.img_url) throw new Error('KV binding img_url is not configured.');
 
   const slug = sanitizeBundleSlug(bundle?.slug);
@@ -344,7 +348,7 @@ export async function writeBundle(env, bundle) {
       description: sanitizeBundleText(bundle.description, TEXT_LIMITS.description),
     };
 
-    return persistBundle(env, metadata);
+    return persistBundle(env, metadata, mutation);
   }
 
   // ---------- 文件快照型合集：fileIds 必填且非空 ----------
@@ -368,7 +372,7 @@ export async function writeBundle(env, bundle) {
     description: sanitizeBundleText(bundle.description, TEXT_LIMITS.description),
   };
 
-  return persistBundle(env, metadata);
+  return persistBundle(env, metadata, mutation);
 }
 
 /**
@@ -378,17 +382,19 @@ export async function writeBundle(env, bundle) {
  *
  * @param env - Pages 环境。
  * @param slug - 合集 slug。
+ * @param {{expectedGeneration:string|null|undefined}} [mutation] Current verified D1 generation.
  */
-export async function deleteBundle(env, slug) {
+export async function deleteBundle(env, slug, mutation) {
   const normalized = sanitizeBundleSlug(slug);
   if (!normalized || !env?.img_url) return;
 
   // D1 优先（disabled 时静默跳过），KV 侧一并清理以兼容存量数据
   const required = await isD1Required(env);
-  if (!required) await env.img_url.delete(BUNDLE_KEY_PREFIX + normalized);
-  const result = await deleteBundleRecord(env, normalized);
+  const result = await deleteBundleRecord(env, normalized, mutation);
+  if(result.changed) throw shareMutationChanged();
   if ((hasD1Binding(env) || required) && !result.ok) throw d1Unavailable();
   if (required) return;
+  await env.img_url.delete(BUNDLE_KEY_PREFIX + normalized);
 
   try {
     await env.img_url.delete(`${BUNDLE_SLUG_KEY_PREFIX}${normalized}`);
