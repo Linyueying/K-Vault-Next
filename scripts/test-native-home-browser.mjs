@@ -2136,6 +2136,10 @@ test('browser: URL queue shows the live filename and confirmed parts before comp
     await card.getByText(/分片 1\/2/).waitFor();
     assert.equal(await bar.getAttribute('value'),'50');
     assert.equal(await card.locator('.kv-transfer-card__name').innerText(),fileName);
+    // The server-resolved live name, not the initial URL-task placeholder, drives the icon.
+    const icon=card.locator('.ntx-card__icon');
+    assert.equal(await icon.getAttribute('data-family'),'video');
+    assert.equal(await icon.locator('i').getAttribute('class'),'kv-file-icon kv-file-icon--video');
     assert.equal(await card.locator('.kv-transfer-card__status').innerText(),'50%');
     assert.match(await card.innerText(),/已上传 8.0 MiB \/ 16.0 MiB/);
     assert.match(await card.innerText(),/iB\/s.*剩余约/s);
@@ -2159,6 +2163,8 @@ test('browser: URL queue shows the live filename and confirmed parts before comp
     release.resolve();
     await card.getByText('上传完成',{exact:true}).waitFor();
     assert.equal(await bar.getAttribute('value'),'100');
+    assert.equal(await icon.getAttribute('data-family'),'video');
+    assert.equal(await icon.locator('i').getAttribute('class'),'kv-file-icon kv-file-icon--video');
     assert.doesNotMatch(await card.innerText(),/MiB\/s|剩余约/);
     assert.deepEqual(errors,[]);
   } finally {release.resolve();await browser.close();}

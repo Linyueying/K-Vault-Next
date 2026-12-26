@@ -1,5 +1,6 @@
 // @ts-check
 import { ensureSchema } from './schema.js';
+import { d1Unavailable } from './d1-authority.js';
 
 /**
  * 合集分享的 D1 数据访问层（对应 migrations/0003_share_bundles.sql）。
@@ -122,6 +123,15 @@ export async function readBundleRecord(env, slug, { strict = false } = {}) {
       const members = await env.DB.prepare(
         'SELECT file_id FROM bundle_files WHERE bundle_slug = ? ORDER BY position ASC, file_id ASC'
       ).bind(String(slug)).all();
+      // A receipt that failed or cannot prove the complete current
+      // membership is not authorization. Historical direct non-strict
+      // reads retain their compatibility behavior.
+      if (strict && (members?.success !== true || !Array.isArray(members.results) ||
+          members.results.some(row => !row || typeof row !== 'object' || Array.isArray(row) ||
+            !Object.hasOwn(row, 'file_id') || typeof row.file_id !== 'string' || !row.file_id.trim()) ||
+          new Set(members.results.map(row => row.file_id)).size !== members.results.length)) {
+        throw d1Unavailable();
+      }
       fileIds = rowsToFileIds(members?.results);
     }
 

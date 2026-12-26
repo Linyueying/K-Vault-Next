@@ -219,8 +219,8 @@ function transferSurface(inline){return {
     }));
     const urlActions=computed(()=>s.tasks.some(r=>r.kind==='url'&&
       (['queued','running','paused'].includes(r.status)||r.status==='failed'&&r.retryable)));
-    const family=r=>/** @type {any} */(window).KVault?.fileIconFamily?.(r.name,'',r.isFolder===true)||'file';
-    const icon=r=>/** @type {any} */(window).KVault?.fileIconClass?.(r.name,'',r.isFolder===true)||'kv-file-icon kv-file-icon--file';
+    const family=(r,name=r.name)=>/** @type {any} */(window).KVault?.fileIconFamily?.(name,'',r.isFolder===true)||'file';
+    const icon=(r,name=r.name)=>/** @type {any} */(window).KVault?.fileIconClass?.(name,'',r.isFolder===true)||'kv-file-icon kv-file-icon--file';
     const tone=k=>({running:'info',queued:'info',paused:'warn',cancelling:'warn',unknown:'warn',failed:'error',done:'success'}[k]||'');
     function drag(e){dragging.value=!ws.auth.checking && s.path!==null && Array.from(e.dataTransfer?.types||[]).includes('Files');}
     function dropClick(e){if(!e.target?.closest?.('button') && s.path!==null)tx.choose(s.path);}
@@ -467,7 +467,7 @@ function transferSurface(inline){return {
             </details>
             <p v-if="!s.tasks.length && !s.observed.length" class="ntx-empty nv-empty"><svg class="nv-empty-mark" aria-hidden="true"><use href="#nv-transfer"/></svg>队列为空。开始传输后，进度会显示在这里。</p>
             <ol ref="taskList" v-show="s.tasks.length" class="ntx-list kv-reorder" aria-label="本次传输"><li v-for="{r,card,badge,meta,foot} in cards" :key="r.id" class="kv-transfer-card ntx-card">
-              <span class="nf-icon ntx-card__icon" :data-family="family(r)" aria-hidden="true"><i :class="icon(r)"></i></span>
+              <span class="nf-icon ntx-card__icon" :data-family="family(r,card.name)" aria-hidden="true"><i :class="icon(r,card.name)"></i></span>
               <div class="kv-transfer-card__body" :class="{'ntx-url-task':r.kind==='url'}">
               <div class="ntx-line ntx-card__head"><strong class="kv-transfer-card__name" :title="card.name">{{card.name}}</strong><span class="kv-transfer-card__status" :class="'kv-transfer-card__status--'+tone(r.status)">{{badge}}</span></div>
               <p class="kv-transfer-card__meta ntx-card__meta">{{meta}}</p>

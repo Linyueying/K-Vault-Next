@@ -13,14 +13,8 @@
  *
  * ## 返回什么、不返回什么
  *
- * 返回：文件名、大小、类型、**可访问的文件 URL**、有效期、次数上限与已用量、
- * 是否设了密码。
- *
- * **绝不返回**：
- *   · 裸 `fileId` / KV key —— 拿到它就能绕过短链直接访问 `/file/...`，
- *     从而避开计数（虽然次数校验仍在 file 路由，但不外泄内部标识是底线）
- *   · `sharePasswordHash` / `sharePasswordSalt` —— 盐泄露会显著降低离线爆破成本
- *   · `shareSlug` 之外的任何内部键
+ * 返回文件名、大小、类型、访问状态以及可访问的 URL。单文件保留既有直链契约；
+ * 合集返回作用域内的成员地址，不额外公开独立的文件键。不返回密码哈希或盐。
  *
  * ## 状态码契约（share.html 依赖它做分支）
  *
@@ -39,6 +33,8 @@
  * @module api/share-info
  */
 
+import { bundleMemberUrl } from '../utils/bundle-member.js';
+import { hasBundleVisitorKey, issueBundleVisitor, visitorPassword } from '../utils/bundle-visitor.js';
 import { getRecordWithKey, tryReadAuthoritativeBundleMembers } from '../utils/file-record.js';
 import {
   buildShareRecord,
@@ -204,13 +200,9 @@ function folderDisplayName(folderPath = '') {
  * 与单文件分支的关键差异：
  *
  *   · 成员文件**逐个**返回名称/大小/类型，前端渲染成清单；
- *   · 每个成员各自的**文件名与大小**来自文件自身的 metadata，但访问控制
- *     完全由合集承担 —— 也就是说，合集里的文件**不需要**自己开过分享。
- *     这正是合集存在的意义：把一堆未单独分享的文件一次性分享出去。
- *   · **不返回**成员文件的 KV key / fileId。改成返回
- *     `/file/<kvKey>` 形态的 URL —— 这是访问文件流所必需的，而该 URL 只对
- *     **已通过密码校验**的访问者可见，与单文件分支的 `fileUrl` 同理。
- *     裸 `fileId` 仍然不外泄，避免被拿去绕过短链直接调用其它接口。
+ *   · 成员无需单独开启分享；如果已有文件密码或有效期，它们仍然独立生效。
+ *   · 只返回合集作用域内的地址；下载、预览及缩略图不暴露独立文件直链。
+ *     每次获取字节都必须重新验证合集、当前成员及文件自身的访问条件。
  *
  * @param env - Pages 环境。
  * @param slug - 合集 slug。
@@ -236,7 +228,7 @@ async function respondBundle(env, slug, url, request) {
     // 顺序与单文件分支一致：密码先于次数。未通过密码验证的访问者不应拿到
     // 「还剩几次」这类信息，也不该能探测出「已耗尽」这个事实。
     const providedPassword =
-      url.searchParams.get('password') || request.headers.get('X-Share-Password') || '';
+      url.searchParams.get('password') || visitorPassword(request,'Share');
 
     const { state: passwordState, retryAfter } = await checkBundlePassword(request, bundle, providedPassword);
     if (passwordState === 'locked') return passwordCooldownResponse(retryAfter);
@@ -259,36 +251,40 @@ async function respondBundle(env, slug, url, request) {
     }
 
 
+    if (bundle.passwordHash && !hasBundleVisitorKey(env)) {
+      return jsonResponse({error:'BUNDLE_VISITOR_KEY_REQUIRED',message:'密码合集尚未配置访问签名密钥，请联系分享者配置 FILE_URL_SECRET。'},503);
+    }
+
     // ---------- 4. 组装成员清单 ----------
     const files = [];
     const isFolder = bundle.type === 'folder';
     if (isFolder) {
       // 实时文件夹分享：按 folderPath 实时扫 KV，反映目录此刻的真实内容。
       // 上传/删除文件后无需重新分享，访客刷新即见最新状态。
-      const members = await listFolderMembersLive(env, bundle.folderPath, bundle.includeSubfolders);
-      for (const member of members) {
+      const members = await listFolderMembersLive(env, bundle.folderPath, bundle.includeSubfolders,{memberHints:true});
+      for (const [index, member] of members.entries()) {
         files.push({
-          fileName: member.metadata.fileName || String(member.name),
+          fileName: member.metadata.fileName || '未命名文件',
           fileSize: Number(member.metadata.fileSize) || 0,
           fileType: member.metadata.fileType || 'document',
           telegramChunked: member.metadata.telegramChunked === true,
-          fileUrl: `/file/${encodeURIComponent(member.name)}`,
+          memberPasswordRequired: Boolean(member.metadata.sharePasswordHash),
+          fileUrl: await bundleMemberUrl(env,bundle,member.name,member.bundleRow ? 'd'+member.bundleRow : 'k'+index),
         });
       }
     } else {
       const batch = await tryReadAuthoritativeBundleMembers(env, bundle.fileIds);
       for (const [index, fileId] of bundle.fileIds.entries()) {
         try {
-          const { record, kvKey } = batch ? batch[index] : await getRecordWithKey(env, fileId, { fresh: true });
+          const { record } = batch ? batch[index] : await getRecordWithKey(env, fileId, { fresh: true });
           if (!record?.metadata) continue;
           files.push({
-            fileName: record.metadata.fileName || String(kvKey || fileId),
+            fileName: record.metadata.fileName || '未命名文件',
             fileSize: Number(record.metadata.fileSize) || 0,
             fileType: record.metadata.fileType || 'document',
             telegramChunked: record.metadata.telegramChunked === true,
-            // 与单文件分支同理：这是访问文件流所必需的标识，
-            // 只对已通过密码校验的访问者返回。
-            fileUrl: `/file/${encodeURIComponent(kvKey)}`,
+            memberPasswordRequired: Boolean(record.metadata.sharePasswordHash),
+            fileUrl: await bundleMemberUrl(env,bundle,fileId,'s'+index),
           });
         } catch (error) {
           console.warn('Failed to resolve bundle member:', error?.message || error);
@@ -327,14 +323,12 @@ async function respondBundle(env, slug, url, request) {
       folderPath: isFolder ? bundle.folderPath : '',
       includeSubfolders: isFolder ? Boolean(bundle.includeSubfolders) : false,
       files,
-      // 后续请求文件流时若合集设了密码，必须带上，否则 file 路由会 401。
-      // 注意：合集密码并不存在于文件元数据上，因此这里显式告知前端要以
-      // header 形式透传，而不是依赖文件自身的 sharePasswordHash。
-      filePasswordRequired: Boolean(bundle.passwordHash),
+      // 浏览器走路径限定的 HttpOnly 票据，不把合集密码拼进任何成员 URL。
+      filePasswordRequired: false,
       expiresAt: bundle.expiresAt || null,
       passwordProtected: Boolean(bundle.passwordHash),
       createdAt: bundle.createdAt || null,
-    });
+    },200,bundle.passwordHash ? {'Set-Cookie':await issueBundleVisitor(request,env,bundle)} : {});
   } catch (error) {
     console.error('share-info bundle error:', error);
     return jsonResponse(
@@ -350,7 +344,7 @@ function handleOptions() {
     headers: {
       'Access-Control-Allow-Origin': '*',
       'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, X-Share-Password',
+      'Access-Control-Allow-Headers': 'Content-Type, X-Share-Password, X-KVault-Share-Password',
       'Access-Control-Max-Age': '86400',
     },
   });

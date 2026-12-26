@@ -1199,7 +1199,13 @@ test('R2 raw direct: actual exact bytes, one put, current owner, directory and s
   const { invalidateRuntimeConfigCache } = await import('../functions/utils/runtime-config.js');
   invalidateRuntimeConfigCache('guest');
   t.after(() => invalidateRuntimeConfigCache('guest'));
-  const guest = await make(body, body.length, null, { Authorization: '' }, {}, { GUEST_UPLOAD: 'true' });
+  // Guest policy is now evaluated against a usable current D1 ledger.
+  const guestDB=makeMigratedEnv(),guestKV=makeKv();
+  t.after(()=>guestDB._db.close());
+  await seedExplicitDedupAuthority(guestDB._db,guestKV,'guest-raw-r2-fixture');
+  const guest = await make(body, body.length, null, { Authorization: '' }, {}, {
+    ...guestDB, img_url:guestKV, GUEST_UPLOAD: 'true'
+  });
   assert.equal(guest.response.status, 403);
   assert.equal(guest.puts, 0);
 });
