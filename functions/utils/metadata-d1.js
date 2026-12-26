@@ -477,7 +477,9 @@ export async function getFileRecordsByIds(env, ids) {
   const result = await env.DB.prepare(
     `SELECT * FROM files WHERE id IN (${ids.map(() => '?').join(',')})`
   ).bind(...ids).all();
-  if (result?.success === false || !Array.isArray(result?.results)) {
+  if (result?.success !== true || !Array.isArray(result.results) ||
+      result.results.some(row => !row || typeof row.id !== 'string' || !ids.includes(row.id)) ||
+      new Set(result.results.map(row => row.id)).size !== result.results.length) {
     throw new Error('File metadata batch failed');
   }
   return new Map(result.results.map(row => [row.id, fileLookupResult(row, row.id)]));

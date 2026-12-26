@@ -26,6 +26,7 @@
  * | 410 | 已过期        |
  * | 404 | 短链不存在，或该文件未开启分享 |
  * | 429 | 密码错误次数触发冷却         |
+ * | 503 | D1 权威读取暂不可用           |
  *
  * 响应一律带 `Cache-Control: no-store`。带密码的 200 响应若被浏览器缓存，
  * 后续同机其他用户就能白拿。
@@ -35,7 +36,9 @@
 
 import { bundleMemberUrl } from '../utils/bundle-member.js';
 import { hasBundleVisitorKey, issueBundleVisitor, visitorPassword } from '../utils/bundle-visitor.js';
-import { getRecordWithKey, tryReadAuthoritativeBundleMembers } from '../utils/file-record.js';
+import { deriveIndexId, getRecordWithKey, tryReadAuthoritativeBundleMembers } from '../utils/file-record.js';
+import { d1Unavailable, isD1Required } from '../utils/d1-authority.js';
+import { getFileRecord, isD1Enabled } from '../utils/metadata-d1.js';
 import {
   buildShareRecord,
   hasActiveShare,
@@ -194,7 +197,7 @@ function folderDisplayName(folderPath = '') {
 /**
  * 渲染一个合集分享。
  *
- * 状态码契约与单文件分支**完全一致**（200/401/403/404/410/429），这样 `share.html`
+ * 状态码契约与单文件分支**完全一致**（200/401/403/404/410/429/503），这样 `share.html`
  * 两种形态可以共用同一套分支逻辑，不必为合集再写一套错误处理。
  *
  * 与单文件分支的关键差异：
@@ -211,7 +214,12 @@ function folderDisplayName(folderPath = '') {
  */
 async function respondBundle(env, slug, url, request) {
   try {
-    const bundle = await readBundle(env, slug);
+    const authoritative = await isD1Required(env);
+    if (authoritative && !isD1Enabled(env)) throw d1Unavailable();
+    const bundle = await readBundle(env, slug).catch(error => {
+      if (authoritative) throw d1Unavailable();
+      throw error;
+    });
     if (!bundle) {
       return jsonResponse({ error: 'SHARE_NOT_FOUND', message: '分享链接不存在。' }, 404);
     }
@@ -259,7 +267,7 @@ async function respondBundle(env, slug, url, request) {
     const files = [];
     const isFolder = bundle.type === 'folder';
     if (isFolder) {
-      // 实时文件夹分享：按 folderPath 实时扫 KV，反映目录此刻的真实内容。
+      // 实时文件夹分享：按 folderPath 读取当前权威目录，反映目录此刻的真实内容。
       // 上传/删除文件后无需重新分享，访客刷新即见最新状态。
       const members = await listFolderMembersLive(env, bundle.folderPath, bundle.includeSubfolders,{memberHints:true});
       for (const [index, member] of members.entries()) {
@@ -276,8 +284,14 @@ async function respondBundle(env, slug, url, request) {
       const batch = await tryReadAuthoritativeBundleMembers(env, bundle.fileIds);
       for (const [index, fileId] of bundle.fileIds.entries()) {
         try {
-          const { record } = batch ? batch[index] : await getRecordWithKey(env, fileId, { fresh: true });
-          if (!record?.metadata) continue;
+          // A failed batch may be recovered by individual confirmed reads.
+          // Keep the selected D1 source and distinguish a real miss from a
+          // temporarily unavailable member; never advertise a partial result.
+          const hit = batch ? batch[index] : authoritative
+            ? await getFileRecord(env, deriveIndexId(fileId), { strict: true }).catch(() => { throw d1Unavailable(); })
+            : await getRecordWithKey(env, fileId, { fresh: true });
+          const record = hit?.record;
+          if (!record?.metadata || (hit && 'trashedAt' in hit && hit.trashedAt)) continue;
           files.push({
             fileName: record.metadata.fileName || '未命名文件',
             fileSize: Number(record.metadata.fileSize) || 0,
@@ -287,6 +301,7 @@ async function respondBundle(env, slug, url, request) {
             fileUrl: await bundleMemberUrl(env,bundle,fileId,'s'+index),
           });
         } catch (error) {
+          if (authoritative) throw error;
           console.warn('Failed to resolve bundle member:', error?.message || error);
         }
       }
@@ -330,6 +345,9 @@ async function respondBundle(env, slug, url, request) {
       createdAt: bundle.createdAt || null,
     },200,bundle.passwordHash ? {'Set-Cookie':await issueBundleVisitor(request,env,bundle)} : {});
   } catch (error) {
+    if (error?.code === 'D1_UNAVAILABLE') {
+      return jsonResponse({ error: error.code, message: error.message }, 503);
+    }
     console.error('share-info bundle error:', error);
     return jsonResponse(
       { error: 'SHARE_INFO_FAILED', message: '分享信息获取失败。' },

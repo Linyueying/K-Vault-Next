@@ -42,6 +42,7 @@ import { onRequest as listManagementBundles } from '../functions/api/manage/shar
 import { onRequest as manageMiddleware } from '../functions/api/manage/_middleware.js';
 import { invalidateFileList } from '../functions/utils/file-list.js';
 import { recordD1Authority, requireOperationalD1 } from '../functions/utils/d1-authority.js';
+import { createFixture, fixtures } from './bundle-member-fixture.mjs';
 
 let pass = 0;
 let fail = 0;
@@ -999,7 +1000,7 @@ async function main() {
     });
     const db = env.DB;
     let batched = [], singles = [];
-    let failBatch = false;
+    let failBatch = false, failSingle = false;
     env.DB = {
       ...db,
       prepare(sql) {
@@ -1014,7 +1015,7 @@ async function main() {
         if (sql === 'SELECT * FROM files WHERE id = ? LIMIT 1') {
           return { bind(id) {
             singles.push(id);
-            if (failBatch && id === 'broken') return { async first() { throw new Error('fixture single fault'); } };
+            if (failSingle && id === 'broken') return { async first() { throw new Error('fixture single fault'); } };
             return stmt.bind(id);
           } };
         }
@@ -1040,9 +1041,15 @@ async function main() {
     failBatch = true;
     singles = [];
     const fallback = await read();
-    check('批量失败后逐个读取，单条失败不丢失其他成员',
-      fallback.response.status === 200 && fallback.body.files.map(f => f.fileName).join(',') === 'second,updated,updated' &&
+    check('批量失败后逐个读取，全部确认时仍保留完整列表及顺序',
+      fallback.response.status === 200 && fallback.body.files.map(f => f.fileName).join(',') === 'second,updated,updated,broken' &&
       singles.join(',') === 'second,first,missing,trashed,first,broken');
+    failSingle = true;
+    const failed = await read();
+    check('批量失败且单条无法确认，返回503/no-store而不是部分列表',
+      failed.response.status === 503 && failed.body.error === 'D1_UNAVAILABLE' &&
+      !('files' in failed.body) && /no-store/.test(failed.response.headers.get('Cache-Control')));
+    failSingle = false;
     await writeBundle(env, { slug: 'batch-expired', type: 'files', fileIds: ['first', 'second'], expiresAt: 1 });
     await writeBundle(env, { slug: 'batch-locked', type: 'files', fileIds: ['first', 'second'], passwordHash: 'fixture' });
     const queryCount = batched.length + singles.length;
@@ -1064,6 +1071,103 @@ async function main() {
   await checkManagementBundleMemberSource();
 
   await checkBundleWriteReceipts();
+
+  console.log('[P] 合集普通公开读取：D1 故障区别于成员真缺失');
+  {
+    const f = await createFixture();
+    const ids = fixtures.slice(0, 2).map(file => 'r2:' + file.id);
+    const slug = 'ordinary-fixture';
+    await writeBundle(f.env, { slug, type: 'files', fileIds: ids, createdAt: 1200 });
+    const normal = await f.list(slug, '');
+    const before = await normal.json();
+    check('真实根入站＋正常合集，文件顺序和实际成员GET字节正确', normal.status === 200 &&
+      before.files.map(file => file.fileName).join(',') === fixtures.slice(0, 2).map(file => file.name).join(','));
+    const fileUrl = before.files[0].fileUrl;
+    const delivery = await f.fetchRoute(fileUrl);
+    check('正常成员真实R2请求200且原字节一致', delivery.status === 200 &&
+      Buffer.from(await delivery.arrayBuffer()).equals(fixtures[0].bytes));
+    const originalPrepare = f.env.DB.prepare;
+    const originalGet = f.env.img_url.getWithMetadata;
+    const originalList = f.env.img_url.list;
+    let fault, singleReads = 0, legacyReads = 0;
+    f.env.img_url.getWithMetadata = async (...args) => { ++legacyReads; return originalGet(...args); };
+    f.env.img_url.list = async (...args) => { ++legacyReads; return originalList(...args); };
+    f.env.DB.prepare = sql => {
+      const statement = originalPrepare(sql);
+      let kind = '';
+      if (sql === 'SELECT * FROM bundles WHERE slug = ?') kind = 'header';
+      else if (sql.includes('SELECT file_id FROM bundle_files WHERE bundle_slug')) kind = 'relation';
+      else if (sql.startsWith('SELECT * FROM files WHERE id IN (')) kind = 'batch';
+      else if (sql === 'SELECT * FROM files WHERE id = ? LIMIT 1') kind = 'single';
+      else if (sql.includes('rowid AS bundle_row')) kind = 'folder';
+      if (!kind) return statement;
+      return { ...statement, bind(...args) {
+        const bound = statement.bind(...args);
+        const unavailable = () => { throw new Error('Injected ordinary D1 read fault'); };
+        return { ...bound,
+          async first() {
+            if (kind === 'single') ++singleReads;
+            if (fault === kind || (kind === 'single' && fault === 'partial' && args[0] === fixtures[1].id) ||
+              (kind === 'single' && fault === 'all')) return unavailable();
+            return bound.first();
+          },
+          async all() {
+            if (fault === kind || (kind === 'batch' && ['partial', 'all'].includes(fault))) return unavailable();
+            const result = await bound.all();
+            if (kind === 'relation' && fault === 'relation-unconfirmed') return { ...result, success: false };
+            if (kind === 'batch' && fault === 'batch-unconfirmed') return { results: result.results.slice(0, 1) };
+            return result;
+          },
+        };
+      } };
+    };
+    const providerReads = f.reads.object;
+    const unavailableList = async (label, name = slug) => {
+      const response = await f.list(name, '');
+      const body = await response.json();
+      check(label, response.status === 503 && body.error === 'D1_UNAVAILABLE' && !('files' in body) &&
+        /no-store/.test(response.headers.get('Cache-Control')) && f.reads.object === providerReads && legacyReads === 0,
+        `status=${response.status}, count=${body.fileCount ?? '-'}, legacy=${legacyReads}`);
+    };
+    try {
+      for (const [mode, label] of [['header','合集头读取失败'], ['relation','合集成员关系读取失败'],
+        ['relation-unconfirmed','关系查询未确认'], ['partial','单一成员元数据无法确认'],
+        ['all','所有成员元数据无法确认']]) {
+        fault = mode;
+        await unavailableList(label + '→503，无部分／误空列表');
+        if (mode === 'header' || mode === 'relation' || mode === 'relation-unconfirmed') {
+          const response = await f.fetchRoute(fileUrl, { method: 'HEAD' });
+          check('已列出正常作用域成员在同一D1故障下仍503且不读provider（#191）', response.status === 503 &&
+            /no-store/.test(response.headers.get('Cache-Control')) && f.reads.object === providerReads && response.body === null);
+        }
+      }
+      fault = 'folder';
+      await unavailableList('实时目录查询失败→503而非500或空列表','live-photos');
+      for (const mode of ['batch', 'batch-unconfirmed']) {
+        fault = mode;
+        singleReads = 0;
+        const response = await f.list(slug, '');
+        const body = await response.json();
+        check('批量' + mode + '时完整逐项D1确认成功，仍200且顺序不变', response.status === 200 && singleReads === 2 &&
+          body.files?.map(file => file.fileName).join(',') === before.files.map(file => file.fileName).join(',') &&
+          legacyReads === 0, `status=${response.status}, singles=${singleReads}, count=${body.fileCount}`);
+      }
+      fault = null;
+      f.env._db.prepare('UPDATE files SET trashed_at = ? WHERE id = ?').run(1000, fixtures[1].id);
+      const one = await f.list(slug, '');
+      const oneBody = await one.json();
+      check('确认一条已回收，保留剩余真实成员200和原期望总数', one.status === 200 && oneBody.fileCount === 1 &&
+        oneBody.expectedCount === 2 && oneBody.files[0].fileName === before.files[0].fileName);
+      f.env._db.prepare('UPDATE files SET trashed_at = ? WHERE id = ?').run(1000, fixtures[0].id);
+      const empty = await f.list(slug, '');
+      check('全部成员确认不再可用仍404/no-store', empty.status === 404 && /no-store/.test(empty.headers.get('Cache-Control')) && legacyReads === 0);
+    } finally {
+      f.env.DB.prepare = originalPrepare;
+      f.env.img_url.getWithMetadata = originalGet;
+      f.env.img_url.list = originalList;
+      f.close();
+    }
+  }
 
   console.log(`\n===== 结果: ${pass} 通过 / ${fail} 失败 =====`);
   process.exit(fail === 0 ? 0 : 1);
