@@ -13,8 +13,9 @@ info:
 
     Conventions:
     - On /api/v1/upload, Idempotency-Key (<= 200 chars) can replay a recorded
-      result for 24 hours for the same token and request. Not an exactly-once
-      provider guarantee; /api/v1/import does not implement this request key.
+      result for 24 hours for the same token, exact file bytes (full SHA-256)
+      and upload options. Multipart boundaries are not part of the identity.
+      Not an exactly-once provider guarantee; /api/v1/import does not implement this request key.
     - Content deduplication is opt-in (deduplicate=true) and separate from
       request replay. Inline pre-upload dedup is limited to files <= 25 MiB.
     - REST v1 errors return `{ "success": false, "error": { "code", "message", ... } }`.
@@ -117,10 +118,17 @@ paths:
             no new managed record.
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/PolicyDenied' }
+        '408':
+          description: UPLOAD_ABORTED when this request is confirmed cancelled before target dispatch. Keep the original idempotency key and reconcile any earlier unconfirmed attempt.
         '409':
           description: |
-            Conflicting/in-flight idempotency key, share conflict, or
-            SHARE_METADATA_UNAVAILABLE. Telegram without metadata and
+            IDEMPOTENCY_CONFLICT for changed bytes or upload options, or an
+            unverifiable old metadata-only key. Keep the original key and
+            reconcile its receipt instead of submitting a new upload. Only
+            a matching, complete unexpired historical explicit dedup receipt
+            with its original full SHA-256 may replay without a new write.
+            An in-flight identical request returns IDEMPOTENCY_IN_PROGRESS.
+            Share conflict or SHARE_METADATA_UNAVAILABLE. Telegram without metadata and
             without usable signed links refuses new sends with
             TELEGRAM_METADATA_REQUIRED (existing completed task receipts
             and explicit D1 dedup hits can still return). TG_RESULT_UNKNOWN
@@ -130,6 +138,7 @@ paths:
         '413': { $ref: '#/components/responses/TooLarge' }
         '503':
           description: |
+            IDEMPOTENCY_CONTENT_UNAVAILABLE when an explicit key's full file digest cannot be confirmed; no new idempotency lease or target write starts.
             DEDUP_INDEX_UNAVAILABLE when current D1 authority or an explicit content lookup cannot be confirmed. No legacy KV lookup or new target provider write; retry the same request key.
             D1_UNAVAILABLE when the operational gate or a D1 idempotency claim cannot be confirmed. A failed claim does not start a target write. If an upload or completion receipt may already have been attempted, keep the original Idempotency-Key and reconcile the file list and target before another send; the idempotency ledger does not fall back to KV.
   /api/v1/import:
@@ -1015,7 +1024,7 @@ components:
       name: Idempotency-Key
       in: header
       schema: { type: string, maxLength: 200 }
-      description: Replay-safe operation key (24h window).
+      description: Operation key for the same file bytes and upload options (24h completed-receipt window).
     FileId:
       name: id
       in: path

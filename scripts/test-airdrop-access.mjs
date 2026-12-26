@@ -31,6 +31,9 @@ import {
   DEFAULT_AIRDROP_TTL_MINUTES,
   AIRDROP_CONFIG_KEY,
 } from '../functions/utils/runtime-config.js';
+import { makeMigratedEnv } from './test-utils.mjs';
+import { seedExplicitDedupAuthority } from './fixtures/explicit-dedup-authority.mjs';
+import { onRequestPost as createRoom } from '../functions/api/airdrop/create.js';
 import {
   checkAirdropAccess,
   checkAirdropReceiveAccess,
@@ -48,7 +51,7 @@ const check = (label, cond, detail = '') => {
  *
  * ⚠️ `get` 的序列化要跟真实 KV 对齐：配置类是**对象**（后台 put 的是
  * JSON 字符串、读时用 type:'json' 解析），而限流计数类是**纯字符串**
- * （incrementDailyCount 直接 put 的 `String(n)`，读时 parseInt）。
+ * （历史建房 tally 是 String(n)，当前仅作旧用量下限）。
  * 若无差别地 JSON.stringify 所有值，计数会变成 `"999"`（带引号），
  * parseInt 得 NaN → 计数器永远读回 0，测试就会误判成"额度没生效"。
  */
@@ -59,7 +62,7 @@ function makeKv(initial = {}) {
     async get(key, opts) {
       if (!store.has(key)) return null;
       const value = store.get(key);
-      if (opts?.type === 'json') return value;
+      if (opts==='json'||opts?.type === 'json') return typeof value==='string'? JSON.parse(value):value;
       // 字符串原样返回（计数类），其余按 JSON 序列化（对象类）
       return typeof value === 'string' ? value : JSON.stringify(value);
     },
@@ -251,7 +254,8 @@ console.log('[5] checkAirdropAccess：发端门禁行为不变');
 console.log('[6] 收端不受每日次数限制（与发端的差异点）');
 {
   invalidateRuntimeConfigCache();
-  const env = makeEnv({ AIRDROP_ENABLED: 'true', AIRDROP_DAILY_LIMIT: '1' });
+  const env = makeEnv({ ...makeMigratedEnv(), AIRDROP_ENABLED: 'true', AIRDROP_DAILY_LIMIT: '1' });
+  await seedExplicitDedupAuthority(env._db,env.img_url,'airdrop-access-room-fixture');
   invalidateRuntimeConfigCache();
 
   // 灌满当日计数。注意 key 里的 IP：getClientIp 在无 CF-Connecting-IP /
@@ -268,15 +272,18 @@ console.log('[6] 收端不受每日次数限制（与发端的差异点）');
     method: 'POST',
     headers: { Authorization: `Basic ${btoa('admin:secret')}` },
   });
-  const sendGate = await checkAirdropAccess(authedReq, env);
-  check('[6] 额度耗尽时发起被拦 (429)',
-    sendGate.allowed === false && sendGate.status === 429, JSON.stringify(sendGate));
-  check('[6] 拒绝码是 AIRDROP_DAILY_LIMIT', sendGate.code === 'AIRDROP_DAILY_LIMIT', sendGate.code);
+  // Actual room transaction, not the now eligibility-only helper.
+  const sendGate = await createRoom({request:authedReq,env});
+  const denied=await sendGate.json();
+  check('[6] 额度耗尽时发起被拦 (429)', sendGate.status === 429, JSON.stringify(denied));
+  check('[6] 拒绝码是 AIRDROP_DAILY_LIMIT', denied.code === 'AIRDROP_DAILY_LIMIT', denied.code);
+  check('[6] 超额未建房', env._db.prepare('SELECT count(*) AS n FROM airdrop_sessions').get().n===0);
 
   // 同样的前提下，收端不受额度影响
   const recvGate = await checkAirdropReceiveAccess(guestRequest(), env);
   check('[6] ★ 额度耗尽不影响接收（收端放行）', recvGate.allowed === true,
     JSON.stringify(recvGate));
+  env._db.close();
   invalidateRuntimeConfigCache();
 }
 

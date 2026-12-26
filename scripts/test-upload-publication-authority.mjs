@@ -324,16 +324,27 @@ for (const route of ['manage','v1']) {
       policies:{folderPrefix:'docs',allowedStorages:['r2']}},f.env)).token:'';
     const read=()=>f.db.prepare('SELECT * FROM files WHERE kv_key=?').get(key);
     const before=read();
-    let shape=null, lost=false;
+    let shape=null, lost=false, readbackFault=false, lookupReads=0, actualWrites=0;
     const prepare=f.env.DB.prepare;
     t.mock.method(f.env.DB,'prepare',sql=>{
       const stmt=prepare(sql);
+      if(sql==='SELECT * FROM files WHERE id = ? LIMIT 1'){
+        return {...stmt,bind(...args){
+          const bound=stmt.bind(...args);
+          return {...bound,async first(){
+            lookupReads++;
+            if(readbackFault && lookupReads===2)throw Error('fixture current state read unavailable');
+            return bound.first();
+          }};
+        }};
+      }
       if(!/^\s*UPDATE files SET .*share_/i.test(sql))return stmt;
       return {...stmt,bind(...args){
         const bound=stmt.bind(...args);
         return {...bound,async run(){
-          if(lost) { await bound.run(); throw Error('fixture share reply lost'); }
-          return shape===null?bound.run():shape;
+          if(lost) { actualWrites++; await bound.run(); throw Error('fixture share reply lost'); }
+          if(shape!==null)return shape;
+          actualWrites++; return bound.run();
         }};
       }};
     });
@@ -343,7 +354,12 @@ for (const route of ['manage','v1']) {
       {success:true,changes:1},{success:true,meta:{changes:2}},{success:true,meta:{changes:0}}]){
       shape=reply;
       const bad=await f.callShare(route,key,{action:'update',slug:'new-slug',password:'fixture-new-password'},token);
-      assert.equal(bad.status,500,JSON.stringify({reply,body:bad.body}));
+      // Positive zero under the password-generation CAS is a confirmed
+      // conflict; malformed/uncertain D1 write receipts remain unavailable.
+      const expectedStatus=reply.success===true && reply.meta?.changes===0 ? 409 : 503;
+      assert.equal(bad.status,expectedStatus,JSON.stringify({reply,body:bad.body}));
+      const errorCode=typeof bad.body.error==='string'?bad.body.error:bad.body.error?.code;
+      assert.equal(errorCode,expectedStatus===409?'SHARE_CHANGED':'D1_UNAVAILABLE');
       assert.equal(bad.body.success,false);
       assert.deepEqual(read(),before);
       assert.deepEqual(oldMetadata(f.kv),[]);
@@ -364,11 +380,40 @@ for (const route of ['manage','v1']) {
     // or as permission to write a shadow mirror/replay it automatically.
     lost=true;
     const uncertain=await f.callShare(route,key,{action:'update',slug:'lost-reply-slug'},token);
-    assert.equal(uncertain.status,500);
+    assert.equal(uncertain.status,503);
+    assert.equal(typeof uncertain.body.error==='string'?uncertain.body.error:uncertain.body.error?.code,'D1_UNAVAILABLE');
     assert.equal(read().share_slug,'lost-reply-slug');
     assert.deepEqual(oldMetadata(f.kv),[]);
     assert.ok(![...f.kv.entries].some(([name])=>name.startsWith('share_slug:')));
     lost=false;
+    // Distinguish a confirmed write from a temporarily unavailable fresh
+    // response read. The API never invites replay; a new read is sufficient.
+    readbackFault=true;lookupReads=0;actualWrites=0;
+    const stateUnavailable=await f.callShare(route,key,{action:'update',title:'confirmed title'},token);
+    assert.equal(stateUnavailable.status,503,JSON.stringify(stateUnavailable.body));
+    const stateError=typeof stateUnavailable.body.error==='string'?stateUnavailable.body:stateUnavailable.body.error;
+    assert.equal(stateError.code??stateError.error,'SHARE_RESPONSE_UNCONFIRMED');
+    assert.equal(stateError.writeConfirmed,true);
+    assert.equal(stateError.stateConfirmed,false);
+    assert.equal(read().share_title,'confirmed title');
+    assert.equal(actualWrites,1);
+    assert.equal(lookupReads,2);
+    lookupReads=0;actualWrites=0;
+    const noopUnavailable=await f.callShare(route,key,{action:'update'},token);
+    assert.equal(noopUnavailable.status,503,JSON.stringify(noopUnavailable.body));
+    const noopError=typeof noopUnavailable.body.error==='string'?noopUnavailable.body:noopUnavailable.body.error;
+    assert.equal(noopError.code??noopError.error,'SHARE_RESPONSE_UNCONFIRMED');
+    assert.equal(noopError.writeConfirmed,false);
+    assert.equal(noopError.stateConfirmed,false);
+    assert.equal(actualWrites,0);
+    assert.equal(read().share_title,'confirmed title');
+    assert.equal(lookupReads,2);
+    readbackFault=false;lookupReads=0;
+    const reread=await f.callShare(route,key,{action:'update'},token);
+    assert.equal(reread.status,200,JSON.stringify(reread.body));
+    assert.equal(reread.body.shareTitle,'confirmed title');
+    assert.equal(reread.body.sharePasswordProtected,true);
+    assert.equal(actualWrites,0);
     const revoked=await f.callShare(route,key,{action:'revoke'},token);
     assert.equal(revoked.status,200,JSON.stringify(revoked.body));
     assert.equal(read().share_slug,null);assert.equal(read().share_password_hash,null);

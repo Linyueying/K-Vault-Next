@@ -127,7 +127,6 @@
     {"rule":"sensitive-log","path":"functions/upload.js","key":"83803bf56b69cb234ec79b5c","count":1},
     {"rule":"sensitive-log","path":"functions/upload.js","key":"e8a90d4daaaa72ded6710b1d","count":1},
     {"rule":"sensitive-log","path":"functions/utils/airdrop.js","key":"0a55615fec0904e9e86c99ff","count":1},
-    {"rule":"sensitive-log","path":"functions/utils/airdrop.js","key":"1a783f0fded0c6ef4dd32535","count":1},
     {"rule":"sensitive-log","path":"functions/utils/airdrop.js","key":"1c2287ab7b99d38ef06d7ad1","count":1},
     {"rule":"sensitive-log","path":"functions/utils/airdrop.js","key":"2c1136e86df10a89787c7c4f","count":1},
     {"rule":"sensitive-log","path":"functions/utils/airdrop.js","key":"3cf6175e2a8c2c9eb6ab3d21","count":1},

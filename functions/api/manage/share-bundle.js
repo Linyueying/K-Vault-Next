@@ -112,6 +112,10 @@ export async function onRequest(context) {
     if (action === 'revoke') return await handleRevoke(env, body);
     return await handleWrite(env, body, action);
   } catch (error) {
+    if(error?.code==='SHARE_CHANGED'||error?.code==='SLUG_CONFLICT') {
+      return jsonResponse({success:false,error:error.code,message:error.message},409);
+    }
+    if(error?.code==='D1_UNAVAILABLE') return jsonResponse({success:false,error:error.code,message:'合集操作未确认，请刷新分享列表核对后再操作。'},503);
     console.error('Share bundle error:', error);
     return jsonResponse({ success: false, error: error?.message || 'Unknown error' }, 500);
   }
@@ -136,7 +140,7 @@ async function handleRevoke(env, body) {
     return jsonResponse({ success: false, error: `Bundle not found: ${slug}` }, 404);
   }
 
-  await deleteBundle(env, slug);
+  await deleteBundle(env, slug, {expectedGeneration:existing.mutationGeneration});
 
   return jsonResponse({
     success: true,
@@ -413,7 +417,11 @@ async function handleWrite(env, body, action) {
 
   let saved;
   try {
-    saved = await writeBundle(env, nextBundle);
+    // The old documented newSlug behavior is an alias copy, not an atomic
+    // rename. It must still refer to the current source generation.
+    /** @type {import('../../utils/bundle-store.js').BundleMutation} */
+    const plan=isUpdate ? {mode:slug===current.slug ? 'update' : 'copy',sourceSlug:current.slug,expectedGeneration:current.mutationGeneration} : {mode:'create'};
+    saved = await writeBundle(env, nextBundle, plan);
   } catch (error) {
     if (error?.code !== 'D1_UNAVAILABLE') throw error;
     // The transaction may have committed even if its receipt was lost.

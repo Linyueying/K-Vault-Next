@@ -16,7 +16,7 @@ const cards = {
     bool('enabled','允许访客上传'),size(),num('dailyLimit','每日次数',1,10000)]],
   airdrop: ['隔空投送','发起和接收是两项独立权限。', [
     bool('enabled','启用隔空投送'),bool('guestAllowed','访客可发起投送'),bool('guestReceiveAllowed','访客可接收投送'),
-    size(),num('dailyLimit','每日次数',1,10000),num('ttlMinutes','房间有效期（分钟）',1,1440),
+    size(),num('dailyLimit','每日建房次数',1,10000),num('ttlMinutes','房间有效期（分钟）',1,1440),
     num('statsRetention','记录保留条数（0 不自动清理）',0,100000)]],
   session: ['登录会话','更改“保持登录”会话的有效时长。', [num('rememberHours','有效时长（小时）',1,8760)]],
   hotlink: ['防盗链','约束文件和缩略图的外部引用来源。', [
