@@ -18,6 +18,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { makeMigratedEnv } from './test-utils.mjs';
+import { requireOperationalD1 } from '../functions/utils/d1-authority.js';
+import { registerFileRecord } from '../functions/utils/file-record.js';
 
 import {
   putThumb,
@@ -281,6 +283,59 @@ console.log('\n[10] 后台保存校验：未绑定的后端必须被拒');
   check('受保护的缓冲缩略图不发送字节，匿名请求退回原文件鉴权', guard.status === 'fulfilled' &&
     guard.value.status === 302 && guard.value.body === null &&
     guard.value.headers.get('Location') === 'https://vault.example/file/' + key + '?dl=1', String(guard.reason || ''));
+}
+
+// Ordinary R2 thumbnail reads on a confirmed D1 file. HEAD opens an R2
+// object only for its headers and must release the unused body.
+{
+  const { DB, _db } = makeMigratedEnv(), kv = makeKv();
+  const marker = 'thumb-head-fixture', key = 'r2:ordinary-head-thumb.png';
+  const get = kv.get.bind(kv);
+  kv.get = (name, options) => get(name, typeof options === 'string' ? { type: options } : options);
+  let opens = 0, pulls = 0, cancels = 0, exists = true;
+  const env = { DB, img_url: kv, R2_BUCKET: {
+    async put() {}, async delete() {},
+    async get(name) {
+      eq('R2 读取精确附属对象',name,thumbR2Key(key));
+      opens++;
+      if (!exists) return null;
+      return { size: 2, httpEtag: '"ordinary-thumb"', httpMetadata: { contentType: 'image/webp' },
+        body: new ReadableStream({
+          pull(controller) { pulls++; controller.enqueue(Uint8Array.of(6,7)); controller.close(); },
+          cancel() { cancels++; },
+        },{highWaterMark:0}) };
+    },
+  }};
+  try {
+    _db.prepare('INSERT INTO deployment_d1_upgrade(singleton,database_id,ready_at) VALUES(1,?,1)').run(marker);
+    await kv.put('config:d1-authority',JSON.stringify({databaseId:marker}));
+    await requireOperationalD1(env);
+    check('普通原文件 D1 登记成功', (await registerFileRecord(env,key,{
+      fileName:'ordinary-thumb.png',fileSize:12,TimeStamp:1000,storageType:'r2',r2Key:key.slice(3),
+    })).ok);
+    await saveRuntimeConfig(env,'thumb',{backend:'r2'});
+    const req = (method, headers={}) => serveThumb({env,params:{path:key},
+      request:new Request('https://vault.example/thumb/'+encodeURIComponent(key)+'?thumbOnly=1',{method,headers})});
+    const head = await req('HEAD');
+    check('R2 HEAD 200 无响应体并且取消唯一未读流', head.status===200 && head.body===null &&
+      head.headers.get('Content-Length')==='2' && opens===1 && pulls===0 && cancels===1);
+    const afterHead = cancels;
+    const notModified = await req('GET',{'If-None-Match':head.headers.get('ETag')});
+    check('R2 条件 GET 304 无响应体并取消未读流', notModified.status===304 && notModified.body===null &&
+      opens===2 && pulls===0 && cancels===afterHead+1);
+    const after304 = cancels;
+    const full = await req('GET'), output = new Uint8Array(await full.arrayBuffer());
+    check('R2 正常 GET 交付原精确字节、ETag和原缓存头', full.status===200 && Buffer.from(output).equals(Buffer.from([6,7])) &&
+      opens===3 && pulls===1 && cancels===after304 && head.headers.get('ETag')===full.headers.get('ETag') &&
+      head.headers.get('Content-Type')===full.headers.get('Content-Type') &&
+      head.headers.get('Cache-Control')==='public, no-cache, max-age=0' &&
+      full.headers.get('Cache-Control')===head.headers.get('Cache-Control') &&
+      notModified.headers.get('Cache-Control')===head.headers.get('Cache-Control'));
+    exists=false;
+    const missing=await req('HEAD');
+    check('R2 缩略图确实不存在仍保留 thumbOnly 404/no-store',missing.status===404 && missing.body===null &&
+      missing.headers.get('Cache-Control')==='no-store' && opens===4 && pulls===1 && cancels===after304);
+  } finally { _db.close(); }
 }
 
 // D1 serializes BLOBs as number arrays, unlike node:sqlite's typed-array result.
