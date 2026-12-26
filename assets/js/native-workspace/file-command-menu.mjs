@@ -43,6 +43,8 @@ function place(dialog,trigger) {
 
 function navigate(event) {
   if(event.defaultPrevented||!['ArrowDown','ArrowUp','End','Home'].includes(event.key))return;
+  // A native sort select (when popover enhancement is unavailable) owns these keys.
+  if(event.target?.closest?.('select'))return;
   event.preventDefault();
   const buttons=Array.from(event.currentTarget.querySelectorAll('button:enabled'));
   const i=buttons.indexOf(event.target), n=buttons.length;
