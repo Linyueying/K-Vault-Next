@@ -955,6 +955,54 @@ test('browser: clearing an empty local search preserves the directory and a usab
   }finally{await browser.close();}
 });
 
+test('browser: an explicit file sort choice survives a fresh Files entry without rewriting bookmark preferences',
+  {skip:!enabled,timeout:35_000},async t=>{
+  const browser=await createBrowser();
+  try {
+    for(const width of [390,1440])await t.test(String(width),async()=>{
+      const {page,ctx,errors}=await pageFixture(browser,{width,theme:width===390?'dark':'light'});
+      try {
+        page.setDefaultTimeout(5000);
+        await page.addInitScript(()=>{
+          if(!sessionStorage.getItem('fixture-sort-seeded')){
+            localStorage.setItem('sort','nameDesc');
+            sessionStorage.setItem('fixture-sort-seeded','1');
+          }
+        });
+        const keys=[['z.txt',1],['a.txt',2],['b.txt',3]].map(([name,TimeStamp])=>({name,
+          metadata:{fileName:name,TimeStamp,fileSize:5,folderPath:'',storageType:'r2'}}));
+        let reads=0;
+        await page.route('**/api/manage/list?*',r=>{reads++;return r.fulfill({json:{keys,after:null}});});
+        const files=page.locator('.nf-browser'),rows=files.locator('.nf-content:not([inert]) .nf-entry[data-file-origin=index]');
+        const order=async()=>{
+          await rows.nth(2).waitFor();
+          return rows.evaluateAll(els=>els.map(el=>el.dataset.qlKey));
+        };
+        const pref=()=>page.evaluate(()=>localStorage.getItem('sort'));
+        await page.goto(origin+'/?view=files');
+        assert.deepEqual(await order(),['z.txt','b.txt','a.txt'],'historical saved sort is respected');
+        const before=reads;
+        await openFileTools(page);
+        await files.locator('.nf-file-sort .kv-choice-trigger').click();
+        await files.getByRole('radiogroup',{name:'排序方式'}).getByText('按名称升序',{exact:true}).click();
+        await rows.first().getByText('a.txt',{exact:true}).waitFor();
+        assert.equal(reads,before,'changing a local sort must not issue extra file reads');
+        const chosen={saved:await pref(),route:new URL(page.url()).searchParams.get('sort'),rows:await order()};
+        await page.goto(origin+'/?view=files&sort=dateAsc');
+        const direct={saved:await pref(),rows:await order()};
+        await page.goto(origin+'/?view=files');
+        const fresh={saved:await pref(),rows:await order(),route:new URL(page.url()).searchParams.get('sort')};
+        assert.deepEqual({chosen,direct,fresh},{
+          chosen:{saved:'nameAsc',route:'nameAsc',rows:['a.txt','b.txt','z.txt']},
+          direct:{saved:'nameAsc',rows:['z.txt','a.txt','b.txt']},
+          fresh:{saved:'nameAsc',rows:['a.txt','b.txt','z.txt'],route:null}
+        });
+        assert.deepEqual(errors,[]);
+      }finally{await ctx.close();}
+    });
+  }finally{await browser.close();}
+});
+
 test('browser: changing only the file type keeps the submitted keyword and other all-library filters',
   {skip:!enabled,timeout:60_000},async t=>{
   const browser=await createBrowser();
