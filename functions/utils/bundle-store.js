@@ -36,6 +36,7 @@ function isD1Enabled(env) {
  * @property {string|null} label
  * @property {string|null} title
  * @property {string|null} description
+ * @property {string|null} [mutation_generation]
  */
 
 /**
@@ -52,6 +53,7 @@ function isD1Enabled(env) {
  * @property {string} label
  * @property {string} title
  * @property {string} description
+ * @property {string|null} [mutationGeneration] Internal D1 CAS state; absent only for historical non-D1 records.
  */
 
 function now() {
@@ -97,6 +99,8 @@ export function rowToBundle(row, fileIds = []) {
     // 展示文案：title 优先用新列，为空时回退历史 label（老数据迁移前写在 label 上）
     title: String(row.title || row.label || ''),
     description: String(row.description || ''),
+    ...(validMutationGeneration(row.mutation_generation) && Object.hasOwn(row,'mutation_generation') ?
+      {mutationGeneration:row.mutation_generation} : {}),
   };
 }
 
@@ -108,33 +112,50 @@ export function rowToBundle(row, fileIds = []) {
  * @returns {Promise<BundleRecord|null>} D1 不可用时返回 null（调用方回落 KV）
  */
 export async function readBundleRecord(env, slug, { strict = false } = {}) {
-  await ensureSchema(env);
+  const schema = await ensureSchema(env);
   if (!isD1Enabled(env) || !slug) return null;
 
   try {
-    const row = await env.DB.prepare('SELECT * FROM bundles WHERE slug = ?')
-      .bind(String(slug))
-      .first();
-    if (!row) return null;
+    const key = String(slug);
+    if (strict) {
+      if (!schema.ok) throw d1Unavailable();
+      // Each confirmed bundle definition is a single D1 read transaction.
+      // CROSS JOIN keeps the unique header lookup as the outer loop: an
+      // absent or live folder header has no persisted member range to scan.
+      const receipts = await env.DB.batch([
+        env.DB.prepare('SELECT * FROM bundles WHERE slug = ?').bind(key),
+        env.DB.prepare(
+          'SELECT m.file_id FROM bundles b CROSS JOIN bundle_files m ' +
+          "WHERE b.slug = ? AND b.type = 'files' AND m.bundle_slug = b.slug " +
+          'ORDER BY m.position ASC, m.file_id ASC'
+        ).bind(key),
+      ]);
+      if (!Array.isArray(receipts) || receipts.length !== 2) throw d1Unavailable();
+      const [headers, members] = receipts;
+      if (headers?.success !== true || !Array.isArray(headers.results) || headers.results.length > 1 ||
+          headers.results.some(row => !isBundleListingRow(row) || row.slug !== key) ||
+          members?.success !== true || !Array.isArray(members.results) ||
+          members.results.some(row => !row || typeof row !== 'object' || Array.isArray(row) ||
+            !Object.hasOwn(row, 'file_id') || typeof row.file_id !== 'string' || !row.file_id.trim()) ||
+          new Set(members.results.map(row => row.file_id)).size !== members.results.length) {
+        throw d1Unavailable();
+      }
+      const row = headers.results[0];
+      if ((!row || row.type === 'folder') && members.results.length) throw d1Unavailable();
+      return rowToBundle(row || null, rowsToFileIds(members.results));
+    }
 
-    // 只有快照型需要取成员；实时型成员是动态列举的，不落库
+    // Explicit historical callers retain the old sequential read behaviour.
+    const row = await env.DB.prepare('SELECT * FROM bundles WHERE slug = ?')
+      .bind(key).first();
+    if (!row) return null;
     let fileIds = [];
     if (row.type !== 'folder') {
       const members = await env.DB.prepare(
         'SELECT file_id FROM bundle_files WHERE bundle_slug = ? ORDER BY position ASC, file_id ASC'
-      ).bind(String(slug)).all();
-      // A receipt that failed or cannot prove the complete current
-      // membership is not authorization. Historical direct non-strict
-      // reads retain their compatibility behavior.
-      if (strict && (members?.success !== true || !Array.isArray(members.results) ||
-          members.results.some(row => !row || typeof row !== 'object' || Array.isArray(row) ||
-            !Object.hasOwn(row, 'file_id') || typeof row.file_id !== 'string' || !row.file_id.trim()) ||
-          new Set(members.results.map(row => row.file_id)).size !== members.results.length)) {
-        throw d1Unavailable();
-      }
+      ).bind(key).all();
       fileIds = rowsToFileIds(members?.results);
     }
-
     return rowToBundle(row, fileIds);
   } catch (error) {
     if (strict) throw error;
@@ -143,38 +164,55 @@ export async function readBundleRecord(env, slug, { strict = false } = {}) {
   }
 }
 
-/**
- * D1 batch resolution alone does not confirm each statement. Only the
- * unconditional header upsert and member insert have exact change counts;
- * removing previous members may legitimately change zero rows.
- * @param {unknown} result
- * @param {number|null} expectedChanges
- * @returns {boolean}
+/** @param {unknown} value @returns {value is string|null} */
+function validMutationGeneration(value) {
+  return value===null || (typeof value==='string' && /^[a-f0-9]{32}$/.test(value));
+}
+
+/** Fresh independent marker for every committed bundle mutation, not a visitor credential. */
+function newMutationGeneration() {
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('');
+}
+
+/** @typedef {{mode:'create'}|{mode:'update'|'copy',sourceSlug:string,expectedGeneration:string|null|undefined}} BundleMutation */
+/** @typedef {{ok:boolean,disabled?:boolean,changed?:boolean,conflict?:boolean,error?:string}} BundleWriteResult */
+
+/** D1 batch resolution alone is not proof that each statement executed.
+ * A positively confirmed zero is distinguishable from a malformed receipt;
+ * subsequent guarded member writes must also confirm zero on a CAS miss.
+ * @param {unknown} result @returns {number|null}
  */
-function confirmedBundleStatement(result, expectedChanges) {
+function confirmedBundleChanges(result) {
   if (!result || typeof result !== 'object' || Array.isArray(result) ||
-      !('success' in result) || result.success !== true) {
-    return false;
-  }
-  if (expectedChanges === null) return true;
+      !Object.hasOwn(result,'success') || !('success' in result) || result.success !== true) return null;
   const meta = 'meta' in result ? result.meta : null;
-  return Boolean(meta && typeof meta === 'object' && !Array.isArray(meta) &&
-    'changes' in meta && meta.changes === expectedChanges);
+  if(!meta || typeof meta!=='object' || Array.isArray(meta) || !Object.hasOwn(meta,'changes') ||
+      !('changes' in meta) || typeof meta.changes!=='number' || !Number.isSafeInteger(meta.changes) || meta.changes<0) return null;
+  return meta.changes;
+}
+
+/** @param {unknown} response @param {number} expectedLength @returns {number[]} */
+function confirmedBatchCounts(response,expectedLength) {
+  if(!Array.isArray(response) || response.length!==expectedLength) throw new Error('D1 bundle write receipt incomplete');
+  const counts=Array.from(response,confirmedBundleChanges);
+  if(counts.some(c=>c===null)) throw new Error('D1 bundle write receipt unconfirmed');
+  return counts;
 }
 
 /**
- * 写入 / 更新一个合集（upsert），快照型成员全量替换。
- *
- * 成员替换走"先删后插"而非逐条 upsert：合集创建时是一次性提交，
- * 编辑场景也总是整体覆盖，全量替换语义最简单、也不会残留旧成员。
- *
+ * Save the header and member replacement in one D1 transaction. Ordinary
+ * management writes pass a guarded plan. The historical/direct record helper
+ * retains upsert semantics when no plan was supplied, but still assigns a new
+ * generation so it cannot accidentally preserve stale authority.
  * @param {any} env
- * @param {Partial<BundleRecord>} bundle - 与 writeBundle() 入参同形
- * @returns {Promise<{ok: boolean, disabled?: boolean, error?: string}>}
+ * @param {Partial<BundleRecord>} bundle
+ * @param {BundleMutation} [mutation]
+ * @returns {Promise<BundleWriteResult>}
  */
-export async function writeBundleRecord(env, bundle) {
-  await ensureSchema(env);
+export async function writeBundleRecord(env, bundle, mutation) {
+  const schema=await ensureSchema(env);
   if (!isD1Enabled(env)) return { ok: false, disabled: true };
+  if(!schema.ok)return {ok:false,error:'d1-bundle-schema-unavailable'};
 
   const slug = String(bundle?.slug || '');
   if (!slug) return { ok: false, error: 'empty-slug' };
@@ -183,97 +221,119 @@ export async function writeBundleRecord(env, bundle) {
   const fileIds = Array.isArray(bundle?.fileIds)
     ? [...new Set(bundle.fileIds.map((id) => String(id || '')).filter(Boolean))]
     : [];
-
-  if (type === 'files' && !fileIds.length) {
-    return { ok: false, error: 'empty-members' };
+  if (type === 'files' && !fileIds.length) return { ok: false, error: 'empty-members' };
+  if(mutation && mutation.mode!=='create' && (!validMutationGeneration(mutation.expectedGeneration) ||
+      !mutation.sourceSlug || (mutation.mode==='update' && mutation.sourceSlug!==slug) ||
+      (mutation.mode==='copy' && mutation.sourceSlug===slug))) {
+    return {ok:false,error:'unconfirmed-bundle-generation'};
   }
 
   const ts = now();
   const createdAt = Number(bundle?.createdAt) || ts;
+  const generation=newMutationGeneration();
+  const folder=type==='folder' ? String(bundle?.folderPath || '') : null;
+  const include=type==='folder' && bundle?.includeSubfolders ? 1 : 0;
+  const expires=Number(bundle?.expiresAt) || 0;
+  const salt=String(bundle?.passwordSalt || '');
+  const hash=String(bundle?.passwordHash || '');
+  const label=String(bundle?.label || '');
+  const title=String(bundle?.title || '');
+  const description=String(bundle?.description || '');
 
   try {
-    const save = env.DB.prepare(
-      `INSERT INTO bundles (
-         slug, type, folder_path, include_subfolders,
-         expires_at,
-         password_salt, password_hash, label, created_at, updated_at,
-         title, description
-       ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
-       ON CONFLICT(slug) DO UPDATE SET
-         type = excluded.type,
-         folder_path = excluded.folder_path,
-         include_subfolders = excluded.include_subfolders,
-         expires_at = excluded.expires_at,
-         password_salt = excluded.password_salt,
-         password_hash = excluded.password_hash,
-         label = excluded.label,
-         updated_at = excluded.updated_at,
-         title = excluded.title,
-         description = excluded.description`
-    ).bind(
-      slug,
-      type,
-      type === 'folder' ? String(bundle?.folderPath || '') : null,
-      type === 'folder' && bundle?.includeSubfolders ? 1 : 0,
-      Number(bundle?.expiresAt) || 0,
-      String(bundle?.passwordSalt || ''),
-      String(bundle?.passwordHash || ''),
-      String(bundle?.label || ''),
-      createdAt,
-      ts,
-      String(bundle?.title || ''),
-      String(bundle?.description || '')
-    );
-    const clearMembers = env.DB.prepare('DELETE FROM bundle_files WHERE bundle_slug = ?').bind(slug);
-    const statements = [save, clearMembers];
-    if (type === 'files') {
-      statements.push(env.DB.prepare(
-        'INSERT INTO bundle_files (bundle_slug, position, file_id) SELECT ?, key, value FROM json_each(?)'
-      ).bind(slug, JSON.stringify(fileIds)));
+    let save;
+    if(mutation?.mode==='update') {
+      save=env.DB.prepare(`UPDATE bundles SET type=?,folder_path=?,include_subfolders=?,
+        expires_at=?,password_salt=?,password_hash=?,label=?,updated_at=?,title=?,description=?,mutation_generation=?
+        WHERE slug=? AND mutation_generation IS ?`).bind(type,folder,include,expires,salt,hash,label,ts,title,
+        description,generation,slug,mutation.expectedGeneration);
+    } else {
+      const columns='slug,type,folder_path,include_subfolders,expires_at,password_salt,password_hash,label,created_at,updated_at,title,description,mutation_generation';
+      const values=[slug,type,folder,include,expires,salt,hash,label,createdAt,ts,title,description,generation];
+      const placeholders=values.map(()=>'?').join(',');
+      if(mutation) {
+        // Creation and the documented historical alias/copy both require
+        // an absent target in the same statement, not just a prior check.
+        const copied=mutation.mode==='copy';
+        save=env.DB.prepare(`INSERT INTO bundles (${columns}) SELECT ${placeholders}
+          WHERE NOT EXISTS (SELECT 1 FROM bundles WHERE slug=?)
+            AND NOT EXISTS (SELECT 1 FROM files WHERE share_slug=?)
+          ${copied ? 'AND EXISTS (SELECT 1 FROM bundles WHERE slug=? AND mutation_generation IS ?)' : ''}`)
+          .bind(...values,slug,slug,...(copied?[mutation.sourceSlug,mutation.expectedGeneration]:[]));
+      } else {
+        save=env.DB.prepare(`INSERT INTO bundles (${columns}) VALUES (${placeholders})
+          ON CONFLICT(slug) DO UPDATE SET type=excluded.type,folder_path=excluded.folder_path,
+          include_subfolders=excluded.include_subfolders,expires_at=excluded.expires_at,
+          password_salt=excluded.password_salt,password_hash=excluded.password_hash,label=excluded.label,
+          updated_at=excluded.updated_at,title=excluded.title,description=excluded.description,
+          mutation_generation=excluded.mutation_generation`).bind(...values);
+      }
     }
-    /** @type {unknown} */
-    const response = await env.DB.batch(statements);
-    if (!Array.isArray(response) || response.length !== statements.length) {
-      throw new Error('D1 bundle write receipt incomplete');
+    // The new nonce is visible only if our header write succeeded. Checking it
+    // in EACH subsequent statement prevents a zero-row CAS from deleting or
+    // recreating members belonging to a competing successful mutation.
+    const owner='EXISTS (SELECT 1 FROM bundles WHERE slug=? AND mutation_generation=?)';
+    const clearMembers=env.DB.prepare(`DELETE FROM bundle_files WHERE bundle_slug=? AND ${owner}`)
+      .bind(slug,slug,generation);
+    const statements=[save,clearMembers];
+    if(type==='files') statements.push(env.DB.prepare(
+      `INSERT INTO bundle_files (bundle_slug,position,file_id) SELECT ?,key,value FROM json_each(?) WHERE ${owner}`
+    ).bind(slug,JSON.stringify(fileIds),slug,generation));
+    const [header,cleared,inserted]=confirmedBatchCounts(await env.DB.batch(statements),statements.length);
+    if(header===0 && mutation && cleared===0 && (type==='folder'||inserted===0)) {
+      return mutation.mode==='create' ? {ok:false,conflict:true,error:'slug-conflict'} : {ok:false,changed:true,error:'bundle-changed'};
     }
-    /** @type {unknown[]} */
-    const receipts = response;
-    // SQLite counts the unconditional upsert as one change even when values
-    // are unchanged, and the INSERT uses the already de-duplicated fileIds.
-    // Missing/negative receipts do not authorize replay or compensation:
-    // the database may already have committed the entire batch.
-    if (!confirmedBundleStatement(receipts[0], 1) ||
-        !confirmedBundleStatement(receipts[1], null) ||
-        (type === 'files' && !confirmedBundleStatement(receipts[2], fileIds.length))) {
+    if(header!==1 || (type==='files' && inserted!==fileIds.length)) {
       throw new Error('D1 bundle write receipt unconfirmed');
     }
-
-    return { ok: true };
+    return {ok:true};
   } catch (error) {
-    console.warn('D1 writeBundleRecord failed:', error?.message || error);
-    return { ok: false, error: error?.message || 'd1-write-failed' };
+    // No replay or compensating mutation: a true commit may have lost its receipt.
+    console.warn('D1 writeBundleRecord failed:',error?.message || error);
+    return {ok:false,error:'d1-bundle-write-unconfirmed'};
   }
 }
 
 /**
- * 删除合集（成员随外键语义一并清理）。
+ * Revoke the exact generation read by management. Mark the current row with
+ * a fresh nonce and condition both the related rows and the header deletion
+ * on that nonce inside the SAME transaction. No stale revoke can delete a
+ * newly recreated bundle. Historical direct calls remain idempotent.
  * @param {any} env
  * @param {string} slug
- * @returns {Promise<{ok: boolean, disabled?: boolean, error?: string}>}
+ * @param {{expectedGeneration:string|null|undefined}} [mutation]
+ * @returns {Promise<BundleWriteResult>}
  */
-export async function deleteBundleRecord(env, slug) {
-  await ensureSchema(env);
-  if (!isD1Enabled(env) || !slug) return { ok: false, disabled: true };
-
+export async function deleteBundleRecord(env, slug, mutation) {
+  const schema=await ensureSchema(env);
+  if(!isD1Enabled(env)||!slug)return {ok:false,disabled:true};
+  if(!schema.ok)return {ok:false,error:'d1-bundle-schema-unavailable'};
+  if(mutation && !validMutationGeneration(mutation.expectedGeneration))return {ok:false,error:'unconfirmed-bundle-generation'};
   try {
-    await env.DB.batch([
-      env.DB.prepare('DELETE FROM bundle_files WHERE bundle_slug = ?').bind(String(slug)),
-      env.DB.prepare('DELETE FROM bundles WHERE slug = ?').bind(String(slug)),
-    ]);
-    return { ok: true };
-  } catch (error) {
-    console.warn('D1 deleteBundleRecord failed:', error?.message || error);
-    return { ok: false, error: error?.message };
+    const key=String(slug);
+    if(mutation) {
+      const generation=newMutationGeneration();
+      const statements=[
+        env.DB.prepare('UPDATE bundles SET mutation_generation=? WHERE slug=? AND mutation_generation IS ?')
+          .bind(generation,key,mutation.expectedGeneration),
+        env.DB.prepare('DELETE FROM bundle_files WHERE bundle_slug=? AND EXISTS (SELECT 1 FROM bundles WHERE slug=? AND mutation_generation=?)')
+          .bind(key,key,generation),
+        env.DB.prepare('DELETE FROM bundles WHERE slug=? AND mutation_generation=?').bind(key,generation),
+      ];
+      const [marked,cleared,deleted]=confirmedBatchCounts(await env.DB.batch(statements),3);
+      if(marked===0 && cleared===0 && deleted===0)return {ok:false,changed:true,error:'bundle-changed'};
+      if(marked!==1 || deleted!==1)throw new Error('D1 bundle delete receipt unconfirmed');
+    } else {
+      const [,deleted]=confirmedBatchCounts(await env.DB.batch([
+        env.DB.prepare('DELETE FROM bundle_files WHERE bundle_slug=?').bind(key),
+        env.DB.prepare('DELETE FROM bundles WHERE slug=?').bind(key),
+      ]),2);
+      if(deleted!==0 && deleted!==1)throw new Error('D1 bundle delete receipt unconfirmed');
+    }
+    return {ok:true};
+  } catch(error) {
+    console.warn('D1 deleteBundleRecord failed:',error?.message || error);
+    return {ok:false,error:'d1-bundle-delete-unconfirmed'};
   }
 }
 
@@ -302,7 +362,7 @@ function isBundleListingMember(value) {
  *
  * 与 KV 版的区别：KV 要先枚举 `bundle_slug:` 前缀（分页扫），再逐个
  * `getWithMetadata` 读本体（N 次读）。这里两条 SQL 搞定：
- * 一条取全部合集，一条取全部成员后按 slug 分组。
+ * 一条取全部合集，一条取全部成员后按 slug 分组；正式查询通过同一只读事务。
  *
  * @param {any} env
  * @param {{confirmed?:boolean}} [options] Require complete, well-shaped query receipts for management listing.
@@ -314,21 +374,30 @@ export async function listBundleRecords(env, { confirmed = false } = {}) {
   if (confirmed && !schema.ok) return { bundles: [], error: 'Bundle index unavailable' };
 
   try {
-    const rows = await env.DB.prepare(
+    const headersQuery = env.DB.prepare(
       'SELECT * FROM bundles ORDER BY created_at DESC'
-    ).all();
+    );
+    const membersQuery = () => env.DB.prepare(
+      'SELECT bundle_slug, file_id FROM bundle_files ORDER BY bundle_slug ASC, position ASC, file_id ASC'
+    );
+    let rows, memberRows;
+    if (confirmed) {
+      const receipts = await env.DB.batch([headersQuery, membersQuery()]);
+      if (!Array.isArray(receipts) || receipts.length !== 2) return { bundles: [], error: 'Bundle index unavailable' };
+      [rows, memberRows] = receipts;
+    } else {
+      rows = await headersQuery.all();
+    }
     if (confirmed && (rows?.success !== true || !Array.isArray(rows.results) ||
         rows.results.some(row => !isBundleListingRow(row)) ||
         new Set(rows.results.map(row => row.slug)).size !== rows.results.length)) {
       return { bundles: [], error: 'Bundle index unavailable' };
     }
     const all = rows?.results || [];
-    if (!all.length) return { bundles: [] };
-
-    // 一次性取全部成员，按 slug 分组 —— 避免 N+1 次查询
-    const memberRows = await env.DB.prepare(
-      'SELECT bundle_slug, file_id FROM bundle_files ORDER BY bundle_slug ASC, position ASC, file_id ASC'
-    ).all();
+    if (!confirmed) {
+      if (!all.length) return { bundles: [] };
+      memberRows = await membersQuery().all();
+    }
 
     if (confirmed && (memberRows?.success !== true || !Array.isArray(memberRows.results) ||
         memberRows.results.some(row => !isBundleListingMember(row)) ||

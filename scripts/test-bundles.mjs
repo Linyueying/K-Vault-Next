@@ -420,7 +420,8 @@ async function checkConfirmedManagementBundleList() {
       : sql.startsWith('SELECT * FROM files WHERE id = ? LIMIT 1') ? 'fixed' : '';
     if (!stage || stage !== kind) return base;
     const wrap = stmt => ({ ...stmt, async all() { return fault(await stmt.all()); },
-      async first() { const row = await stmt.first(); return row ? fault(row) : row; } });
+      async first() { const row = await stmt.first(); return row ? fault(row) : row; },
+      execute() { return fault(stmt.execute()); } });
     return { ...wrap(base), bind(...args) { return wrap(base.bind(...args)); } };
   };
   const list = () => managementBundleList(env);
@@ -535,12 +536,13 @@ async function checkManagementBundleMemberSource() {
       prepare(sql) {
         const stmt = db.prepare(sql);
         if (sql === 'SELECT bundle_slug, file_id FROM bundle_files ORDER BY bundle_slug ASC, position ASC, file_id ASC') {
-          return { ...stmt, async all() {
-            const result = await stmt.all();
+          const observed = result => {
             trace.memberLists += 1;
             if (mode.startsWith('long-read')) delayed = true;
             return result;
-          } };
+          };
+          return { ...stmt, async all() { return observed(await stmt.all()); },
+            execute() { return observed(stmt.execute()); } };
         }
         if (sql === 'SELECT * FROM files WHERE id = ? LIMIT 1') {
           return { ...stmt, bind(id) {
@@ -605,7 +607,21 @@ async function makeBundleWriteEnv() {
   if (!(await ensureSchema(env)).ok) throw new Error('fixture schema unavailable');
   const trace = { calls: 0, receipts: [], kvMutations: 0, fault: null };
   const original = env.DB.batch.bind(env.DB);
+  const prepare = env.DB.prepare.bind(env.DB);
+  const readStatements = new WeakSet();
+  env.DB.prepare = sql => {
+    const statement = prepare(sql);
+    if (!/^\s*SELECT\b/i.test(sql)) return statement;
+    readStatements.add(statement);
+    const bind = statement.bind.bind(statement);
+    return Object.assign(statement, {bind(...args){
+      const bound = bind(...args); readStatements.add(bound); return bound;
+    }});
+  };
   env.DB.batch = async statements => {
+    // This fixture measures and corrupts only mutation receipts; confirmed
+    // read-only batches are an independent contract covered by earlier tests.
+    if (statements.every(statement => readStatements.has(statement))) return original(statements);
     trace.calls += 1;
     const execute = async () => {
       const receipts = await original(statements);
@@ -644,6 +660,43 @@ function isUnconfirmed(result) {
     result.response.headers.get('Cache-Control')?.includes('no-store') &&
     typeof result.body.slug === 'string' && result.body.message?.includes('刷新分享列表') &&
     !result.body.fileIds && !result.body.sharePath;
+}
+
+async function checkBundleReadSnapshots() {
+  console.log('[O] 正式合集定义只读事务');
+  const env = makeEnv();
+  await ensureSchema(env);
+  await writeBundleRecord(env, { slug: 'fixed-read', type: 'files', fileIds: ['second','first'], createdAt: 1 });
+  await writeBundleRecord(env, { slug: 'live-read', type: 'folder', folderPath: 'docs', createdAt: 2 });
+  const original = env.DB.batch.bind(env.DB);
+  let batches = 0, incomplete = false;
+  env.DB.batch = async statements => {
+    const receipts = await original(statements);
+    batches += 1;
+    return incomplete ? receipts.slice(0, 1) : receipts;
+  };
+  const fixed = await readBundleRecord(env,'fixed-read',{strict:true});
+  const live = await readBundleRecord(env,'live-read',{strict:true});
+  const missing = await readBundleRecord(env,'absent-read',{strict:true});
+  const listed = await listBundleRecords(env,{confirmed:true});
+  check('四次正式读取使用四个完整只读事务，保留定义顺序、动态目录及真实空结果',
+    batches===4 && fixed?.fileIds.join(',')==='second,first' &&
+    /^[a-f0-9]{32}$/.test(fixed.mutationGeneration) &&
+    live?.type==='folder' && live.fileIds.length===0 && missing===null &&
+    listed.bundles.map(b=>b.slug).join(',')==='live-read,fixed-read');
+  incomplete = true;
+  let rejected = false;
+  try { await readBundleRecord(env,'fixed-read',{strict:true}); }
+  catch { rejected = true; }
+  const listFailure = await listBundleRecords(env,{confirmed:true});
+  check('缺少整个成员回执拒绝点查及列表，不返回部分结果',
+    rejected && listFailure.bundles.length===0 && !!listFailure.error);
+  const before = batches;
+  const historical = await readBundleRecord(env,'fixed-read');
+  const historicalList = await listBundleRecords(env);
+  check('显式历史读取保留旧调用方式和有序结果',
+    batches===before && historical?.fileIds.join(',')==='second,first' &&
+    historicalList.bundles.length===2);
 }
 
 async function checkBundleWriteReceipts() {
@@ -1070,6 +1123,7 @@ async function main() {
   await checkConfirmedManagementBundleList();
   await checkManagementBundleMemberSource();
 
+  await checkBundleReadSnapshots();
   await checkBundleWriteReceipts();
 
   console.log('[P] 合集普通公开读取：D1 故障区别于成员真缺失');
@@ -1096,7 +1150,7 @@ async function main() {
       const statement = originalPrepare(sql);
       let kind = '';
       if (sql === 'SELECT * FROM bundles WHERE slug = ?') kind = 'header';
-      else if (sql.includes('SELECT file_id FROM bundle_files WHERE bundle_slug')) kind = 'relation';
+      else if (sql.includes('SELECT m.file_id FROM bundles b CROSS JOIN bundle_files m')) kind = 'relation';
       else if (sql.startsWith('SELECT * FROM files WHERE id IN (')) kind = 'batch';
       else if (sql === 'SELECT * FROM files WHERE id = ? LIMIT 1') kind = 'single';
       else if (sql.includes('rowid AS bundle_row')) kind = 'folder';
@@ -1116,6 +1170,14 @@ async function main() {
             const result = await bound.all();
             if (kind === 'relation' && fault === 'relation-unconfirmed') return { ...result, success: false };
             if (kind === 'batch' && fault === 'batch-unconfirmed') return { results: result.results.slice(0, 1) };
+            return result;
+          },
+          execute() {
+            // #240's header and relationship faults must reach the two
+            // actual statements inside the confirmed read-only transaction.
+            if (fault === kind) return unavailable();
+            const result = bound.execute();
+            if (kind === 'relation' && fault === 'relation-unconfirmed') return { ...result, success: false };
             return result;
           },
         };

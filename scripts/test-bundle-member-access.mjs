@@ -113,11 +113,13 @@ test('unconfirmed D1 snapshot membership receipt cannot serve removed member byt
   let fault=failed[0];
   f.env.DB={...originalDb,prepare(sql){
     const statement=originalDb.prepare(sql);
-    if(!sql.includes('SELECT file_id FROM bundle_files WHERE bundle_slug'))return statement;
+    if(!sql.includes('SELECT m.file_id FROM bundles b CROSS JOIN bundle_files m'))return statement;
     return {...statement,bind(...args){
       const bound=statement.bind(...args);
-      return {...bound,async all(){
-        const actual=await bound.all();
+      // D1 fixture batches execute the actual SQL transaction through this
+      // method. Preserve the original receipt fault matrix on its member result.
+      return {...bound,execute(){
+        const actual=bound.execute();
         faults++;
         assert.deepEqual(actual.results.map(row=>row.file_id),[retained]);
         return fault(actual);

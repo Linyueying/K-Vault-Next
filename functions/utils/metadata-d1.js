@@ -804,7 +804,7 @@ export async function listFileRecords(env, options = {}) {
     };
   } catch (error) {
     console.warn('D1 listFileRecords failed:', error?.message || error);
-    return { rows: [], total: 0, error: error?.message };
+    return { rows: [], total: 0, error: options.prefix ? 'File list receipt unavailable' : error?.message };
   }
 }
 
@@ -918,9 +918,12 @@ export async function deleteFileRecord(env, id, { expectedLocation } = {}) {
  * @param {string} id
  * @param {string} kvKey
  * @param {object} sharePatch - 形如 { shareSlug, sharePasswordSalt, ... }
- * @returns {Promise<{ok: boolean, conflict?: boolean, error?: string}>}
+ * @param {{hash:string|null,salt:string|null}} [expectedPassword] The verifier
+ * read before an explicit password change/revoke. NULL/empty historical fields
+ * normalize to absent. Unrelated incremental edits do not guard password.
+ * @returns {Promise<{ok:boolean,conflict?:boolean,changed?:boolean,error?:string}>}
  */
-export async function updateShareOptions(env, id, kvKey, sharePatch) {
+export async function updateShareOptions(env, id, kvKey, sharePatch, expectedPassword) {
   if (!id || !kvKey || !(await ensureSchema(env)).ok) return { ok: false, error: 'd1-disabled' };
   const columns = {
     shareSlug: 'share_slug', sharePasswordSalt: 'share_password_salt', sharePasswordHash: 'share_password_hash',
@@ -928,22 +931,36 @@ export async function updateShareOptions(env, id, kvKey, sharePatch) {
     shareTitle: 'share_title', shareDescription: 'share_description',
   };
   const fields = Object.keys(columns).filter(field => Object.hasOwn(sharePatch, field));
-  if (!fields.length) return { ok: true };
+  if (!fields.length && !expectedPassword) return { ok: true };
+  const predicate='id = ? AND COALESCE(kv_key, id) = ? AND is_folder = 0 AND trashed_at IS NULL' +
+    (expectedPassword ? " AND NULLIF(share_password_hash,'') IS ? AND NULLIF(share_password_salt,'') IS ?" : '');
+  const expectedArgs=expectedPassword ? [expectedPassword.hash,expectedPassword.salt] : [];
 
   try {
+    if(!fields.length) {
+      // An explicitly empty/unmodified password is still an intent to keep the
+      // verified state. Confirm the no-op without performing a database write.
+      const receipt=await env.DB.prepare(`SELECT 1 AS confirmed FROM files WHERE ${predicate} LIMIT 2`)
+        .bind(id,kvKey,...expectedArgs).all();
+      if(receipt?.success!==true || !Array.isArray(receipt.results) || receipt.results.length>1 ||
+        (receipt.results.length===1 && receipt.results[0]?.confirmed!==1)) {
+        return {ok:false,error:'d1-share-update-unconfirmed'};
+      }
+      return receipt.results.length===1 ? {ok:true} : {ok:false,changed:true,error:'share-changed'};
+    }
     const result = await env.DB.prepare(
       `UPDATE files SET ${fields.map(field => columns[field] + ' = ?').join(', ')}, updated_at = ?
-       WHERE id = ? AND COALESCE(kv_key, id) = ? AND is_folder = 0 AND trashed_at IS NULL`
+       WHERE ${predicate}`
     ).bind(
       ...fields.map(field => sharePatch[field] ?? (field === 'shareMaxDownloads' ? 0 : null)),
-      now(), id, kvKey
+      now(), id, kvKey, ...expectedArgs
     ).run();
     // A failed or malformed D1 receipt may carry a nonzero changes count.
     // A share change may only be acknowledged after one confirmed row write.
     if (result?.success !== true || (result.meta?.changes !== 0 && result.meta?.changes !== 1)) {
       return { ok: false, error: 'd1-share-update-unconfirmed' };
     }
-    if (result.meta.changes === 0) return { ok: false, error: 'file-changed' };
+    if (result.meta.changes === 0) return expectedPassword ? {ok:false,changed:true,error:'share-changed'} : {ok:false,error:'file-changed'};
     await forgetRecordCache(env, [id, kvKey]).catch(() => {});
     return { ok: true };
   } catch (error) {
@@ -1189,7 +1206,7 @@ export async function listFolderMarkers(env, { prefix = '', requireConfirmed = f
     };
   } catch (error) {
     console.warn('D1 listFolderMarkers failed:', error?.message || error);
-    return { folders: [], error: requireConfirmed ? 'Folder marker receipt unavailable' : error?.message };
+    return { folders: [], error: mustConfirm ? 'Folder marker receipt unavailable' : error?.message };
   }
 }
 
@@ -1300,7 +1317,7 @@ export async function folderFileCounts(env, options = {}) {
     return { folders };
   } catch (error) {
     console.warn('D1 folderFileCounts failed:', error?.message || error);
-    return { folders: {}, error: options.requireConfirmed ? 'Folder counts unavailable' : error?.message };
+    return { folders: {}, error: mustConfirm ? 'Folder counts unavailable' : error?.message };
   }
 }
 

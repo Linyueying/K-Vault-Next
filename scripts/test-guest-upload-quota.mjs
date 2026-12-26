@@ -91,10 +91,17 @@ test('a genuinely 0041-ready deployment lazily upgrades on the first guest reque
         await t.test(kind,async t=>{
             const {env,entries,writes,rows}=fixture(t,{prior0041:true,limit:1});
             const db=env._db;
-            const countVersions=()=>db.prepare('SELECT count(*) AS n FROM schema_migrations').get().n;
+            const currentVersions=MIGRATIONS.map(migration=>migration.id);
+            const historicalVersions=currentVersions.slice(0,41);
+            // Lock the known extension while also requiring the complete
+            // ledger for every current runtime migration, not just its count.
+            assert.deepEqual(currentVersions.slice(40,44),[
+                '0041_file_content_lookup','0042_guest_upload_quota','0043_bundle_mutation_generation','0044_airdrop_room_quota',
+            ]);
+            const versions=()=>db.prepare('SELECT version FROM schema_migrations ORDER BY version').all().map(row=>row.version);
             const quotaType=()=>db.prepare("SELECT type FROM sqlite_master WHERE name='guest_upload_daily'").get()?.type;
             const sentinel=()=>db.prepare("SELECT * FROM files WHERE id='old-sentinel'").get();
-            assert.equal(countVersions(),41);assert.equal(quotaType(),undefined);
+            assert.deepEqual(versions(),historicalVersions);assert.equal(quotaType(),undefined);
             db.exec("INSERT INTO files(id,kv_key,storage,storage_key,file_name,file_size,folder_path,uploaded_at) VALUES('old-sentinel','r2:old-sentinel','r2','old-sentinel','old.txt',2,'',1)");
             const before=sentinel();
             if(kind==='wrong DB')entries.set('config:d1-authority',{value:JSON.stringify({databaseId:'different-fixture',activatedAt:1})});
@@ -103,7 +110,7 @@ test('a genuinely 0041-ready deployment lazily upgrades on the first guest reque
             mockOrigin(t,()=>{sourceCalls++;return new Response(new Uint8Array([7]),{headers:{'Content-Length':'1'}})});
             const response=isUrl?await urlRequest(env,{},'application/json',true,'192.0.2.45'):await directRequest(env,{throughRoot:true,clientIp:'192.0.2.44'});
             assert.equal(response.status,successful?200:503,await response.clone().text());
-            assert.equal(countVersions(),successful?42:41);
+            assert.deepEqual(versions(),successful?currentVersions:historicalVersions);
             assert.equal(db.prepare("SELECT version FROM schema_migrations WHERE version='0042_guest_upload_quota'").get()?.version,successful?'0042_guest_upload_quota':undefined);
             assert.deepEqual(sentinel(),before);
             if(successful){
