@@ -41,6 +41,7 @@ import { d1Unavailable, isD1Required } from './d1-authority.js';
 import {
   isD1Enabled,
   getFileRecord,
+  rowToRecord,
   getFileRecordsByIds,
   putFileRecord,
   deleteFileRecord,
@@ -62,7 +63,7 @@ import {
 /** @typedef {import('./metadata-d1.js').D1FileRow} D1FileRow */
 /** @typedef {import('./metadata-d1.js').FileMetadata} FileMetadata */
 /** @typedef {import('./metadata-d1.js').FileWriteOptions} FileWriteOptions */
-/** @typedef {{name: string, metadata: FileMetadata}} ListedFile */
+/** @typedef {{name: string, metadata: FileMetadata, bundleRow?: number}} ListedFile */
 /** @typedef {{metadata: FileMetadata, value?: unknown}} FileRecord */
 /** @typedef {{record: FileRecord|null, kvKey: string, trashedAt?: number}} FileLookup */
 /** @typedef {{metadata: FileMetadata|null, value?: unknown}} RawKvFileRecord */
@@ -910,17 +911,24 @@ function isFolderListingRow(value) {
  * @param {any} env
  * @param {string} folderPath - 已归一化的目录路径（'' 表示根目录）
  * @param {boolean} includeSubfolders
- * @param {{confirmed?:boolean}} [options] Strict receipts only when the management listing opts in.
- * @returns {Promise<{files: ListedFile[], disabled?: boolean, error?: string}>}
+ * @param {{confirmed?:boolean, memberHints?:boolean, memberRow?:number}} [options] Confirmed management receipts or scoped folder member lookup.
+ * @returns {Promise<{files: ListedFile[], member?:FileLookup, disabled?: boolean, error?: string}>}
  */
-export async function listRecordsInFolder(env, folderPath, includeSubfolders = false, { confirmed = false } = {}) {
+export async function listRecordsInFolder(env, folderPath, includeSubfolders = false, options = {}) {
+  const { confirmed = false, memberHints = false, memberRow } = options;
+  const scoped = memberHints || memberRow !== undefined;
   if (!isD1Enabled(env)) {
-    if (confirmed) throw d1Unavailable();
+    if (confirmed || memberRow !== undefined) throw d1Unavailable();
     return { files: [], disabled: true };
   }
+  // A scoped public URL uses the same confirmed reads as ordinary management.
+  // Old direct no-DB compatibility tools keep their historical listing shape.
+  const mustConfirm = confirmed || scoped;
+  if (memberRow !== undefined && (!Number.isSafeInteger(memberRow) || memberRow <= 0)) throw d1Unavailable();
 
   const normalized = String(folderPath || '');
-  let sql = `SELECT * FROM files
+  const columns = scoped ? 'files.*, rowid AS bundle_row' : '*';
+  let sql = `SELECT ${columns} FROM files
               WHERE is_folder = 0 AND trashed_at IS NULL
                 AND file_name IS NOT NULL AND file_name != ''`;
   const params = [];
@@ -934,21 +942,44 @@ export async function listRecordsInFolder(env, folderPath, includeSubfolders = f
   } else if (includeSubfolders) {
     sql += " AND (folder_path = ? OR folder_path LIKE ? ESCAPE '\\')";
     params.push(normalized, escapeLikePath(normalized) + '/%');
+    if (scoped) {
+      // SQLite LIKE folds ASCII case. Public folder access must not include a differently cased sibling.
+      sql += ' AND (folder_path = ? OR substr(folder_path,1,length(?)) = ? COLLATE BINARY)';
+      params.push(normalized,normalized + '/',normalized + '/');
+    }
   } else {
     sql += ' AND folder_path = ?';
     params.push(normalized);
   }
 
-  sql += ' ORDER BY uploaded_at DESC';
+  if (memberRow !== undefined) {
+    sql += ' AND rowid = ?';
+    params.push(memberRow);
+  } else {
+    sql += ' ORDER BY uploaded_at DESC';
+  }
 
   try {
     const rows = await env.DB.prepare(sql).bind(...params).all();
-    if (confirmed && (rows?.success !== true || !Array.isArray(rows.results) ||
+    if (mustConfirm && (rows?.success !== true || !Array.isArray(rows.results) ||
         rows.results.some(row => !isFolderListingRow(row)) ||
         new Set(rows.results.map(row => row.id)).size !== rows.results.length)) throw d1Unavailable();
-    return { files: (rows?.results || []).map(d1FileToKey) };
+    if (scoped && (rows.results.some(row => !Number.isSafeInteger(row.bundle_row) || row.bundle_row <= 0) ||
+        new Set(rows.results.map(row => row.bundle_row)).size !== rows.results.length)) throw d1Unavailable();
+    if (memberRow !== undefined) {
+      if (rows.results.length > 1) throw d1Unavailable();
+      const row = rows.results[0];
+      if (!row) return {files:[]};
+      if (row.bundle_row !== memberRow) throw d1Unavailable();
+      return {files:[],member:{kvKey:row.kv_key || row.id,record:rowToRecord(row)}};
+    }
+    return { files: (rows?.results || []).map(row => {
+      const entry = d1FileToKey(row);
+      if (memberHints) entry.bundleRow = row.bundle_row;
+      return entry;
+    }) };
   } catch (error) {
-    if (confirmed || await isD1Required(env)) throw d1Unavailable();
+    if (mustConfirm || await isD1Required(env)) throw d1Unavailable();
     console.warn('D1 listRecordsInFolder failed:', error?.message || error);
     return { files: [], disabled: true, error: error?.message };
   }

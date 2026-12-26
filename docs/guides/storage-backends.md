@@ -25,7 +25,7 @@ Telegram / R2 / S3 / Discord / HuggingFace / WebDAV / GitHub 七种后端逐一�
 | `MINIMIZE_KV_WRITES` | 设为 `true` 时启用 Telegram 签名直链及较低频的 v1 Token 用量更新，不自动关闭元数据登记 | `true` |
 | `TELEGRAM_METADATA_MODE` | Telegram 元数据写入策略：`off` 关闭后台索引写入，默认写轻量索引 | `off` |
 | `TG_UPLOAD_NOTIFY` | 网页上传成功后，是否额外发送“直链+File ID”通知消息 | `true` |
-| `FILE_URL_SECRET` | 签名直链密钥（不填则回退到 `TG_Bot_Token`） | `random-long-secret` |
+| `FILE_URL_SECRET` | Telegram 签名直链密钥；仅 Telegram 签名可回退到 `TG_Bot_Token`。密码合集浏览器票据必须显式配置本项 | `random-long-secret` |
 
 **Webhook 部署步骤：**
 
@@ -138,7 +138,7 @@ Error: Failed to publish your Function. Got error: binding R2_BUCKET of type r2_
      --r2-bucket "${R2_BUCKET_NAME:?填写原有 R2 存储桶名称}"
    npm run pages:r2:doctor -- --check --config ./wrangler.candidate.jsonc
    ```
-   检查器要求 `img_url` 的 KV ID（32 位十六进制）、`DB` 的 D1 UUID 与数据库名，并核对 `R2_BUCKET`。它按 [Pages 环境非继承规则](https://developers.cloudflare.com/pages/functions/wrangler-configuration/#non-inheritable-keys) 检查默认和已显式覆盖的生产/预览配置；不会验证真实账户、资源是否存在、部署状态或 D1 接管状态。未提供 `--write` 时生成模式只打印候选，`--write` 只创建新路径，不覆盖已有配置、符号链接或同目录另一默认 Wrangler 配置。禁止省略任一必需绑定。
+   检查器要求 `img_url` 的 KV ID（32 位十六进制）、`DB` 的 D1 UUID 与数据库名，并核对 `R2_BUCKET`。它按 [Pages 环境非继承规则](https://developers.cloudflare.com/pages/functions/wrangler-configuration/#non-inheritable-keys) 检查默认和已显式覆盖的生产/预览配置；兼容日期须为实际存在的 YYYY-MM-DD 日期。显式配置的预览若与生产声明相同的资源标识，检查器会给出不含资源 ID 的警告（不阻止有意共享）；未声明预览不表示其实际资源已隔离。不会验证真实账户、资源是否存在、部署状态或 D1 接管状态。显式 `--config` 相对路径以当前工作目录为准，未指定时仍使用脚本所在仓库的 `wrangler.jsonc`。未提供 `--write` 时生成模式只打印候选，`--write` 只创建新路径，不覆盖已有配置、符号链接或同目录另一默认 Wrangler 配置。禁止省略任一必需绑定。
 
    > 该工具仅针对原生 R2 部署。启用正式 Wrangler Pages 配置文件后，它会成为部署配置真源。把候选内容与原配置逐项核对，保留既有资源、其他绑定及生产/预览的独立设置；不要直接用生成结果替换已存在的文件或把生产资源用于预览。候选 JSONC 不会自动部署。
 3. **S3 兼容兜底方案**：若仍无法修复原生绑定，可移除 `R2_BUCKET` 绑定，直接通过下文 S3 兼容配置填写 R2 的 Endpoint（`https://<account_id>.r2.cloudflarestorage.com`、`S3_REGION=auto`）及 R2 API Token。

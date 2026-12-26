@@ -977,6 +977,24 @@ const M0041_FILE_CONTENT_LOOKUP = [
   `DROP INDEX IF EXISTS idx_files_content_sha`,
 ];
 
+// Only anonymous destination admissions: separate from files, uploads and provider IDs.
+// The composite primary key serves the old-day cleanup as well as subject lookups.
+const M0042_GUEST_UPLOAD_QUOTA = [
+  `CREATE TABLE IF NOT EXISTS guest_upload_daily (
+    quota_day TEXT NOT NULL,
+    subject TEXT NOT NULL,
+    legacy_floor INTEGER NOT NULL CHECK (legacy_floor >= 0),
+    admitted INTEGER NOT NULL CHECK (admitted >= 0),
+    PRIMARY KEY (quota_day, subject)
+  )`,
+  `CREATE TRIGGER IF NOT EXISTS prune_guest_upload_daily AFTER INSERT ON guest_upload_daily BEGIN
+    DELETE FROM guest_upload_daily WHERE rowid IN (
+      SELECT rowid FROM guest_upload_daily WHERE quota_day < date(NEW.quota_day, '-1 day')
+      ORDER BY quota_day, subject LIMIT 32
+    );
+  END`,
+];
+
 export const MIGRATIONS = [
   { id: '0001_files', statements: M0001_FILES },
   {
@@ -1079,6 +1097,7 @@ export const MIGRATIONS = [
   },
   { id: '0040_show_source_lifecycle', atomic: true, statements: M0040_SHOW_SOURCE_LIFECYCLE },
   { id: '0041_file_content_lookup', atomic: true, statements: M0041_FILE_CONTENT_LOOKUP },
+  { id: '0042_guest_upload_quota', atomic: true, statements: M0042_GUEST_UPLOAD_QUOTA },
 ];
 
 // ============================================================================

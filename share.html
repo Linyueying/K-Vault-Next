@@ -843,7 +843,7 @@
                   <i class="fas fa-check"></i>
                 </span>
                 <!-- 图片直接上缩略图：读文件名挑图是反人类的 -->
-                <img v-if="f.fileUrl && isImage(f) && !f._thumbUnavailable" class="bitem__thumb" :src="thumbOf(f)" :alt="f.fileName" loading="lazy" @error="onThumbError(f)" />
+                <img v-if="f.fileUrl && isImage(f) && (!f.memberPasswordRequired || f._memberUnlocked) && !f._thumbUnavailable" class="bitem__thumb" :src="thumbOf(f)" :alt="f.fileName" loading="lazy" @error="onThumbError(f)" />
                 <span v-else class="bitem__icon" :class="toneOf(f)" aria-hidden="true"><i :class="iconOf(f)"></i></span>
                 <span class="bitem__main">
                   <span class="bitem__name" :title="f.fileName" v-text="f.fileName"></span>
@@ -874,7 +874,7 @@
             <ul class="bgrid kv-reorder" v-else ref="bundleResults">
               <li v-for="f in filteredFiles" :key="f.fileUrl || f.fileName" :data-ql-key="f.fileUrl"
                   class="bcell kv-state" :class="[toneOf(f), { 'is-picked': f.selected }]">
-                <img v-if="f.fileUrl && isImage(f) && !f._thumbUnavailable" class="bcell__pic" :src="thumbOf(f)" :alt="f.fileName" loading="lazy" @error="onThumbError(f)" />
+                <img v-if="f.fileUrl && isImage(f) && (!f.memberPasswordRequired || f._memberUnlocked) && !f._thumbUnavailable" class="bcell__pic" :src="thumbOf(f)" :alt="f.fileName" loading="lazy" @error="onThumbError(f)" />
                 <div v-else class="bcell__ph" aria-hidden="true"><i :class="iconOf(f)"></i></div>
                 <span class="check bcell__check" :class="{ on: f.selected }" role="checkbox" tabindex="0" :aria-label="f.fileName" :aria-checked="f.selected"
                       @keydown.space.prevent @keyup.space.prevent="togglePick(f)" @click.stop="togglePick(f)">
@@ -1049,6 +1049,24 @@
       </div>
     </div>
 
+    <!-- 单个成员的独立密码不等于合集密码；不会写入文件 URL。 -->
+    <dialog class="overlay" v-if="memberUnlock" ref="memberDialog" aria-labelledby="member-unlock-title"
+            @cancel.prevent="finishMemberUnlock(false)" @click.self="finishMemberUnlock(false)">
+      <section class="dialog-panel">
+        <h2 class="dialog-title" id="member-unlock-title">这个文件另设了密码</h2>
+        <p class="dialog-message">{{ memberUnlock.file.fileName }}</p>
+        <form @submit.prevent="submitMemberUnlock">
+          <label>文件密码 <input ref="memberPasswordField" type="password" v-model="memberUnlock.password"
+            autocomplete="off" autofocus :disabled="memberUnlock.busy"></label>
+          <p class="password-gate-error" role="alert" v-if="memberUnlock.error">{{ memberUnlock.error }}</p>
+          <div class="dialog-actions">
+            <button type="button" class="btn" @click="finishMemberUnlock(false)">取消</button>
+            <button type="submit" class="btn btn--primary" :disabled="!memberUnlock.password || memberUnlock.busy">解锁文件</button>
+          </div>
+        </form>
+      </section>
+    </dialog>
+
     <!-- ===== 二维码 =====
          手机上"给旁边的人扫一下"比复制一串链接再发过去快得多。
          纯前端生成（vendor/qrcode.js），链接不过任何第三方服务。 -->
@@ -1199,6 +1217,7 @@ setTimeout(function () {
         },
 
         // 密码只存内存：刷新页面需重新输入，也不写进 localStorage / URL
+        memberUnlock: null,
         passwordInput: '',
         passwordValue: '',
         passwordError: '',
@@ -1464,6 +1483,7 @@ setTimeout(function () {
     },
 
     beforeUnmount: function () {
+      if (this.memberUnlock) this.finishMemberUnlock(false);
       if (this.tickTimer) clearInterval(this.tickTimer);
       if (this.bundleRefreshTimer) clearInterval(this.bundleRefreshTimer);
       if (this.fastDl && this.fastDl.controller) {
@@ -1542,14 +1562,16 @@ setTimeout(function () {
         var self = this;
         var key = this.isBundle ? 'b' : 's';
         var url = '/api/share-info?' + key + '=' + encodeURIComponent(this.shareId);
+        var headers = {};
         if (this.passwordValue) {
-          url += '&password=' + encodeURIComponent(this.passwordValue);
+          if (this.isBundle) headers['X-KVault-Share-Password'] = encodeURIComponent(this.passwordValue);
+          else url += '&password=' + encodeURIComponent(this.passwordValue);
         }
 
         if (!opts.silent) this.state = 'loading';
         this.verifying = true;
 
-        fetch(url, { credentials: 'same-origin', cache: 'no-store' })
+        fetch(url, { credentials: 'same-origin', cache: 'no-store', headers: headers })
           .then(function (res) {
             return res.json().catch(function () { return {}; }).then(function (body) {
               return { status: res.status, body: body };
@@ -1580,6 +1602,10 @@ setTimeout(function () {
       handleInfoResult: function (status, body, opts) {
         var data = body || {};
 
+        if (status === 503 && data.error === 'BUNDLE_VISITOR_KEY_REQUIRED') {
+          this.showError('合集暂不可用', '请联系分享者配置 FILE_URL_SECRET 后再试。');
+          return;
+        }
         if (status === 200) {
           // 合集与单文件共用 info 中的有效期/次数/密码字段，
           // 只在文件清单上分叉。
@@ -1617,10 +1643,10 @@ setTimeout(function () {
           if (data.bundle) {
             /* 静默刷新时按 fileUrl 保留勾选状态 ——
                否则用户勾好的文件在一次刷新后全被清掉。 */
-            var prevPicked = {};
+            var prevPicked = {}, prevUnlocked = {};
             if (opts && opts.silent) {
               this.bundleFiles.forEach(function (f) {
-                if (f.fileUrl) prevPicked[f.fileUrl] = !!f.selected;
+                if (f.fileUrl) { prevPicked[f.fileUrl] = !!f.selected; prevUnlocked[f.fileUrl] = !!f._memberUnlocked; }
               });
             }
             this.isBundle = true;
@@ -1630,7 +1656,9 @@ setTimeout(function () {
                 fileSize: Number(f.fileSize) || 0,
                 fileType: f.fileType || 'document',
                 fileUrl: f.fileUrl || '',
+                memberPasswordRequired: Boolean(f.memberPasswordRequired),
                 telegramChunked: Boolean(f.telegramChunked),
+                _memberUnlocked: prevUnlocked[f.fileUrl] || false,
                 selected: prevPicked[f.fileUrl] || false
               };
             });
@@ -1716,8 +1744,11 @@ setTimeout(function () {
       reload: function () { window.location.reload(); },
 
       // ---------- 预览 ----------
-      openPreview: function (file, source) {
-        const files = this.isBundle ? this.filteredFiles : [this.info];
+      openPreview: function (file, source, authorized = false) {
+        if (file.memberPasswordRequired && !authorized) {
+          return this.ensureMemberAccess(file).then(ok => { if (ok) this.openPreview(file,source,true); });
+        }
+        const files = this.isBundle ? this.filteredFiles.filter(x => !x.memberPasswordRequired || x._memberUnlocked || x.fileUrl === file.fileUrl) : [this.info];
         const index = files.findIndex(item => item.fileUrl === file.fileUrl);
         KVaultQuickLook.open(files, index, source, item => ({
           key: item.fileUrl, url: this.fileStreamUrl(item), name: item.fileName, size: item.fileSize,
@@ -1727,20 +1758,62 @@ setTimeout(function () {
         }));
       },
 
+      // Native images, Range readers and save-as links cannot attach a second file-password header.
+      // After explicit input, POST once for a cookie limited to this exact member URL.
+      ensureMemberAccess: async function (file) {
+        if (this.memberUnlock) return false;
+        var url = new URL(file.fileUrl,window.location.href);
+        if (url.origin !== window.location.origin || !url.pathname.startsWith('/file/__kvault_internal/bundle/')) return false;
+        try {
+          var probe = await fetch(url.pathname + '?preview=1',{method:'HEAD',credentials:'same-origin',cache:'no-store'});
+          if (probe.ok) { file._memberUnlocked = true; return true; }
+          if (probe.status !== 401 || probe.headers.get('X-KVault-Access-Required') !== 'file') {
+            this.toast('当前分享不可访问，请刷新后再试。','error');
+            return false;
+          }
+        } catch { this.toast('未能连接，请稍后重试。','error'); return false; }
+        if (this.memberUnlock) return false;
+        return new Promise(resolve => {
+          this.memberUnlock = {file:file,path:url.pathname,password:'',error:'',busy:false,resolve:resolve};
+          this.$nextTick(() => { this.$refs.memberDialog?.showModal(); this.$refs.memberPasswordField?.focus(); });
+        });
+      },
+
+      submitMemberUnlock: async function () {
+        var current = this.memberUnlock;
+        if (!current || current.busy || !current.password) return;
+        current.busy = true;
+        try {
+          var result = await fetch(current.path + '?unlock=1', {method:'POST',credentials:'same-origin',cache:'no-store',
+            headers:{'X-KVault-File-Password':encodeURIComponent(current.password)}});
+          if (current !== this.memberUnlock) return;
+          if (result.status === 204) { this.finishMemberUnlock(true); return; }
+          current.error = result.status === 403 ? '文件密码不正确。' : result.status === 429 ? '尝试次数过多，请稍后再试。'
+            : result.status === 503 ? '服务暂不可用，请联系分享者。' : '文件或合集已不可访问，请刷新。';
+        } catch { if (current === this.memberUnlock) current.error = '未能连接，请稍后重试。'; }
+        finally { current.busy = false; current.password = ''; }
+      },
+
+      finishMemberUnlock: function (accepted) {
+        var current = this.memberUnlock;
+        if (!current) return;
+        this.$refs.memberDialog?.close();
+        current.password = '';
+        this.memberUnlock = null;
+        if (accepted) current.file._memberUnlocked = true; // presentation only; every URL still checks server-side
+        current.resolve(Boolean(accepted));
+      },
+
       // ---------- 下载 ----------
       /**
        * 拼接文件流地址（不含 dl=1）。
        *
-       * 密码透传的判据是 `info.filePasswordRequired`，它对两种形态都成立：
-       *   · 单文件 —— 密码在文件自己的 metadata 上
-       *   · 合集   —— 密码在合集实体上，成员文件并不各自设密码
-       * 两种情况下 file 路由都要求同样的 `password` 查询参数，
-       * 因此这里可以统一处理。
+       * 只有既有单文件链接使用密码参数。合集走同源 HttpOnly 票据。
        */
       fileStreamUrl: function (file) {
         if (!file || !file.fileUrl) return '';
         var url = file.fileUrl;
-        if (this.info.filePasswordRequired && this.passwordValue) {
+        if (!this.isBundle && this.info.filePasswordRequired && this.passwordValue) {
           url += (url.indexOf('?') === -1 ? '?' : '&') + 'password=' + encodeURIComponent(this.passwordValue);
         }
         return url;
@@ -1753,7 +1826,8 @@ setTimeout(function () {
        */
       thumbOf: function (file) {
         var url = this.fileStreamUrl(file);
-        return file._thumbFallback ? url : KVault.thumbUrl(url);
+        if (file._thumbFallback) return url;
+        return this.isBundle && url.startsWith('/file/__kvault_internal/bundle/') ? url + '?thumbnail=1' : KVault.thumbUrl(url);
       },
 
       /** 缩略图先回退原图流地址（含 password）；都不可用时使用图片图标。 */
@@ -1823,8 +1897,11 @@ setTimeout(function () {
         };
       },
 
-      downloadShareFile: function (file, accelerated = false) {
+      downloadShareFile: function (file, accelerated = false, authorized = false) {
         if (!file || this.blockReason || this.fastDl.active || this.fastDl.preparing || this.fastDlBatch) return;
+        if (file.memberPasswordRequired && !authorized) {
+          return this.ensureMemberAccess(file).then(ok => { if (ok) return this.downloadShareFile(file,accelerated,true); });
+        }
         return KVault.scheduleDownload(this.shareDownloadRequest(file, accelerated));
       },
 
@@ -1854,6 +1931,9 @@ setTimeout(function () {
         if (!files?.length || this.blockReason || this.fastDl.active || this.fastDl.preparing || this.fastDlBatch) return;
         this.fastDlBatch = true;
         try {
+          for (const file of files) {
+            if (file.memberPasswordRequired && !await this.ensureMemberAccess(file)) return;
+          }
           return await KVault.scheduleDownload(files.map(file => this.shareDownloadRequest(file, false)));
         } finally {
           this.fastDlBatch = false;
