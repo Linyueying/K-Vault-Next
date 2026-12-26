@@ -1812,16 +1812,33 @@ test('browser: Files keeps the original glyphs and order across layouts, selecti
   try {
     for(const [width,theme,motion] of [[320,'dark','reduce'],[390,'light','no-preference'],[1440,'light','no-preference']]){
       const {page,ctx,errors}=await pageFixture(browser,{width,theme});
+      // Exercise the slow first-read handoff on a motion-enabled mobile layout.
+      const held=width===390?Promise.withResolvers():null;
       try {
         await page.emulateMedia({reducedMotion:motion});
-        await page.route('**/api/manage/folders*',r=>r.fulfill({json:{folders:[{path:'文档',fileCount:0}]}}));
+        await page.route('**/api/manage/folders*',async r=>{
+          if(held)await held.promise;
+          return r.fulfill({json:{folders:[{path:'文档',fileCount:0}]}});
+        });
         const keys=['合同.pdf','资料.zip','录音.mp3'].map((name,i)=>({name,
           metadata:{fileName:name,fileSize:420,folderPath:'',TimeStamp:1000-i,storageType:'r2'}}));
-        await page.route('**/api/manage/list?*',r=>r.fulfill({json:{keys,after:null}}));
+        await page.route('**/api/manage/list?*',async r=>{
+          if(held)await held.promise;
+          return r.fulfill({json:{keys,after:null}});
+        });
         await page.addInitScript(()=>localStorage.setItem('adminViewMode','grid'));
         await page.goto(origin+'/?view=files');
-        await page.locator('.nf-entry').nth(3).waitFor();
-        const icons=()=>page.locator('.nf-entry .nf-icon').evaluateAll(nodes=>nodes.map(el=>[
+        if(held){
+          const placeholder=page.locator('.nf-skeleton');
+          await placeholder.locator('.nf-entry').nth(3).waitFor();
+          assert.ok(await placeholder.evaluate(el=>el.inert&&el.getAttribute('aria-hidden')==='true'));
+          held.resolve();
+        }
+        // Skeleton/retiring rows intentionally have no file glyph; sample only the
+        // current, interactive data list, even while the placeholder fades out.
+        const live=page.locator('.nf-content:not([inert])');
+        await live.locator('.nf-entry').nth(3).waitFor();
+        const icons=()=>live.locator('.nf-entry .nf-icon').evaluateAll(nodes=>nodes.map(el=>[
           el.dataset.family,el.querySelector('i').className,el.nextElementSibling.querySelector('strong').textContent
         ]));
         await openFileTools(page);
@@ -1832,7 +1849,7 @@ test('browser: Files keeps the original glyphs and order across layouts, selecti
         assert.ok(await sort.evaluate(el=>document.activeElement===el));
         const original=await icons();
         assert.deepEqual(original.map(([family])=>family),['folder','pdf','archive','audio']);
-        const folder=page.locator('.nf-dir');
+        const folder=live.locator('.nf-dir');
         const height=await folder.evaluate(el=>el.offsetHeight);
         await startFileSelection(page);
         await folder.locator('input').check();
@@ -1848,7 +1865,7 @@ test('browser: Files keeps the original glyphs and order across layouts, selecti
         assert.deepEqual(await icons(),original);
         await openFileTools(page);
         await page.locator('.nf-view-toggle button').first().click();
-        await page.locator('.nf-list--grid').first().waitFor();
+        await live.locator('.nf-list--grid').first().waitFor();
         assert.deepEqual(await icons(),original);
         if(width<960)await page.getByRole('button',{name:'更多操作',exact:true}).click();
         const destination=width<960?'button':'link';
@@ -1862,7 +1879,7 @@ test('browser: Files keeps the original glyphs and order across layouts, selecti
         await page.locator('.nf-tree-items').waitFor();
         assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
         assert.deepEqual(errors,[]);
-      } finally {await ctx.close();}
+      } finally {held?.resolve();await ctx.close();}
     }
   } finally {await browser.close();}
 });
