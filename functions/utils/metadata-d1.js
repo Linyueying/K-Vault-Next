@@ -1048,7 +1048,7 @@ export async function renameFileD1(env, id, name) {
  * @param {any} env
  * @param {string} id - 裸 ID（已剥离存储前缀）
  * @param {{fileName?: string, folderPath?: string|null}} [patch]
- * @param {{expectedLocation?: FileLocation, expectedFile?: {key:string,name:string,folder:string,time:number}, existingFolder?:string, confirmedFile?:{key:string,time:number}}} [options]
+ * @param {{expectedLocation?: FileLocation, expectedFile?: {key:string,name:string,folder:string,time:number}, existingFolder?:string, confirmedFile?:{key:string,time:number,filenameAlias?:string,absentAliasId?:string}}} [options]
  * @returns {Promise<{ok: boolean, updated?: number, disabled?: boolean, error?: string}>}
  */
 export async function updateFileMetadataFields(env, id, patch = {}, { expectedLocation, expectedFile, existingFolder, confirmedFile } = {}) {
@@ -1100,6 +1100,18 @@ export async function updateFileMetadataFields(env, id, patch = {}, { expectedLo
     // identity, but unrelated metadata changes remain independent.
     exact += " AND is_folder = 0 AND COALESCE(NULLIF(kv_key, ''), id) = ? AND uploaded_at = ?";
     values.push(confirmedFile.key, confirmedFile.time);
+    // A legacy filename alias is not a stable identity. Recheck the same
+    // unique active name inside the final write, including a concurrently
+    // created exact ID that would have taken precedence over the alias.
+    if (confirmedFile.filenameAlias !== undefined) {
+      exact += " AND file_name = ? COLLATE BINARY AND NOT EXISTS (SELECT 1 FROM files other WHERE other.id <> files.id AND other.is_folder = 0 AND other.trashed_at IS NULL AND other.file_name = ? COLLATE BINARY)";
+      values.push(confirmedFile.filenameAlias, confirmedFile.filenameAlias);
+    }
+    if (confirmedFile.absentAliasId !== undefined) {
+      exact += " AND NOT EXISTS (SELECT 1 FROM files other WHERE other.id = ?)";
+      values.push(confirmedFile.absentAliasId);
+    }
+
   }
   try {
     const res = await env.DB.prepare(

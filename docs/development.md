@@ -226,9 +226,9 @@ D1 的单文件写在 UPDATE 中核对精确键、名称、目录与上传时间
 
 ### 普通文件批量移动回执
 
-已接管的 `POST /api/manage/files/move-folder` 普通 `ids` / `files` 请求只依据 D1 的实际文件记录与原唯一文件名别名定位，逐项确认活跃文件的目录写入。不同文件不是一笔跨项事务：`moved` 只计已确认的更新，同目录的合法重复移动保持原契约。非根目标目录标记须明确确认新增，或确认已有精确的活跃目录标记（保留其原字段）。根目录不建标记，文件内容、其他元数据和既有目录标记不被重建或覆盖。
+已接管的 `POST /api/manage/files/move-folder` 普通 `ids` / `files` 请求只依据 D1 的实际文件记录定位，`ids` 和 `files` 可联合提交，每个文件描述对象只表示一个逻辑目标；明确 ID／key 优先，其附带显示名不是另一项。裸历史标识仅在 ID 未找到时按唯一活跃文件名定位，明确缺失的稳定 ID／key 不按名称猜测；仅有 `metadata.fileName` 的旧描述按名称定位；若明确 ID 和明确名称描述恰好使用同一文本，仍分别确认真实身份后去重。最终 UPDATE 原子复核活跃身份、所选名称和别名唯一性（包括裸标识是否已出现优先 ID）。不同文件不是一笔跨项事务：同一请求按已确认的实际 D1 文件 ID 去重，`moved` 只计已确认的不同文件，`requested` 为去除已确认重复项后的目标数，`duplicates` 报告已确认指向同一实际文件的其他别名。明确不同 ID 的同名文件仍可同时移动；后续独立请求的合法同目录重复移动保持原契约。非根目标目录标记须明确确认新增，或确认已有精确的活跃目录标记（保留其原字段）。根目录不建标记，文件内容、其他元数据和既有目录标记不被重建或覆盖。
 
-当某项写入结果或非根目标标记不明时返回不可缓存的 503 / `D1_UNAVAILABLE`，响应含 `moved`、`notFound`、`stage`（`file` 或 `marker`）、`folderMarkerConfirmed`，适用时含 `changedId`／`unconfirmedId`。`folderMarkerConfirmed:false` 表示本次未能确认标记，不代表数据库一定没有它；`null` 表示根目录无需标记。停止未执行的后续移动，不将已确认项回滚或盲目重放，也不反写旧 KV 目录。某项可能已经提交但响应丢失，请刷新列表核对目标和原目录后再操作。旧直接工具的接管前兼容与 `exactFile` 精确单文件请求、整树移动不在此次改动范围。回归：`node scripts/test-metadata-write-d1.mjs`。
+当某项写入结果或非根目标标记不明时返回不可缓存的 503 / `D1_UNAVAILABLE`，响应含 `moved`、`notFound`、`duplicates`、`stage`（`file` 或 `marker`）、`folderMarkerConfirmed`；未处理的后续目标尚未判断是否重复，不能把 `requested` 当作已确认目标总数；适用时含 `changedId`／`unconfirmedId`。`folderMarkerConfirmed:false` 表示本次未能确认标记，不代表数据库一定没有它；`null` 表示根目录无需标记。停止未执行的后续移动，不将已确认项回滚或盲目重放，也不反写旧 KV 目录。某项可能已经提交但响应丢失，请刷新列表核对目标和原目录后再操作。旧直接工具的接管前兼容与 `exactFile` 精确单文件请求、整树移动不在此次改动范围。回归：`node scripts/test-metadata-write-d1.mjs`。
 
 ### 回收站列表读取回执
 
