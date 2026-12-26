@@ -7,6 +7,7 @@ import { installFixedLengthStream, makeMigratedEnv } from './test-utils.mjs';
 import { davPutFile } from '../functions/utils/webdav-server.js';
 import { requireOperationalD1 } from '../functions/utils/d1-authority.js';
 import { invalidateRuntimeConfigCache } from '../functions/utils/runtime-config.js';
+import { recordTelegramCooldown } from '../functions/utils/telegram-cooldown.js';
 
 const origin = 'https://vault.example';
 const auth = 'Basic ' + btoa('backup:example-password');
@@ -277,8 +278,8 @@ try {
   globalThis.fetch = previousFetch;
 }
 
-// A Telegram PUT reads exactly one Blob. A successful audio receipt without a file ID is
-// the only case that tries the same bytes as a document; reject all other missing receipts.
+// A Telegram PUT reads exactly one Blob. A confirmed HTTP 400 format rejection
+// is the only case that tries the same immutable bytes as a document.
 {
   const payload = new Uint8Array([0, 255, 2, 13, 10]);
   const name = '测试 clip.mp3';
@@ -302,7 +303,8 @@ try {
       assert.equal(file.type, (type || 'application/octet-stream').toLowerCase());
       assert.deepEqual(new Uint8Array(await file.arrayBuffer()), payload);
       sent.push([new URL(url).pathname.split('/').pop(), field]);
-      return Response.json(replies[sent.length - 1]);
+      const reply = replies[sent.length - 1];
+      return reply instanceof Response ? reply : Response.json(reply);
     };
     try {
       const result = await davPutFile(env, storedPath, req, backend, root);
@@ -315,7 +317,8 @@ try {
   };
   const receipt = { ok: true, result: { message_id: 81, document: { file_id: 'test-upload' } } };
   const noId = { ok: true, result: { message_id: 80 } };
-  const audio = await send('Audio/MPEG; Tag=Mixed', ' TELEGRAM ', [noId, receipt]);
+  const formatRejected = Response.json({ ok: false, error_code: 400, description: 'fixture format rejected' }, { status: 400 });
+  const audio = await send('Audio/MPEG; Tag=Mixed', ' TELEGRAM ', [formatRejected, receipt]);
   assert.ifError(audio.error);
   assert.equal(audio.result.created, true);
   assert.deepEqual(audio.sent, [['sendAudio', 'audio'], ['sendDocument', 'document']]);
@@ -330,11 +333,16 @@ try {
   assert.equal(row.file_size, payload.length);
   assert.equal(row.mime, 'application/octet-stream');
   assert.equal(JSON.parse(row.storage_extra).telegramFileId, 'test-upload');
-  const rejected = await send('audio/mpeg', 'telegram', [{ ok: false, description: 'rejected' }]);
+  const rejected = await send('audio/mpeg', 'telegram', [Response.json({ ok: false, error_code: 403, description: 'rejected' }, { status: 403 })]);
   assert.match(rejected.error.message, /rejected/);
   assert.deepEqual(rejected.sent, [['sendAudio', 'audio']]);
+  const unknownAudio = await send('audio/mpeg', 'telegram', [noId]);
+  assert.match(unknownAudio.error.message, /结果未知/);
+  assert.deepEqual(unknownAudio.sent, [['sendAudio', 'audio']]);
+  assert.deepEqual(unknownAudio.reads, ['blob']);
+  assert.deepEqual(env._db.prepare('SELECT file_size, mime, storage_extra FROM files WHERE kv_key = ?').get(unchangedKey), row);
   const missing = await send('video/mp4', 'telegram', [noId]);
-  assert.match(missing.error.message, /文件 ID/);
+  assert.match(missing.error.message, /结果未知/);
   assert.deepEqual(missing.sent, [['sendVideo', 'video']]);
   const unsupported = await send('audio/mpeg', 's3', []);
   assert.match(unsupported.error.message, /当前仅支持 telegram \/ r2/);
@@ -516,6 +524,8 @@ env._db.close();
   let sends = 0;
   let deletions = 0;
   let rejectSend = false;
+  let audioScenario = null;
+  const audioCalls = [], audioAccepted = [];
   const tgCall = (method, path, options) => dav({ env: tg, request: request(method, path, options), waitUntil() {} });
   const put = (name, body = bytes) => tgCall('PUT', '/dav/' + name, {
     body, headers: { 'Content-Type': 'application/octet-stream' },
@@ -541,6 +551,42 @@ env._db.close();
       if (/\/deleteMessages?$/.test(target.pathname)) {
         ++deletions;
         return Response.json({ ok: true, result: true });
+      }
+      if (audioScenario !== null) {
+        const method = target.pathname.split('/').at(-1);
+        assert.ok(['sendAudio','sendDocument'].includes(method));
+        const field = method === 'sendAudio' ? 'audio' : 'document';
+        const part = init.body.get(field);
+        assert.equal(init.body.get('chat_id'), chat);
+        assert.equal(part.type, 'audio/mpeg');
+        audioCalls.push({ method, name: part.name, bytes: [...new Uint8Array(await part.arrayBuffer())] });
+        const message_id = 1000 + audioCalls.length;
+        const accepted = (result, ok = true, status = 200) => {
+          audioAccepted.push([method, message_id]);
+          return Response.json({ ok, result: { message_id, ...result } }, { status });
+        };
+        if (method === 'sendDocument') {
+          if (audioScenario === 'reject-400-doc-missing') return accepted({});
+          return accepted({ document: { file_id: 'audio-fixture-' + message_id, file_size: 3 } });
+        }
+        if (audioScenario === 'missing-id') return accepted({});
+        if (audioScenario === 'numeric-id') return accepted({ audio: { file_id: 123 } });
+        if (audioScenario === 'blank-id') return accepted({ audio: { file_id: '  ' } });
+        if (audioScenario === 'space-id') return accepted({ audio: { file_id: 'bad id' } });
+        if (audioScenario === 'contradictory-ok') return Response.json({ ok: true, error_code: 400, result: { message_id, audio: { file_id: 'ambiguous' } } });
+        if (audioScenario === 'string-ok') return accepted({ audio: { file_id: 'not-confirmed' } }, 'true');
+        if (audioScenario === 'bad-json') return new Response('malformed reply', { status: 200 });
+        if (audioScenario === 'network') throw new Error('fixture response lost');
+        if (audioScenario === 'unavailable') return Response.json({ ok: false, error_code: 503 }, { status: 503 });
+        if (audioScenario === 'rate-429') return Response.json({ ok: false, error_code: 429, parameters: { retry_after: 23 } }, { status: 429 });
+        if (audioScenario === 'reject-403-valid') return Response.json({ ok: false, error_code: 403, description: 'fixture forbidden' }, { status: 403 });
+        if (audioScenario === 'reject-400-contradiction') return accepted({ audio: { file_id: 'ambiguous' } }, false, 400);
+        if (audioScenario === 'reject-400-mismatch') return Response.json({ ok: false, error_code: 403 }, { status: 400 });
+        if (audioScenario === 'reject-400-no-code') return Response.json({ ok: false }, { status: 400 });
+        if (audioScenario === 'reject-400-cooldown') await recordTelegramCooldown(tg, chat, 19);
+        if (audioScenario.startsWith('reject-400')) return Response.json({ ok: false, error_code: 400, description: 'fixture format rejected' }, { status: 400 });
+        assert.equal(audioScenario, 'valid');
+        return accepted({ audio: { file_id: 'audio-fixture-' + message_id, file_size: 3 } });
       }
       assert.ok(target.pathname.endsWith('/sendDocument'));
       assert.equal(init.body.get('chat_id'), chat);
@@ -585,6 +631,76 @@ env._db.close();
     assert.equal(row('ordinary.bin').id, original.id);
     assert.equal(JSON.parse(row('ordinary.bin').storage_extra).telegramFileId, 'dav-fixture-4');
     assert.notEqual(row('ordinary.bin').storage_extra, original.storage_extra);
+
+    // A successful audio POST without a trustworthy receipt is not a format
+    // rejection. The old audio fallback actually sent another object and
+    // replaced the original DAV target in this ordinary overwrite path.
+    const putAudio = (name, body = bytes) => tgCall('PUT', '/dav/' + name, {
+      body, headers: { 'Content-Type': 'audio/mpeg' },
+    });
+    const failedChecks = [];
+    let checked = 0;
+    for (const scenario of ['missing-id','numeric-id','blank-id','space-id','contradictory-ok','string-ok','bad-json','network','unavailable',
+      'rate-429','reject-403-valid','reject-400-contradiction','reject-400-mismatch','reject-400-no-code','reject-400-doc-missing',
+      'reject-400-cooldown','reject-400-valid']) {
+      const name = scenario + '.mp3';
+      audioScenario = 'valid';
+      await expectStatus(putAudio(name), 201);
+      const before = row(name);
+      const start = audioCalls.length, acceptedBefore = audioAccepted.length, deletedBefore = deletions;
+      audioScenario = scenario;
+      const response = await putAudio(name, Uint8Array.of(4,5,6));
+      const answer = await response.text();
+      const methods = audioCalls.slice(start).map(call => call.method);
+      try {
+        if (scenario === 'reject-400-valid') {
+          assert.equal(response.status, 204);
+          assert.deepEqual(methods, ['sendAudio','sendDocument']);
+          assert.equal(audioAccepted.length - acceptedBefore, 1);
+          assert.equal(row(name).id, before.id);
+          assert.notEqual(row(name).storage_extra, before.storage_extra);
+          assert.deepEqual(audioCalls.slice(start).map(call => call.bytes), [[4,5,6],[4,5,6]]);
+        } else {
+          assert.equal(response.status, ['reject-400-cooldown','rate-429'].includes(scenario) ? 429 : 500);
+          if (scenario === 'reject-400-cooldown') assert.equal(response.headers.get('Retry-After'), '19');
+          else if (scenario === 'rate-429') assert.equal(response.headers.get('Retry-After'), '23');
+          else if (scenario === 'reject-403-valid') assert.match(answer, /上传失败/);
+          else assert.match(answer, /结果未知|未确认/);
+          assert.deepEqual(methods, scenario === 'reject-400-doc-missing' ? ['sendAudio','sendDocument'] : ['sendAudio']);
+          assert.deepEqual(row(name), before);
+        }
+        assert.equal(deletions, deletedBefore);
+        checked++;
+      } catch (error) {
+        failedChecks.push(error);
+        console.error('Audio regression ' + scenario + ': status=' + response.status + ', POST=' + methods.join(',') +
+          ', providerAccepted=' + (audioAccepted.length-acceptedBefore) + ', originalRowUnchanged=' + (JSON.stringify(row(name))===JSON.stringify(before)) + ', ' + error.message);
+      }
+      if (scenario === 'reject-400-cooldown') now += 19_001;
+      if (scenario === 'rate-429') now += 23_001;
+    }
+    audioScenario = 'valid';
+    await expectStatus(putAudio('source.mp3'), 201);
+    await expectStatus(putAudio('target.mp3'), 201);
+    const originalSource = row('source.mp3'), originalTarget = row('target.mp3');
+    const copyStart = audioCalls.length, copyDeleted = deletions;
+    audioScenario = 'missing-id';
+    const copied = await tgCall('COPY', '/dav/source.mp3', { headers: { Destination: '/dav/target.mp3' } });
+    try {
+      assert.equal(copied.status, 500, await copied.clone().text());
+      assert.deepEqual(audioCalls.slice(copyStart).map(call => call.method), ['sendAudio']);
+      assert.deepEqual(row('source.mp3'), originalSource);
+      assert.deepEqual(row('target.mp3'), originalTarget);
+      assert.equal(deletions, copyDeleted);
+      checked++;
+    } catch (error) {
+      failedChecks.push(error);
+      console.error('Audio COPY regression: status=' + copied.status + ', POST=' + audioCalls.slice(copyStart).map(call => call.method).join(',') +
+        ', targetUnchanged=' + (JSON.stringify(row('target.mp3'))===JSON.stringify(originalTarget)));
+    }
+    console.log('WebDAV audio receipt scenarios: ' + checked + ' passed / ' + failedChecks.length + ' failed.');
+    if (failedChecks.length) throw new AggregateError(failedChecks, 'WebDAV audio receipt regressions failed');
+
   } finally {
     globalThis.fetch = originalFetch;
     Date.now = originalNow;

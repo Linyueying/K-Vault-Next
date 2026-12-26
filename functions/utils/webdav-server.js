@@ -487,6 +487,22 @@ function davTelegramRateLimit(retryAfter) {
   });
 }
 
+function davTelegramUnknown() {
+  return new Error('Telegram 发送结果未知，未确认文件已接收。请先核对目标频道，不要直接重试。');
+}
+
+/**
+ * A definite Bot API rejection is not an ambiguous transport response. Do not
+ * treat an empty/malformed reply or a contradictory successful result as proof
+ * the provider rejected the request.
+ * @param {Response} response
+ * @param {{ok?:unknown,error_code?:unknown,result?:unknown}|null} data
+ */
+function confirmedDavTelegramRejection(response, data) {
+  return response.status >= 400 && response.status < 500 && response.status !== 408 &&
+    data?.ok === false && data.error_code === response.status && data.result == null;
+}
+
 /**
  * Reuse the channel cooldown before each actual send; only an explicit Bot API
  * 429 extends it. Never retry an unconfirmed send here.
@@ -498,15 +514,17 @@ function davTelegramRateLimit(retryAfter) {
 async function sendDavTelegramForm(env, chatId, method, form) {
   const cooldown = await getTelegramCooldownRemainingSec(env, chatId);
   if (cooldown > 0) throw davTelegramRateLimit(cooldown);
-  const response = await fetch(buildTelegramBotApiUrl(env, method), { method: 'POST', body: form });
+  let response;
+  try {
+    response = await fetch(buildTelegramBotApiUrl(env, method), { method: 'POST', body: form });
+  } catch {
+    throw davTelegramUnknown();
+  }
   const data = await response.json().catch(() => null);
   if (response.status === 429) {
     throw davTelegramRateLimit(await recordTelegramCooldown(env, chatId, telegramRetryAfter(response, data)));
   }
-  if (!response.ok || !data?.ok) {
-    throw new Error(`Telegram 上传失败：${data?.description || response.status}`);
-  }
-  return data;
+  return { response, data };
 }
 
 /**
@@ -522,28 +540,38 @@ async function putToTelegram(body, fileName, mime, env) {
   const chatId = envValue(env, 'TG_CHAT_ID');
   if (!chatId) throw new Error('Telegram 未配置（缺少 TG_CHAT_ID）。');
 
-  // PUT 和 Telegram COPY 可复用不可变 Blob；仅在 MIME 不同时改标签。
+  // PUT and Telegram COPY own a complete, replayable Blob/ArrayBuffer.
+  // Snapshot any buffer once so a definite format rejection can resend the
+  // same immutable bytes, never a consumed stream or changed buffer.
+  if (!(body instanceof Blob || body instanceof ArrayBuffer)) throw new Error('Telegram 上传源无法安全重新读取。');
   const type = mime || 'application/octet-stream';
-  if (body instanceof Blob && body.type !== type) body = body.slice(0, body.size, type);
-  const filePart = () => body instanceof Blob ? body : new Blob([body], { type });
+  const file = body instanceof Blob
+    ? (body.type === type ? body : body.slice(0, body.size, type))
+    : new Blob([body], { type });
   const form = new FormData();
   form.append('chat_id', chatId);
   const { method, field } = getTelegramUploadMethodAndField(mime);
-  form.append(field, filePart(), fileName);
+  form.append(field, file, fileName);
 
-  const data = await sendDavTelegramForm(env, chatId, method, form);
-
-  // sendAudio 对某些文件会拒收，退回 sendDocument 再试一次（与 upload.js 同策略）
-  if (method === 'sendAudio' && !pickTelegramFileId(data)) {
+  let sent = await sendDavTelegramForm(env, chatId, method, form);
+  // A real Bot API 400 rejecting sendAudio, with no contradictory result,
+  // enables the existing document compatibility path exactly once. An OK
+  // response with no trustworthy file ID is unknown, not a format rejection.
+  if (method === 'sendAudio' && sent.response.status === 400 && confirmedDavTelegramRejection(sent.response, sent.data)) {
     const retry = new FormData();
     retry.append('chat_id', chatId);
-    retry.append('document', filePart(), fileName);
-    const retryData = await sendDavTelegramForm(env, chatId, 'sendDocument', retry);
-    data.result = retryData.result;
+    retry.append('document', file, fileName);
+    sent = await sendDavTelegramForm(env, chatId, 'sendDocument', retry);
   }
-
+  const { response, data } = sent;
+  if (!response.ok || data?.ok !== true || data.error_code != null) {
+    if (confirmedDavTelegramRejection(response, data)) {
+      throw new Error(`Telegram 上传失败：${typeof data.description === 'string' ? data.description : response.status}`);
+    }
+    throw davTelegramUnknown();
+  }
   const fileId = pickTelegramFileId(data);
-  if (!fileId) throw new Error('Telegram 已接收文件，但未返回可用的文件 ID。');
+  if (typeof fileId !== 'string' || !fileId || /\s/.test(fileId)) throw davTelegramUnknown();
 
   const ext = normalizeExtension(fileName);
   const messageId = data?.result?.message_id;
