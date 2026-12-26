@@ -126,14 +126,13 @@ export function sanitizeBundleSlug(rawValue = '') {
 /**
  * 生成一个随机合集 slug。
  *
- * 与前端 `submitShareDialog()` 里生成单文件短链的算法同形（时间戳后 4 位 +
- * 4 位随机），保持用户观感一致。碰撞概率极低，但**不依赖**这一点：调用方
- * 仍须走 {@link isBundleSlugAvailable} 校验。
+ * 仅自动分配新合集时使用 16 字节密码学安全随机数，编码为 32 位小写
+ * 十六进制标识（在原 64 字符上限内）。不改变历史短链或自定义标识；
+ * 随机性不是访问控制，调用方仍须走 {@link isBundleSlugAvailable} 查重。
  */
 export function buildBundleSlug() {
-  const timestamp = Date.now().toString(36).slice(-4);
-  const random = Math.random().toString(36).substring(2, 6);
-  return sanitizeBundleSlug(timestamp + random);
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  return Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
 }
 
 /**

@@ -25,6 +25,7 @@ import {
 } from '../functions/utils/bundle-store.js';
 import { listRecordsInFolder, listAuthoritativeFolderSnapshotKeys } from '../functions/utils/file-record.js';
 import {
+  buildBundleSlug,
   readBundle,
   writeBundle,
   deleteBundle,
@@ -774,6 +775,69 @@ async function checkBundleReadSnapshots() {
     historicalList.bundles.length===2);
 }
 
+async function checkAutomaticBundleSlugs() {
+  console.log('[自动短码] 仅自动生成新合集短链时使用128位安全随机数；旧码、自定义及查重不变');
+  const { env } = await makeBundleWriteEnv();
+  const existingBundle = '11'.repeat(16), existingFile = '22'.repeat(16), available = '33'.repeat(16);
+  await writeBundle(env, { slug: existingBundle, fileIds: ['r2:one'] });
+  await writeBundle(env, { slug: 'old-link1', fileIds: ['r2:one'] });
+  env._db.prepare("UPDATE files SET share_slug = ? WHERE id = 'two'").run(existingFile);
+  const realRandom = Math.random;
+  const descriptor = Object.getOwnPropertyDescriptor(crypto, 'getRandomValues');
+  let pseudoCalls = 0, secureCalls = [], bytes = [];
+  try {
+    // Deterministic entropy source: no collision probability or RNG security
+    // is inferred from a statistical sample. Assert invocation and byte count.
+    Math.random = () => { pseudoCalls += 1; return 0.25; };
+    Object.defineProperty(crypto, 'getRandomValues', {configurable:true, value:target=>{
+      secureCalls.push(target.byteLength);
+      return target.fill(bytes.shift() ?? 0x11);
+    }});
+    bytes = [0x01];
+    check('自动slug完整使用16字节、不使用Math.random且符合原字符/长度约束',
+      buildBundleSlug() === '01'.repeat(16) && secureCalls.join(',') === '16' && pseudoCalls === 0);
+    // A successful write now also creates its independent CAS generation;
+    // that randomness is not an automatic slug and must remain intact.
+    bytes = [0x11,0x22,0x33,0x44]; secureCalls = []; pseudoCalls = 0;
+    const created = await writeThroughHandler(env, { fileIds: ['r2:three'] });
+    check('真实合集创建路由避开已存在的合集和单文件短链，分配下一个安全候选',
+      created.response.status === 200 && created.body.slug === available &&
+      created.body.sharePath === '/s/' + available && secureCalls.join(',') === '16,16,16,16' &&
+      env._db.prepare('SELECT mutation_generation FROM bundles WHERE slug=?').get(available).mutation_generation==='44'.repeat(16) &&
+      pseudoCalls === 0 && savedMembers(env, available).join(',') === 'r2:three' &&
+      savedMembers(env, existingBundle).join(',') === 'r2:one' &&
+      env._db.prepare("SELECT share_slug FROM files WHERE id = 'two'").get().share_slug === existingFile);
+    secureCalls = []; pseudoCalls = 0; bytes = Array(5).fill(0x11);
+    const before = env._db.prepare('SELECT COUNT(*) AS n FROM bundles').get().n;
+    const exhausted = await writeThroughHandler(env, { folderPath: 'empty' });
+    check('真实合集创建连续5次冲突原样返回503，不写入或覆盖已有记录',
+      exhausted.response.status === 503 && exhausted.body.error === 'SLUG_UNAVAILABLE' &&
+      secureCalls.join(',') === '16,16,16,16,16' && pseudoCalls === 0 &&
+      env._db.prepare('SELECT COUNT(*) AS n FROM bundles').get().n === before &&
+      savedMembers(env, existingBundle).join(',') === 'r2:one');
+    secureCalls = []; pseudoCalls = 0; bytes = [0x55,0x66];
+    const custom = await writeThroughHandler(env, { slug: 'my-custom_1', folderPath: 'empty' });
+    const oldUpdate = await writeThroughHandler(env, { action:'update', slug:'old-link1', title:'仍使用原短码' });
+    const drawsAfterWrites=secureCalls.join(',');
+    const oldInfo = await readShareInfo({env, request: new Request('https://local.test/api/share-info?b=old-link1')});
+    const oldBody = await oldInfo.json();
+    check('自定义合集与不变更旧码的更新仅生成独立CAS代际；公开读取不消耗随机数，旧码不迁移',
+      custom.response.status === 200 && custom.body.slug === 'my-custom_1' &&
+      oldUpdate.response.status === 200 && oldUpdate.body.slug === 'old-link1' &&
+      (await readBundle(env,'old-link1'))?.title === '仍使用原短码' &&
+      oldInfo.status === 200 && oldBody.title === '仍使用原短码' && oldBody.files?.length === 1 &&
+      savedMembers(env,'old-link1').join(',') === 'r2:one' &&
+      env._db.prepare('SELECT mutation_generation FROM bundles WHERE slug=?').get('my-custom_1').mutation_generation==='55'.repeat(16) &&
+      env._db.prepare('SELECT mutation_generation FROM bundles WHERE slug=?').get('old-link1').mutation_generation==='66'.repeat(16) &&
+      drawsAfterWrites==='16,16' && secureCalls.join(',')===drawsAfterWrites && pseudoCalls === 0);
+  } finally {
+    Math.random = realRandom;
+    if (descriptor) Object.defineProperty(crypto, 'getRandomValues', descriptor);
+    else delete crypto.getRandomValues;
+    env._db.close();
+  }
+}
+
 async function checkBundleWriteReceipts() {
   console.log('[L] 合集写入：仅在批次回执完整且必要写入量确认时报告成功');
   {
@@ -1204,6 +1268,7 @@ async function main() {
 
   await checkBundleReadSnapshots();
   await checkBundleWriteReceipts();
+  await checkAutomaticBundleSlugs();
 
   console.log('[P] 合集普通公开读取：D1 故障区别于成员真缺失');
   {
