@@ -95,8 +95,8 @@ test('a genuinely 0041-ready deployment lazily upgrades on the first guest reque
             const historicalVersions=currentVersions.slice(0,41);
             // Lock the known extension while also requiring the complete
             // ledger for every current runtime migration, not just its count.
-            assert.deepEqual(currentVersions.slice(40,43),[
-                '0041_file_content_lookup','0042_guest_upload_quota','0043_bundle_mutation_generation',
+            assert.deepEqual(currentVersions.slice(40,44),[
+                '0041_file_content_lookup','0042_guest_upload_quota','0043_bundle_mutation_generation','0044_airdrop_room_quota',
             ]);
             const versions=()=>db.prepare('SELECT version FROM schema_migrations ORDER BY version').all().map(row=>row.version);
             const quotaType=()=>db.prepare("SELECT type FROM sqlite_master WHERE name='guest_upload_daily'").get()?.type;
