@@ -6,7 +6,7 @@ import { getTelegramCooldownRemainingSec, recordTelegramCooldown, telegramRetryA
 import { observeUploadRequest } from './utils/upload-metrics.js';
 import { envValue } from './utils/env-config.js';
 import { checkAuthentication, isAuthRequired } from "./utils/auth.js";
-import { checkGuestUpload, incrementGuestCount } from "./utils/guest.js";
+import { checkGuestUpload, checkGuestSize, createGuestAdmission, GuestAdmissionDenied } from "./utils/guest.js";
 import { getClientIp, fixedWindowRateLimit } from "./utils/ratelimit.js";
 import { persistUploadMetadata, uploadRecordWriter, UploadShareError } from "./utils/upload-record.js";
 import { isBufferedUploadBackend, saveBufferedUpload } from './utils/buffered-upload.js';
@@ -90,6 +90,7 @@ async function handleDirectUpload(context, timing, /** @type {DirectUploadOption
       );
     }
 
+    let guestMaxFileSize = Infinity;
     if (!isAdmin) {
       // 访客上传 IP 级节流（防匿名滥用 / 刷存储），发生在解析 multipart 之前，省资源。
       // 已认证用户（isAdmin）不受此限。
@@ -115,19 +116,8 @@ async function handleDirectUpload(context, timing, /** @type {DirectUploadOption
         );
       }
       const guestCheck = await checkGuestUpload(request, env, 0);
-      if (!guestCheck.allowed) {
-        return new Response(
-          JSON.stringify({
-            error: guestCheck.reason,
-            code: guestCheck.code || "GUEST_UPLOAD_FORBIDDEN",
-            requireLogin: true,
-          }),
-          {
-            status: guestCheck.status || 403,
-            headers: { "Content-Type": "application/json" },
-          }
-        );
-      }
+      if (!guestCheck.allowed) return new GuestAdmissionDenied(guestCheck).toResponse();
+      guestMaxFileSize = guestCheck.maxFileSize;
     }
 
     const rawR2 = !parsedForm && request.headers.has('X-R2-File');
@@ -179,20 +169,8 @@ async function handleDirectUpload(context, timing, /** @type {DirectUploadOption
 
     // 访客已被上面的前置门禁放行后，这里只补做与文件大小相关的限制校验。
     if (!isAdmin) {
-      const guestCheck = await checkGuestUpload(request, env, uploadFile.size);
-      if (!guestCheck.allowed) {
-        return new Response(
-          JSON.stringify({
-            error: guestCheck.reason,
-            code: guestCheck.code || "GUEST_UPLOAD_FORBIDDEN",
-            requireLogin: true,
-          }),
-          {
-            status: guestCheck.status || 403,
-            headers: { "Content-Type": "application/json" },
-          }
-        );
-      }
+      const denial = checkGuestSize(uploadFile.size, guestMaxFileSize);
+      if (denial) return new GuestAdmissionDenied(denial).toResponse();
     }
 
     // Optional share settings: expiry / password / download cap / custom short
@@ -241,12 +219,17 @@ async function handleDirectUpload(context, timing, /** @type {DirectUploadOption
       });
     }
 
+    const admission = isAdmin ? null : createGuestAdmission(request, env);
     const commit = uploadRecordWriter(shareOptions, writeMetadata);
     let result;
 
     if (storageMode === "r2") {
       if (!env.R2_BUCKET) {
         return errorResponse("R2 未配置。");
+      }
+      if (admission) {
+        await admission.beforeWrite(uploadFile.size);
+        request.signal.throwIfAborted();
       }
       result = await uploadToR2(uploadFile, fileName, fileExtension, env, folderPath, commit, request.signal, beforeStorage);
     } else if (isBufferedUploadBackend(storageMode)) {
@@ -258,6 +241,10 @@ async function handleDirectUpload(context, timing, /** @type {DirectUploadOption
       const body = storageMode === 'webdav' && uploadFile instanceof Blob ? uploadFile
         : hashedBody instanceof ArrayBuffer && hashedBody.byteLength === uploadFile.size ? hashedBody
         : await /** @type {File} */ (uploadFile).arrayBuffer(); // Raw descriptors above are forced to R2 or Telegram, never a buffered provider.
+      if (admission) {
+        await admission.beforeWrite(uploadFile.size);
+        request.signal.throwIfAborted();
+      }
       beforeStorage?.();
       const item = await saveBufferedUpload(env, storageMode, body, {
         fileName, extension: fileExtension, contentType: uploadFile.type, folderPath,
@@ -275,13 +262,14 @@ async function handleDirectUpload(context, timing, /** @type {DirectUploadOption
         commit,
         context,
         timing,
-        beforeStorage
+        beforeStorage,
+        admission
       );
     }
 
-    if (result.ok && !isAdmin) await incrementGuestCount(request, env);
     return result;
   } catch (error) {
+    if (error instanceof GuestAdmissionDenied) return error.toResponse();
     if (error instanceof UploadBodyTooLarge) return errorResponse("上传体积超过直传上限，请改用分片上传。", 413);
     if (error instanceof UploadShareError) return errorResponse(error.message, 409);
     console.error("Upload error:", error);
@@ -399,11 +387,17 @@ async function uploadToTelegramStorage(
   writeMetadata,
   context,
   timing,
-  beforeStorage
+  beforeStorage,
+  admission
 ) {
   const chat = envValue(env, 'TG_CHAT_ID');
   const cooldown = await getTelegramCooldownRemainingSec(env, chat);
   if (cooldown) return telegramRateLimitResponse(cooldown, true);
+  if (admission) {
+    if (!isUploadBackendConfigured('telegram', env)) return errorResponse('Telegram 未配置。');
+    await admission.beforeWrite(uploadFile.size);
+    context.request.signal.throwIfAborted();
+  }
   const { method, field } = getTelegramUploadMethodAndField(uploadFile.type);
   const ctrl = new AbortController();
   const abort = () => ctrl.abort();
