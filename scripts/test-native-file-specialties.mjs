@@ -158,3 +158,17 @@ test('batch deletion result surfaces in the top capsule on success and failure',
   assert.equal(await failCase.service.trashBatch([file('one')]),false);
   assert.equal(capsules.at(-1)[1],'error');assert.match(capsules.at(-1)[0],/服务器拒绝/);assert.equal(failCase.s.message,'');
 });
+
+test('waiting-for-receipt status lives in a progress capsule, not the inline message',async()=>{
+  const events=[];
+  const f=fixture((_url,_method,b)=>ok({success:true,entry:{kind:b.kind,id:b.operation||b.id,folderPath:b.id,trashedAt:235}}));
+  f.ws.feedback=(text,tone='success',opts)=>{events.push(['capsule',text,tone]);
+    opts?.onProgressReady?.({update:t=>events.push(['update',t]),dismiss:()=>events.push(['dismiss'])});return '';};
+  assert.equal(await f.service.trashBatch([file('one'),file('two')]),true);
+  assert.deepEqual(events[0],['capsule','等待服务器回执…','info']);
+  assert.ok(events.some(e=>e[0]==='update'&&/已确认 1 项/.test(e[1])),'confirmed count updates the capsule');
+  const dismissAt=events.findIndex(e=>e[0]==='dismiss');
+  const successAt=events.findIndex(e=>e[0]==='capsule'&&e[2]==='success');
+  assert.ok(dismissAt>-1&&successAt>dismissAt,'progress capsule dismissed before the result capsule');
+  assert.equal(f.s.message,'');
+});

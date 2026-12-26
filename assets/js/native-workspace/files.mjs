@@ -347,6 +347,7 @@ export const FilesView = {
       focusSelection,
       moveSelected:(items,event)=>organizer.moveSelected(items,event),
       copySelected:rows=>copyFiles(rows),downloadSelected:rows=>downloadFiles(rows),
+      shareSelected:e=>tools.shareSelected(e),shareCount:()=>selected.value.size,
     });
     let ownsPreview = false;
     const closePreview = () => { if (ownsPreview) { browser.KVaultQuickLook?.close(); ownsPreview = false; } };
@@ -912,8 +913,6 @@ export const FilesView = {
               (filterCount>1||(!category&&route.value.scope==='all'))&&button('清除筛选',()=>change({storage:'',favorite:false,category:'',scope:'folder'}),{key:'clear',class:'nf-clear'})
             ])])]):null),
         ]),
-        h('div',{class:'nf3-entry nf-context-actions',role:'group','aria-label':'文件工具'},[selected.value.size>1&&button(`分享所选（${selected.value.size}）`,e=>tools.shareSelected(e)),
-]),
         dialogView(tools.render()),dialogView(organizer.render()),
         specialties.toolbar(selecting.value,menu,clearBatch),dialogView(specialties.render()),
         located.phase==='loading' && note('正在查找文件…'),
