@@ -771,17 +771,23 @@ export const FilesView = {
     const uploadButton=()=>button([glyph('upload'),h('span','上传')],()=>{if(io.mayUpload())workspace.uploadTo(workspace.route.path);},
       {class:'nf-upload',disabled:!io.mayUpload(),'aria-label':'上传到当前目录',title:'上传到当前目录'});
     const clearSearch=()=>{
-      const reset=clearedSearch(route.value);
+      const reset=clearedSearch(route.value),path=route.value.path,origin=document.activeElement;
       draft.value='';
       searchOpen.value=false;
       scope.value=reset.scope;
       if(route.value.q)change(reset);
+      // The clear button disappears, and on phones the search input becomes inert.
+      // Keep keyboard focus on the remaining search control, not the page body.
+      void Vue.nextTick(()=>{
+        if(!active()||previewCovered()||workspace.route.tool||workspace.route.path!==path||workspace.route.q||
+          (document.activeElement!==origin&&document.activeElement!==document.body))return;
+        (props.compact?searchToggle.value:searchInput.value)?.focus({preventScroll:true});
+      });
     };
     const toggleSearch=()=>{
       treeOpen.value=false;
       if(searchOpen.value||route.value.q){
         clearSearch();
-        Vue.nextTick(()=>searchToggle.value?.focus());
       }else{
         searchOpen.value=true;
         Vue.nextTick(()=>searchInput.value?.focus());
