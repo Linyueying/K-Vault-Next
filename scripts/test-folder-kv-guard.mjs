@@ -36,6 +36,7 @@ import { recordD1Authority, requireOperationalD1 } from '../functions/utils/d1-a
 import { ensureSchema } from '../functions/utils/schema.js';
 import { invalidateFileList } from '../functions/utils/file-list.js';
 import { onRequest as listRequest } from '../functions/api/manage/list.js';
+import { organizerCommand } from '../assets/js/native-workspace/files4-organize.mjs';
 import {
   onRequestGet,
   onRequestPost,
@@ -608,6 +609,185 @@ console.log('[7] 普通目录读取：确认 D1 回执，真实空与查询失�
     Object.values(counters).every(n=>n===0)&&snapshot()===before,
     JSON.stringify({admitted,counters}));
   env._db.close();
+}
+
+
+console.log('[8] 原生目录重命名／移动不将两个独立目录合并');
+async function makeOrganizeFixture(){
+  const env={...makeMigratedEnv(),BASIC_USER:'fixture-admin',BASIC_PASS:'fixture-pass',DISABLE_RATE_LIMIT:'true'};
+  const kv=new Map(), trace={list:0,admitted:0,batches:[]};
+  env.img_url={
+    async get(key,type){const value=kv.get(key)?.value??null;return type==='json'&&value!==null?JSON.parse(value):value;},
+    async put(key,value,opts){kv.set(key,{value,metadata:opts?.metadata});},
+    async delete(key){kv.delete(key);},
+    async getWithMetadata(key){return kv.get(key)||{value:null,metadata:null};},
+    async list(){trace.list++;return {keys:[],list_complete:true};},
+  };
+  if(!(await ensureSchema(env)).ok)throw Error('fixture schema unavailable');
+  env._db.prepare("INSERT INTO deployment_d1_upgrade(singleton,database_id,state,ready_at) VALUES(1,'fixture-organize-tree','{}',1)").run();
+  await env.img_url.put('config:d1-migration','fixture-organize-tree');
+  await recordD1Authority(env,'fixture-organize-tree');
+  await env.img_url.delete('config:d1-migration');
+  await requireOperationalD1(env);
+  const execute=env.DB.batch.bind(env.DB);
+  env.DB.batch=async stmts=>{trace.batches.push(stmts.length);return execute(stmts);};
+  const add=env._db.prepare("INSERT INTO files(id,kv_key,storage,file_name,folder_path,uploaded_at,is_folder,file_size,content_sha,storage_key,created_at,updated_at,trashed_at) VALUES(?,?,?,?,?,3,?,?,?,?,4,5,?)");
+  const marker=(path)=>add.run('folder:'+path,'folder:'+path,'folder',path,path,1,0,null,null,null);
+  const file=(id,path,trashed=null)=>add.run(id,'r2:'+id,'r2',id+'.txt',path,0,23,'hash-'+id,'fixture/'+id,trashed);
+  const rows=()=>env._db.prepare('SELECT * FROM files ORDER BY id').all();
+  const source=(path,explicit=true)=>{
+    if(explicit)marker(path);
+    file('src-'+path,path+'/child');
+  };
+  const command=(path,dest,kind='rename-folder',known=['',path])=>
+    organizerCommand({kind,path},dest,p=>known.includes(p));
+  const send=async c=>{
+    const ctx={env,data:{},request:new Request('https://synthetic.invalid'+c.url,{method:c.method,
+      headers:{Authorization:'Basic '+btoa('fixture-admin:fixture-pass'),'Content-Type':'application/json'},
+      body:JSON.stringify(c.body)})};
+    ctx.next=()=>onRequestPut(ctx);
+    try {
+      const response=await rootMiddleware({...ctx,next:()=>{
+        trace.admitted++;return manageMiddleware[0]({...ctx,next:()=>manageMiddleware[1](ctx)});
+      }});
+      const body=await response.json();let accepted=false;
+      try{c.success?.(body);accepted=body.success===true;}catch{}
+      return {status:response.status,cache:response.headers.get('Cache-Control'),body,accepted};
+    } catch(error){return {status:0,error:String(error)};}
+  };
+  return {env,trace,marker,file,rows,source,command,send,close:()=>env._db.close()};
+}
+for(const target of ['implicit','explicit','descendant']){
+  const f=await makeOrganizeFixture();
+  // The organizer chose an absent target from the existing tree. A separate
+  // normal writer has since created an implicit or explicit target directory.
+  f.source('资料',target!=='explicit');
+  const c=f.command('资料','目标');
+  if(target==='explicit')f.marker('目标');
+  f.file('other',target==='descendant'?'目标/深层':'目标');
+  const before=JSON.stringify(f.rows()),r=await f.send(c);
+  check('原生 '+target+' 目标冲突：409、原源/目标记录逐列不变，零旧KV扫描',
+    c.body.requireAbsentTarget===true&&r.status===409&&!r.accepted&&r.cache?.includes('no-store')&&
+    JSON.stringify(f.rows())===before&&f.trace.admitted===1&&f.trace.list===0,
+    JSON.stringify({status:r.status,body:r.body,accepted:r.accepted,paths:f.rows().map(x=>x.folder_path)}));
+  f.close();
+}
+{
+  const f=await makeOrganizeFixture();
+  // D1 move must treat literal percent/underscore, Unicode and case distinctly.
+  f.source('资料%_');
+  f.marker('资料%_/child');
+  f.file('unrelated','资料XY/child');
+  f.file('case','Target%_/child');
+  f.file('similar','targetXY/child');
+  f.file('trashed','target%_/old',300);
+  const original=f.rows(),c=f.command('资料%_','target%_'),r=await f.send(c);
+  const after=f.rows(),byId=id=>after.find(row=>row.id===id);
+  const originalById=id=>original.find(row=>row.id===id);
+  const otherFields=row=>Object.fromEntries(Object.entries(row||{}).filter(([k])=>!['folder_path','updated_at'].includes(k)));
+  check('普通合法整树改名：精确字面路径，其余文件字段、相邻树及回收行完全保留',
+    c.body.requireAbsentTarget===true&&r.status===200&&r.accepted&&r.body.updatedFiles===1&&r.body.updatedMarkers===2&&
+    byId('folder:target%_')?.folder_path==='target%_'&&byId('folder:target%_/child')?.folder_path==='target%_/child'&&
+    byId('src-资料%_')?.folder_path==='target%_/child'&&
+    JSON.stringify(otherFields(byId('src-资料%_')))===JSON.stringify(otherFields(originalById('src-资料%_')))&&
+    ['unrelated','case','similar','trashed'].every(id=>JSON.stringify(byId(id))===JSON.stringify(originalById(id)))&&
+    !byId('folder:资料%_')&&f.trace.list===0,
+    JSON.stringify({status:r.status,body:r.body,paths:after.map(x=>x.folder_path)}));
+  f.close();
+}
+for(const explicit of [true,false]){
+  const f=await makeOrganizeFixture();
+  if(explicit)f.marker('empty');
+  else f.file('implicit','empty/child');
+  f.marker('parent');
+  const c=f.command('empty','parent','move-folder',['','empty','parent']);
+  const r=await f.send(c),rows=f.rows();
+  check((explicit?'显式空源目录':'隐式源目录')+' 合法移动：确认原记数、目标根标记存在',
+    c.body.requireAbsentTarget===true&&r.status===200&&r.accepted&&r.body.updatedFiles===(explicit?0:1)&&
+    r.body.updatedMarkers===(explicit?1:0)&&rows.some(x=>x.id==='folder:parent/empty'&&x.folder_path==='parent/empty')&&
+    (explicit||rows.some(x=>x.id==='implicit'&&x.folder_path==='parent/empty/child'))&&f.trace.list===0);
+  f.close();
+}
+{
+  const f=await makeOrganizeFixture();
+  f.source('one',false);f.source('two',false);
+  const commands=[f.command('one','target'),f.command('two','target')];
+  const rs=await Promise.all(commands.map(c=>f.send(c)));
+  const winner=rs.findIndex(r=>r.status===200),source=winner===0?'one':'two',loser=winner===0?'two':'one';
+  const rows=f.rows(),path=id=>rows.find(x=>x.id===id)?.folder_path;
+  check('两个已读同一空目标的合法并发移动：仅一个成功，另一个409且源保持原位',
+    rs.map(r=>r.status).sort().join(',')==='200,409'&&winner>=0&&
+    path('src-'+source)==='target/child'&&path('src-'+loser)===loser+'/child'&&
+    rows.filter(x=>x.id==='folder:target').length===1&&f.trace.batches.length===2&&f.trace.list===0,
+    JSON.stringify({statuses:rs.map(r=>r.status),paths:rows.map(x=>x.folder_path),batches:f.trace.batches}));
+  f.close();
+}
+{
+  const f=await makeOrganizeFixture();
+  f.source('implicit',false);
+  // The target root marker insert is part of the same transaction; force it
+  // to fail only in this in-memory database to test partial-subtree rollback.
+  f.env._db.exec("CREATE TRIGGER fixture_marker_failure BEFORE INSERT ON files WHEN NEW.id='folder:target' BEGIN SELECT RAISE(ABORT,'fixture marker failure'); END");
+  const before=JSON.stringify(f.rows()),r=await f.send(f.command('implicit','target'));
+  check('目标根标记写入异常：整树事务回滚，503且不称成功',
+    r.status===503&&!r.accepted&&r.cache?.includes('no-store')&&JSON.stringify(f.rows())===before&&f.trace.list===0,
+    JSON.stringify({status:r.status,body:r.body,paths:f.rows().map(x=>x.folder_path)}));
+  f.close();
+}
+{
+  const f=await makeOrganizeFixture();
+  f.source('legacy',false);f.file('existing','target');
+  const old={url:'/api/manage/folders',method:'PUT',body:{sourcePath:'legacy',targetPath:'target'}};
+  const r=await f.send(old);
+  check('旧无 flag 管理 API 合并隐式目录的已有兼容行为不改',
+    r.status===200&&f.rows().some(x=>x.id==='existing'&&x.folder_path==='target')&&
+    f.rows().some(x=>x.id==='src-legacy'&&x.folder_path==='target/child'));
+  f.close();
+}
+{
+  const f=await makeOrganizeFixture();
+  f.marker('triggered');
+  f.env._db.prepare("INSERT INTO collect_links(id,token_hash,title,folder_path,expires_at,created_at,max_files,max_file_bytes,max_total_bytes) VALUES('fixture-link','fixture-hash','fixture','triggered',10000000000000,1,1,1,1)").run();
+  f.env._db.prepare("INSERT INTO webdav_mount(id,root_path,invalidated) VALUES(1,'triggered',0)").run();
+  const real=f.env.DB.batch;
+  const total=()=>f.env._db.prepare('SELECT total_changes() AS n').get().n;
+  let direct,d1Meta;
+  f.env.DB.batch=async statements=>{
+    const before=total(),receipts=await real(statements);
+    // Actual Workerd D1 meta.changes includes side effects of the two
+    // existing folder triggers; sqlite.run().changes excludes them.
+    direct=receipts[1]?.meta?.changes;d1Meta=total()-before;
+    return receipts.map((r,i)=>i===1?{...r,meta:{...r.meta,changes:d1Meta}}:r);
+  };
+  const c=f.command('triggered','target'),r=await f.send(c);
+  const link=f.env._db.prepare("SELECT target_lost,revoked FROM collect_links WHERE id='fixture-link'").get();
+  const mount=f.env._db.prepare("SELECT invalidated FROM webdav_mount WHERE id=1").get();
+  check('真实目录触发器副作用不计入移动行数：D1 meta=3，直接 marker=1，合法返回200',
+    direct===1&&d1Meta===3&&r.status===200&&r.accepted&&r.body.updatedFiles===0&&r.body.updatedMarkers===1&&
+    link.target_lost===1&&link.revoked===1&&mount.invalidated===1&&f.rows().some(x=>x.id==='folder:target'));
+  check('新原生精确嵌套形状不向旧服务发送顶层路径，同时拒绝无 guard 的旧成功回执',
+    c.body.requireAbsentTarget===true&&!Object.hasOwn(c.body,'sourcePath')&&!Object.hasOwn(c.body,'targetPath')&&
+    c.body.exactFolder?.sourcePath==='triggered'&&c.body.exactFolder?.targetPath==='target'&&
+    (()=>{try{c.success({...r.body,requireAbsentTarget:undefined});return false}catch{return true}})());
+  f.close();
+}
+{
+  const f=await makeOrganizeFixture();
+  const r=await f.send(f.command('gone','target'));
+  check('已读源目录消失：真实404，不生成目标标记',r.status===404&&!r.accepted&&f.rows().length===0);
+  f.close();
+}
+{
+  const f=await makeOrganizeFixture();
+  f.source('source',false);
+  const real=f.env.DB.batch;
+  f.env.DB.batch=async stmts=>{const result=await real(stmts);return result.map((receipt,i)=>i===1?{...receipt,success:false}:receipt);};
+  const r=await f.send(f.command('source','target'));
+  check('已提交但批回执不明：503/no-store，不自动再次移动、不逆向回滚',
+    r.status===503&&!r.accepted&&r.cache?.includes('no-store')&&f.trace.batches.length===1&&
+    f.rows().some(x=>x.id==='src-source'&&x.folder_path==='target/child')&&
+    f.rows().some(x=>x.id==='folder:target'),JSON.stringify({status:r.status,batches:f.trace.batches}));
+  f.close();
 }
 
 console.log(`\n===== ${pass} 通过 / ${fail} 失败 =====`);
