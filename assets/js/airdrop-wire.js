@@ -80,8 +80,60 @@
     return false;
   }
 
+  /** @param {{status:number,ok:boolean,data:unknown,retryAfter:string|null}} attempt */
+  function confirmedTelegramCooldown(attempt) {
+    const { status, ok, data, retryAfter } = attempt;
+    if (status !== 429 || ok || !data || typeof data !== 'object' ||
+        !('code' in data) || data.code !== 'TG_RATE_LIMITED' ||
+        !('retryable' in data) || data.retryable !== true ||
+        ('ok' in data && data.ok === true) || !('retryAfter' in data) ||
+        !/^\d+$/.test(retryAfter || '')) return 0;
+    const seconds = Number(retryAfter);
+    return Number.isSafeInteger(seconds) && seconds >= 1 && seconds <= 3600 && data.retryAfter === seconds ? seconds : 0;
+  }
+
+  /**
+   * Only a confirmed and explicitly rejected Telegram send can be retried.
+   * The caller owns the same pending file; no network/unknown response is
+   * caught here. A room change/cancel/expiry always wins before another send.
+   * @template T
+   * @param {()=>Promise<{status:number,ok:boolean,data:T,retryAfter:string|null}>} send
+   * @param {{telegram:boolean,active:()=>boolean,expiresAt:()=>number,onWaiting:(seconds:number)=>void}} options
+   * @returns {Promise<{status:number,ok:boolean,data:T,retryAfter:string|null}|null>}
+   */
+  async function sendPendingFile(send, { telegram, active, expiresAt, onWaiting }) {
+    const stopped = '当前文件未被中转节点接收，自动重试已停止。若需重发，请新建房间并选择完整文件组。原房间将按原有效期结束。';
+    const canWait = wake => {
+      const until = expiresAt();
+      return Number.isSafeInteger(until) && until > wake;
+    };
+    for (let retries = 0; active(); retries++) {
+      if (retries && !canWait(Date.now())) throw new Error('房间已过期。' + stopped);
+      const attempt = await send();
+      if (!active()) return null;
+      const seconds = telegram ? confirmedTelegramCooldown(attempt) : 0;
+      if (!seconds) return attempt;
+      if (retries >= 2) throw new Error('Telegram 频道仍在冷却。' + stopped);
+      const wake = Date.now() + seconds * 1000;
+      if (!canWait(wake)) throw new Error('频道冷却超过房间剩余时间。' + stopped);
+      let shown = 0;
+      while (active() && Date.now() < wake) {
+        if (!canWait(wake)) throw new Error('频道冷却超过房间剩余时间。' + stopped);
+        const remaining = Math.ceil((wake - Date.now()) / 1000);
+        if (remaining !== shown) { shown = remaining; onWaiting(remaining); }
+        // Limit stale waiting after a cancel without adding room-specific
+        // listeners. Even a throttled timer rechecks ownership and expiry.
+        await new Promise(resolve => setTimeout(resolve, Math.min(200, Math.max(0, wake - Date.now()))));
+      }
+      if (!active()) return null;
+      if (!canWait(Date.now())) throw new Error('房间已过期。' + stopped);
+      onWaiting(0);
+    }
+    return null;
+  }
+
   const wire = Object.freeze({
-    request, jsonPost, confirmed, nodes, requireReceipt,
+    request, jsonPost, confirmed, nodes, requireReceipt, sendPendingFile,
     /** @param {string} url @param {string} receipt @param {()=>boolean} active */
     acknowledge(url, receipt, active) {
       if (!receipt) throw new Error('未收到下载回执，请重新开始投送。');

@@ -562,7 +562,7 @@
     }
 
     /* ================= 隔空投送弹窗 ================= */
-    var airdropSend = { code: '', token: '', files: [], node: '', timer: null, uploading: false };
+    var airdropSend = { code: '', token: '', files: [], node: '', timer: null, uploading: false, expiresAt: 0 };
     var airdropRecv = { code: '', token: '', timer: null, downloading: false };
 
     function renderAirdropNodes() {
@@ -697,7 +697,7 @@
 
     function stopAirdropSend(resetUi) {
       if (airdropSend.timer) { clearInterval(airdropSend.timer); airdropSend.timer = null; }
-      airdropSend.code = ''; airdropSend.token = ''; airdropSend.files = []; airdropSend.uploading = false;
+      airdropSend.code = ''; airdropSend.token = ''; airdropSend.files = []; airdropSend.uploading = false; airdropSend.expiresAt = 0;
       $('airdropSendBtn').disabled = !canSendAirdrop();
       $('airdropSendCancelBtn').hidden = true;
       if (resetUi) {
@@ -744,6 +744,7 @@
         airdropSend.token = data.senderToken;
         airdropSend.files = files;
         airdropSend.node = state.airdropNode || data.backend || 'r2';
+        airdropSend.expiresAt = Number(data.expiresAt) || 0;
 
         $('airdropCodeDigits').innerHTML = String(data.code).split('').map(function (c) {
           return '<span>' + escapeHtml(c) + '</span>';
@@ -819,6 +820,7 @@
           return;
         }
         var s = data.session;
+        if (s.expiresAt) airdropSend.expiresAt = Number(s.expiresAt) || airdropSend.expiresAt;
         if (s.status === 'linked' && !airdropSend.uploading) {
           airdropSend.uploading = true;
           uploadAirdropFiles();
@@ -848,13 +850,21 @@
           var fd = new FormData();
           fd.append('file', f, f.name);
           var url = window.KVaultAirdropWire.upload(code, token, node, isFinal);
-          var sent = await KVaultUploadEngine.fetchJson(url, {
-            request: window.KVaultAirdropWire.request({ method: 'POST', body: fd }),
-            parse: function (res) { return res.json().catch(function () { return {}; }); }
+          var sent = await window.KVaultAirdropWire.sendPendingFile(async function () {
+            var result = await KVaultUploadEngine.fetchJson(url, {
+              request: window.KVaultAirdropWire.request({ method: 'POST', body: fd }),
+              parse: function (res) { return res.json().catch(function () { return {}; }); }
+            });
+            return { status: result.response.status, ok: result.response.ok, data: result.data, retryAfter: result.response.headers.get('Retry-After') };
+          }, {
+            telegram: node === 'telegram', active: () => airdropSend.code === code && airdropSend.token === token,
+            expiresAt: () => airdropSend.expiresAt,
+            onWaiting: seconds => setFileStatusText(info, seconds ? 'Telegram 频道冷却，等待 ' + seconds + ' 秒后继续当前文件：' + f.name
+              : '正在发送 (' + (i + 1) + '/' + files.length + ')：' + f.name + '…', f),
           });
-          if (airdropSend.code !== code || airdropSend.token !== token) return;
-          if (!window.KVaultAirdropWire.confirmed(sent.response, sent.data)) {
-            throw new Error(errorMessage(sent.data, '发送失败 (HTTP ' + sent.response.status + ')'));
+          if (!sent || airdropSend.code !== code || airdropSend.token !== token) return;
+          if (!window.KVaultAirdropWire.confirmed(sent, sent.data)) {
+            throw new Error(errorMessage(sent.data, '发送失败 (HTTP ' + sent.status + ')'));
           }
         }
         info.textContent = '已上传，等待对方接收…';

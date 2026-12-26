@@ -1288,17 +1288,28 @@
             const isFinal = i === last;
             const url = this.api(window.KVaultAirdropWire.upload(code, token, selectedNode, isFinal));
 
+            const retry = {
+              telegram: selectedNode === 'telegram', active, expiresAt: () => this.expiresAt,
+              onWaiting: seconds => {
+                this.uploadProgress = total ? Math.min(1, this.sentBytes / total) : 0;
+                this.notice = seconds ? `Telegram 频道冷却，等待 ${seconds} 秒后继续当前文件（${i + 1}/${files.length}）。` : '';
+                this.noticeTone = 'info';
+              },
+            };
             if (f.kind === 'local') {
               const form = new FormData();
               form.append('file', f.file, f.name);
-              await this.xhrUpload(url, form, f.size, total, active);
+              if (!await this.xhrUpload(url, form, f.size, total, retry)) return;
             } else {
-              const {response: res, data} = await window.KVaultUploadEngine.fetchJson(url, {
-                request: window.KVaultAirdropWire.jsonPost({source: 'cloud', url: f.url, fileName: f.name}),
-                parse: response => response.json().catch(() => ({})),
-              });
-              if (!active()) return;
-              if (!window.KVaultAirdropWire.confirmed(res, data)) throw new Error((window.KVault && KVault.errorMessage) ? KVault.errorMessage(data, '发送失败') : '发送失败');
+              const sent = await window.KVaultAirdropWire.sendPendingFile(async () => {
+                const {response, data} = await window.KVaultUploadEngine.fetchJson(url, {
+                  request: window.KVaultAirdropWire.jsonPost({source: 'cloud', url: f.url, fileName: f.name}),
+                  parse: response => response.json().catch(() => ({})),
+                });
+                return {status:response.status, ok:response.ok, data, retryAfter:response.headers.get('Retry-After')};
+              }, retry);
+              if (!sent || !active()) return;
+              if (!window.KVaultAirdropWire.confirmed(sent, sent.data)) throw new Error((window.KVault && KVault.errorMessage) ? KVault.errorMessage(sent.data, '发送失败') : '发送失败');
               this.sentBytes += f.size;
               this.uploadProgress = total ? Math.min(1, this.sentBytes / total) : 1;
             }
@@ -1319,17 +1330,20 @@
        * 用 XHR 而不是 fetch：只有 XHR 能给出可靠的上传进度事件。
        * 云端文件是服务端自己拉的（不经过浏览器），所以那边没有进度可报。
        */
-      async xhrUpload(url, form, fileSize, total, active) {
-        // Sending to the relay isn't made idempotent by sharing a transport.
+      async xhrUpload(url, form, fileSize, total, retry) {
+        const {active} = retry;
         // A failed/ambiguous upload still follows the existing AirDrop flow.
-        const {status, ok, data} = await window.KVaultUploadEngine.xhrJson(url, {
+        // Only a confirmed Telegram cooldown may retry this individual file.
+        const sent = await window.KVaultAirdropWire.sendPendingFile(() => window.KVaultUploadEngine.xhrJson(url, {
           body: form, withCredentials: true,
           onProgress: (loaded, wireBytes) => {
             if (!active() || !wireBytes) return;
             const amount = window.KVaultUploadEngine.scaleProgress(loaded, wireBytes, fileSize);
             this.uploadProgress = Math.min(0.99, (this.sentBytes + amount) / (total || fileSize || 1));
           },
-        });
+        }), retry);
+        if (!sent || !active()) return null;
+        const {status, ok, data} = sent;
         if (!window.KVaultAirdropWire.confirmed({ ok }, data)) {
           const fallback = '上传失败（HTTP ' + status + '）';
           throw new Error(window.KVault ? KVault.errorMessage(data, fallback) : fallback);

@@ -39,6 +39,9 @@ interface BrowserAirdropWire {
     jsonPost(body: object): RequestInit;
     confirmed(response: Pick<Response, 'ok'>, data: unknown): boolean;
     requireReceipt(response: Response, previous?: string): string;
+    sendPendingFile<T>(send: () => Promise<{status: number; ok: boolean; data: T; retryAfter: string | null}>, options: {
+        telegram: boolean; active: () => boolean; expiresAt: () => number; onWaiting: (seconds: number) => void;
+    }): Promise<{status: number; ok: boolean; data: T; retryAfter: string | null} | null>;
     acknowledge(url: string, receipt: string, active: () => boolean): Promise<boolean>;
     complete(url: string, code: string, token: string, active: () => boolean): Promise<boolean>;
     status(code: string, token: string): string;
