@@ -126,4 +126,6 @@ html[data-theme=dark] .native-settings :is(.ns-groups,.ns-card,.ns-bindings){box
   .native-settings .switch__track {border:1px solid ButtonText}
   .native-settings .switch__thumb {background:ButtonText}
   .native-settings .switch input:checked~.switch__thumb {background:Highlight}
+  /* Forced colors suppress the shared shadow ring; the local motion switch has an invisible input. */
+  .native-settings #ns-live:focus-visible+.switch__track {outline:2px solid Highlight;outline-offset:2px}
 }
