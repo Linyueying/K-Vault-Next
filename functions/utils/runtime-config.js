@@ -602,11 +602,19 @@ export async function getSessionConfig(env) {
   return getRuntimeConfig(env, 'session');
 }
 
+/**
+ * @template T
+ * @param {unknown} val
+ * @param {number} maxLen
+ * @param {T} fallback
+ * @returns {string|T}
+ */
 function cleanShowText(val, maxLen, fallback) {
   const s = typeof val === 'string' ? val.trim() : '';
   return s ? s.slice(0, maxLen) : fallback;
 }
 
+/** @param {unknown} val */
 export function normalizeShowStyle(val, fallback = DEFAULT_SHOW_STYLE) {
   const s = typeof val === 'string' ? val.trim().toLowerCase() : '';
   return SHOW_STYLES.includes(s) ? s : fallback;
