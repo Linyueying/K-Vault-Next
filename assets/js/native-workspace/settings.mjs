@@ -118,7 +118,7 @@ export const SettingsView={
       h('label',{for:id,class:'ns-row-title'},labels(label,desc)),control]);
     const toggleRow=(id,label,desc,checked,fn,disabled=false)=>h('label',{class:'ns-row ns-toggle-row',for:id},[
       h('span',{class:'ns-row-title'},labels(label,desc,id+'-help')),h('span',{class:'switch'},[
-        h('input',{id,type:'checkbox',role:'switch','aria-label':label,'aria-describedby':desc?id+'-help':undefined,checked,disabled,onChange:e=>fn(e.target.checked)}),
+        h('input',{id,type:'checkbox',role:'switch','aria-label':label,'aria-describedby':desc?id+'-help':undefined,checked,disabled,onChange:e=>fn(e.target.checked,e.target)}),
         h('span',{class:'switch__track','aria-hidden':'true'}),h('span',{class:'switch__thumb','aria-hidden':'true'})])]);
     const opt=(value,label,disabled=false)=>h('option',{key:value,value,disabled},label);
     // The product picker only decorates the same select; the regular control still works without popovers.
@@ -135,7 +135,11 @@ export const SettingsView={
           picker({id:'ns-default-node','aria-label':'首选上传节点',value:local.storageMode,onChange:e=>setLocal('storageMode',e.target.value)},[
             opt('','使用可用节点'),...(local.storageMode&&!nodes.includes(local.storageMode)?[opt(local.storageMode,'已保存的节点（当前不可选）',true)]:[]),
             ...nodes.map(k=>opt(k,NODE_LABELS[k]))])),
-        ...LOCAL.filter(([k])=>canEditLocal(k)).map(([k,label,desc])=>toggleRow(k==='liveEngine'?'ns-live':'ns-'+k,label,desc,local[k],v=>setLocal(k,v))),
+        ...LOCAL.filter(([k])=>canEditLocal(k)).map(([k,label,desc])=>toggleRow(k==='liveEngine'?'ns-live':'ns-'+k,label,desc,local[k],(v,input)=>{
+          setLocal(k,v);
+          // A failed localStorage write leaves the reactive value unchanged; restore the native switch too.
+          input.checked=local[k];
+        })),
       ]),hint('只影响当前浏览器，不会修改站点设置。'),
       ws.auth.status==='guest'&&h('div',{class:'ns-actions'},[h('a',{class:'ns-btn',href:ws.loginHref},'登录以管理文件和分享')]),
       note.value&&h('p',{role:'status',class:'ns-note kv-feedback'},note.value)];

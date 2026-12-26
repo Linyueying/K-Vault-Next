@@ -2419,6 +2419,46 @@ test('browser: device theme switches immediately and survives reload',
   } finally {await browser.close();}
 });
 
+test('browser: local appearance switch reflects the saved value when device storage cannot write',
+  {skip:!enabled,timeout:20_000},async t=>{
+  const browser=await createBrowser();
+  try {
+    for(const width of [390,1440])await t.test(String(width),async()=>{
+      const {page,ctx,errors}=await pageFixture(browser,{width});
+      try {
+        page.setDefaultTimeout(5000);
+        await page.addInitScript(()=>localStorage.setItem('liveEngine','1'));
+        await page.goto(origin+'/?view=settings');
+        await page.getByRole('link',{name:/本机偏好/}).click();
+        const input=page.getByRole('switch',{name:'界面动效',exact:true});
+        await input.waitFor();
+        const read=()=>page.evaluate(()=>({saved:localStorage.getItem('liveEngine'),low:document.documentElement.dataset.perf==='low'}));
+        assert.equal(await input.isChecked(),true);
+        assert.deepEqual(await read(),{saved:'1',low:false});
+        await page.evaluate(()=>{
+          const set=Storage.prototype.setItem;
+          Storage.prototype.setItem=function(key,value){
+            if(this===localStorage && key==='liveEngine')throw new DOMException('No space for device preference','QuotaExceededError');
+            return set.call(this,key,value);
+          };
+          window.restorePreferenceWrite=()=>{Storage.prototype.setItem=set;};
+        });
+        const toggle=async()=>{if(width===390)await page.locator('label[for=ns-live]').click();else await input.press('Space');};
+        await toggle();
+        await page.getByText('本机未能保存此偏好。',{exact:true}).waitFor();
+        assert.deepEqual(await read(),{saved:'1',low:false});
+        assert.equal(await input.isChecked(),true,'the visible switch must retain the unchanged preference');
+        await page.evaluate(()=>window.restorePreferenceWrite());
+        await toggle();
+        await page.waitForFunction(()=>localStorage.getItem('liveEngine')==='0');
+        assert.equal(await input.isChecked(),false);
+        assert.deepEqual(await read(),{saved:'0',low:true});
+        assert.deepEqual(errors,[]);
+      }finally{await ctx.close();}
+    });
+  }finally{await browser.close();}
+});
+
 test('browser: local motion preference retains a visible keyboard focus ring in forced colors',
   {skip:!enabled,timeout:25_000},async t=>{
   const browser=await createBrowser();
