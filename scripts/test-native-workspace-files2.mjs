@@ -300,6 +300,60 @@ test('vendored Vue render: ordinary folder and file names both honor descending 
   assert.equal(requests.length,2,'display sorting neither fetches another page nor reloads the tree');
 });
 
+test('vendored Vue render: compact menu leaves native select keyboard defaults intact', async t => {
+  const sandbox={};runInNewContext(readFileSync(new URL('../assets/vendor/vue.runtime.global.prod.js',import.meta.url),'utf8'),sandbox);
+  const {Vue}=sandbox;
+  // No KVaultControls enhancement: exercise the native select fallback.
+  const globals={Vue,KVault:{fileIconClass:()=> 'kv-file-icon',formatBytes:n=>n+' B',showToast(){}},
+    KVaultControls:undefined,location:new URL('https://kv.test/')};
+  for(const [key,value] of Object.entries(globals)){
+    const old=Object.getOwnPropertyDescriptor(globalThis,key);Object.defineProperty(globalThis,key,{configurable:true,value});
+    t.after(()=>old?Object.defineProperty(globalThis,key,old):delete globalThis[key]);
+  }
+  const requests=[];
+  const ws=Vue.reactive({route:{...home(),sort:'nameAsc'},auth:{status:'admin',epoch:1},
+    verifiedFetch:async url=>{requests.push(url);return response(url.includes('/folders')?tree:page([row]));},
+    href(section,patch){return '/?'+new URLSearchParams({view:section,...patch});},
+    navigate(section,patch){Object.assign(this.route,patch,{section});},uploadTo(){}});
+  const effect=Vue.effectScope();t.after(()=>effect.stop());
+  const render=effect.run(()=>FilesView.setup({workspace:ws,compact:true}));
+  function nodes(root=render()){const out=[];const visit=n=>{if(!n||typeof n!=='object')return;if(Array.isArray(n))return n.forEach(visit);
+    out.push(n);if(typeof n.children?.default==='function')visit(n.children.default());else visit(n.children);};visit(root);return out;}
+  await Vue.nextTick();await tick();
+  const trigger=nodes().find(n=>n.type==='button'&&n.props?.['aria-label']==='更多操作');
+  assert.ok(trigger);trigger.props.onClick({currentTarget:{}});
+  const dialog=nodes().find(n=>n.type==='dialog'&&n.props?.['aria-label']==='更多操作');
+  assert.ok(dialog);
+  const select=nodes(dialog).find(n=>n.type==='select'&&n.props?.['aria-label']==='排序方式');
+  assert.ok(select,'compact menu retains the native sort control when enhancement is unavailable');
+  const choices=nodes(dialog).filter(n=>n.type==='button'&&!n.props?.disabled);
+  assert.ok(choices.length>=2,'ordinary menu also has enabled command buttons');
+  const focused=[];
+  const buttons=choices.map((_,i)=>({closest:()=>null,focus:()=>focused.push(i)}));
+  const targetSelect={closest:selector=>selector==='select'?targetSelect:null};
+  const targetRadio={closest:()=>null};
+  const currentTarget={querySelectorAll:selector=>{assert.equal(selector,'button:enabled');return buttons;}};
+  function press(target,key,defaultPrevented=false){
+    focused.length=0;
+    const ev={target,key,currentTarget,defaultPrevented,preventDefault(){this.defaultPrevented=true;}};
+    dialog.props.onKeydown(ev);return {prevented:ev.defaultPrevented,focused:[...focused]};
+  }
+  for(const key of ['ArrowDown','ArrowUp','Home','End'])
+    assert.deepEqual(press(targetSelect,key),{prevented:false,focused:[]},'native select must retain '+key);
+  assert.deepEqual(press(buttons[0],'ArrowDown'),{prevented:true,focused:[1]});
+  assert.deepEqual(press(buttons[0],'ArrowUp'),{prevented:true,focused:[buttons.length-1]});
+  assert.deepEqual(press(buttons.at(-1),'ArrowDown'),{prevented:true,focused:[0]});
+  assert.deepEqual(press(buttons[1],'Home'),{prevented:true,focused:[0]});
+  assert.deepEqual(press(buttons[0],'End'),{prevented:true,focused:[buttons.length-1]});
+  for(const key of ['ArrowDown','ArrowUp','Home','End'])
+    assert.deepEqual(press(targetRadio,key,true),{prevented:true,focused:[]},'already-handled enhanced radio events stay local');
+  for(const key of ['Tab','Escape'])
+    assert.deepEqual(press(buttons[0],key),{prevented:false,focused:[]});
+  assert.equal(typeof dialog.props.onCancel,'function','native escape/cancel handler remains attached');
+  assert.equal(ws.route.sort,'nameAsc','navigation keys never commit a new sort themselves');
+  assert.equal(requests.length,2,'keyboard model never issues another request');
+});
+
 async function waitForRead(requests,n) {
   for(let i=0;requests.length<n&&i<200;i++)await new Promise(resolve=>setTimeout(resolve,10));
   assert.equal(requests.length,n);
