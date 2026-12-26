@@ -995,6 +995,14 @@ const M0042_GUEST_UPLOAD_QUOTA = [
   END`,
 ];
 
+// Existing imported bundles leave the generation NULL until their first
+// authorized mutation. Unlike a timestamp it cannot repeat on a recreation.
+const M0043_BUNDLE_MUTATION_GENERATION = [
+  `ALTER TABLE bundles ADD COLUMN mutation_generation TEXT CHECK(
+    mutation_generation IS NULL OR
+    (length(mutation_generation)=32 AND mutation_generation NOT GLOB '*[^0-9a-f]*'))`,
+];
+
 export const MIGRATIONS = [
   { id: '0001_files', statements: M0001_FILES },
   {
@@ -1092,6 +1100,9 @@ export const MIGRATIONS = [
   { id: '0040_show_source_lifecycle', atomic: true, statements: M0040_SHOW_SOURCE_LIFECYCLE },
   { id: '0041_file_content_lookup', atomic: true, statements: M0041_FILE_CONTENT_LOOKUP },
   { id: '0042_guest_upload_quota', atomic: true, statements: M0042_GUEST_UPLOAD_QUOTA },
+  { id: '0043_bundle_mutation_generation',
+    guard: { type: 'column', table: 'bundles', column: 'mutation_generation' },
+    atomic: true, statements: M0043_BUNDLE_MUTATION_GENERATION },
 ];
 
 /**

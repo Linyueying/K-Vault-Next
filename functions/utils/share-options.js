@@ -1,5 +1,6 @@
 // @ts-check
 import { d1Unavailable, isD1Required } from './d1-authority.js';
+import { shareMutationChanged, shareResponseUnconfirmed } from './share-mutation.js';
 /**
  * Share options for the browser upload path.
  *
@@ -19,7 +20,7 @@ import { d1Unavailable, isD1Required } from './d1-authority.js';
 
 import { parsePositiveInt } from './api-v1.js';
 import { deriveIndexId, getRecordWithKey, putRecordIndex } from './file-record.js';
-import { findFileOwnerBySlug, getFileRecordByShareSlug, updateShareOptions } from './metadata-d1.js';
+import { findFileOwnerBySlug, getFileRecord, getFileRecordByShareSlug, updateShareOptions } from './metadata-d1.js';
 
 /**
  * @typedef {import('./metadata-d1.js').FileMetadata} FileMetadata
@@ -389,13 +390,51 @@ const SHARE_METADATA_FIELDS = [
   'shareDescription',
 ];
 
-async function writeIndexedShare(env, key, previous, next, { clear = false } = {}) {
-  const patch = Object.fromEntries(SHARE_METADATA_FIELDS
-    .filter(field => field !== 'shareDownloadCount' && (clear || previous?.[field] !== next[field]))
+/**
+ * @param {FileMetadata} previous
+ * @param {FileMetadata} next
+ * @param {boolean} [clear]
+ * @returns {string[]}
+ */
+function changedShareFields(previous, next, clear = false) {
+  return SHARE_METADATA_FIELDS.filter(field =>
+    field !== 'shareDownloadCount' && (clear || previous?.[field] !== next[field]));
+}
+
+async function writeIndexedShare(env, key, previous, next, { clear = false, explicitPassword = false } = {}) {
+  const patch = Object.fromEntries(changedShareFields(previous, next, clear)
     .map(field => [field, next[field] ?? null]));
-  const result = await updateShareOptions(env, deriveIndexId(key), key, patch);
+  const guarded=clear || explicitPassword || Object.hasOwn(patch,'sharePasswordHash') || Object.hasOwn(patch,'sharePasswordSalt');
+  const expected=guarded ? {hash:previous?.sharePasswordHash || null,salt:previous?.sharePasswordSalt || null} : undefined;
+  const result = await updateShareOptions(env, deriveIndexId(key), key, patch, expected);
+  if (result.changed) throw shareMutationChanged();
   if (result.conflict) throw new Error('自定义短链标识已被占用。');
   if (!result.ok) throw d1Unavailable();
+}
+
+/**
+ * Read the current authoritative state after a confirmed management patch
+ * and after its cache invalidation. Independent field updates may have
+ * occurred concurrently; the patch's input snapshot is not a receipt for
+ * those fields. Never repeat the write when this read fails.
+ * @param {ShareEnv} env
+ * @param {string} key
+ * @param {FileMetadata} previous
+ * @param {FileMetadata} written
+ * @returns {Promise<FileMetadata>}
+ */
+export async function refreshShareMutationResponse(env, key, previous, written) {
+  if (!await isD1Required(env)) return written;
+  const writeConfirmed = changedShareFields(previous, written).length > 0;
+  try {
+    const hit = await getFileRecord(env, deriveIndexId(key), { strict: true });
+    if (!hit?.record?.metadata || hit.kvKey !== key || hit.trashedAt) {
+      throw new Error('Current file metadata unavailable');
+    }
+    return hit.record.metadata;
+  } catch {
+    throw shareResponseUnconfirmed(writeConfirmed);
+  }
 }
 
 /** 分享标题 / 描述的字数上限（与合集侧 LIMITS 保持一致）。 */
@@ -607,7 +646,7 @@ export async function patchShareOptions(env, key, metadata = {}, patch = {}) {
   }
 
   if (await isD1Required(env)) {
-    await writeIndexedShare(env, key, metadata, nextMetadata);
+    await writeIndexedShare(env, key, metadata, nextMetadata, {explicitPassword:Object.hasOwn(patch,'password')});
     return nextMetadata;
   }
 

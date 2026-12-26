@@ -41,6 +41,7 @@ import {
   findShareSlugOwner,
   hasActiveShare,
   patchShareOptions,
+  refreshShareMutationResponse,
   sanitizeShareSlug,
   sanitizeShareText,
 } from '../../../utils/share-options.js';
@@ -216,13 +217,14 @@ export async function onRequest(context) {
     }
 
     // ---------- 6. 写入 ----------
-    const storedMetadata = await patchShareOptions(env, kvKey, metadata, patch);
+    const writtenMetadata = await patchShareOptions(env, kvKey, metadata, patch);
 
     // 新加的密码 / 有效期 / 次数上限必须立刻对边缘副本生效。
     // 字节缓存命中时**不查元数据**（那正是它能把延迟压到几十毫秒的原因），
     // 因此这里只能主动清：否则「先公开分享过、后加了密码」的文件会继续
     // 被边缘直接递出去，密码形同虚设。
     await purgeByteCache(new URL(request.url).origin, [fileId, kvKey]);
+    const storedMetadata = await refreshShareMutationResponse(env, kvKey, metadata, writtenMetadata);
 
     const summary = buildShareSummary(storedMetadata, kvKey);
 
@@ -241,6 +243,12 @@ export async function onRequest(context) {
       shareDescription: String(storedMetadata.shareDescription || ''),
     });
   } catch (error) {
+    if(error?.code==='SHARE_CHANGED')return jsonResponse({success:false,error:error.code,message:error.message},409);
+    if (error?.code === 'SHARE_RESPONSE_UNCONFIRMED') {
+      return jsonResponse({success:false,error:error.code,message:error.message,
+        writeConfirmed:error.writeConfirmed,stateConfirmed:false},503);
+    }
+    if(error?.code==='D1_UNAVAILABLE')return jsonResponse({success:false,error:error.code,message:'分享设置未确认，请刷新后核对。'},503);
     console.error('Share config error:', error);
     const message = error?.message || 'Unknown error';
     // patchShareOptions 在并发改名抢同一 slug 时抛出的兜底错误
