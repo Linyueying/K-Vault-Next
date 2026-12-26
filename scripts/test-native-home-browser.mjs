@@ -1723,8 +1723,12 @@ test('browser: Files morphs visible icons once, preserves keys, and sorts withou
     });
     assert.deepEqual(measured,{duration:320,unchanged:true,cancelled:true,bounded:true,size:43,moved:true,last:true});
     await page.setViewportSize({width:2560,height:3200});
+    // The viewport can resize before the media-query event updates Vue's toolbar.
+    const desktopList=page.locator('.nf-classic-actions .nf-view-toggle button[aria-label="列表视图"]');
+    await desktopList.waitFor({state:'visible'});
+    assert.equal(await desktopList.getAttribute('aria-pressed'),'false');
     const count=await page.evaluate(async()=>{
-      document.querySelector('.nf-view-toggle button:last-child').click();
+      document.querySelector('.nf-classic-actions .nf-view-toggle button[aria-label="列表视图"]').click();
       await window.Vue.nextTick();
       return document.querySelector('.nf-content').getAnimations({subtree:true}).filter(a=>a.id).length;
     });
