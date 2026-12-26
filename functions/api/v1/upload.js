@@ -1,6 +1,8 @@
 // @ts-check
 import { STORAGE_MODES } from '../../utils/storage-capabilities.js';
 import { readUploadForm, UploadBodyTooLarge } from '../../utils/upload-body.js';
+import { MAX_IN_MEMORY_ASSEMBLY } from '../../utils/chunk-limits.js';
+import { fingerprintUploadIdentity, findVerifiedLegacyDedupReceipt } from '../../utils/upload-idempotency-identity.js';
 import { onRequestPost as uploadInternal } from '../../upload.js';
 import { hasTelegramSigningSecret, parseSignedTelegramFileId, shouldUseSignedTelegramLinks, shouldWriteTelegramMetadata } from '../../utils/telegram.js';
 import { checkUploadPolicy } from '../../utils/policy-enforce.js';
@@ -79,7 +81,7 @@ async function sha256Hex(input) {
     .join('');
 }
 
-async function buildUploadRequestHash(formData, file, url, requiresCurrentSettings) {
+async function buildLegacyUploadRequestHash(formData, file, url, requiresCurrentSettings) {
   const options = [];
   for (const [key, value] of formData.entries()) {
     if (key === 'file') continue;
@@ -96,8 +98,8 @@ async function buildUploadRequestHash(formData, file, url, requiresCurrentSettin
   }
   options.sort((left, right) => JSON.stringify(left).localeCompare(JSON.stringify(right)));
 
-  // File content is deliberately excluded: the later dedup path remains the only
-  // place that may read the whole file, and only for files below its size limit.
+  // Keep this exact historical hash for checking a completed dedup receipt.
+  // It is never sufficient to claim a new content-bound idempotency lease.
   return sha256Hex(JSON.stringify({
     file: { name: file.name || '', size: file.size || 0, type: file.type || '' },
     options,
@@ -311,9 +313,13 @@ export async function onRequestPost(context) {
     return apiError(policyCheck.code, policyCheck.message, policyCheck.status);
   }
 
-  const requestHash = idempotencyKey
-    ? await buildUploadRequestHash(formData, file, url, hasShareSettings || folderPath || apiToken?.policies?.folderPrefix)
-    : '';
+  function uploadAborted() {
+    return apiError('UPLOAD_ABORTED', '已取消本次上传请求，请保留原 Idempotency-Key；如已有未确认上传，先核对原回执。', 408);
+  }
+  if (idempotencyKey && request.signal.aborted) return uploadAborted();
+  if (idempotencyKey && file.size > MAX_IN_MEMORY_ASSEMBLY) {
+    return apiError('FILE_TOO_LARGE', '上传体积超过直传上限。', 413);
+  }
 
   // ==========================================================================
   // 内容指纹：用于去重和元数据；S3 也可用它为同一个 File 的正文签名
@@ -334,21 +340,39 @@ export async function onRequestPost(context) {
   // 体积闸门（`DEDUP_MAX_INLINE_BYTES = 25MB`）是刻意的：要把整个文件读进
   // 内存才能算哈希，对大文件做这件事会吃掉 Worker 的内存预算，收益（省一次
   // 上传）也远不如小文件场景明显。
-  let contentSha256 = '';
+  let contentSha256 = '', identitySha256 = '', legacyMetadataHash = '', requestHash = '';
   let s3Body;
   // A file with new share settings needs an independent record, never a dedup hit.
   if (!hasShareSettings && file.size > 0 && file.size <= DEDUP_MAX_INLINE_BYTES && env?.img_url) {
     try {
       const bytes = await file.arrayBuffer();
       contentSha256 = await sha256HexBuffer(bytes);
-      // Reuse the bytes we just hashed only for the same native multipart File.
-      if (storage === 's3' && typeof File === 'function' && file instanceof File &&
-          file.arrayBuffer === File.prototype.arrayBuffer &&
+      // Reuse only a digest of this exact immutable native multipart File.
+      if (typeof File === 'function' && file instanceof File && file.arrayBuffer === File.prototype.arrayBuffer &&
           bytes instanceof ArrayBuffer && bytes.byteLength === file.size) {
-        s3Body = bytes;
+        if (idempotencyKey) identitySha256 = contentSha256;
+        if (storage === 's3') s3Body = bytes;
       }
     } catch {
       contentSha256 = '';
+    }
+  }
+
+  if (idempotencyKey) {
+    try {
+      // No-Key uploads do not run this extra pass. Ordinary small files reuse
+      // the existing dedup/S3 digest; other explicit keys hash the native stream.
+      identitySha256 ||= await fingerprintUploadIdentity(file, request.signal, DEDUP_MAX_INLINE_BYTES);
+      request.signal.throwIfAborted();
+      legacyMetadataHash = await buildLegacyUploadRequestHash(formData, file, url,
+        hasShareSettings || folderPath || apiToken?.policies?.folderPrefix);
+      requestHash = await sha256Hex(JSON.stringify({ version: 'upload-content-v1', metadataHash: legacyMetadataHash,
+        contentSha256: identitySha256 }));
+      request.signal.throwIfAborted();
+    } catch {
+      if (request.signal.aborted) return uploadAborted();
+      return apiError('IDEMPOTENCY_CONTENT_UNAVAILABLE', '暂无法确认请求文件的完整内容。请保留原 Idempotency-Key；如曾发起上传，先核对原回执。', 503,
+        { retryable: true });
     }
   }
 
@@ -374,7 +398,18 @@ export async function onRequestPost(context) {
     return uploadJsonResponse(idempotency.body, idempotency.status, true);
   }
   if (idempotency?.state === 'conflict') {
-    return apiError('IDEMPOTENCY_CONFLICT', '同一 Idempotency-Key 不能用于不同请求。', 409);
+    if (deduplicate && idempotency.backend === 'd1') {
+      // Historical ordinary receipts have no immutable content proof. A
+      // verified old explicit-dedup receipt may replay, never acquire or send.
+      try {
+        const previous = await findVerifiedLegacyDedupReceipt(env, {
+          tokenId: idempotencyContext.tokenId, key: idempotencyKey,
+          metadataHash: legacyMetadataHash, contentSha256: identitySha256, size: file.size,
+        });
+        if (previous) return uploadJsonResponse(previous, 200, true);
+      } catch { return idempotencyUnavailable(); }
+    }
+    return apiError('IDEMPOTENCY_CONFLICT', '同一 Idempotency-Key 不能用于不同请求；若原回执来自旧版且无法确认内容，请保留原键并先核对文件，不要盲目换键重传。', 409);
   }
   if (idempotency?.state === 'processing') {
     return apiError('IDEMPOTENCY_IN_PROGRESS', '相同 Idempotency-Key 的上传正在进行中。', 409);
@@ -382,6 +417,7 @@ export async function onRequestPost(context) {
 
   let idempotencySettled = false;
   let idempotencyProviderStarted = false;
+  let canceledBeforeStorage = false;
   let idempotencyReceiptAttempted = false;
   const d1Lease = idempotency?.state === 'acquired' && idempotency.backend === 'd1';
   // A lost completion response may be committed. Never turn it into a fresh
@@ -420,6 +456,7 @@ export async function onRequestPost(context) {
   }
 
   try {
+    if (idempotencyKey && request.signal.aborted) return uploadAborted();
     // A finished task can be replayed after configuration changes. Only a
     // new request needs the current configuration to register share settings.
     if (hasShareSettings && (
@@ -506,9 +543,16 @@ export async function onRequestPost(context) {
     let storedRecord;
     /** @type {unknown} */
     let metadataError;
+    if (idempotencyKey && request.signal.aborted) return uploadAborted();
     const uploadResponse = await uploadInternal(context, {
       parsedForm: formData,
-      ...(d1Lease ? { beforeStorage: () => { idempotencyProviderStarted = true; } } : {}),
+      ...(d1Lease ? { beforeStorage: () => {
+        if (request.signal.aborted) {
+          canceledBeforeStorage = true;
+          request.signal.throwIfAborted();
+        }
+        idempotencyProviderStarted = true;
+      } } : {}),
       s3Fingerprint: storage === 's3' && contentSha256 ? { file, sha256: contentSha256, body: s3Body } : undefined,
       writeMetadata: async (targetEnv, key, originalMetadata) => {
         try {
@@ -525,6 +569,7 @@ export async function onRequestPost(context) {
         }
       },
     });
+    if (canceledBeforeStorage && !idempotencyProviderStarted) return uploadAborted();
     if (metadataError) {
       if (typeof metadataError === 'object' && 'message' in metadataError &&
           typeof metadataError.message === 'string' && metadataError.message.includes('已被占用')) {
