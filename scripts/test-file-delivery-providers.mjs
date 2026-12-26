@@ -165,6 +165,116 @@ for (const [c, authoritative] of cases.flatMap(c => c.store === 'telegram' ? [[c
   });
 }
 
+test('ordinary S3 D1+KV: normal resume selects the complete replacement when the application validator changed', async t => {
+  const key = 's3:normal-resume.bin';
+  const oldBytes = '0123456789';
+  const newBytes = 'ABCDEFGHIJ';
+  const objects = new Map([['first.bin', oldBytes], ['second.bin', newBytes]]);
+  const provider = [];
+  let fileReads = 0;
+  let legacyReads = 0;
+  const env = {
+    ...makeMigratedEnv(), S3_ENDPOINT: 'https://s3.test', S3_BUCKET: 'fixture',
+    S3_ACCESS_KEY_ID: 'local-fixture', S3_SECRET_ACCESS_KEY: 'local-fixture',
+    img_url: {
+      async get(key) { return key === 'config:d1-authority' ? { databaseId: 'ordinary-s3-resume' } : null; },
+      async put() {},
+      async getWithMetadata() { legacyReads++; return { value: null, metadata: null }; },
+    },
+  };
+  t.after(() => env._db.close());
+  env._db.exec("INSERT INTO deployment_d1_upgrade(singleton,database_id,state,ready_at) VALUES(1,'ordinary-s3-resume','{}',1)");
+  await requireOperationalD1(env);
+  const register = async (object, version) => {
+    const timestamp = updatedAt + version * 2000;
+    assert.equal((await registerFileRecord(env, key, {
+      storageType: 's3', s3Key: object, fileName: 'normal-resume.bin', fileSize: oldBytes.length,
+      TimeStamp: timestamp, updatedAt: timestamp, contentVersion: 'normal-fixture-' + version,
+    })).ok, true);
+  };
+  await register('first.bin', 1);
+  const originalPrepare = env.DB.prepare.bind(env.DB);
+  env.DB.prepare = sql => {
+    if (/^\s*SELECT\s+\*\s+FROM\s+files\s+WHERE\s+id\s*=\s*\?/i.test(sql)) fileReads++;
+    return originalPrepare(sql);
+  };
+  t.mock.method(globalThis, 'fetch', async (input, init = {}) => {
+    const req = new Request(input, init);
+    assert.ok(req.url.startsWith('https://s3.test/fixture/'), 'only the local synthetic S3 origin');
+    const object = req.url.slice('https://s3.test/fixture/'.length);
+    const content = objects.get(object);
+    assert.ok(content);
+    const range = req.headers.get('Range');
+    assert.equal(req.headers.get('If-Range'), null, 'origin does not know the application validator');
+    provider.push([req.method, object, range]);
+    const headers = { 'ETag': '"origin-' + object + '"', 'Last-Modified': new Date(0).toUTCString() };
+    if (req.method === 'HEAD') {
+      assert.equal(range, null);
+      return new Response(null, { headers: { ...headers, 'Content-Length': String(content.length) } });
+    }
+    assert.equal(req.method, 'GET');
+    if (range) {
+      assert.equal(range, 'bytes=4-');
+      const body = content.slice(4);
+      return new Response(body, { status: 206, headers: { ...headers,
+        'Content-Range': 'bytes 4-9/10', 'Content-Length': String(body.length) } });
+    }
+    return new Response(content, { headers: { ...headers, 'Content-Length': String(content.length) } });
+  });
+  const read = async (method, headers, expectedCall) => {
+    const before = [fileReads, legacyReads, provider.length];
+    const response = await onRequest({
+      request: new Request('https://vault.test/file/' + key, { method, headers }),
+      params: { path: key }, env,
+    });
+    assert.deepEqual([fileReads - before[0], legacyReads - before[1], provider.length - before[2]], [1, 0, 1],
+      'one file metadata SELECT, no old KV file record, one provider request');
+    assert.deepEqual(provider.at(-1), expectedCall);
+    return response;
+  };
+  const full = async (response, bytes, tag) => {
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('Content-Range'), null);
+    assert.equal(response.headers.get('Content-Length'), String(bytes.length));
+    if (tag) assert.equal(response.headers.get('ETag'), tag);
+    assert.equal(await response.text(), bytes);
+  };
+  const partial = async (response, bytes, tag) => {
+    assert.equal(response.status, 206);
+    assert.equal(response.headers.get('Content-Range'), 'bytes 4-9/10');
+    assert.equal(response.headers.get('Content-Length'), '6');
+    assert.equal(response.headers.get('ETag'), tag);
+    assert.equal(await response.text(), bytes.slice(4));
+  };
+  const range = { Range: 'bytes=4-' };
+  const first = await read('GET', {}, ['GET', 'first.bin', null]);
+  const oldTag = first.headers.get('ETag');
+  const oldDate = first.headers.get('Last-Modified');
+  assert.match(oldTag, /^"[0-9a-f]{16}"$/);  // The provider's distinct validator was not forwarded.
+  assert.equal(oldDate, new Date(updatedAt + 2000).toUTCString());
+  await full(first, oldBytes, oldTag);
+  await partial(await read('GET', { ...range, 'If-Range': oldTag }, ['GET', 'first.bin', 'bytes=4-']), oldBytes, oldTag);
+
+  // A confirmed normal metadata replacement moves the stable logical file to a new object.
+  await register('second.bin', 2);
+  const head = await read('HEAD', range, ['HEAD', 'second.bin', null]);
+  const newTag = head.headers.get('ETag');
+  const newDate = head.headers.get('Last-Modified');
+  assert.equal(head.status, 200);
+  assert.equal(head.body, null);
+  assert.equal(head.headers.get('Content-Length'), '10');
+  assert.equal(head.headers.get('Content-Range'), null);
+  assert.notEqual(newTag, oldTag);
+  assert.equal(newDate, new Date(updatedAt + 4000).toUTCString());
+  for (const validator of [oldTag, oldDate, 'W/' + newTag]) {
+    await full(await read('GET', { ...range, 'If-Range': validator }, ['GET', 'second.bin', null]), newBytes, newTag);
+  }
+  for (const headers of [range, { ...range, 'If-Range': newTag }, { ...range, 'If-Range': newDate }]) {
+    await partial(await read('GET', headers, ['GET', 'second.bin', 'bytes=4-']), newBytes, newTag);
+  }
+  await full(await read('GET', {}, ['GET', 'second.bin', null]), newBytes, newTag);
+});
+
 test('ordinary Telegram: a resume with an old validator reads the complete new version', async t => {
   const key = 'report-versioned.txt';
   const versions = { first: 'abcd', second: 'WXYZ' };
