@@ -494,6 +494,38 @@ test('the admin card pauses, resumes and cancels the same Range job without fall
   assert.equal(page.calls.filter(r => r.method === 'HEAD').length, 1);
 });
 
+test('ordinary local writer failure preserves the known save error in transfer feedback', async () => {
+  for (const [fault, detail] of [
+    [new DOMException('local fixture pressure', 'QuotaExceededError'), /可用存储不足.*保存位置/],
+    [new Error('private-fixture-path'), /本地文件写入失败.*保存位置/],
+  ]) {
+    const center = downloadHistory();
+    let writes = 0, aborts = 0, closes = 0, picks = 0;
+    const bytes = Uint8Array.of(1, 2, 3, 4);
+    const headers = { ETag: '"ordinary-file"', 'Content-Length': String(bytes.length) };
+    const page = testPage({ path: '/admin/files', center, picker: () => {
+      picks++;
+      return { createWritable: () => ({ write() { writes++; throw fault; }, abort() { aborts++; }, close() { closes++; } }) };
+    }, respond: req => {
+      assert.ok(req.method === 'HEAD' || req.method === 'GET');
+      return new Response(req.method === 'HEAD' ? null : bytes, { headers });
+    } });
+    const result = await page.run({ url: '/file/ordinary.bin', fileName: 'ordinary.bin',
+      accelerated: true, size: largeFile, file: { metadata: { storageType: 'r2' } } });
+    assert.equal(result.kind, 'failed');
+    assert.equal(result.error.kind, 'disk');
+    assert.deepEqual([picks, writes, aborts, closes, page.anchors.length], [1, 1, 1, 0, 0]);
+    assert.deepEqual(page.calls.map(call => call.method), ['HEAD', 'GET']);
+    assert.equal(center.rows.length, 1);
+    const row = center.rows[0];
+    assert.equal(row.status, 'failed');
+    assert.notEqual(row.progress, 100);
+    assert.equal(typeof row.onRetry, 'function', 'retry is still an explicit user action');
+    assert.match(row.detail, detail);
+    assert.doesNotMatch(row.detail, /private-fixture-path|local fixture pressure|网络/);
+  }
+});
+
 test('an unknown length shows received bytes but never an invented total or completed progress', async () => {
   const center = downloadHistory();
   let accept;

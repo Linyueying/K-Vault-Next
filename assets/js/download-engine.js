@@ -2405,7 +2405,11 @@
           patch = { status: "failed", onRetry: status === 404 || status === 410 ? null : retry,
             detail: status === 401 || status === 403 ? "没有下载权限，请检查登录状态或访问权限"
               : status === 404 || status === 410 ? "文件不存在或已删除"
-              : kind === "interrupted" ? "传输已中断，可手动重试" : "未能下载文件，请检查网络和保存位置后重试" };
+              : kind === "interrupted" ? "传输已中断，可手动重试"
+              : outcome.error?.kind === "disk" ? (outcome.error.message === "浏览器可用存储不足，无法保存这个文件"
+                ? "浏览器可用存储不足，请清理空间或更换保存位置后重试"
+                : "本地文件写入失败，请检查保存位置和可用空间后重试")
+              : "未能下载文件，请检查网络和保存位置后重试" };
         }
         publish("finish", patch);
       },
