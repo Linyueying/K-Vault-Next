@@ -261,7 +261,7 @@ async function readList(context) {
 
     if (includeFolders) {
       const { listFolderStats, listMarkers } = await import('../../utils/file-record.js');
-      const folderOptions = { storage: scope.storage, prefix, requireConfirmed: requireD1 && !prefix };
+      const folderOptions = { storage: scope.storage, prefix, requireConfirmed: requireD1 && !prefix, includeConfirmedMarkers: requireD1 && !prefix };
       const folderStats = prefix || requireD1
         ? await listFolderStats(env, folderOptions).catch(() => ({ disabled: true, folders: {}, error: 'Folder counts unavailable' }))
         : await listFolderStats(env, folderOptions);
@@ -275,6 +275,11 @@ async function readList(context) {
           return jsonResponse({ error: '目录统计暂时不可用，请重试。' }, 503);
         }
         payload.folders = nodesFromFolderMap(folderStats.folders);
+      } else if (requireD1) {
+        if (!('confirmedMarkers' in folderStats) || !Array.isArray(folderStats.confirmedMarkers)) {
+          return jsonResponse({ error: '目录统计暂时不可用，请重试。' }, 503);
+        }
+        payload.folders = nodesFromFolderMap(folderStats.folders, folderStats.confirmedMarkers);
       } else if (!folderStats.disabled) {
         const markers = await listMarkers(env, { requireConfirmed: requireD1 }).catch(error => {
           if (!requireD1) throw error;

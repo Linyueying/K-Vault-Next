@@ -531,12 +531,13 @@ console.log('[7] 普通目录读取：确认 D1 回执，真实空与查询失�
     }});
     return wrap(statement);
   };
-  const read=async (route,storage='')=>{
+  const read=async (route,storage='',prefix='')=>{
     markerReads=0;
     invalidateFileList();
     const query=new URLSearchParams();
     if(route==='list'){query.set('includeFolders','1');query.set('limit','1');}
     if(storage)query.set('storage',storage);
+    if(prefix)query.set('prefix',prefix);
     const ctx={env,data:{},request:new Request('https://synthetic.invalid/api/manage/'+route+'?'+query,
       {headers:{Authorization:'Basic '+btoa('fixture-admin:fixture-pass')}})};
     ctx.next=()=>route==='folders'?onRequestGet(ctx):listRequest(ctx);
@@ -551,7 +552,8 @@ console.log('[7] 普通目录读取：确认 D1 回执，真实空与查询失�
   for(const route of ['folders','list']){
     const result=await read(route);
     check(route+'：真实成功空数据为 200 空目录，而非503',
-      result.status===200&&result.cache?.includes('no-store')&&Array.isArray(result.body?.folders)&&result.body.folders.length===0);
+      result.status===200&&result.cache?.includes('no-store')&&Array.isArray(result.body?.folders)&&result.body.folders.length===0&&markerReads===1,
+      JSON.stringify({markerReads}));
   }
   const add=env._db.prepare("INSERT INTO files(id,kv_key,storage,file_name,folder_path,uploaded_at,is_folder,trashed_at) VALUES(?,?,?,?,?,1,?,?)");
   for(const args of [
@@ -578,7 +580,7 @@ console.log('[7] 普通目录读取：确认 D1 回执，真实空与查询失�
     for(const storage of ['','r2']){
       const result=await read(route,storage);
       check(route+'：正常父路径、显式空目录、回收过滤及合法 '+(storage||'全部')+' 存储统计维持原口径',
-        sameFolders(result,Boolean(storage)),JSON.stringify(result));
+        sameFolders(result,Boolean(storage))&&markerReads===1,JSON.stringify({result,markerReads}));
     }
   }
   const cases=[
@@ -587,13 +589,13 @@ console.log('[7] 普通目录读取：确认 D1 回执，真实空与查询失�
     ['GROUP BY 缺 success','counts',1,'',actual=>({results:actual.results})],
     ['GROUP BY 畸形 results','counts',1,'r2',actual=>({...actual,results:null})],
     ['GROUP BY 非整数计数','counts',1,'',actual=>({...actual,results:[{...actual.results[0],n:'2'}]})],
-    ['首个 marker 抛出，不能只用第二份标记补救','markers',1,'',()=>{throw Error('fixture first marker unavailable')}],
-    ['首个 marker success:false','markers',1,'',actual=>({...actual,success:false,results:[]})],
-    ['首个 marker 畸形身份','markers',1,'r2',actual=>({...actual,results:[{...actual.results[0],kv_key:123}]})],
-    ['第二个 marker 抛出，存储筛选仍需完整标记','markers',2,'r2',()=>{throw Error('fixture second marker unavailable')}],
-    ['第二个 marker 缺 success','markers',2,'r2',actual=>({results:actual.results})],
-    ['第二个 marker 错误 success 类型','markers',2,'',actual=>({...actual,success:'true'})],
-    ['第二个 marker 非 Error 异常','markers',2,'r2',()=>{throw 'fixture unknown marker response'}],
+    ['唯一 marker 抛出，不能用部分结果补救','markers',1,'',()=>{throw Error('fixture first marker unavailable')}],
+    ['marker success:false','markers',1,'',actual=>({...actual,success:false,results:[]})],
+    ['marker 畸形身份','markers',1,'r2',actual=>({...actual,results:[{...actual.results[0],kv_key:123}]})],
+    ['完整 marker 抛出，存储筛选仍需完整标记','markers',1,'r2',()=>{throw Error('fixture second marker unavailable')}],
+    ['完整 marker 缺 success','markers',1,'r2',actual=>({results:actual.results})],
+    ['完整 marker 错误 success 类型','markers',1,'',actual=>({...actual,success:'true'})],
+    ['完整 marker 非 Error 异常','markers',1,'r2',()=>{throw 'fixture unknown marker response'}],
   ];
   for(const route of ['folders','list']){
     for(const [label,kind,occurrence,storage,respond] of cases){
@@ -608,6 +610,27 @@ console.log('[7] 普通目录读取：确认 D1 回执，真实空与查询失�
   check('全部普通管理请求正常入场，故障不触碰旧KV目录或D1记录',admitted===30&&
     Object.values(counters).every(n=>n===0)&&snapshot()===before,
     JSON.stringify({admitted,counters}));
+
+  const prefixResult=await read('list','','folder:显式%_');
+  check('字面标记前缀仍只读取一次 scoped marker，空文件目录和祖先保持',
+    prefixResult.status===200&&prefixResult.cache?.includes('no-store')&&markerReads===1&&
+      prefixResult.body.total===0&&prefixResult.body.folders?.length===2&&
+      prefixResult.body.folders.every(f=>['显式%_','显式%_/空'].includes(f.path)&&f.fileCount===0)&&
+      admitted===31&&Object.values(counters).every(n=>n===0)&&snapshot()===before,
+    JSON.stringify({markerReads,prefixResult,admitted,counters}));
+
+  // Historical explicit marker paths still use the public node normalizer
+  // when a storage filter excludes that marker from the counted folder map.
+  add.run('folder:legacy-fixture',null,'folder','empty',' legacy'+String.fromCharCode(92)+'nested//empty ',1,null);
+  const beforeLegacy=snapshot();
+  for(const route of ['folders','list']){
+    const result=await read(route,'r2'), node=result.body?.folders?.find(f=>f.path==='legacy/nested/empty');
+    check(route+'：筛选下保留历史标记的规范化空目录，只读一次完整 marker',
+      result.status===200&&result.cache?.includes('no-store')&&markerReads===1&&
+        result.body.folders.length===4&&node?.name==='empty'&&node.parentPath==='legacy/nested'&&
+        node.depth===3&&node.fileCount===0&&Object.values(counters).every(n=>n===0)&&snapshot()===beforeLegacy,
+      JSON.stringify({markerReads,result,counters}));
+  }
   env._db.close();
 }
 

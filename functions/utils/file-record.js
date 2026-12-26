@@ -724,7 +724,7 @@ export async function getRecordWithKey(env, fileId, options = {}) {
 /**
  * 取文件夹统计（D1 版，直接给出 buildFolderNodes 所需的 folders 映射）。
  * @param {any} env
- * @param {{storage?: string, prefix?:string, requireConfirmed?:boolean}} [options] - 可选存储筛选及普通管理读取的成功回执
+ * @param {{storage?: string, prefix?:string, requireConfirmed?:boolean, includeConfirmedMarkers?:boolean}} [options] - 可选存储筛选及普通管理读取的成功回执；非前缀确认读取可复用同次完整标记
  * @returns {ReturnType<typeof folderFileCounts>}
  */
 export async function listFolderStats(env, options = {}) {

@@ -1247,8 +1247,8 @@ export function normalizeStorageFilter(value) {
  * 差别是这里由 SQL GROUP BY 一次算完，不再全量扫 KV。
  *
  * @param {any} env
- * @param {{storage?: string, prefix?:string, requireConfirmed?:boolean}} [options] - 可选存储筛选及普通管理读取的成功回执
- * @returns {Promise<{folders: Record<string, {count: number, marker: boolean}>, disabled?: boolean, error?: string}>}
+ * @param {{storage?: string, prefix?:string, requireConfirmed?:boolean, includeConfirmedMarkers?:boolean}} [options] - 可选存储筛选及普通管理读取的成功回执；非前缀确认读取可同时返回同次完整标记
+ * @returns {Promise<{folders: Record<string, {count: number, marker: boolean}>, confirmedMarkers?: Array<{id:string,path:string,kvKey:string}>, disabled?: boolean, error?: string}>}
  */
 export async function folderFileCounts(env, options = {}) {
   const schema = await ensureSchema(env);
@@ -1326,6 +1326,12 @@ export async function folderFileCounts(env, options = {}) {
       if (entry) entry.marker = true;
     }
 
+    // Ordinary non-prefix callers also need the unfiltered markers to add
+    // explicit empty directories. Reuse this independently confirmed read
+    // only within the current call, not a cache or a count/marker transaction.
+    if (options.includeConfirmedMarkers && options.requireConfirmed && !options.prefix) {
+      return { folders, confirmedMarkers: markers.folders };
+    }
     return { folders };
   } catch (error) {
     console.warn('D1 folderFileCounts failed:', error?.message || error);
