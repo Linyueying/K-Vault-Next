@@ -925,6 +925,10 @@
       async function renderText() {
         showStatus("正在读取文本", "只读预览，先载入文件开头。");
         const text = await fetchText("文本");
+        if (text === "" && !state.textTruncated) {
+          showStatus("没有可展示的文本", "仍可使用下载按钮保存原文件。", "info");
+          return;
+        }
         clearViewer();
         const view = KVaultPreviewText.createPlainView(text);
         view.tabIndex = 0;

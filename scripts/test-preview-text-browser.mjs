@@ -12,6 +12,9 @@ const root = new URL('../', import.meta.url);
 const initial = 128 * 1024, expanded = 512 * 1024;
 const files = new Map(Object.entries({
   'notes.txt': '青色 <sample> & teal',
+  'empty.txt': '',
+  'empty-full.txt': '',
+  'whitespace.txt': ' \n\t',
   'notes.md': '# 笔记\r\n\r\n> `code` & <sample>\n\n- 第一项\n- 第二项\n\n```\n<tag>\n```',
   'data.jsonc': '{\n// fixture\n"note": "<sample>",\n}',
   'bad.json': '{ not JSON }',
@@ -95,6 +98,9 @@ async function serveFixtures() {
         const headers = { 'Cache-Control': 'no-store', 'Content-Type': 'text/plain; charset=utf-8',
           'Content-Length': bytes.length, 'Content-Disposition': 'inline; filename="' + id + '"' };
         if (req.method === 'HEAD') return res.writeHead(200, headers).end();
+        // Ordinary empty files may reject a Range or return an empty complete entity.
+        if (id === 'empty.txt') return res.writeHead(416, { ...headers, 'Content-Range': 'bytes */0' }).end();
+        if (id === 'empty-full.txt') return res.writeHead(200, headers).end();
         const match = /^bytes=0-(\d+)$/.exec(range || '');
         if (!match) return res.writeHead(400).end();
         const length = Math.min(Number(match[1]) + 1, bytes.length);
@@ -120,6 +126,50 @@ async function serveFixtures() {
 }
 
 const enabled = process.env.KVAULT_PREVIEW_BROWSER || process.env.KVAULT_PLAYWRIGHT_MODULE;
+test('ordinary empty text previews show a settled readable empty state', {
+  skip: !enabled && 'Set KVAULT_PREVIEW_BROWSER=1 or KVAULT_PLAYWRIGHT_MODULE to run Chromium',
+}, async t => {
+  const { chromium } = await import(process.env.KVAULT_PLAYWRIGHT_MODULE || 'playwright-core');
+  const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH,
+    args: ['--no-sandbox', '--disable-dev-shm-usage'] });
+  t.after(() => browser.close());
+  const { server, requests, origin } = await serveFixtures();
+  t.after(() => { server.closeAllConnections(); return new Promise(resolve => server.close(resolve)); });
+  for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 }]) {
+    const page = await browser.newPage({ viewport });
+    try {
+      const errors = [];
+      page.on('pageerror', error => errors.push(error.message));
+      await page.route('**/*', route => {
+        if (new URL(route.request().url()).origin === origin) return route.continue();
+        errors.push('non-local request');
+        return route.abort();
+      });
+      for (const name of ['empty.txt', 'empty-full.txt']) {
+        requests.length = 0;
+        await page.goto(origin + '/preview.html?file=' + name);
+        await page.locator('#viewer .ql-text-bar, #viewer .status.info').waitFor({ timeout: 5000 });
+        assert.equal(await page.getByText('没有可展示的文本', { exact: true }).count(), 1,
+          'settled viewer: ' + await page.locator('#viewer').innerText());
+        assert.equal(await page.locator('#viewer [role=status]').count(), 1);
+        assert.equal(await page.locator('#viewer .spinner').count(), 0);
+        assert.equal(await page.locator('#viewer .ql-text-bar').count(), 0);
+        assert.equal(await page.locator('#viewer [role=alert]').count(), 0);
+        assert.equal(await page.locator('#downloadBtn').isEnabled(), true);
+        assert.deepEqual(requests.map(r => r.method), ['HEAD', 'GET']);
+        assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+      }
+      for (const name of ['whitespace.txt', 'notes.txt']) {
+        await page.goto(origin + '/preview.html?file=' + name);
+        assert.equal(await page.locator('pre.text-view').textContent(), files.get(name));
+        assert.equal(await page.getByRole('button', { name: '自动换行' }).count(), 1);
+        assert.equal(await page.getByText('没有可展示的文本', { exact: true }).count(), 0);
+      }
+      assert.deepEqual(errors, []);
+    } finally { await page.close(); }
+  }
+});
+
 test('standalone preview renders text using the real entry', {
   skip: !enabled && 'Set KVAULT_PREVIEW_BROWSER=1 or KVAULT_PLAYWRIGHT_MODULE to run Chromium',
 }, async t => {
