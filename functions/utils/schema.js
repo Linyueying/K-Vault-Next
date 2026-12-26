@@ -1031,16 +1031,10 @@ export const MIGRATIONS = [
   },
   // 全 CREATE TABLE / INDEX IF NOT EXISTS，天然幂等，不需要 guard
   { id: '0010_airdrop', statements: M0010_AIRDROP },
-  {
-    id: '0011_airdrop_files',
-    guard: { type: 'column', table: 'airdrop_sessions', column: 'files_json' },
-    statements: M0011_AIRDROP_FILES,
-  },
-  {
-    id: '0012_airdrop_stats_detail',
-    guard: { type: 'column', table: 'airdrop_stats', column: 'sender_ip' },
-    statements: M0012_AIRDROP_STATS_DETAIL,
-  },
+  // Reconciled below on every cold/forced migration, including an old
+  // partial ALTER sequence which was already marked as applied.
+  { id: '0011_airdrop_files', statements: M0011_AIRDROP_FILES },
+  { id: '0012_airdrop_stats_detail', statements: M0012_AIRDROP_STATS_DETAIL },
 // 纯 CREATE TABLE IF NOT EXISTS，天然幂等，不需要 guard
   { id: '0013_file_thumbs', statements: M0013_FILE_THUMBS },
   // 纯 CREATE TABLE IF NOT EXISTS，天然幂等，不需要 guard
@@ -1099,6 +1093,39 @@ export const MIGRATIONS = [
   { id: '0041_file_content_lookup', atomic: true, statements: M0041_FILE_CONTENT_LOOKUP },
   { id: '0042_guest_upload_quota', atomic: true, statements: M0042_GUEST_UPLOAD_QUOTA },
 ];
+
+/**
+ * Read only the simple, fixed column definitions of the original migration
+ * DDL. Do not maintain a second set of default values, or generate arbitrary
+ * ALTER statements from the current database schema.
+ * @param {string} declaration
+ * @returns {{name:string,type:string,notnull:number,pk:number,defaultValue:string|null}}
+ */
+function airdropColumnDefinition(declaration) {
+  const match = /^\s*(\w+)\s+(TEXT|INTEGER)(?:\s+(PRIMARY KEY(?: AUTOINCREMENT)?|NOT NULL(?: DEFAULT (\d+|'[^']*'))?))?\s*,?\s*$/.exec(declaration);
+  if (!match) throw new Error('Unsupported historical Airdrop column definition');
+  const [, name, type, clause = '', defaultValue = null] = match;
+  return { name, type, notnull: clause.startsWith('NOT NULL') ? 1 : 0,
+    pk: clause.startsWith('PRIMARY KEY') ? 1 : 0, defaultValue };
+}
+
+const AIRDROP_COLUMN_REPAIRS = [
+  { id: '0011_airdrop_files', table: 'airdrop_sessions', baseSql: M0010_AIRDROP[0], statements: M0011_AIRDROP_FILES },
+  { id: '0012_airdrop_stats_detail', table: 'airdrop_stats', baseSql: M0010_AIRDROP[3], statements: M0012_AIRDROP_STATS_DETAIL },
+].map(({id, table, baseSql, statements}) => {
+  if (!baseSql.startsWith(`CREATE TABLE IF NOT EXISTS ${table} (\n`) || !baseSql.endsWith('\n)')) {
+    throw new Error('Unexpected historical Airdrop table definition');
+  }
+  const base = baseSql.split('\n').slice(1, -1).map(airdropColumnDefinition);
+  const additions = statements.map(sql => {
+    const prefix = `ALTER TABLE ${table} ADD COLUMN `;
+    if (!sql.startsWith(prefix)) throw new Error('Unexpected historical Airdrop ALTER');
+    return { ...airdropColumnDefinition(sql.slice(prefix.length)), sql };
+  });
+  return { id, table, base, additions };
+});
+
+/** @typedef {typeof AIRDROP_COLUMN_REPAIRS[number]} AirdropRepair */
 
 // ============================================================================
 // 运行时自动迁移
@@ -1203,7 +1230,20 @@ async function runMigrations(env) {
         if (await reconcileCollectTelegram(env, doneSet.has(migration.id))) applied.push(migration.id);
         continue;
       }
+      const airdrop = AIRDROP_COLUMN_REPAIRS.find(repair => repair.id === migration.id);
+      if (airdrop) {
+        if (await reconcileAirdropColumns(env, airdrop, doneSet.has(migration.id))) applied.push(migration.id);
+        continue;
+      }
       if (doneSet.has(migration.id)) continue;
+      if (migration.id === '0010_airdrop' && AIRDROP_COLUMN_REPAIRS.some(repair => doneSet.has(repair.id))) {
+        // A later recorded version means 0010 was previously applied. A
+        // missing 0010 marker cannot authorize rebuilding lost base tables.
+        for (const repair of AIRDROP_COLUMN_REPAIRS) {
+          const shape = await inspectAirdropColumns(env, repair);
+          if (!shape.constraints[repair.table]) throw new Error(`D1 Airdrop base table incomplete: ${repair.table}`);
+        }
+      }
 
       // guard：不幂等的语句需先确认前置条件
       if (migration.guard && !(await guardAllows(env, migration.guard))) {
@@ -1237,8 +1277,9 @@ function requireWrite(result, step) {
   if (result?.success === false) throw new Error(`D1 schema write failed: ${step}`);
 }
 
-/** @param {BoundMigrationEnv} env @param {string} version @param {string[]} statements */
-async function applyMigrationBatch(env, version, statements) {
+/** @param {BoundMigrationEnv} env @param {string} version @param {string[]} statements
+ * @param {{confirmed?:boolean}} [options] */
+async function applyMigrationBatch(env, version, statements, { confirmed = false } = {}) {
   const results = await env.DB.batch([
     ...statements.map(sql => env.DB.prepare(sql)),
     appliedStatement(env, version),
@@ -1246,7 +1287,10 @@ async function applyMigrationBatch(env, version, statements) {
   if (!Array.isArray(results) || results.length !== statements.length + 1) {
     throw new Error(`D1 schema batch result invalid: ${version}`);
   }
-  for (const result of results) requireWrite(result, version);
+  for (const result of results) {
+    if (confirmed && result?.success !== true) throw new Error(`D1 schema batch receipt unconfirmed: ${version}`);
+    requireWrite(result, version);
+  }
 }
 
 /**
@@ -1274,6 +1318,84 @@ async function guardAllows(env, guard) {
   const columns = await tableInfo(env, guard.table);
   if (!columns.size) throw new Error(`D1 migration guard table missing: ${guard.table}`);
   return !columns.has(guard.column);
+}
+
+/**
+ * Airdrop's original multi-column ALTER guards only examined the first
+ * column. Verify every original base and added column, even if the old
+ * marker exists. Existing values/definitions are never rewritten.
+ * @param {BoundReadEnv} env
+ * @param {AirdropRepair} repair
+ */
+async function inspectAirdropColumns(env, repair) {
+  /** @type {SchemaRows<TableColumn>} */
+  const result = await env.DB.prepare(`PRAGMA table_info(${repair.table})`).all();
+  if (result?.success !== true || !Array.isArray(result.results) ||
+      result.results.some(row => !row || typeof row.name !== 'string' || !row.name ||
+        typeof row.type !== 'string' || !Number.isSafeInteger(row.pk) ||
+        (row.notnull !== 0 && row.notnull !== 1) || (row.dflt_value !== null && typeof row.dflt_value !== 'string')) ||
+      new Set(result.results.map(row => row.name)).size !== result.results.length) {
+    throw new Error(`D1 Airdrop schema probe unconfirmed: ${repair.table}`);
+  }
+  const actual = new Map(result.results.map(row => [row.name, row]));
+  /** @param {ReturnType<typeof airdropColumnDefinition>} expected */
+  const matches = expected => {
+    const row = actual.get(expected.name);
+    return Boolean(row && row.type.toUpperCase() === expected.type &&
+      row.pk === expected.pk && row.notnull === expected.notnull &&
+      (row.dflt_value === expected.defaultValue ||
+        (expected.defaultValue !== null && row.dflt_value === '(' + expected.defaultValue + ')')));
+  };
+  /** @type {PresenceMap} */
+  const columns = {};
+  /** @type {PresenceMap} */
+  const constraints = { [repair.table]: repair.base.every(matches) };
+  for (const column of repair.additions) {
+    const label = `${repair.table}.${column.name}`;
+    columns[label] = actual.has(column.name);
+    constraints[label] = matches(column);
+  }
+  return { columns, constraints };
+}
+
+/** @param {AirdropRepair} repair @param {Awaited<ReturnType<typeof inspectAirdropColumns>>} shape */
+function airdropRepairPlan(repair, shape) {
+  if (!shape.constraints[repair.table]) {
+    // A missing/damaged original table is not an additive migration. Do not
+    // recreate it or infer lost historical sessions/statistics.
+    throw new Error(`D1 Airdrop base table incomplete: ${repair.table}`);
+  }
+  const statements = [];
+  for (const column of repair.additions) {
+    const label = `${repair.table}.${column.name}`;
+    if (!shape.columns[label]) statements.push(column.sql);
+    else if (!shape.constraints[label]) throw new Error(`D1 Airdrop column definition mismatch: ${label}`);
+  }
+  return statements;
+}
+
+/** @param {BoundMigrationEnv} env @param {AirdropRepair} repair @param {boolean} recorded */
+async function reconcileAirdropColumns(env, repair, recorded) {
+  let statements = airdropRepairPlan(repair, await inspectAirdropColumns(env, repair));
+  if (!statements.length && recorded) return false;
+  // Reuse only the missing original ALTERs and persist the old version marker
+  // in the same D1 transaction. A concurrent isolate may add a column first.
+  try {
+    await applyMigrationBatch(env, repair.id, statements, { confirmed: true });
+  } catch (error) {
+    const message = error && typeof error === 'object' && 'message' in error ? String(error.message) : String(error);
+    if (!/duplicate column name/i.test(message)) throw error;
+    statements = airdropRepairPlan(repair, await inspectAirdropColumns(env, repair));
+    await applyMigrationBatch(env, repair.id, statements, { confirmed: true });
+  }
+  const [shape, marker] = await Promise.all([
+    inspectAirdropColumns(env, repair),
+    env.DB.prepare(`SELECT version FROM ${META_TABLE} WHERE version = ?`).bind(repair.id).first(),
+  ]);
+  if (airdropRepairPlan(repair, shape).length || marker?.version !== repair.id) {
+    throw new Error(`D1 migration ${repair.id} missing schema or marker after apply`);
+  }
+  return statements.length > 0;
 }
 
 // The baseline collect tables must not be synthesized from scratch when their
@@ -1581,6 +1703,18 @@ export async function schemaStatus(env, options = {}) {
     Object.assign(result.objects, await inspectShowSource(env));
   } catch (error) {
     result.error ||= `无法读取影像展来源结构: ${error?.message || String(error)}`;
+  }
+
+  // The old Airdrop migration markers alone cannot confirm all columns.
+  for (const repair of AIRDROP_COLUMN_REPAIRS) {
+    try {
+      const shape = await inspectAirdropColumns(env, repair);
+      Object.assign(result.columns, shape.columns);
+      Object.assign(result.constraints, shape.constraints);
+    } catch (error) {
+      const message = error && typeof error === 'object' && 'message' in error ? String(error.message) : String(error);
+      result.error ||= `无法读取隔空投送结构: ${message}`;
+    }
   }
 
   // 5) 行数（可选）
