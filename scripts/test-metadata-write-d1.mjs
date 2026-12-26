@@ -47,6 +47,7 @@ import { makeMigratedEnv } from './test-utils.mjs';
 
 import { recordD1Authority, requireOperationalD1 } from '../functions/utils/d1-authority.js';
 import { ensureSchema } from '../functions/utils/schema.js';
+import { onRequest as moveRootMiddleware } from '../functions/_middleware.js';
 import { onRequest as moveManageMiddleware } from '../functions/api/manage/_middleware.js';
 import { readAdminOptions } from './test-utils.mjs';
 
@@ -429,16 +430,18 @@ async function moveFixture() {
     }
     return stmt;
   };
-  const move=async(ids=['r2:one','telegram:two'],target=confirmedTarget)=>{
+  const moveBody=async(body,root=false)=>{
     const request=new Request('https://synthetic.invalid/api/manage/files/move-folder',{
       method:'POST',headers:{Authorization:'Basic '+btoa('fixture-admin:fixture-only'),'Content-Type':'application/json',Origin:'https://synthetic.invalid'},
-      body:JSON.stringify({ids,targetFolderPath:target}),
+      body:JSON.stringify(body),
     });
     const ctx={env,request,data:{}};ctx.next=()=>moveFolderHandler(ctx);
-    const response=await moveManageMiddleware[0]({...ctx,next:()=>moveManageMiddleware[1](ctx)});
+    const manage=()=>moveManageMiddleware[0]({...ctx,next:()=>moveManageMiddleware[1](ctx)});
+    const response=root?await moveRootMiddleware({...ctx,next:manage}):await manage();
     return {status:response.status,body:await response.json(),cache:response.headers.get('Cache-Control')};
   };
-  return{env,trace,move,kv};
+  const move=(ids=['r2:one','telegram:two'],target=confirmedTarget)=>moveBody({ids,targetFolderPath:target});
+  return{env,trace,move,moveBody,kv};
 }
 const moveRow=(env,id)=>env._db.prepare('SELECT * FROM files WHERE id=?').get(id);
 const moveOtherFields=row=>JSON.stringify(Object.fromEntries(Object.entries(row||{}).filter(([k])=>k!=='folder_path'&&k!=='updated_at')));
@@ -566,6 +569,153 @@ function seedExistingMoveMarker(env,{isFolder=1,key=null,trashedAt=null}={}){
   const r=await move(['one.bin']);
   check('唯一文件名查询的否定回执不是确认别名或空结果，不执行任何主写',
     unconfirmedMove(r,0,'file')&&trace.main.length===0&&trace.markers===0&&trace.kvWrites.length===0);
+  env._db.close();
+}
+
+console.log('\n[12] 普通批量移动：描述对象是一个逻辑目标，别名写前复核');
+const requestMove=(moveBody,body)=>moveBody({...body,targetFolderPath:confirmedTarget},true);
+{
+  const {env,trace,moveBody}=await moveFixture();
+  env._db.prepare("UPDATE files SET file_name='two' WHERE id='one'").run();
+  const untouched=JSON.stringify(moveRow(env,'two'));
+  const original=moveOtherFields(moveRow(env,'one'));
+  // Same payload produced by classic moveTo(): actual key, ID and display name are not three files.
+  const r=await requestMove(moveBody,{ids:['one'],files:[{
+    id:'one',name:'r2:one',key:'r2:one',fileName:'two',metadata:{id:'one',fileName:'two'}
+  }]});
+  check('普通根入口 classic 描述与 ids 只移动所选一项，显示名等于另一 ID 不移动相邻文件',
+    r.status===200&&r.body.requested===1&&r.body.moved===1&&r.body.notFound?.length===0&&
+    trace.main.join(',')==='one'&&JSON.stringify(moveRow(env,'two'))===untouched&&
+    moveRow(env,'one').folder_path===confirmedTarget&&moveOtherFields(moveRow(env,'one'))===original&&
+    trace.kvWrites.length===0&&trace.kvLists===0,
+    JSON.stringify({status:r.status,requested:r.body.requested,moved:r.body.moved,actualWrites:trace.main}));
+  env._db.close();
+}
+{
+  const {env,trace,moveBody}=await moveFixture();
+  const r=await requestMove(moveBody,{ids:['one','r2:one','one.bin','missing'],files:[{key:'telegram:two',metadata:{fileName:'one'}}]});
+  check('ids 与 files 合法并集、不同别名按实际 D1 id 去重，缺失与重复分别报告',
+    r.status===200&&r.body.requested===3&&r.body.moved===2&&r.body.notFound?.join(',')==='missing'&&
+    r.body.duplicates?.join(',')==='r2:one,one.bin'&&trace.main.join(',')==='one,two',
+    JSON.stringify({status:r.status,requested:r.body.requested,moved:r.body.moved,actualWrites:trace.main}));
+  env._db.close();
+}
+{
+  const {env,trace,moveBody}=await moveFixture();
+  env._db.prepare("UPDATE files SET file_name='missing-stable' WHERE id='two'").run();
+  const before=JSON.stringify(env._db.prepare('SELECT * FROM files ORDER BY id').all());
+  const r=await requestMove(moveBody,{ids:['missing-stable'],files:[{id:'missing-stable',name:'r2:one',metadata:{fileName:'one.bin'}}]});
+  check('明确缺失ID不会按同名猜测或改动描述附带名称，原404且无任何写入',
+    r.status===404&&r.body.moved===0&&r.body.requested===1&&r.body.notFound?.join(',')==='missing-stable'&&
+    trace.main.length===0&&trace.markers===0&&trace.kvWrites.length===0&&
+    JSON.stringify(env._db.prepare('SELECT * FROM files ORDER BY id').all())===before);
+  env._db.close();
+}
+{
+  const {env,trace,moveBody}=await moveFixture();
+  env._db.prepare("UPDATE files SET file_name='one' WHERE id='two'").run();
+  const untouched=JSON.stringify(moveRow(env,'one'));
+  const r=await requestMove(moveBody,{files:[{metadata:{fileName:'one'}}]});
+  check('无稳定ID且仅含 metadata.fileName 的旧描述按名称查询，不误命中同文本ID',
+    r.status===200&&r.body.moved===1&&r.body.requested===1&&trace.main.join(',')==='two'&&
+    moveRow(env,'two').folder_path===confirmedTarget&&JSON.stringify(moveRow(env,'one'))===untouched);
+  env._db.close();
+}
+{
+  const {env,trace,moveBody}=await moveFixture();
+  env._db.prepare("UPDATE files SET file_name='one' WHERE id='two'").run();
+  const r=await requestMove(moveBody,{ids:['one'],files:[{id:'one'},{metadata:{fileName:'one'}}]});
+  check('同文本明确ID和明确filename是两个不同目标：真实行不同则均移动',
+    r.status===200&&r.body.moved===2&&r.body.requested===2&&r.body.duplicates?.length===0&&trace.main.join(',')==='one,two');
+  env._db.close();
+}
+{
+  const {env,trace,moveBody}=await moveFixture();
+  env._db.prepare("UPDATE files SET file_name='one' WHERE id='one'").run();
+  const r=await requestMove(moveBody,{ids:['one'],files:[{id:'one'},{metadata:{fileName:'one'}}]});
+  check('同文本明确ID和明确filename解析到同一行时只写一次并报告重复',
+    r.status===200&&r.body.moved===1&&r.body.requested===1&&r.body.duplicates?.join(',')==='one'&&trace.main.join(',')==='one');
+  env._db.close();
+}
+{
+  const {env,trace,moveBody}=await moveFixture();
+  const literal='资料%252f_.txt';
+  env._db.prepare("UPDATE files SET file_name=? WHERE id='one'").run(literal);
+  env._db.prepare("UPDATE files SET file_name='missing-url' WHERE id='two'").run();
+  const r=await requestMove(moveBody,{ids:['r2:missing-url','https%3A%2F%2Fsynthetic.invalid%2Ffile%2Fmissing-url'],files:[{metadata:{fileName:literal}}]});
+  check('明确缺失存储key或编码URL不回退同名；filename-only字面Unicode/%/_不额外URL解码',
+    r.status===200&&r.body.requested===3&&r.body.moved===1&&r.body.notFound?.join(',')==='r2:missing-url,missing-url'&&
+    trace.main.join(',')==='one'&&moveRow(env,'two').folder_path==='source');
+  env._db.close();
+}
+{
+  const {env,trace,moveBody}=await moveFixture();
+  env._db.prepare("UPDATE files SET file_name='same.txt' WHERE id IN ('one','two')").run();
+  const before=JSON.stringify(env._db.prepare('SELECT * FROM files ORDER BY id').all());
+  const ambiguous=await requestMove(moveBody,{ids:['same.txt']});
+  check('模糊纯文件名拒绝而非猜中，保存两条同名文件原样',
+    ambiguous.status===404&&ambiguous.body.notFound?.join(',')==='same.txt'&&trace.main.length===0&&
+    JSON.stringify(env._db.prepare('SELECT * FROM files ORDER BY id').all())===before);
+  const explicit=await requestMove(moveBody,{ids:['one','two']});
+  check('显式不同ID的同名文件仍然可以一起合法移动',
+    explicit.status===200&&explicit.body.requested===2&&explicit.body.moved===2&&trace.main.join(',')==='one,two');
+  env._db.close();
+}
+{
+  const {env,trace,moveBody}=await moveFixture();
+  trace.faultAlias=r=>{
+    // Filename alias resolved, then an independent ordinary rename changes the selected name.
+    env._db.prepare("UPDATE files SET file_name='renamed.bin' WHERE id='one'").run();
+    env._db.prepare("UPDATE files SET file_name='one.bin' WHERE id='two'").run();
+    trace.faultAlias=null;
+    return r;
+  };
+  const r=await requestMove(moveBody,{ids:['one.bin']});
+  check('唯一别名读后并发换名，不误移动旧选择或新的同名者，不建目标marker',
+    unconfirmedMove(r,0,'file')&&r.body.changedId==='one.bin'&&trace.main.length<=1&&trace.markers===0&&
+    moveRow(env,'one').folder_path==='source'&&moveRow(env,'one').file_name==='renamed.bin'&&
+    moveRow(env,'two').folder_path==='source'&&moveRow(env,'two').file_name==='one.bin',
+    JSON.stringify({status:r.status,moved:r.body.moved,actualWrites:trace.main}));
+  env._db.close();
+}
+{
+  const {env,trace,moveBody}=await moveFixture();
+  trace.interleave={id:'one',apply(){env._db.prepare("UPDATE files SET file_name='one.bin' WHERE id='two'").run()}};
+  const r=await requestMove(moveBody,{ids:['one.bin']});
+  check('点读仍唯一、最终UPDATE前新增同名者必须原子阻止写入',
+    unconfirmedMove(r,0,'file')&&r.body.changedId==='one.bin'&&trace.main.join(',')==='one'&&trace.markers===0&&
+    ['one','two'].every(id=>moveRow(env,id).folder_path==='source')&&trace.kvWrites.length===0);
+  env._db.close();
+}
+{
+  const {env,trace,moveBody}=await moveFixture();
+  trace.interleave={id:'one',apply(){
+    env._db.prepare("INSERT INTO files(id,kv_key,storage,file_name,folder_path,uploaded_at) VALUES('one.bin','r2:one.bin','r2','different.txt','source',501)").run();
+  }};
+  const r=await requestMove(moveBody,{ids:['one.bin']});
+  check('裸别名解析后并发出现优先的精确ID，原子复核不再移动旧名称选择',
+    unconfirmedMove(r,0,'file')&&r.body.changedId==='one.bin'&&trace.main.join(',')==='one'&&trace.markers===0&&
+    moveRow(env,'one').folder_path==='source'&&moveRow(env,'one.bin').folder_path==='source');
+  env._db.close();
+}
+{
+  const {env,trace,moveBody}=await moveFixture();
+  env._db.prepare("INSERT INTO files(id,kv_key,storage,file_name,folder_path,uploaded_at) VALUES('third','r2:third','r2','one','source',500)").run();
+  trace.faultMain=async(id,work)=>id==='two'?undefined:work();
+  const r=await requestMove(moveBody,{ids:['one','two'],files:[{id:'one'},{metadata:{fileName:'one'}}]});
+  check('同文本明确两种模式保留目标顺序：前一项未知不会提前处理后一名称描述',
+    unconfirmedMove(r,1,'file')&&r.body.requested===3&&r.body.unconfirmedId==='two'&&trace.main.join(',')==='one,two'&&
+    moveRow(env,'one').folder_path===confirmedTarget&&moveRow(env,'third').folder_path==='source');
+  env._db.close();
+}
+{
+  const {env,trace,moveBody}=await moveFixture();
+  trace.faultMain=async(id,work)=>{if(id==='two'){await work();return undefined}return work()};
+  const r=await requestMove(moveBody,{ids:['one','r2:one','two','not-processed']});
+  check('重复别名不重复写；第二文件已执行但回执未知，计数仅含确定项且后续未试、不补标记',
+    unconfirmedMove(r,1,'file')&&r.body.requested===3&&r.body.duplicates?.join(',')==='r2:one'&&
+    r.body.notFound?.length===0&&r.body.unconfirmedId==='two'&&trace.main.join(',')==='one,two'&&trace.markers===0&&
+    ['one','two'].every(id=>moveRow(env,id).folder_path===confirmedTarget)&&trace.kvWrites.length===0);
   env._db.close();
 }
 
