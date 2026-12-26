@@ -299,10 +299,8 @@ async function readFrom(env, backend, fileKey) {
     if (backend === 'd1') return await readD1Thumb(env, fileKey);
 
     const record = await env.img_url.getWithMetadata(thumbKvKey(fileKey), { type: 'arrayBuffer' });
-    const value = record?.value;
-    if (!value) return null;
-    // KV returns an ArrayBuffer; compatible typed-array bindings expose the same backing type.
-    const buffer = value instanceof ArrayBuffer ? value : /** @type {ArrayBuffer} */ (value.buffer ?? value);
+    const buffer = thumbnailBuffer(record?.value);
+    if (!buffer) return null;
     return {
       body: buffer,
       contentType: record?.metadata?.contentType || 'image/webp',
@@ -312,6 +310,23 @@ async function readFrom(env, backend, fileKey) {
     console.warn('readThumb failed:', error?.message || error);
     return null;
   }
+}
+
+/** Buffered bindings must return only the visible bytes of a valid image payload.
+ * @param {unknown} value
+ * @returns {ArrayBuffer|null}
+ */
+function thumbnailBuffer(value) {
+  if (value instanceof ArrayBuffer) {
+    return value.byteLength > 0 && value.byteLength <= THUMB_MAX_BYTES ? value : null;
+  }
+  if (ArrayBuffer.isView(value) && value.buffer instanceof ArrayBuffer) {
+    const { buffer, byteOffset, byteLength } = value;
+    if (byteLength <= 0 || byteLength > THUMB_MAX_BYTES) return null;
+    return byteOffset === 0 && byteLength === buffer.byteLength
+      ? buffer : buffer.slice(byteOffset, byteOffset + byteLength);
+  }
+  return null;
 }
 
 /**
@@ -342,14 +357,10 @@ async function readD1Thumb(env, fileKey) {
       bytes[i] = byte;
     }
     buffer = bytes.buffer;
-  } else if (blob instanceof ArrayBuffer) {
-    buffer = blob;
-  } else if (ArrayBuffer.isView(blob) && blob.buffer instanceof ArrayBuffer) {
-    buffer = blob.byteOffset === 0 && blob.byteLength === blob.buffer.byteLength
-      ? blob.buffer : blob.buffer.slice(blob.byteOffset, blob.byteOffset + blob.byteLength);
   } else {
-    return null;
+    buffer = thumbnailBuffer(blob);
   }
+  if (!buffer) return null;
   return {
     body: buffer,
     contentType: row?.content_type || 'image/webp',

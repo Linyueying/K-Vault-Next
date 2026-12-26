@@ -383,6 +383,74 @@ console.log('\n[10] 后台保存校验：未绑定的后端必须被拒');
   } finally { _db.close(); }
 }
 
+// A normal registered source file, migrated D1 and KV, with only the
+// auxiliary object's binding wire shape substituted. No old keys are modified.
+for (const backend of ['kv','d1']) {
+  const { DB, _db } = makeMigratedEnv(), kv = makeKv();
+  const key = 'r2:ordinary-wire-'+backend+'.png', marker = 'thumb-wire-fixture-'+backend;
+  const get = kv.get.bind(kv);
+  kv.get = (name, options) => get(name, typeof options === 'string' ? { type: options } : options);
+  const env = { DB, img_url:kv };
+  try {
+    _db.prepare('INSERT INTO deployment_d1_upgrade(singleton,database_id,ready_at) VALUES(1,?,1)').run(marker);
+    await kv.put('config:d1-authority',JSON.stringify({databaseId:marker}));
+    await requireOperationalD1(env);
+    check(backend+' 普通原文件 D1 登记成功',(await registerFileRecord(env,key,{
+      fileName:'ordinary.png',fileSize:12,TimeStamp:1000,storageType:'r2',r2Key:key.slice(3),
+    })).ok);
+    await saveRuntimeConfig(env,'thumb',{backend});
+    check(backend+' 正常缩略图写入原后端',(await putThumb(env,key,Uint8Array.of(6,7))).backend===backend);
+    let wire, wireReads=0;
+    if (backend==='d1') {
+      const prepare=DB.prepare.bind(DB);
+      DB.prepare=sql=>{
+        const stmt=prepare(sql);
+        if(!sql.includes(`SELECT thumb, content_type FROM ${THUMB_D1_TABLE}`))return stmt;
+        return {bind(...args){
+          const bound=stmt.bind(...args);
+          return {async first(){wireReads++;const row=await bound.first();return row&&{...row,thumb:wire};}};
+        }};
+      };
+    } else {
+      const read=kv.getWithMetadata.bind(kv);
+      kv.getWithMetadata=async name=>{
+        const record=await read(name);
+        if(name!==thumbKvKey(key))return record;
+        wireReads++;
+        return {...record,value:wire};
+      };
+    }
+    const req = () => serveThumb({env,params:{path:key},
+      request:new Request('https://vault.example/thumb/'+encodeURIComponent(key)+'?thumbOnly=1')});
+    const backing=new Uint8Array(THUMB_MAX_BYTES+8);backing.set([6,7],2);
+    for(const [label,value,length] of [
+      ['完整小 ArrayBuffer',Uint8Array.of(6,7).buffer,2],
+      ['有偏移的字节视图',Uint8Array.of(42,6,7,43).subarray(1,3),2],
+      ['大 backing 中的合法小视图',backing.subarray(2,4),2],
+      ['精确达到512KiB',new Uint8Array(THUMB_MAX_BYTES).fill(7).buffer,THUMB_MAX_BYTES],
+      ...(backend==='d1'?[['合法 D1 数字数组',[6,7],2]]:[]),
+    ]){
+      wire=value;const before=wireReads;const response=await req();const output=new Uint8Array(await response.arrayBuffer());
+      check(backend+' '+label+' 只返回指定范围与准确长度',response.status===200 &&
+        response.headers.get('Content-Length')===String(length) && output.length===length &&
+        (length===2?output[0]===6&&output[1]===7:output[0]===7&&output[length-1]===7) &&
+        wireReads===before+1);
+    }
+    for(const [label,value] of [
+      ['空 ArrayBuffer',new ArrayBuffer(0)],
+      ['空字节视图',new Uint8Array([1]).subarray(0,0)],
+      ['超限 ArrayBuffer',new ArrayBuffer(THUMB_MAX_BYTES+1)],
+      ['超限字节视图',new Uint8Array(THUMB_MAX_BYTES+2).subarray(1)],
+      ['非二进制值','invalid-wire-value'],
+      ...(backend==='d1'?[['空数字数组',[]],['超限数字数组',Array(THUMB_MAX_BYTES+1).fill(1)]]:[]),
+    ]){
+      wire=value;const before=wireReads;const response=await req();
+      check(backend+' '+label+' 作为真实缩略图缺失返回404/no-store',response.status===404 &&
+        response.body===null && response.headers.get('Cache-Control')==='no-store' && wireReads===before+1);
+    }
+  } finally { _db.close(); }
+}
+
 /* ------------------------------------------------------------------ [11] */
 console.log('\n[11] 前端共享层：URL 转换与缩略图生成前检');
 {
