@@ -14,11 +14,11 @@
  * 一个房间可以传多个文件：发端逐文件调用本接口，最后一个带 final=1，
  * 房间从 uploading 翻到 uploaded，收端才开始逐文件下载。
  *
- * 门禁用 checkAirdropAccess（发端语义）：上传是写路径，访客发起权、每日
- * 次数必须在这里再校验一次，不能只依赖 create 时的那一次。
+ * 逐文件上传重查当前发端资格、房间身份和生命周期，但只在 create
+ * 成功创建新房间时消耗每日建房额度。文件仍有独立的 IP 限流和节点上限。
  */
 import {
-  checkAirdropAccess,
+  checkAirdropExistingSenderAccess,
   getSession,
   getSessionForDelivery,
   AIRDROP_CODE_PATTERN,
@@ -87,12 +87,10 @@ export async function onRequestPost(context) {
     return jsonResponse({ error: '请等待接收方输入连接码后再发送。', code: 'PAIRING_REQUIRED' }, 409);
   }
 
-  // 纵深防御：上传是"写"路径，必须再过一次发端门禁（总开关 / 节点 /
-  // 访客发起权 / 每日次数）。正常情况下持发端凭证的人必然是 create 时
-  // 通过门禁拿到的 token，这一步不会拦到任何人；但"只有 create 拦过一次"
-  // 不足以防住「token 被转发给未获授权者后由其代传」——
-  // 上传方是不是访客、当日额度还剩多少，只有在真正落地的这一刻才算得准。
-  const gate = await checkAirdropAccess(request, env);
+  // 纵深防御：即使房间身份和状态已确认，仍重新检查当前总开关、节点及
+  // 访客发起权限，不能用创建时的资格代替当前资格。这个已配对房间
+  // 不再重复占用每日建房名额，防止第一份或后续文件被误拒。
+  const gate = await checkAirdropExistingSenderAccess(request, env);
   if (!gate.allowed) {
     return jsonResponse(
       { error: gate.reason, code: gate.code, requireLogin: gate.status === 401 },
