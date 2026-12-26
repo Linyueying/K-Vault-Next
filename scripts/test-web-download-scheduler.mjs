@@ -546,6 +546,32 @@ test('ordinary local writer failure preserves the known save error in transfer f
   }
 });
 
+test('ordinary download reports a confirmed version change instead of an unrelated network failure', async () => {
+  const center = downloadHistory();
+  let version = 1;
+  const page = testPage({ path: '/admin/files', center, respond: req => {
+    // The same ordinary file is replaced between each HEAD and GET. Each reply
+    // is a complete valid representation with its own stable version.
+    if (req.method === 'GET') version++;
+    const bytes = Uint8Array.of(1, 2, 3, version);
+    const headers = { ETag: '"ordinary-v' + version + '"', 'Content-Length': String(bytes.length) };
+    return new Response(req.method === 'HEAD' ? null : bytes, { headers });
+  } });
+  const result = await page.run({ url: '/file/changing.bin', fileName: 'changing.bin',
+    accelerated: true, size: 4, file: { metadata: { storageType: 'r2', fileSize: 4 } } });
+  assert.equal(result.kind, 'failed');
+  assert.equal(result.error.kind, 'version');
+  assert.equal(result.error.message, '下载期间文件版本已改变');
+  assert.deepEqual(page.calls.map(call => call.method), ['HEAD', 'GET', 'HEAD', 'GET']);
+  assert.equal(page.anchors.length, 0);
+  assert.equal(page.objects.size, 0);
+  assert.equal(center.rows.length, 1);
+  assert.equal(center.rows[0].status, 'failed');
+  assert.notEqual(center.rows[0].progress, 100);
+  assert.equal(typeof center.rows[0].onRetry, 'function');
+  assert.match(center.rows[0].detail, /文件版本已改变.*刷新.*下载/);
+});
+
 test('an unknown length shows received bytes but never an invented total or completed progress', async () => {
   const center = downloadHistory();
   let accept;
