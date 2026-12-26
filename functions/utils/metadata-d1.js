@@ -804,7 +804,7 @@ export async function listFileRecords(env, options = {}) {
     };
   } catch (error) {
     console.warn('D1 listFileRecords failed:', error?.message || error);
-    return { rows: [], total: 0, error: error?.message };
+    return { rows: [], total: 0, error: options.prefix ? 'File list receipt unavailable' : error?.message };
   }
 }
 
@@ -1189,7 +1189,7 @@ export async function listFolderMarkers(env, { prefix = '', requireConfirmed = f
     };
   } catch (error) {
     console.warn('D1 listFolderMarkers failed:', error?.message || error);
-    return { folders: [], error: requireConfirmed ? 'Folder marker receipt unavailable' : error?.message };
+    return { folders: [], error: mustConfirm ? 'Folder marker receipt unavailable' : error?.message };
   }
 }
 
@@ -1300,7 +1300,7 @@ export async function folderFileCounts(env, options = {}) {
     return { folders };
   } catch (error) {
     console.warn('D1 folderFileCounts failed:', error?.message || error);
-    return { folders: {}, error: options.requireConfirmed ? 'Folder counts unavailable' : error?.message };
+    return { folders: {}, error: mustConfirm ? 'Folder counts unavailable' : error?.message };
   }
 }
 
