@@ -34,6 +34,7 @@ import {
 } from '../functions/utils/share-bundle.js';
 import { makeMigratedEnv } from './test-utils.mjs';
 import { onRequest as readShareInfo } from '../functions/api/share-info.js';
+import { parseBundleMember, resolveBundleMember } from '../functions/utils/bundle-member.js';
 import { onRequest as manageBundle } from '../functions/api/manage/share-bundle.js';
 import { ensureSchema } from '../functions/utils/schema.js';
 import { onRequest as rootMiddleware } from '../functions/_middleware.js';
@@ -202,9 +203,15 @@ async function checkFolderSnapshots() {
     env._db.prepare("UPDATE files SET folder_path = 'elsewhere' WHERE id = 'z'").run();
     const read = await readShareInfo({ env, request: new Request('https://local.test/api/share-info?b=snapshot') });
     const readBody = await read.json();
-    check('公开分享读取仍使用原 fileIds 协议，各实际成员可定位',
-      read.status === 200 && readBody.expectedCount === 4 &&
-      readBody.files.map(row => row.fileUrl).join(',') === expected.map(key => '/file/' + encodeURIComponent(key)).join(','));
+    const saved = await readBundle(env, 'snapshot');
+    const targets = readBody.files.map(row => parseBundleMember(row.fileUrl.slice('/file/'.length)));
+    const resolved = await Promise.all(targets.map(target => target && resolveBundleMember(env, saved, target)));
+    check('公开分享读取保持原 fileIds 顺序和实际成员定位，仅下发合集作用域地址',
+      read.status === 200 && readBody.expectedCount === 4 && readBody.files.length === 4 &&
+      targets.every((target, index) => target?.slug === 'snapshot' && target.kind === 's' && target.index === index) &&
+      resolved.every(hit => hit?.record?.metadata) &&
+      resolved.map(hit => hit?.kvKey).join(',') === expected.join(',') &&
+      readBody.files.every((row, index) => !row.fileUrl.includes(encodeURIComponent(expected[index]))));
     check('创建后成员固定，目录后续变化不改已保存的快照',
       persistedSnapshot(env).join(',') === expected.join(','));
     for (const id of ['😁', 'z-e', '\uE000', 'A-e']) seedFile(env, { id, folder: 'key-order' });
@@ -1024,9 +1031,10 @@ async function main() {
     check('保持原顺序和别名；跳过缺失及回收站记录',
       normal.response.status === 200 && normal.body.expectedCount === 6 &&
       normal.body.files.map(f => f.fileName).join(',') === 'second,restored,restored,broken');
-    check('沿用文件行的元数据和实际下载 URL 转换',
+    check('沿用真实文件行元数据，签发不包含独立文件键的成员地址',
       normal.body.files[1]?.fileType === 'audio' && normal.body.files[1]?.telegramChunked === true &&
-      normal.body.files[1]?.fileUrl === '/file/r2%3Afirst');
+      /^\/file\/__kvault_internal\/bundle\/batch-members\/s1\.[a-f0-9]{64}$/.test(normal.body.files[1]?.fileUrl) &&
+      !JSON.stringify(normal.body.files).includes('r2%3Afirst'));
     env._db.prepare('UPDATE files SET storage_extra = NULL, file_name = ? WHERE id = ?').run('updated', 'first');
     check('下次打开立即读取新名称，不复用旧结果', (await read()).body.files[1]?.fileName === 'updated');
     failBatch = true;
