@@ -46,7 +46,7 @@ function treeSlice(children, expanded, cap) {
 }
 
 /** Directory navigation is distinct from the row's disclosure action.
- * @param {{path:string,children:Map<string,FolderEntry[]>,expanded:Set<string>,cap:number,enter:(path:string,event:MouseEvent)=>void,toggle:(path:string)=>void,more:()=>void}} props */
+ * @param {{path:string,children:Map<string,FolderEntry[]>,expanded:Set<string>,cap:number,enter:(path:string,event:MouseEvent)=>void,toggle:(path:string)=>void,more:(event:MouseEvent)=>void}} props */
 function FolderTreePanel(props) {
   const {h,TransitionGroup} = (/** @type {any} */ (globalThis)).Vue;
   const marks = {
@@ -678,7 +678,19 @@ export const FilesView = {
             if(event.detail===0)void Vue.nextTick(()=>treeTrigger.value?.focus({preventScroll:true}));
           },
           toggle:path=>{const set=new Set(expanded.value);if(set.has(path))set.delete(path);else set.add(path);expanded.value=set;},
-          more:()=>{treeCap.value+=batch;}
+          more:event=>{
+            const offset=treeCap.value,trigger=event.currentTarget;
+            treeCap.value+=batch;
+            if(event.detail!==0)return;
+            const list=trigger.closest('.nf-tree-items');
+            // New rows precede the paging button, which may disappear entirely.
+            // Resume keyboard traversal at the first revealed folder, not the page.
+            void Vue.nextTick(()=>{
+              if(!treeOpen.value||treeCap.value!==offset+batch||!list?.isConnected||
+                (document.activeElement!==trigger&&document.activeElement!==document.body))return;
+              list.querySelectorAll('.nf-tree-row .nf-folder-destination')[offset]?.focus();
+            });
+          }
         }))
     ]);
     const compactPath = (path,category) => {

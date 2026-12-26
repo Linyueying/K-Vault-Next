@@ -2208,6 +2208,69 @@ test('browser: Files folder switcher shows hierarchy and separates opening a fol
   } finally {await browser.close();}
 });
 
+test('browser: directory switcher keyboard expansion focuses the first newly visible folder',
+  {skip:!enabled,timeout:35_000},async t=>{
+  const browser=await createBrowser();
+  try {
+    for(const [width,motion] of [[390,'no-preference'],[1440,'reduce']])await t.test(String(width),async()=>{
+      const {page,ctx,errors}=await pageFixture(browser,{width,theme:width===390?'dark':'light'});
+      try {
+        await page.emulateMedia({reducedMotion:motion});
+        page.setDefaultTimeout(5000);
+        const name=i=>'目录 '+String(i).padStart(3,'0');
+        const folders=Array.from({length:85},(_,i)=>({path:name(i+1),fileCount:0}));
+        await page.route('**/api/manage/folders',r=>r.fulfill({json:{folders}}));
+        const reads=[];
+        await page.route('**/api/manage/list?*',r=>{
+          reads.push(new URL(r.request().url()).searchParams.get('folder'));
+          return r.fulfill({json:{keys:[],after:null}});
+        });
+        await page.goto(origin+'/?view=files');
+        const trigger=page.locator('.nf-tree button.nf-nav-item');
+        await trigger.and(page.locator(':enabled')).waitFor();
+        await page.locator('.nf-sheet[aria-busy=false]').waitFor();
+        await trigger.press('Enter');
+        const panel=page.getByRole('navigation',{name:'切换目录'});
+        await panel.waitFor();
+        const before=reads.slice(),url=page.url(),more=panel.getByRole('button',{name:'显示更多目录',exact:true});
+        assert.equal(await panel.locator('.nf-tree-row').count(),40);
+        for(const i of [41,81]){
+          await more.press('Enter');
+          const first=panel.getByRole('button',{name:name(i),exact:true});
+          await first.waitFor();
+          assert.ok(await first.evaluate(el=>el===document.activeElement),
+            'the first revealed folder owns focus, including when the paging button disappears');
+          // The row's max-height enters from zero when motion is enabled.
+          // Verify scroll visibility once its real row transition has settled.
+          await panel.locator('.nf-tree-row:not(.nf-branch-enter-active):not(.nf-branch-enter-from)')
+            .filter({has:page.getByRole('button',{name:name(i),exact:true})}).waitFor();
+          assert.ok(await first.evaluate(el=>{
+            const row=el.getBoundingClientRect(),list=el.closest('.nf-tree-items').getBoundingClientRect();
+            return el===document.activeElement&&row.top>=list.top-1&&row.bottom<=list.bottom+1;
+          }),'the focused folder remains visible within the settled scroll window');
+          await page.keyboard.press('Tab');
+          assert.ok(await panel.getByRole('button',{name:name(i+1),exact:true}).evaluate(el=>el===document.activeElement),
+            'Tab proceeds through the newly revealed folders');
+          await page.keyboard.press('Shift+Tab');
+        }
+        await more.waitFor({state:'detached'});
+        assert.equal(await panel.locator('.nf-tree-row').count(),85);
+        assert.equal(page.url(),url,'expanding the visible slice must not navigate');
+        assert.deepEqual(reads,before,'expanding the visible slice must not read files');
+        await page.keyboard.press('Escape');
+        await panel.waitFor({state:'hidden'});
+        assert.ok(await trigger.evaluate(el=>el===document.activeElement));
+        await trigger.press('Enter');
+        await panel.waitFor();
+        await panel.getByRole('button',{name:name(81),exact:true}).press('Enter');
+        await page.waitForURL(u=>u.searchParams.get('folder')===name(81));
+        await panel.waitFor({state:'hidden'});
+        assert.deepEqual(errors,[]);
+      }finally{await ctx.close();}
+    });
+  }finally{await browser.close();}
+});
+
 test('browser: device theme switches immediately and survives reload',
   {skip:!enabled,timeout:35_000},async()=>{
   const browser=await createBrowser();
