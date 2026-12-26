@@ -48,7 +48,7 @@ npx wrangler pages dev ./ \
 
 与显式环境密钥相比，自动模式每个已准入的合集读取还要重新读取两项 KV 权威/维护标记并查询实际 D1 身份和密钥状态（本地回环夹具额外两次 KV 读取、两次 D1 查询，不跨请求缓存）。多路 Range 较多时应评估目标套餐配额和延迟，显式环境密钥可减少这部分读取。
 
-本地真实 Workerd 验收可运行 [合集密钥隔离演练](../scripts/verify/bundle-visitor-key-local.mjs)（`node scripts/verify/bundle-visitor-key-local.mjs`）。演练停止临时 Workerd 后复制完整 D1/KV/R2，再恢复至独立临时目录并核对原密钥、站点身份、票据和文件哈希，也核对初始化前的旧备份无法恢复后续票据。这是隔离的本地备份证据，并非真实 Cloudflare 资源、计费或远程恢复验收。
+本地真实 Workerd 验收可运行 [合集密钥隔离演练](../scripts/verify/bundle-visitor-key-local.mjs)（`node scripts/verify/bundle-visitor-key-local.mjs`；可另传准确前一版0044源码目录，先以真实旧版 Pages 初始化并备份，再用0045版迁移）。演练停止临时 Workerd 后复制完整 D1/KV/R2，再恢复至独立临时目录并核对原密钥、站点身份、票据和文件哈希，也核对初始化前的旧备份无法恢复后续票据。这是隔离的本地备份证据，并非真实 Cloudflare 资源、计费或远程恢复验收。
 
 Telegram 虚拟分片只有在保存分片凭据后才确认成功。D1 通过自动迁移的
 `telegram_upload_guards` 表协调分片、完成和取消；旧版 KV 兼容协议中，完成链接仍固定，

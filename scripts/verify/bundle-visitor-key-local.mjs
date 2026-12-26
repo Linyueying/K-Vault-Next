@@ -7,12 +7,25 @@ import {cp,mkdir,mkdtemp,rm,writeFile} from 'node:fs/promises';
 import {createRequire} from 'node:module';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
-import {fileURLToPath} from 'node:url';
+import {fileURLToPath,pathToFileURL} from 'node:url';
 const root=fileURLToPath(new URL('../..',import.meta.url));
+// Optional exact previous source enables a genuine prior-version site and
+// backup, instead of initializing the upgraded schema first.
+const previousRoot=process.argv[2]?resolve(process.argv[2]):null;
+let precedingVersions, currentVersions;
+if(previousRoot){
+  const preceding=await import(pathToFileURL(join(previousRoot,'functions/utils/schema.js')).href);
+  const current=await import(pathToFileURL(join(root,'functions/utils/schema.js')).href);
+  assert.equal(preceding.MIGRATIONS.at(-1).id,'0044_airdrop_room_quota');
+  assert.equal(current.MIGRATIONS.at(-1).id,'0045_bundle_visitor_key');
+  assert.deepEqual(current.MIGRATIONS.slice(0,-1),preceding.MIGRATIONS);
+  precedingVersions=preceding.MIGRATIONS.map(m=>m.id);
+  currentVersions=current.MIGRATIONS.map(m=>m.id);
+}
 const cli=resolve(process.env.KVAULT_WRANGLER_CLI || join(root,'node_modules/wrangler/bin/wrangler.js'));
 const {Miniflare}=createRequire(cli)('miniflare');
 const temp=await mkdtemp(join(tmpdir(),'kvault-bundle-key-'));
-const out=join(temp,'compiled'), origin='https://bundle-key-fixture.invalid';
+const out=join(temp,'compiled'),previousOut=join(temp,'compiled-previous'), origin='https://bundle-key-fixture.invalid';
 const user='synthetic-admin',pass='disposable-local-only-site-password';
 const secret=randomBytes(32).toString('hex');
 const group='synthetic visitor password';
@@ -37,10 +50,12 @@ async function copyState(from,to){
   await mkdir(to);
   for(const name of ['d1','kv','r2']) await cp(join(from,name),join(to,name),{recursive:true,errorOnExist:true,force:false});
 }
-async function start({explicit='',database=dbId,mode='',persistRoot=temp}={}) {
+async function start({explicit='',database=dbId,mode='',persistRoot=temp,previous=false}={}) {
   await stop();
+  const modulesRoot=previous?previousOut:out;
+  assert.ok(!previous || (previousRoot&&!mode));
   worker=new Miniflare({
-    modules:true,modulesRoot:out,rootPath:temp,scriptPath:join(out,mode?'fault-wrapper.js':'index.js'),
+    modules:true,modulesRoot,rootPath:temp,scriptPath:join(modulesRoot,mode?'fault-wrapper.js':'index.js'),
     modulesRules:[{type:'ESModule',include:['**/*.js']}],
     host:'127.0.0.1',cf:false,compatibilityDate:'2026-05-03',compatibilityFlags:['enable_request_signal'],
     bindings:{BASIC_USER:user,BASIC_PASS:pass,...(explicit?{FILE_URL_SECRET:explicit}:{}),
@@ -68,6 +83,16 @@ async function request(path,{method='GET',headers={},body,admin=false}={}) {
 }
 const db=()=>worker.getD1Database('DB');
 const keyRow=async()=> (await db()).prepare('SELECT * FROM bundle_visitor_key').first();
+const keyTablePresent=async()=>Boolean(await (await db()).prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='bundle_visitor_key'").first());
+const versions=async()=> (await (await db()).prepare('SELECT version FROM schema_migrations ORDER BY version').all()).results.map(row=>row.version);
+const definitionSnapshot=async()=>{
+  const current=await db();
+  return {
+    bundles:(await current.prepare('SELECT * FROM bundles ORDER BY slug').all()).results,
+    members:(await current.prepare('SELECT * FROM bundle_files ORDER BY bundle_slug,position,file_id').all()).results,
+    files:(await current.prepare('SELECT * FROM files ORDER BY id').all()).results,
+  };
+};
 const status=(res,code,label)=>assert.equal(res.status,code,label);
 const write=(body,admin=true)=>request(adminPath,{admin,method:'POST',body});
 const update=(slug,options={})=>write({action:'update',slug,title:'updated synthetic',...options});
@@ -93,10 +118,12 @@ async function upload(name,body,filePassword='') {
   assert.ok((await result.json())[0]?.src);
 }
 try {
-  execFileSync(process.execPath,[cli,'pages','functions','build','functions','--outdir',out,
+  const build=(source,destination)=>execFileSync(process.execPath,[cli,'pages','functions','build','functions','--outdir',destination,
     '--compatibility-date','2026-05-03','--compatibility-flag','enable_request_signal'],{
-    cwd:root,stdio:'inherit',env:{PATH:process.env.PATH,HOME:temp,XDG_CONFIG_HOME:join(temp,'config'),
+    cwd:source,stdio:'inherit',env:{PATH:process.env.PATH,HOME:temp,XDG_CONFIG_HOME:join(temp,'config'),
       CLOUDFLARE_CF_FETCH_ENABLED:'false',WRANGLER_SEND_METRICS:'false'}});
+  build(root,out);
+  if(previousRoot)build(previousRoot,previousOut);
   // Fault injection only in the disposable runtime wrapper, never production
   // source: intercept the actual D1 conditional UPDATE receipt before/after
   // executing it. All other D1 statements and real Pages admission are intact.
@@ -119,7 +146,7 @@ try {
       return product.fetch(request,{...env,DB},context);
     }};
   `);
-  await start({explicit:secret});
+  await start({explicit:secret,previous:Boolean(previousRoot)});
   let phase=(await (await request(upgrade,{admin:true})).json()).phase;
   assert.equal(phase,'idle');
   let s=await request(upgrade,{admin:true,method:'POST',body:{action:'start'}});status(s,200,'start takeover');
@@ -142,13 +169,28 @@ try {
   const explicitPath=await pathFor(explicit.clone(),'normal.txt'),explicitCookie=visitorCookie(explicit);
   assert.match(explicitPath,/\/s\d+\.[a-f0-9]{64}$/);
   await checkBytes(explicitPath,payload,{Cookie:explicitCookie});
-  await assertPending();
-  console.log('PASS real Workerd explicit config v1 with actual D1 takeover, uploads and scoped bytes; dedicated key pending');
-  // Snapshot the actual site before key initialization, including its old
-  // protected/public bundle records rather than synthesizing fresh data.
+  // Preserve the actual pre-initialization site and its existing public/
+  // protected definitions. With the preceding source, this backup genuinely
+  // predates the key table as well as the signing key.
   const beforeBackup=join(temp,'before-key-backup');
-  await stop();
-  await copyState(temp,beforeBackup);
+  if(previousRoot){
+    assert.equal(await keyTablePresent(),false);
+    assert.deepEqual(await versions(),precedingVersions);
+    const prior=await definitionSnapshot();
+    await stop();
+    await copyState(temp,beforeBackup);
+    await start({explicit:secret});
+    await checkBytes(explicitPath,payload,{Cookie:explicitCookie});
+    assert.deepEqual(await versions(),currentVersions);
+    assert.deepEqual(await definitionSnapshot(),prior);
+    await assertPending();
+    console.log('PASS actual old 0044 Pages -> 0045 Pages migration; full original ledger, bundle/file metadata/member order and explicit receipt/bytes retained; pending key only');
+  }else{
+    await assertPending();
+    await stop();
+    await copyState(temp,beforeBackup);
+  }
+  console.log('PASS real Workerd explicit config v1 with actual D1 takeover, uploads and scoped bytes; dedicated key pending');
 
   await start();
   status(await list('legacy-protected',groupHeader),503,'legacy protected pending');
@@ -234,8 +276,12 @@ try {
   await stop();
   await copyState(beforeBackup,beforeRestore);
   await start({persistRoot:beforeRestore});
-  await assertPending();
+  if(previousRoot){
+    assert.equal(await keyTablePresent(),false);
+    assert.deepEqual(await versions(),precedingVersions);
+  }else await assertPending();
   status(await list('legacy-protected',groupHeader),503,'pre-key backup cannot restore later grant');
+  if(previousRoot)assert.deepEqual(await versions(),currentVersions);
   status(await request(path,{headers:{Cookie:cookie}}),503,'old v2 unavailable before explicit initialization');
   await checkBytes(oldPublic,payload);
   await assertPending();
