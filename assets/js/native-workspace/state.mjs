@@ -181,14 +181,16 @@ export function createWorkspace(vue, win) {
 
   /** Short, non-sensitive feedback uses the existing polite capsule stack.
    * Return text only for an inline fallback, never announce a result twice.
-   * @param {string} text @param {'success'|'info'|'warn'|'error'} [tone] @returns {string} */
-  function feedback(text,tone='success') {
+   * @param {string} text @param {'success'|'info'|'warn'|'error'} [tone]
+   * @param {{duration?:number,onProgressReady?:(controls:{update:(message:string)=>void,dismiss:()=>void})=>void}} [opts]
+   * @returns {string} */
+  function feedback(text,tone='success',opts=undefined) {
     if (!admission || inactive || auth.checking || auth.covered) return '';
     try {
       if (!win.KVault?.showToast) return text;
       const dialogs=Array.from(win.document.querySelectorAll?.('dialog[open]')||[]).filter(el=>el.matches(':modal'));
       const dialog=/** @type {HTMLDialogElement|undefined} */ (dialogs.at(-1));
-      const shown=dialog?win.KVault.showToast(text,tone,{dialog}):win.KVault.showToast(text,tone);
+      const shown=dialog?win.KVault.showToast(text,tone,{dialog,...opts}):opts?win.KVault.showToast(text,tone,opts):win.KVault.showToast(text,tone);
       return shown===false?text:'';
     } catch { return text; }
   }

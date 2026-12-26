@@ -82,7 +82,19 @@ export function createFileSpecialties(ws,authority,state,transferCenter){
     const epoch=ws.auth.epoch,rev=revision,context=contextRevision,source=route();
     const same=()=>session()&&ws.auth.epoch===epoch&&revision===rev;
     const still=()=>same()&&known()&&context===contextRevision&&route().every((v,i)=>v===source[i]);
-    running=true;Object.assign(state,specialtyState(),{kind,total,status:'running',message:'等待服务器回执…'});
+    running=true;Object.assign(state,specialtyState(),{kind,total,status:'running'});
+    // Waiting status lives in the top capsule; the inline message is only the
+    // fallback when no capsule can be shown. Never report success early: the
+    // capsule text mirrors the same waiting/confirmed counts as before.
+    let progress=null,progressTried=false;
+    const note=text=>{
+      if(progress){progress.update(text);state.message='';return;}
+      if(progressTried){state.message=text;return;}
+      progressTried=true;
+      state.message=ws.feedback?.(text,'info',{duration:300000,onProgressReady:c=>{progress=c;}})??text;
+    };
+    const endProgress=()=>{progress?.dismiss();progress=null;};
+    note('等待服务器回执…');
     const transaction={same,still,send:(url,body)=>send(url,body,same)};
     let began=false;
     const live={task:/** @type {{finish?:(result:any)=>void}|null} */(null)};
@@ -90,7 +102,8 @@ export function createFileSpecialties(ws,authority,state,transferCenter){
       await run(transaction,(url,body)=>{began=true;return transaction.send(url,body);},()=>{
         if(track&&!live.task)live.task=transferCenter?.begin?.(track)||null;
         return live.task;
-      });
+      },note);
+      endProgress();
       if(!same())return false;
       live.task?.finish?.({status:'done',bytes:state.bytes,total:state.byteTotal,detail:state.message});
       state.status='done';
@@ -99,6 +112,7 @@ export function createFileSpecialties(ws,authority,state,transferCenter){
       }
       return true;
     }catch(e){
+      endProgress();
       const status=e instanceof OperationStop?e.status:began?'unknown':'rejected';
       const message=e instanceof OperationStop?e.message:'本次没有可核对的完成回执。';
       live.task?.finish?.({status:status==='rejected'?'failed':status==='paused'?'handed-off':'unknown',detail:same()?message:'会话已变化，请重新核对任务。'});
@@ -134,7 +148,7 @@ export function createFileSpecialties(ws,authority,state,transferCenter){
   /** @param {File} row */
   function moveR2(row){
     if(!authority.mayFile(row)||!mayMoveTelegram(row))return false;
-    return action('move-r2',1,async({still},request,begin)=>{
+    return action('move-r2',1,async({still},request,begin,note)=>{
       if(!still()||!authority.mayFile(row))throw new OperationStop('rejected','目标已变化，未提交。');
       let options;
       try{
@@ -159,6 +173,7 @@ export function createFileSpecialties(ws,authority,state,transferCenter){
           return;
         }
         state.message=b.bytes===b.total?'正在核对存储回执…':'正在移动到 R2…';
+        note(state.message);
         task?.update?.({bytes:b.bytes,total:b.total,detail:state.message});
       }
       throw new OperationStop('paused','已达到单次迁移步骤上限。已确认进度保留，请手动继续。');
@@ -169,7 +184,7 @@ export function createFileSpecialties(ws,authority,state,transferCenter){
     let targets;
     try{targets=planMixedSelection(snapshot);}catch{return false;}
     if(!targets.length||!snapshot.every(valid))return false;
-    return action('trash-mixed',targets.length,async({still},request)=>{
+    return action('trash-mixed',targets.length,async({still},request,_begin,note)=>{
       // Presentation only. The original selection and authority checks below
       // remain intact. A directory may start a long-running job: never hide it
       // or infer its contents from a prefix before its own exact receipt.
@@ -189,6 +204,7 @@ export function createFileSpecialties(ws,authority,state,transferCenter){
         }
         if(!isFile&&result.undo?.id!==cmd.body.operation)throw new OperationStop('unknown','目录回收回执不匹配，未提交余下条目。');
         state.confirmed++;state.undo=[...state.undo,result.undo];
+        if(state.confirmed<targets.length)note(`等待服务器回执… 已确认 ${state.confirmed} 项。`);
         if(!isFile&&still())state.preview=[...targets.slice(0,state.confirmed),...files];
       }
       state.message=`已确认将 ${state.confirmed} 项移入回收站。`;

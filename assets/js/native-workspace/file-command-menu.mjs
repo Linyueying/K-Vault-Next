@@ -12,6 +12,9 @@ const icons = {
   move:'M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-8l-2-3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z M12 10v6 M15 13l-3-3-3 3',
   cloud:'M12 13v8 M4 14.899A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 2.5 8.242 M8 17l4-4 4 4',
   trash:'M3 6h18 M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6 M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2',
+  share:'M12 3v12m0-12L8.5 6.5M12 3l3.5 3.5M5 13v7h14v-7',
+  select:'M4 12h.01m3 0 4 4 8-9M6 3h12a3 3 0 0 1 3 3v12a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3V6a3 3 0 0 1 3-3Z',
+  filter:'M3 4h7m4 0h7M3 12h5m4 0h9M3 20h9m4 0h5M14 2v4M8 10v4m8 4v4',
   hide:'M6 6l12 12 M18 6 6 18'
 };
 
@@ -39,7 +42,7 @@ function place(dialog,trigger) {
 }
 
 function navigate(event) {
-  if(!['ArrowDown','ArrowUp','End','Home'].includes(event.key))return;
+  if(event.defaultPrevented||!['ArrowDown','ArrowUp','End','Home'].includes(event.key))return;
   event.preventDefault();
   const buttons=Array.from(event.currentTarget.querySelectorAll('button:enabled'));
   const i=buttons.indexOf(event.target), n=buttons.length;
@@ -63,8 +66,9 @@ export function useFileCommandMenu({h,shallowRef,onBeforeUnmount},admitted) {
   /** @param {string} key @param {string} label @param {()=>boolean} allowed
    * @param {()=>object[]} commands @param {any} [content] Optional trigger glyph.
    * @param {boolean} [disabled] Whether the trigger can open.
+   * @param {()=>any} [controls] Optional in-menu display controls; command rows still own dismissal.
    * @returns {any[]} Trigger followed by its open dialog, if any. */
-  function render(key,label,allowed,commands,content='···',disabled=false) {
+  function render(key,label,allowed,commands,content='···',disabled=false,controls) {
     const owner=active.value, expanded=owner?.key===key;
     const trigger=h('button',{key,type:'button',class:'nf-more','aria-label':label,'aria-haspopup':'dialog',
       disabled,'aria-expanded':String(expanded),'aria-controls':expanded?'nf-file-commands':undefined,
@@ -129,7 +133,7 @@ export function useFileCommandMenu({h,shallowRef,onBeforeUnmount},admitted) {
     return [trigger,h('dialog',{key:owner.instance,class:'file-action-dialog kv-command-surface',id:'nf-file-commands','aria-label':label,
       onVnodeMounted:open,onVnodeBeforeUnmount:()=>{if(current())close();},onClose:()=>{if(current()&&!owner.closing)close(true);},
       onKeydown:navigate,onCancel:dismiss,onClick:e=>{if(e.target===e.currentTarget)dismiss(e);}},
-      [h('div',{class:'file-action-body'},groups)])];
+      [h('div',{class:'file-action-body'},[controls?.(),...groups])])];
   }
   return {render,close};
 }
