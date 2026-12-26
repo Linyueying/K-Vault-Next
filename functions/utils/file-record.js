@@ -940,12 +940,18 @@ export async function listRecordsInFolder(env, folderPath, includeSubfolders = f
     }
     // 勾选子目录时不加条件 —— 涵盖全部文件
   } else if (includeSubfolders) {
-    sql += " AND (folder_path = ? OR folder_path LIKE ? ESCAPE '\\')";
-    params.push(normalized, escapeLikePath(normalized) + '/%');
     if (scoped) {
+      sql += " AND (folder_path = ? OR folder_path LIKE ? ESCAPE '\\')";
+      params.push(normalized, escapeLikePath(normalized) + '/%');
       // SQLite LIKE folds ASCII case. Public folder access must not include a differently cased sibling.
       sql += ' AND (folder_path = ? OR substr(folder_path,1,length(?)) = ? COLLATE BINARY)';
       params.push(normalized,normalized + '/',normalized + '/');
+    } else {
+      // Management creation receipts and member lists both describe the
+      // literal directory tree, not a case-folded sibling. In BINARY order
+      // '/' and '0' are adjacent, so this range is the literal prefix boundary.
+      sql += ' AND (folder_path = ? COLLATE BINARY OR (folder_path >= ? COLLATE BINARY AND folder_path < ? COLLATE BINARY))';
+      params.push(normalized, normalized + '/', normalized + '0');
     }
   } else {
     sql += ' AND folder_path = ?';

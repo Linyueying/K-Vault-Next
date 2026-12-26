@@ -483,6 +483,75 @@ async function checkConfirmedManagementBundleList() {
     old.body.bundles?.[0]?.slug==='legacy-live');
 }
 
+// The same D1 directory predicate supplies both ordinary management live
+// creation receipts and subsequent member display. These are legitimate
+// administrator requests to isolated rows, not public member lookups.
+async function checkLiteralManagementLiveFolderScope() {
+  console.log('[O] 普通管理实时目录：按字面路径、大小写和分隔符确认成员');
+  const { env, trace } = await makeSnapshotEnv();
+  env.BASIC_USER='fixture-admin';env.BASIC_PASS='fixture-pass';env.DISABLE_RATE_LIMIT='true';
+  const folder='Media%_中';
+  const files=[
+    ['exact',folder],['child',folder+'/子'],['case-exact','media%_中'],['case-child','media%_中/子'],
+    ['wildcard','MediaAB中/子'],['sibling',folder+'0/子'],['unicode-neighbor',folder+'间/子'],
+    ['root-null',null],['root-empty',''],['case-empty-neighbor','empty%_中/子'],
+    ['trashed',folder+'/子'],['marker',folder],['unnamed',folder+'/子'],
+  ];
+  for(const [i,[id,path]] of files.entries()){
+    seedFile(env,{id,folder:path,name:id==='unnamed'?'':id+'.txt'});
+    env._db.prepare('UPDATE files SET uploaded_at=? WHERE id=?').run(1000+i,id);
+  }
+  env._db.prepare("UPDATE files SET trashed_at=1000 WHERE id='trashed'").run();
+  env._db.prepare("UPDATE files SET is_folder=1 WHERE id='marker'").run();
+  await env.img_url.put('r2:only-legacy','fixture-bytes',{metadata:{fileName:'legacy.txt',folderPath:folder,TimeStamp:1100}});
+  const beforeFiles=JSON.stringify(env._db.prepare('SELECT * FROM files ORDER BY id').all());
+  const send=async(path,handler,body)=>{
+    const request=new Request('https://synthetic.invalid'+path,{
+      method:body?'POST':'GET',
+      headers:{Authorization:'Basic '+btoa('fixture-admin:fixture-pass'),'Content-Type':'application/json'},
+      ...(body?{body:JSON.stringify(body)}:{})
+    });
+    const ctx={env,request,data:{}};ctx.next=()=>handler(ctx);
+    const response=await rootMiddleware({...ctx,next:()=>manageMiddleware[0]({...ctx,next:()=>manageMiddleware[1](ctx)})});
+    return {status:response.status,body:await response.json(),cache:response.headers.get('Cache-Control')};
+  };
+  const cases=[
+    ['literal-live',folder,true,['child','exact']],
+    ['literal-exact',folder,false,['exact']],
+    ['literal-case','media%_中',true,['case-child','case-exact']],
+    ['literal-empty','Empty%_中',true,[]],
+    ['literal-root','',false,['root-empty','root-null']],
+    ['literal-root-all','',true,files.slice(0,10).map(([id])=>id).reverse()]
+  ];
+  for(const [slug,folderPath,includeSubfolders,expected] of cases){
+    const created=await send('/api/manage/share-bundle',manageBundle,{slug,folderPath,includeSubfolders,live:true});
+    const persisted=env._db.prepare('SELECT type,folder_path,include_subfolders FROM bundles WHERE slug=?').get(slug);
+    check('管理创建 '+slug+' → 确切实时成员数、保持已确认原合集范围、不存固定成员',
+      created.status===200&&created.body.success===true&&created.body.type==='folder'&&
+      created.body.fileCount===expected.length&&created.body.scanned===expected.length&&created.body.fileIds?.length===0&&
+      persisted?.type==='folder'&&(persisted.folder_path||'')===folderPath&&Boolean(persisted.include_subfolders)===includeSubfolders&&
+      !env._db.prepare('SELECT 1 FROM bundle_files WHERE bundle_slug=?').get(slug),
+      JSON.stringify({status:created.status,count:created.body.fileCount,expected:expected.length,persisted}));
+  }
+  const persisted=()=>JSON.stringify({files:env._db.prepare('SELECT * FROM files ORDER BY id').all(),
+    bundles:env._db.prepare('SELECT * FROM bundles ORDER BY slug').all(),members:env._db.prepare('SELECT * FROM bundle_files').all()});
+  const beforeList=persisted();
+  const listed=await send('/api/manage/share-bundles?includeStats=1',listManagementBundles);
+  for(const [slug,, ,expected] of cases){
+    const bundle=listed.body.bundles?.find(x=>x.slug===slug);
+    check('管理列表 '+slug+' → 文件、顺序、实际计数均与字面目录树一致',
+      listed.status===200&&bundle?.fileCount===expected.length&&
+      bundle?.files.map(f=>f.fileName).join(',')===expected.map(id=>id+'.txt').join(','),
+      JSON.stringify({status:listed.status,actual:bundle?.files.map(f=>f.fileName),expected}));
+  }
+  check('管理实时总数与真实成员一致，零旧KV扫、历史记录不变、GET不写入',
+    listed.status===200&&listed.body.source==='d1'&&listed.body.count===cases.length&&
+    listed.body.stats?.totalFiles===cases.reduce((n,[,, ,expected])=>n+expected.length,0)&&
+    trace.lists===0&&JSON.stringify(env._db.prepare('SELECT * FROM files ORDER BY id').all())===beforeFiles&&
+    persisted()===beforeList&&env.img_url._map.get('r2:only-legacy')?.value==='fixture-bytes');
+  env._db.close();
+}
+
 // Keep the metadata source selected by the management list. A slow D1
 // statement can outlive the short-lived, non-authoritative marker memo.
 async function checkManagementBundleMemberSource() {
@@ -1122,6 +1191,7 @@ async function main() {
   await checkBoundFolderSnapshotAfterAdmission();
   await checkConfirmedManagementBundleList();
   await checkManagementBundleMemberSource();
+  await checkLiteralManagementLiveFolderScope();
 
   await checkBundleReadSnapshots();
   await checkBundleWriteReceipts();
