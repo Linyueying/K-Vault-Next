@@ -348,12 +348,16 @@ export async function onRequestGet(context) {
     response.headers.set('Cache-Control', 'no-store, max-age=0');
     return response;
   };
-  const d1Stats = await listFolderStats(env, { storage: storageFilter, requireConfirmed: required }).catch(error => {
+  const d1Stats = await listFolderStats(env, { storage: storageFilter, requireConfirmed: required, includeConfirmedMarkers: required }).catch(error => {
     if (!required) throw error;
     return { folders: {}, disabled: true, error: 'Folder counts unavailable' };
   });
   if (required && (d1Stats.disabled || d1Stats.error !== undefined)) return unavailable();
   if (!d1Stats.disabled && !d1Stats.error) {
+    if (required) {
+      if (!('confirmedMarkers' in d1Stats) || !Array.isArray(d1Stats.confirmedMarkers)) return unavailable();
+      return baseResponse(nodesFromFolderMap(d1Stats.folders, d1Stats.confirmedMarkers));
+    }
     const markers = await listMarkers(env, { requireConfirmed: required }).catch(error => {
       if (!required) throw error;
       return { folders: [], disabled: true, error: 'Folder markers unavailable' };
