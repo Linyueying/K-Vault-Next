@@ -60,7 +60,7 @@ function d1Mock(db, sizeAfter) {
   const wrap = (sql, params = []) => ({
     bind(...args) { return wrap(sql, args); },
     async first() { const r = db.prepare(sql).get(...params); return r === undefined ? null : r; },
-    async all() { return { results: db.prepare(sql).all(...params) }; },
+    async all() { return { success: true, results: db.prepare(sql).all(...params) }; },
     execute() {
       const info = db.prepare(sql).run(...params);
       // 真实 D1 只在 meta.changes 里给行数（顶层没有 changes）——
