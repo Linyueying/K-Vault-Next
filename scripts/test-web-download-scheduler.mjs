@@ -414,6 +414,27 @@ test('admin file and collection actions reuse the scheduler; native handoffs sta
   assert.equal(anchors.length, 2);
 });
 
+test('ordinary native handoffs keep a listed empty file distinct from an unknown size', async () => {
+  const center = downloadHistory();
+  const page = testPage({ path: '/admin/files', center });
+  for (const [name, metadata, expected] of [
+    ['empty.bin', { storageType: 'r2', fileSize: 0 }, 0],
+    ['empty-text.bin', { storageType: 's3', fileSize: '0' }, 0],
+    ['known.bin', { storageType: 'r2', fileSize: 42 }, 42],
+    ['unknown.bin', { storageType: 'r2' }, null],
+    ['unset.bin', { storageType: 'r2', fileSize: null }, null],
+  ]) {
+    // Some callers supply size: 0 to mean that no length has been established.
+    const result = await page.run({ url: '/file/' + name, fileName: name, size: 0, file: { metadata } });
+    assert.equal(result.kind, 'handed-off');
+    const row = center.rows.at(-1);
+    assert.deepEqual([row.name, row.total, row.status, row.progress], [name, expected, 'handed-off', null]);
+    assert.match(row.detail, /浏览器下载记录/);
+  }
+  assert.deepEqual(page.anchors.map(a => a.download), ['empty.bin', 'empty-text.bin', 'known.bin', 'unknown.bin', 'unset.bin']);
+  assert.equal(page.calls.length, 0, 'no extra network request or completion claim for a native handoff');
+});
+
 test('the admin card cannot finish until the file writer closes; switching sections sends no requests', async () => {
   const center = downloadHistory();
   let picked = 0, closing, release;

@@ -2253,6 +2253,14 @@
     return Number.isSafeInteger(size) && size >= 0 ? size : 0;
   }
 
+  // The transport uses 0 as an unknown-size hint. Presentation can preserve an
+  // explicitly listed empty file without claiming that the browser saved it.
+  function listedDownloadTotal(input) {
+    var size = listedDownloadSize(input);
+    var listed = input.file?.metadata?.fileSize;
+    return size > 0 || listed === 0 || listed === "0" ? size : null;
+  }
+
   // A cheap eligibility check for showing the optional control, not proof of
   // support. Only the real transferable-stream handshake can establish that.
   function canOfferTelegramLive() {
@@ -2330,7 +2338,7 @@
       get removed() { return removed; },
       queue: function () {
         queued = true;
-        publish("begin", { kind: "download", name: name, status: "queued", total: listedDownloadSize(input) || null,
+        publish("begin", { kind: "download", name: name, status: "queued", total: listedDownloadTotal(input),
           detail: "等待前面的文件", onCancel: function () { discard("已从队列移除，未开始下载"); } });
       },
       discard: discard,
@@ -2340,7 +2348,7 @@
           publish("update", { status: "running", detail: detail, onCancel: null });
         } else {
           queued = false;
-          publish("begin", { kind: "download", name: name, status: "running", total: listedDownloadSize(input) || null, detail: detail });
+          publish("begin", { kind: "download", name: name, status: "running", total: listedDownloadTotal(input), detail: detail });
         }
       },
       started: function (job) {
