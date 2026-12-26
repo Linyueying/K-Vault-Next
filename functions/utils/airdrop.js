@@ -260,16 +260,11 @@ export async function isGuestRequest(request, env) {
 }
 
 /**
- * 发端门禁：这个请求能不能**发起/发送**一次投递（create）。
- *
- * 检查顺序是「便宜的先做」：功能总开关 → 节点可用性 → 访客权限 → 每日次数。
- *
- * ⚠️ 本函数是**发端语义**。收端加入（join）请用 checkAirdropReceiveAccess ——
- * 访客能不能当收端由独立开关 guestReceiveAllowed 决定，与这里的
- * guestAllowed（访客能否发起）不是一回事。曾经 join 复用了本函数，
- * 导致授权用户开的房间、访客扫码也收不了文件。
+ * Shared sender eligibility, including current guest policy. Existing rooms
+ * still need this check after their sender capability and lifecycle checks.
+ * @param {Request} request @param {AirdropEnv} env
  */
-export async function checkAirdropAccess(request, env) {
+async function checkAirdropSenderEligibility(request, env) {
   const cfg = await getAirdropConfig(env);
   if (!cfg.enabled) {
     return { allowed: false, status: 403, code: 'AIRDROP_DISABLED', reason: '隔空投送已关闭' };
@@ -295,7 +290,18 @@ export async function checkAirdropAccess(request, env) {
     };
   }
 
-  const ip = getClientIp(request);
+  return { allowed: true, isGuest, ip: getClientIp(request), config: cfg, nodes };
+}
+
+/**
+ * Can this request create a new room? The daily limit measures created rooms,
+ * not files in the manifest, and is independent of the receive capability.
+ * @param {Request} request @param {AirdropEnv} env
+ */
+export async function checkAirdropAccess(request, env) {
+  const eligible = await checkAirdropSenderEligibility(request, env);
+  if (!eligible.allowed) return eligible;
+  const {ip, config: cfg} = eligible;
   const used = await readDailyCount(env, ip);
   if (used >= cfg.dailyLimit) {
     return {
@@ -309,8 +315,8 @@ export async function checkAirdropAccess(request, env) {
   // 本地同步占坑：KV 的"读-判定-写"不是原子的，并发请求会读到同一个旧值
   // 一起放行（实测限额 3 时并发 12 个全部成功）。这里在任何 await 之后、
   // 但在**返回放行之前**完成一次同步判定与占用，把同一瞬间的一批收掉。
-  // 注意：仅**发端**（create/upload）消耗额度，收端走
-  // checkAirdropReceiveAccess，不会走到这里。
+  // 只在创建新房间时占位。已建房间的逐文件上传以及接收不是新的
+  // 创建请求，仍由各自现有权限/状态/限流门禁处理。
   const claim = claimDailySlot(ip, cfg.dailyLimit);
   if (!claim.allowed) {
     return {
@@ -321,7 +327,17 @@ export async function checkAirdropAccess(request, env) {
     };
   }
 
-  return { allowed: true, isGuest, ip, config: cfg, nodes };
+  return eligible;
+}
+
+/**
+ * Uploading another file in a room must not claim another room-creation slot.
+ * Only call after verifying the actual room's sender token and current state;
+ * the upload handler still checks the selected backend, byte limits and IP rate.
+ * @param {Request} request @param {AirdropEnv} env
+ */
+export function checkAirdropExistingSenderAccess(request, env) {
+  return checkAirdropSenderEligibility(request, env);
 }
 
 /**
