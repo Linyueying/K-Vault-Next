@@ -2,18 +2,12 @@
 import { d1Unavailable, isD1Required } from './d1-authority.js';
 import { shareMutationChanged, shareResponseUnconfirmed } from './share-mutation.js';
 /**
- * Share options for the browser upload path.
+ * Shared password, expiry and short-link options for browser and v1 uploads
+ * and for management of existing file shares.
  *
- * `/api/v1/upload` already supports `expires_in` / `password` /
- * `max_downloads` / `slug`, but it applies them itself *after* delegating the
- * actual upload to `functions/upload.js`. The browser upload route (`POST
- * /upload`) had no way to set them at all, so files uploaded from the web UI
- * could never be time-limited, password protected, download capped, or given a
- * custom `/s/:slug` short link.
- *
- * This module holds the shared helpers so both paths write exactly the same
- * metadata shape. `functions/file/[id].js` enforces those fields on every read,
- * so nothing here needs to change the read path.
+ * Download-count limits are retired. Historical quota/count columns remain
+ * for migration and data compatibility, but share reads do not enforce or
+ * increment them, and new share options do not apply submitted download-count limits.
  *
  * @module share-options
  */
