@@ -5,7 +5,7 @@
  *   [1] 并发 N 个 create，恰好放行 dailyLimit 次、其余 429
  *   [2] 顺序请求正常耗尽额度并在超额后返回 429
  *   [3] 不同 IP 互不影响额度
- *   [4] 建房间写入 D1 失败时归还额度（releaseDailySlot），下一次请求仍可成功
+ *   [4] 建房间 D1 未提交时事务不扣额度，下一次请求仍可成功
  *   [5] 同一 IP 发起额度耗尽后，收端 join 仍不受影响
  *   [6] DISABLE_RATE_LIMIT=true 时每日额度依然独立生效（第 2 次返回 429）
  *   [7] 已准入且完成配对的房间可传多个文件，只计一次建房名额；后续政策/角色/房龄门禁不变
@@ -79,7 +79,11 @@ function makeEnv(extra = {}) {
   };
 }
 
+const authorityReady = new WeakMap();
 async function postCreate(env, ip) {
+  if (!authorityReady.has(env)) authorityReady.set(env,
+    seedExplicitDedupAuthority(env._db,env.img_url,'local-room-fixture'));
+  await authorityReady.get(env);
   return createPost(ctx(env, req('/api/airdrop/create', {}, ip, { method: 'POST' })));
 }
 
@@ -131,7 +135,7 @@ console.log('\n[3] 不同 IP 互不影响额度');
   }
 }
 
-console.log('\n[4] 建房间失败时归还额度（releaseDailySlot）');
+console.log('\n[4] 建房间失败时事务不扣额度');
 {
   resetConfigCache();
   const env = makeEnv({ AIRDROP_DAILY_LIMIT: '1' });
@@ -149,9 +153,9 @@ console.log('\n[4] 建房间失败时归还额度（releaseDailySlot）');
   const after = await postCreate(env, '15.0.0.1');
   info(`故障→${failed.status}，重试→${retry.status}，再试→${after.status}`);
   if (failed.status >= 500 && retry.status === 200 && after.status === 429) {
-    ok('建房间失败后正确归还额度，重试成功且随后限额生效');
+    ok('建房间未提交不占额度，重试成功且随后限额生效');
   } else {
-    bad(`额度归还异常：failed=${failed.status}, retry=${retry.status}, after=${after.status}`);
+    bad(`事务额度异常：failed=${failed.status}, retry=${retry.status}, after=${after.status}`);
   }
 }
 
@@ -231,7 +235,9 @@ for(const limit of [1,2]){
     assert.deepEqual(writes,['fixture 0','fixture 1','fixture 2']);
     assert.equal((await file(room,room.senderToken,'already-sent')).status,409);
     const quotaKey='airdrop:count:'+ip+':'+new Date().toISOString().slice(0,10);
-    assert.equal(env.img_url.store.get(quotaKey),'1','exactly one created room, not three file uploads');
+    assert.equal(env.img_url.store.get(quotaKey),undefined,'new room counts must not mirror to legacy KV');
+    assert.deepEqual(env._db.prepare('SELECT legacy_floor,created FROM airdrop_room_daily').all().map(x=>({...x})),
+      [{legacy_floor:0,created:1}],'exactly one created room, not three file uploads');
     if(limit===2){
       const next=await actual('/api/airdrop/create',createPost,null);assert.equal(next.status,200);
       const expired=await next.json();env._db.prepare('UPDATE airdrop_sessions SET expires_at=1 WHERE code=?').run(expired.code);

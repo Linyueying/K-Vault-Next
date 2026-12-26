@@ -8,12 +8,16 @@ import { onRequestPost as cancel } from '../functions/api/airdrop/cancel.js';
 import { assessAirdropFiles } from '../functions/utils/airdrop-risk.js';
 import { cleanupExpired, writeTempFile } from '../functions/utils/airdrop.js';
 import { makeMigratedEnv } from './test-utils.mjs';
+import { seedExplicitDedupAuthority } from './fixtures/explicit-dedup-authority.mjs';
 
 let reads = 0;
 const deleted = [];
 const stored = [];
+const kv=new Map();
 const env = {
   ...makeMigratedEnv(),
+  img_url:{async get(key,opts){const value=kv.get(key)??null;return value!==null&&(opts==='json'||opts?.type==='json')?JSON.parse(value):value;},
+    async put(key,value){kv.set(key,value);},async delete(key){kv.delete(key);}},
   AIRDROP_ENABLED: 'true',
   AIRDROP_GUEST_ALLOWED: 'true',
   AIRDROP_GUEST_RECEIVE_ALLOWED: 'true',
@@ -27,6 +31,8 @@ const env = {
     async delete(key) { deleted.push(key); }
   }
 };
+
+await seedExplicitDedupAuthority(env._db,env.img_url,'airdrop-pairing-fixture');
 
 function call(handler, params = {}, body, ip = '203.0.113.12', headers = {}) {
   const url = new URL('https://example.com/api/airdrop/test');

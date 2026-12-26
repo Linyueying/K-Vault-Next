@@ -1003,6 +1003,23 @@ const M0043_BUNDLE_MUTATION_GENERATION = [
     (length(mutation_generation)=32 AND mutation_generation NOT GLOB '*[^0-9a-f]*'))`,
 ];
 
+// A room debit and room creation are one transaction; no raw source IP is stored.
+const M0044_AIRDROP_ROOM_QUOTA = [
+  `CREATE TABLE IF NOT EXISTS airdrop_room_daily (
+    quota_day TEXT NOT NULL,
+    subject TEXT NOT NULL,
+    legacy_floor INTEGER NOT NULL CHECK (legacy_floor >= 0),
+    created INTEGER NOT NULL CHECK (created >= 0),
+    PRIMARY KEY (quota_day, subject)
+  )`,
+  `CREATE TRIGGER IF NOT EXISTS prune_airdrop_room_daily AFTER INSERT ON airdrop_room_daily BEGIN
+    DELETE FROM airdrop_room_daily WHERE rowid IN (
+      SELECT rowid FROM airdrop_room_daily WHERE quota_day < date(NEW.quota_day, '-1 day')
+      ORDER BY quota_day, subject LIMIT 32
+    );
+  END`,
+];
+
 export const MIGRATIONS = [
   { id: '0001_files', statements: M0001_FILES },
   {
@@ -1103,6 +1120,7 @@ export const MIGRATIONS = [
   { id: '0043_bundle_mutation_generation',
     guard: { type: 'column', table: 'bundles', column: 'mutation_generation' },
     atomic: true, statements: M0043_BUNDLE_MUTATION_GENERATION },
+  { id: '0044_airdrop_room_quota', atomic: true, statements: M0044_AIRDROP_ROOM_QUOTA },
 ];
 
 /**
