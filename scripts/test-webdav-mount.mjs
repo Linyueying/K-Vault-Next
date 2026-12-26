@@ -5,6 +5,8 @@ import { onRequestDelete as deleteFolder } from '../functions/api/manage/folders
 import { upsertFolderMarker, moveFolderTree, putFileRecord } from '../functions/utils/metadata-d1.js';
 import { installFixedLengthStream, makeMigratedEnv } from './test-utils.mjs';
 import { davPutFile } from '../functions/utils/webdav-server.js';
+import { requireOperationalD1 } from '../functions/utils/d1-authority.js';
+import { invalidateRuntimeConfigCache } from '../functions/utils/runtime-config.js';
 
 const origin = 'https://vault.example';
 const auth = 'Basic ' + btoa('backup:example-password');
@@ -483,4 +485,111 @@ assert.ok(env._db.prepare("SELECT id FROM files WHERE id = 'folder:Parent/disjoi
 assert.equal((await select('')).status, 'library');
 await expectStatus(call('PROPFIND', '/dav/'), 207);
 env._db.close();
+// Telegram PUT/COPY share the channel cooldown with the upload handlers.
+// Use a migrated, explicitly ready D1 and only local simulated provider calls.
+{
+  const tg = makeMigratedEnv();
+  const chat = '-100123456789';
+  const bytes = Uint8Array.of(1, 2, 3);
+  const kv = new Map([['config:d1-authority', { databaseId: 'dav-cooldown-fixture' }]]);
+  tg._db.prepare(`INSERT INTO deployment_d1_upgrade (singleton, database_id, state, ready_at)
+                  VALUES (1, ?, '{}', 1)`).run('dav-cooldown-fixture');
+  Object.assign(tg, {
+    WEBDAV_SERVER_ENABLED: 'true', WEBDAV_SERVER_USERNAME: 'backup',
+    WEBDAV_SERVER_PASSWORD: 'example-password', WEBDAV_SERVER_BACKEND: 'telegram',
+    TG_BOT_TOKEN: '123456:LOCAL_FIXTURE_ONLY', TG_CHAT_ID: chat,
+    CUSTOM_BOT_API_URL: 'https://dav-fixture.invalid', TG_API_BASE: 'https://dav-fixture.invalid',
+    KV_LEGACY_WRITE: 'false', TELEGRAM_METADATA_MODE: 'on',
+    img_url: {
+      async get(key) { return kv.get(key) ?? null; },
+      async getWithMetadata() { return { value: null, metadata: null }; },
+      async put(key, value) { kv.set(key, value); },
+      async delete(key) { kv.delete(key); },
+      async list() { return { keys: [], list_complete: true }; },
+    },
+  });
+  await requireOperationalD1(tg);
+  invalidateRuntimeConfigCache();
+  const originalFetch = globalThis.fetch;
+  const originalNow = Date.now;
+  let now = Date.now();
+  let sends = 0;
+  let deletions = 0;
+  let rejectSend = false;
+  const tgCall = (method, path, options) => dav({ env: tg, request: request(method, path, options), waitUntil() {} });
+  const put = (name, body = bytes) => tgCall('PUT', '/dav/' + name, {
+    body, headers: { 'Content-Type': 'application/octet-stream' },
+  });
+  const copy = name => tgCall('COPY', '/dav/ordinary.bin', { headers: { Destination: '/dav/' + name } });
+  const row = name => tg._db.prepare('SELECT * FROM files WHERE file_name = ? AND trashed_at IS NULL').get(name);
+  const rateLimit = async (pending, seconds) => {
+    const result = await expectStatus(pending, 429);
+    assert.equal(result.headers.get('Retry-After'), String(seconds));
+    assert.equal(result.headers.get('Cache-Control'), 'no-store');
+    assert.equal(result.headers.get('DAV'), '1, 2');
+    assert.equal(result.headers.has('WWW-Authenticate'), false);
+  };
+  try {
+    Date.now = () => now;
+    globalThis.fetch = async (url, init) => {
+      const target = new URL(String(url));
+      assert.equal(target.host, 'dav-fixture.invalid');
+      if (target.pathname.endsWith('/getFile')) {
+        return Response.json({ ok: true, result: { file_path: 'fixture/ordinary.bin' } });
+      }
+      if (target.pathname.endsWith('/fixture/ordinary.bin')) return new Response(bytes);
+      if (/\/deleteMessages?$/.test(target.pathname)) {
+        ++deletions;
+        return Response.json({ ok: true, result: true });
+      }
+      assert.ok(target.pathname.endsWith('/sendDocument'));
+      assert.equal(init.body.get('chat_id'), chat);
+      assert.equal(init.body.get('document').size, 3);
+      ++sends;
+      if (rejectSend) return Response.json({ ok: false, error_code: 429, parameters: { retry_after: 37 } }, { status: 429 });
+      return Response.json({ ok: true, result: {
+        message_id: sends, chat: { id: Number(chat) },
+        document: { file_id: 'dav-fixture-' + sends, file_size: 3 },
+      } });
+    };
+    tg._db.prepare('INSERT INTO telegram_upload_cooldowns (chat_id, until_ms) VALUES (?, ?)').run(chat, now + 60_000);
+    await rateLimit(put('ordinary.bin'), 60);
+    assert.equal(sends, 0);
+    assert.equal(row('ordinary.bin'), undefined);
+    now += 60_001;
+    await expectStatus(put('ordinary.bin'), 201);
+    assert.equal(sends, 1);
+    const original = row('ordinary.bin');
+    assert.ok(original);
+    rejectSend = true;
+    await rateLimit(put('ordinary.bin', Uint8Array.of(4, 5, 6)), 37);
+    assert.equal(sends, 2);
+    assert.deepEqual(row('ordinary.bin'), original);
+    assert.equal(tg._db.prepare('SELECT until_ms FROM telegram_upload_cooldowns WHERE chat_id = ?').get(chat).until_ms, now + 37_000);
+    rejectSend = false;
+    await rateLimit(put('ordinary.bin'), 37);
+    await rateLimit(put('another.bin'), 37);
+    await rateLimit(copy('copied.bin'), 37);
+    assert.deepEqual(row('ordinary.bin'), original);
+    assert.equal(row('another.bin'), undefined);
+    assert.equal(row('copied.bin'), undefined);
+    assert.equal(sends, 2);
+    assert.equal(deletions, 0);
+    now += 37_001;
+    await expectStatus(copy('copied.bin'), 201);
+    assert.equal(sends, 3);
+    assert.ok(row('copied.bin'));
+    assert.deepEqual(row('ordinary.bin'), original);
+    await expectStatus(put('ordinary.bin', Uint8Array.of(4, 5, 6)), 204);
+    assert.equal(sends, 4);
+    assert.equal(row('ordinary.bin').id, original.id);
+    assert.equal(JSON.parse(row('ordinary.bin').storage_extra).telegramFileId, 'dav-fixture-4');
+    assert.notEqual(row('ordinary.bin').storage_extra, original.storage_extra);
+  } finally {
+    globalThis.fetch = originalFetch;
+    Date.now = originalNow;
+    tg._db.close();
+  }
+  console.log('WebDAV Telegram cooldown and explicit retry passed.');
+}
 console.log('WebDAV mount lifecycle and DAV operation tests passed.');

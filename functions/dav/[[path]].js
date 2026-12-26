@@ -125,7 +125,7 @@ function xmlResponse(xml, status = 207) {
 
 /**
  * 把业务错误码映射成 WebDAV 状态码。未知代码仍走常规错误响应。
- * @param {{code?:unknown, message?:string}|null|undefined} error
+ * @param {{code?:unknown, message?:string, retryAfter?:number}|null|undefined} error
  * @returns {Response}
  */
 function errorResponse(error) {
@@ -138,6 +138,7 @@ function errorResponse(error) {
   if (code === 'PAYLOAD_TOO_LARGE') return textResponse(message, 413);
   if (code === 'MOUNT_UNAVAILABLE') return textResponse(message, 503, { 'X-WebDAV-Mount': 'unavailable' });
   if (code === 'BAD_REQUEST') return textResponse(message, 400);
+  if (code === 'TG_RATE_LIMITED') return textResponse(message, 429, { 'Retry-After': String(error?.retryAfter || 5) });
   console.error('WebDAV request failed');
   return textResponse(message, 500);
 }

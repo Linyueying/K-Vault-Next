@@ -40,6 +40,7 @@ import { deleteTelegramMessagesBatch, readTelegramManifest } from './telegram.js
  */
 
 import { isD1Required } from './d1-authority.js';
+import { getTelegramCooldownRemainingSec, recordTelegramCooldown, telegramRetryAfter } from './telegram-cooldown.js';
 import { changeTrash, trashFolder } from './file-trash.js';
 import { purgeTrashFile } from './purge-trash-file.js';
 import { envValue } from './env-config.js';
@@ -70,8 +71,8 @@ import {
   pickTelegramFileId,
 } from './telegram.js';
 
-/** @typedef {'NOT_FOUND'|'ALREADY_EXISTS'|'FORBIDDEN'|'PRECONDITION_FAILED'|'PAYLOAD_TOO_LARGE'|'MOUNT_UNAVAILABLE'|'BAD_REQUEST'} DavErrorCode */
-/** @typedef {Error & {code?:DavErrorCode}} DavError */
+/** @typedef {'NOT_FOUND'|'ALREADY_EXISTS'|'FORBIDDEN'|'PRECONDITION_FAILED'|'PAYLOAD_TOO_LARGE'|'MOUNT_UNAVAILABLE'|'BAD_REQUEST'|'TG_RATE_LIMITED'} DavErrorCode */
+/** @typedef {Error & {code?:DavErrorCode,retryAfter?:number}} DavError */
 /** @typedef {import('./file-record.js').FileRecord} FileRecord */
 /** @typedef {import('./metadata-d1.js').FileLocation} FileLocation */
 /**
@@ -479,6 +480,35 @@ function normalizeExtension(fileName) {
   return ext || 'bin';
 }
 
+/** @param {number} retryAfter @returns {DavError} */
+function davTelegramRateLimit(retryAfter) {
+  return Object.assign(new Error('Telegram 频道正在冷却，请稍后重新上传或复制。'), {
+    code: /** @type {const} */ ('TG_RATE_LIMITED'), retryAfter,
+  });
+}
+
+/**
+ * Reuse the channel cooldown before each actual send; only an explicit Bot API
+ * 429 extends it. Never retry an unconfirmed send here.
+ * @param {object} env
+ * @param {string} chatId
+ * @param {string} method
+ * @param {FormData} form
+ */
+async function sendDavTelegramForm(env, chatId, method, form) {
+  const cooldown = await getTelegramCooldownRemainingSec(env, chatId);
+  if (cooldown > 0) throw davTelegramRateLimit(cooldown);
+  const response = await fetch(buildTelegramBotApiUrl(env, method), { method: 'POST', body: form });
+  const data = await response.json().catch(() => null);
+  if (response.status === 429) {
+    throw davTelegramRateLimit(await recordTelegramCooldown(env, chatId, telegramRetryAfter(response, data)));
+  }
+  if (!response.ok || !data?.ok) {
+    throw new Error(`Telegram 上传失败：${data?.description || response.status}`);
+  }
+  return data;
+}
+
 /**
  * 把文件写进 Telegram（sendDocument 支持流式上传）。
  *
@@ -501,28 +531,14 @@ async function putToTelegram(body, fileName, mime, env) {
   const { method, field } = getTelegramUploadMethodAndField(mime);
   form.append(field, filePart(), fileName);
 
-  const response = await fetch(buildTelegramBotApiUrl(env, method), {
-    method: 'POST',
-    body: form,
-  });
-  const data = await response.json().catch(() => null);
-  if (!response.ok || !data?.ok) {
-    throw new Error(`Telegram 上传失败：${data?.description || response.status}`);
-  }
+  const data = await sendDavTelegramForm(env, chatId, method, form);
 
   // sendAudio 对某些文件会拒收，退回 sendDocument 再试一次（与 upload.js 同策略）
   if (method === 'sendAudio' && !pickTelegramFileId(data)) {
     const retry = new FormData();
     retry.append('chat_id', chatId);
     retry.append('document', filePart(), fileName);
-    const retryRes = await fetch(buildTelegramBotApiUrl(env, 'sendDocument'), {
-      method: 'POST',
-      body: retry,
-    });
-    const retryData = await retryRes.json().catch(() => null);
-    if (!retryRes.ok || !retryData?.ok) {
-      throw new Error(`Telegram 上传失败：${retryData?.description || retryRes.status}`);
-    }
+    const retryData = await sendDavTelegramForm(env, chatId, 'sendDocument', retry);
     data.result = retryData.result;
   }
 
