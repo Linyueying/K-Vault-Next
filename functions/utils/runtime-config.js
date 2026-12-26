@@ -866,6 +866,9 @@ export function normalizeThumbBackend(raw) {
  *
  * 夹逼到 [64, 2048]：下界保证缩略图并非毫无意义的糊图，上界防止
  * 误填天文数字导致「缩略图比原图还大」。非法值回落 fallback。
+ * @param {unknown} raw
+ * @param {number} fallback
+ * @returns {number}
  */
 function normalizeThumbMaxEdge(raw, fallback) {
   const num = Math.round(Number(raw));
@@ -876,6 +879,9 @@ function normalizeThumbMaxEdge(raw, fallback) {
 /**
  * 归一化 webp 质量，夹逼到 [0.1, 1]。
  * 0.1 以下画质已无意义；1 表示无损编码（体积大但可用）。
+ * @param {unknown} raw
+ * @param {number} fallback
+ * @returns {number}
  */
 function normalizeThumbQuality(raw, fallback) {
   const num = Number(raw);
