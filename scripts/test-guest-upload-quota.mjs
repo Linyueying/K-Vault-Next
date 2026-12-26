@@ -13,14 +13,28 @@ import { onRequestPost as mirror } from '../functions/api/upload-from-url.js';
 import { createGuestAdmission, checkGuestUpload } from '../functions/utils/guest.js';
 import { guestD1Remaining } from '../functions/utils/guest-quota-d1.js';
 import { invalidateRuntimeConfigCache } from '../functions/utils/runtime-config.js';
+import { MIGRATIONS } from '../functions/utils/schema.js';
 import { makeMigratedEnv, wrapAsD1 } from './test-utils.mjs';
 
 const ip = '192.0.2.17';
 const day = () => new Date().toISOString().slice(0, 10);
 const legacyKey = () => `guest:${ip}:${day()}`;
-function fixture(t, { limit = 2, maxBytes = 1024, authoritative = true } = {}) {
+function historical0041Database() {
+    const db=new DatabaseSync(':memory:');
+    db.exec('CREATE TABLE schema_migrations (version TEXT PRIMARY KEY, applied_at INTEGER)');
+    const at=MIGRATIONS.findIndex(m=>m.id==='0041_file_content_lookup');
+    assert.equal(at,40);
+    // Actually execute only the historical schema, including its markers;
+    // don't delete a current marker while leaving the new table in place.
+    for(const migration of MIGRATIONS.slice(0,at+1)){
+        for(const sql of migration.statements)db.exec(sql);
+        db.prepare('INSERT INTO schema_migrations VALUES (?,?)').run(migration.id,1);
+    }
+    return {_db:db,DB:wrapAsD1(db)};
+}
+function fixture(t, { limit = 2, maxBytes = 1024, authoritative = true, prior0041=false } = {}) {
     invalidateRuntimeConfigCache();
-    const db = makeMigratedEnv();
+    const db = prior0041?historical0041Database():makeMigratedEnv();
     t.after(() => { db._db.close(); invalidateRuntimeConfigCache(); });
     const entries = new Map();
     const img_url = {
@@ -72,6 +86,38 @@ function mockOrigin(t, body=()=>new Response(new Uint8Array([7]),{headers:{'Cont
         return body();
     });
 }
+test('a genuinely 0041-ready deployment lazily upgrades on the first guest request, but wrong identity or DDL failure never writes',async t=>{
+    for(const [kind,successful,isUrl] of [['direct',true,false],['URL',true,true],['wrong DB',false,false],['DDL failure',false,true]]){
+        await t.test(kind,async t=>{
+            const {env,entries,writes,rows}=fixture(t,{prior0041:true,limit:1});
+            const db=env._db;
+            const countVersions=()=>db.prepare('SELECT count(*) AS n FROM schema_migrations').get().n;
+            const quotaType=()=>db.prepare("SELECT type FROM sqlite_master WHERE name='guest_upload_daily'").get()?.type;
+            const sentinel=()=>db.prepare("SELECT * FROM files WHERE id='old-sentinel'").get();
+            assert.equal(countVersions(),41);assert.equal(quotaType(),undefined);
+            db.exec("INSERT INTO files(id,kv_key,storage,storage_key,file_name,file_size,folder_path,uploaded_at) VALUES('old-sentinel','r2:old-sentinel','r2','old-sentinel','old.txt',2,'',1)");
+            const before=sentinel();
+            if(kind==='wrong DB')entries.set('config:d1-authority',{value:JSON.stringify({databaseId:'different-fixture',activatedAt:1})});
+            if(kind==='DDL failure')db.exec('CREATE VIEW guest_upload_daily AS SELECT 1 AS placeholder');
+            let sourceCalls=0;
+            mockOrigin(t,()=>{sourceCalls++;return new Response(new Uint8Array([7]),{headers:{'Content-Length':'1'}})});
+            const response=isUrl?await urlRequest(env,{},'application/json',true,'192.0.2.45'):await directRequest(env,{throughRoot:true,clientIp:'192.0.2.44'});
+            assert.equal(response.status,successful?200:503,await response.clone().text());
+            assert.equal(countVersions(),successful?42:41);
+            assert.equal(db.prepare("SELECT version FROM schema_migrations WHERE version='0042_guest_upload_quota'").get()?.version,successful?'0042_guest_upload_quota':undefined);
+            assert.deepEqual(sentinel(),before);
+            if(successful){
+                assert.equal(quotaType(),'table');assert.equal(writes.length,1);
+                assert.equal(rows()[0].admitted,1);assert.equal(db.prepare('SELECT count(*) n FROM files WHERE is_folder=0').get().n,2);
+            }else{
+                assert.equal((await response.json()).code,'D1_UNAVAILABLE');
+                assert.equal(quotaType(),kind==='DDL failure'?'view':undefined);
+                assert.deepEqual(writes,[]);assert.equal(sourceCalls,0);
+                assert.equal(db.prepare('SELECT count(*) n FROM files WHERE is_folder=0').get().n,1);
+            }
+        });
+    }
+});
 test('atomic D1 conditional writes preserve distinct slots, imported count, UTC rollover and cleanup',async t=>{
     const {env,rows}=fixture(t);
     const first=env.DB, second=wrapAsD1(env._db);
