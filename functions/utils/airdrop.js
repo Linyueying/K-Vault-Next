@@ -58,6 +58,7 @@ import { getAirdropConfig } from './runtime-config.js';
 import { getClientIp } from './ratelimit.js';
 import { checkAuthentication, isAuthRequired } from './auth.js';
 import { envValue } from './env-config.js';
+import { getTelegramCooldownRemainingSec, recordTelegramCooldown, telegramRetryAfter } from './telegram-cooldown.js';
 import {
   getTelegramUploadMethodAndField,
   buildTelegramBotApiUrl,
@@ -734,6 +735,13 @@ export async function writeTempFile(env, code, backend, fileName, body, size, se
   throw new Error('不支持的存储节点：' + backend);
 }
 
+/** @param {number} retryAfter @param {boolean} shared */
+function tempTelegramCooldownError(retryAfter, shared) {
+  return Object.assign(new Error('Telegram 频道正在冷却，请稍后重试当前文件。'), {
+    code: /** @type {const} */ ('TG_RATE_LIMITED'), retryAfter, shared,
+  });
+}
+
 /**
  * 把文件发到 Telegram 频道作为临时中转。
  *
@@ -745,6 +753,12 @@ export async function writeTempFile(env, code, backend, fileName, body, size, se
 async function sendToTelegramTemp(env, fileName, body, size, cloudSource) {
   if (size && size > TG_MAX_FILE_SIZE) {
     throw new Error('文件超出 Telegram 节点上限');
+  }
+  const chatId = envValue(env, 'TG_CHAT_ID');
+  const cooldown = await getTelegramCooldownRemainingSec(env, chatId);
+  if (cooldown > 0) {
+    if (!(body instanceof Blob)) body.cancel().catch(() => {});
+    throw tempTelegramCooldownError(cooldown, true);
   }
   const name = String(fileName || 'airdrop-file');
   const contentType = guessContentType(fileName);
@@ -762,10 +776,15 @@ async function sendToTelegramTemp(env, fileName, body, size, cloudSource) {
     : new File([contents], name, { type: contentType });
   const { method, field } = getTelegramUploadMethodAndField(contentType);
   const form = new FormData();
-  const chatId = envValue(env, 'TG_CHAT_ID');
   form.append('chat_id', chatId);
   form.append(field, file, name);
 
+  // A cloud stream may take longer to read; recheck the same shared
+  // cooldown immediately before its actual send, without retrying any POST.
+  if (!(body instanceof Blob)) {
+    const remaining = await getTelegramCooldownRemainingSec(env, chatId);
+    if (remaining > 0) throw tempTelegramCooldownError(remaining, true);
+  }
   const apiUrl = buildTelegramBotApiUrl(env, method);
   let response;
   try {
@@ -781,6 +800,10 @@ async function sendToTelegramTemp(env, fileName, body, size, cloudSource) {
   }
 
   const data = await response.json().catch(() => ({}));
+  if (response.status === 429) {
+    const seconds = await recordTelegramCooldown(env, chatId, telegramRetryAfter(response, data));
+    throw tempTelegramCooldownError(seconds, false);
+  }
   if (!response.ok || !data?.ok) {
     throw new Error('上传到 Telegram 失败：' + (data?.description || `HTTP ${response.status}`));
   }

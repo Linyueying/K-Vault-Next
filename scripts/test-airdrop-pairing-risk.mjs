@@ -9,6 +9,10 @@ import { assessAirdropFiles } from '../functions/utils/airdrop-risk.js';
 import { cleanupExpired, writeTempFile } from '../functions/utils/airdrop.js';
 import { makeMigratedEnv } from './test-utils.mjs';
 import { seedExplicitDedupAuthority } from './fixtures/explicit-dedup-authority.mjs';
+import { onRequest as rootMiddleware } from '../functions/_middleware.js';
+import { requireOperationalD1 } from '../functions/utils/d1-authority.js';
+import { invalidateRuntimeConfigCache } from '../functions/utils/runtime-config.js';
+import { recordTelegramCooldown } from '../functions/utils/telegram-cooldown.js';
 
 let reads = 0;
 const deleted = [];
@@ -213,4 +217,167 @@ console.log('✅ 6 位连接码直接配对、单收端、配对限流、交付�
     }
   }
   console.log('✅ Telegram 本地投送不重读整文件，保持音视频路由、类型、空文件、实际大小上限及消息回执');
+}
+
+// Ordinary paired rooms through the real root gate. Only a confirmed rejected
+// Telegram send may keep the same file pending for an explicit later retry.
+{
+  const failures = [];
+  for (const [mode, ip] of [['shared', '192.0.2.40'], ['provider', '192.0.2.42']]) {
+    const tg = makeMigratedEnv();
+    const chat = '-100123456789';
+    const localDb = 'airdrop-cooldown-fixture';
+    const kv = new Map([['config:d1-authority', { databaseId: localDb }]]);
+    tg._db.prepare(`INSERT INTO deployment_d1_upgrade(singleton,database_id,state,ready_at)
+                    VALUES(1,?,'{}',1)`).run(localDb);
+    Object.assign(tg, {
+      AIRDROP_ENABLED: 'true', AIRDROP_GUEST_ALLOWED: 'true', AIRDROP_GUEST_RECEIVE_ALLOWED: 'true',
+      AIRDROP_TTL_MINUTES: '15', AIRDROP_DAILY_LIMIT: '30',
+      TG_BOT_TOKEN: '123456:LOCAL_FIXTURE_ONLY', TG_CHAT_ID: chat,
+      CUSTOM_BOT_API_URL: 'https://airdrop-fixture.invalid',
+      img_url: {
+        async get(key) { return kv.get(key) ?? null; },
+        async put(key, value) { kv.set(key, value); },
+        async getWithMetadata() { return null; },
+        async delete(key) { kv.delete(key); },
+        async list() { return { keys: [], list_complete: true }; },
+      },
+    });
+    invalidateRuntimeConfigCache();
+    await requireOperationalD1(tg);
+    const nativeFetch = globalThis.fetch;
+    const nativeNow = Date.now;
+    let clock = Date.now(), rejectSend = false, sends = 0, deletes = 0, cancelledSource = 0;
+    const accepted = [];
+    const base = 'https://airdrop-fixture.invalid';
+    const route = (handler, path, body, sender = ip) => {
+      const headers = { 'CF-Connecting-IP': sender };
+      if (!(body instanceof FormData)) {
+        headers['Content-Type'] = 'application/json';
+        body = JSON.stringify(body);
+      }
+      const request = new Request(base + path, { method: 'POST', body, headers });
+      return rootMiddleware({ request, env: tg, params: {}, waitUntil() {},
+        next: () => handler({ request, env: tg, params: {}, waitUntil() {} }) });
+    };
+    try {
+      Date.now = () => clock;
+      globalThis.fetch = async (url, init) => {
+        const target = new URL(String(url));
+        assert.equal(target.origin, base);
+        if (target.pathname === '/file/ordinary.txt') {
+          return new Response(new ReadableStream({
+            start(controller) { controller.enqueue(new TextEncoder().encode('two')); },
+            pull(controller) { controller.close(); },
+            cancel() { cancelledSource++; },
+          }), { headers: { 'Content-Length': '3', 'Content-Type': 'text/plain' } });
+        }
+        if (/\/deleteMessages?$/.test(target.pathname)) {
+          ++deletes;
+          return Response.json({ ok: true, result: true });
+        }
+        assert.ok(target.pathname.endsWith('/sendDocument'));
+        assert.equal(init.body.get('chat_id'), chat);
+        const file = init.body.get('document');
+        ++sends;
+        if (rejectSend) {
+          return Response.json({ ok: false, error_code: 429, parameters: { retry_after: 37 } }, { status: 429 });
+        }
+        accepted.push([file.name, await file.text()]);
+        return Response.json({ ok: true, result: { message_id: sends, document: { file_id: 'receipt-' + sends } } });
+      };
+      const created = await route(create, '/api/airdrop/create', {});
+      assert.equal(created.status, 200, await created.clone().text());
+      const { code, senderToken } = await created.json();
+      const paired = await route(join, '/api/airdrop/join', { code }, '192.0.2.90');
+      assert.equal(paired.status, 200, await paired.clone().text());
+      const send = (name, text, final = false, cloud = false) => {
+        const params = new URLSearchParams({ code, token: senderToken, node: 'telegram', final: final ? '1' : '0' });
+        const form = new FormData();
+        form.set('file', new File([text], name, { type: 'text/plain' }));
+        return route(upload, '/api/airdrop/upload?' + params,
+          cloud ? { source: 'cloud', url: '/file/ordinary.txt', fileName: name } : form);
+      };
+      const room = () => tg._db.prepare('SELECT * FROM airdrop_sessions WHERE code = ?').get(code);
+      const stats = () => tg._db.prepare('SELECT COUNT(*) n FROM airdrop_stats WHERE code = ?').get(code).n;
+      const cleanup = () => tg._db.prepare('SELECT COUNT(*) n FROM airdrop_temp_cleanup WHERE code = ?').get(code).n;
+      const counts = () => tg._db.prepare('SELECT quota_day,subject,legacy_floor,created FROM airdrop_room_daily ORDER BY quota_day,subject').all();
+      const legacyCounts = () => [...kv].filter(([key]) => key.startsWith('airdrop:count:'));
+      const initialCounts = counts();
+      assert.equal(initialCounts.length, 1);
+      assert.equal(initialCounts[0].quota_day, new Date(clock).toISOString().slice(0, 10));
+      assert.equal(initialCounts[0].legacy_floor, 0);
+      assert.equal(initialCounts[0].created, 1);
+      assert.deepEqual(legacyCounts(), [], 'the room creation debit lives in D1, not legacy KV');
+      const limited = async (pending, seconds, shared) => {
+        const response = await pending;
+        assert.equal(response.status, 429, mode + ' response ' + await response.clone().text());
+        const json = await response.json();
+        assert.equal(json.code, 'TG_RATE_LIMITED');
+        assert.equal(json.retryable, true);
+        assert.equal(json.retryAfter, seconds);
+        assert.equal(response.headers.get('Retry-After'), String(seconds));
+        assert.equal(response.headers.get('Cache-Control'), 'no-store');
+        assert.equal(json.cooldownSource, shared ? 'shared' : undefined);
+      };
+      if (mode === 'shared') {
+        const linked = room();
+        await recordTelegramCooldown(tg, chat, 60);
+        await limited(send('first.txt', 'one'), 60, true);
+        assert.deepEqual(room(), linked);
+        assert.equal(sends, 0);
+        assert.equal(stats(), 0);
+        clock += 60_001;
+      }
+      assert.equal((await send('first.txt', 'one')).status, 200);
+      const original = room();
+      assert.equal(original.status, 'uploading');
+      assert.equal(original.file_count, 1);
+      assert.equal(stats(), 0);
+      if (mode === 'shared') {
+        await recordTelegramCooldown(tg, chat, 45);
+        await limited(send('second.txt', 'two', true, true), 45, true);
+        assert.equal(cancelledSource, 1, 'unused cloud source must be cancelled');
+        assert.equal(sends, 1);
+        clock += 45_001;
+      } else {
+        rejectSend = true;
+        await limited(send('second.txt', 'two', true), 37, false);
+        assert.equal(tg._db.prepare('SELECT until_ms FROM telegram_upload_cooldowns WHERE chat_id = ?').get(chat).until_ms, clock + 37_000);
+        rejectSend = false;
+        await limited(send('second.txt', 'two', true), 37, true);
+        assert.equal(sends, 2, 'known cooldown rejects without another send');
+        clock += 37_001;
+      }
+      assert.deepEqual(room(), original, 'previous file receipt and status survive cooldown');
+      assert.deepEqual(counts(), initialCounts, 'room creation charge is not persisted again');
+      assert.deepEqual(legacyCounts(), [], 'cooldown must not write the legacy counter');
+      assert.equal(deletes, 0);
+      assert.equal(cleanup(), 0);
+      assert.equal(stats(), 0);
+      const final = await send('second.txt', 'two', true, mode === 'shared');
+      assert.equal(final.status, 200, await final.clone().text());
+      assert.deepEqual(accepted, [['first.txt', 'one'], ['second.txt', 'two']]);
+      const completed = room();
+      assert.equal(completed.status, 'uploaded');
+      assert.equal(completed.file_count, 2);
+      assert.equal(completed.total_size, 6);
+      assert.equal(JSON.parse(completed.files_json)[0].key, JSON.parse(original.files_json)[0].key);
+      assert.equal(stats(), 1);
+      assert.deepEqual(counts(), initialCounts);
+      assert.deepEqual(legacyCounts(), [], 'successful explicit recovery must not write the legacy counter');
+      assert.equal(deletes, 0);
+      assert.equal(cleanup(), 0);
+      console.log('✅ AirDrop Telegram ' + mode + ': 429/Retry-After, unchanged room/first receipt, explicit retry complete');
+    } catch (error) {
+      failures.push(error);
+      console.error('AirDrop Telegram ' + mode + ' failed; sends=' + sends + ', deleted=' + deletes, error.message);
+    } finally {
+      globalThis.fetch = nativeFetch;
+      Date.now = nativeNow;
+      invalidateRuntimeConfigCache();
+      tg._db.close();
+    }
+  }
+  if (failures.length) throw new AggregateError(failures, 'AirDrop cooldown regressions failed');
 }

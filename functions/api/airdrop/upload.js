@@ -121,6 +121,17 @@ export async function onRequestPost(context) {
   try {
     written = await writeTempFile(env, code, node, payload.fileName, payload.body, payload.fileSize, seq, { cloudSource });
   } catch (error) {
+    // Shared cooldown and an explicit Telegram 429 both mean this file was
+    // not accepted. Leave the existing room, manifest and temp files alone;
+    // only the sender may explicitly retry this still-pending file.
+    if (error?.code === 'TG_RATE_LIMITED') {
+      const retryAfter = Math.min(3600, Math.max(1, Math.ceil(error.retryAfter)));
+      return jsonResponse({
+        error: `Telegram 频道正在冷却，请在 ${retryAfter} 秒后重试当前文件。`,
+        code: 'TG_RATE_LIMITED', retryable: true, retryAfter,
+        ...(error.shared ? { cooldownSource: 'shared' } : {}),
+      }, 429, { 'Retry-After': String(retryAfter) });
+    }
     const failed = await markFailed(env, session, error?.message).catch(dbError => {
       console.error('Airdrop upload state error:', dbError);
       return null;
