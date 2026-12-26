@@ -53,12 +53,21 @@ const BLOCKED_EXACT = new Set([
   // 部署到线上就成了侦察材料。
   '/readme.md',
   '/readme-en.md',
+  // Repository-only architecture/design instructions and type-check inputs.
+  // Keep public pages, assets, license and security contact policy untouched.
+  '/agents.md',
+  '/architecture-design-spec.md',
+  '/design.md',
+  '/upload-system-refactor.md',
+  '/tsconfig.json',
+  '/tsconfig.core.json',
   // 目录本身（不带尾斜杠的请求）也要拦，否则 list 不到但直接访问仍可能命中
   '/scripts',
   '/docs',
   '/demo',
   '/migrations',
   '/functions',
+  '/types',
   '/node_modules',
 ]);
 
@@ -67,6 +76,7 @@ const BLOCKED_PREFIXES = [
   '/.git/',
   '/.github/',
   '/functions/',
+  '/types/',
   '/migrations/',
   '/scripts/',
   '/docs/',

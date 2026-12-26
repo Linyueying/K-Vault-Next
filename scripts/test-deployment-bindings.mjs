@@ -102,6 +102,38 @@ test('the preview admission guard and private source denial precede binding diag
   }
 });
 
+test('root denies non-runtime architecture and type materials before binding or static lookup, without blocking public neighbors', async () => {
+  businessCalls = 0;
+  let fallbackCalls = 0;
+  const next = () => {fallbackCalls++; return new Response('synthetic static asset');};
+  const blocked = [
+    '/AGENTS.md', '/architecture-design-spec.md', '/design.md', '/upload-system-refactor.md',
+    '/tsconfig.json', '/tsconfig.core.json', '/types', '/types/workspace-classic.d.ts',
+    '//%2541gents.md', '/Architecture-Design-Spec.MD/', '/%74sconfig.core.json', '//TyPeS/%77orkspace-classic.d.ts', '/types/',
+  ];
+  for (const env of [{DB:db,img_url:kv}, {}, {DB:db}, {img_url:kv}]) {
+    for (const path of blocked) {
+      for(const method of ['GET','HEAD']){
+        const response = await onRequest({env,request:request(path,method),next});
+        assert.equal(response.status,404,path+' '+method);
+        assert.equal(response.headers.get('cache-control'),'no-store');
+        assert.equal(response.headers.get('set-cookie'),null);
+        if(method==='GET')assert.equal(await response.text(),'Not Found');
+      }
+    }
+  }
+  assert.equal(fallbackCalls,0,'private developer material must not reach the asset fallback');
+  const publicPaths=['/LICENSE','/NOTICE','/SECURITY.md','/index.html','/assets/js/native-workspace/state.mjs',
+    '/assets/css/design-system.css','/types-overview.html','/design.md.backup','/typesetter/demo.d.ts'];
+  for(const path of publicPaths){
+    const response=await onRequest({env:{DB:db,img_url:kv},request:request(path),next});
+    assert.equal(response.status,200,path);
+    assert.equal(await response.text(),'synthetic static asset');
+  }
+  assert.equal(fallbackCalls,publicPaths.length,'legal content and exact-name neighbors retain normal fallback');
+  assert.equal(businessCalls,0,'static denial must not probe even correctly bound databases');
+});
+
 test('both binding objects present preserve setup entry and distinguish existing authority failure', async () => {
   const env = {DB:db, img_url:kv};
   const setup = ['/','/login','/api/auth/check','/api/admin/d1-upgrade','/api/admin/db-status'];
