@@ -540,6 +540,7 @@ const GROUPS = {
     key: THUMB_CONFIG_KEY,
     // 环境变量基线。enabled 缺省 true（显式写 'false' 才关），与 airdrop
     // 组的「缺省开启」同源；理由见 DEFAULT_THUMB_ENABLED 上方注释。
+    /** @param {ThumbBaselineEnv|null} [env] @returns {ThumbConfig} */
     fromEnv: (env) => ({
       enabled: toBool(env?.THUMB_ENABLED, DEFAULT_THUMB_ENABLED),
       maxEdge: normalizeThumbMaxEdge(env?.THUMB_MAX_EDGE, DEFAULT_THUMB_MAX_EDGE),
@@ -889,6 +890,8 @@ function normalizeThumbQuality(raw, fallback) {
   return Math.min(Math.max(num, 0.1), 1);
 }
 
+/** @typedef {Readonly<{THUMB_ENABLED?: unknown, THUMB_MAX_EDGE?: unknown,
+ * THUMB_QUALITY?: unknown, THUMB_BACKEND?: unknown}>} ThumbBaselineEnv */
 /** @typedef {{ enabled: boolean, maxEdge: number, quality: number, backend: ThumbBackend }} ThumbConfig */
 /** @typedef {Partial<Record<keyof ThumbConfig, unknown>>} RawThumbConfig */
 
@@ -957,7 +960,10 @@ export async function getMcpConfig(env) {
   return getRuntimeConfig(env, 'mcp');
 }
 
-/** 从环境变量读取缩略图配置（部署期基线） */
+/** 从环境变量读取缩略图配置（部署期基线）
+ * @param {ThumbBaselineEnv|null} [env]
+ * @returns {ThumbConfig}
+ */
 export function readThumbConfigFromEnv(env) {
   return GROUPS.thumb.fromEnv(env);
 }
