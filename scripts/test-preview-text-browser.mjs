@@ -487,3 +487,61 @@ test('Show keeps cover, filters, pagination and preview in sync across display s
     assert.equal(await first.evaluate(el => el === document.activeElement), true);
   }
 });
+
+
+test('Show starts each long work caption at its title when browsing and reopening', {
+  skip: !enabled && 'Set KVAULT_PREVIEW_BROWSER=1 or KVAULT_PLAYWRIGHT_MODULE to run Chromium',
+}, async t => {
+  const { chromium } = await import(process.env.KVAULT_PLAYWRIGHT_MODULE || 'playwright-core');
+  const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH, args: ['--no-sandbox'] });
+  t.after(() => browser.close());
+  const { server, origin } = await serveFixtures();
+  t.after(() => { server.closeAllConnections(); return new Promise(resolve => server.close(resolve)); });
+  const items = [1,2].map(id=>({id,tag:'风景',title:'虚构作品'+id,kind:'image',src:'/file/healthy.png?caption='+id,
+    caption:('第'+id+'件作品的虚构长说明。沿着山间的小径，记录四季变化和自然景色。').repeat(18)}));
+  for (const width of [390,1280]) await t.test(String(width),async()=>{
+    const page = await browser.newPage({viewport:{width,height:800},reducedMotion:width===390?'reduce':'no-preference'});
+    try{
+      page.setDefaultTimeout(5000);
+      const errors=[];page.on('pageerror',e=>errors.push(e.message));
+      await page.route('**/*',route=>{
+        const url=new URL(route.request().url());
+        if(url.origin!==origin)return route.abort();
+        if(url.pathname!=='/api/show')return route.continue();
+        return route.fulfill({json:{settings:{style:'gallery',allowDownload:false},items,next:null}});
+      });
+      await page.goto(origin+'/show.html');
+      const cover=page.locator('#cover-work [aria-haspopup="dialog"]'),dialog=page.locator('#show-lightbox'),text=dialog.locator('.lightbox__text'),title=dialog.locator('h2');
+      await cover.click();
+      await dialog.waitFor();
+      assert.equal(await title.textContent(),'虚构作品1');
+      const atStart=()=>text.evaluate(el=>{
+        const h=el.querySelector('h2').getBoundingClientRect(),box=el.getBoundingClientRect();
+        return {top:el.scrollTop,titleVisible:h.top>=box.top-1&&h.bottom<=box.bottom+1};
+      });
+      const scrollCaption=async()=>{
+        await text.hover();
+        await page.mouse.wheel(0,500);
+        await page.waitForFunction(()=>document.querySelector('#show-lightbox .lightbox__text').scrollTop>30);
+      };
+      const opening=await atStart();
+      await scrollCaption();
+      await dialog.getByRole('button',{name:'下一张'}).click();
+      assert.equal(await title.textContent(),'虚构作品2');
+      const stepped=await atStart();
+      await scrollCaption();
+      await page.keyboard.press('Escape');
+      await dialog.waitFor({state:'hidden'});
+      await page.getByRole('button',{name:'放大 虚构作品1',exact:true}).click();
+      await dialog.waitFor();
+      assert.equal(await title.textContent(),'虚构作品1');
+      const reopened=await atStart();
+      assert.deepEqual({opening,stepped,reopened},{
+        opening:{top:0,titleVisible:true},stepped:{top:0,titleVisible:true},reopened:{top:0,titleVisible:true}
+      });
+      await page.keyboard.press('Escape');
+      await dialog.waitFor({state:'hidden'});
+      assert.deepEqual(errors,[]);
+    }finally{await page.close();}
+  });
+});

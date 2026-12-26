@@ -16,6 +16,7 @@
   const dialog = /** @type {HTMLDialogElement} */ (document.getElementById('show-lightbox'));
   const stage = dialog.querySelector('.lightbox__stage');
   const zoomMedia = /** @type {HTMLElement} */ (dialog.querySelector('.lightbox__media'));
+  const viewerText = /** @type {HTMLElement} */ (dialog.querySelector('.lightbox__text'));
   const downloadBtn = document.getElementById('lightbox-download');
   const motion = window.matchMedia('(prefers-reduced-motion: no-preference)');
   const staticView = () => !motion.matches || document.documentElement.dataset.perf === 'low';
@@ -426,6 +427,9 @@
     drawViewer();
     lockPageScroll();
     dialog.showModal();
+    // The dialog was hidden while its new text was drawn. Reset after layout
+    // so each new viewer session starts with the work's title in view.
+    viewerText.scrollTop = 0;
     zoomAnimation = animate(zoomMedia, zoomFrames(), 340);
     if (staticView()) dialog.dataset.open = 'true';
     else requestAnimationFrame(() => { if (dialog.open && !closing) dialog.dataset.open = 'true'; });
@@ -437,6 +441,7 @@
     restoreViewerImage();
     viewing.index = wrappedIndex(viewing.index + direction, viewing.items.length);
     drawViewer();
+    viewerText.scrollTop = 0;
     zoomAnimation = animate(zoomMedia, [
       { opacity: 0, transform: 'translateX(' + (direction * 26) + 'px)' },
       { opacity: 1, transform: 'none' },
