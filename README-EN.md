@@ -118,9 +118,13 @@ Telegram chunk downloads read one chunk per request and pass the upstream body s
 
 Browser downloads can receive the next batch while writing to disk. On supported desktops a dedicated worker writes to the origin private file system (OPFS). Optional path prefetch for subsequent parts (`TG_DOWNLOAD_PATH_PREFETCH=1`) is off by default. Compare transfer times and rate limits in a preview before enabling it. See [download verification and rollback](docs/telegram-download-verification.md).
 
-**Try live streaming:** In the admin panel, open **Settings → Downloads → Telegram chunked streaming download (experimental)**. It is off by default. Enabling it offers a single-file download option that avoids staging a second full copy; it does not change the default, batch downloads, or other backends. Keep the download page open and check the browser’s download list for the final save result. Turning it off withdraws the option for new downloads without interrupting attachments already started. This uses the existing KV binding; changes can take time to reach every edge location. No migration or redeploy is needed to change the setting.
+**Try live streaming:** In the admin panel, open **Settings → Storage and transfers (存储与传输) → Experimental downloads (实验下载)**. The **Enable live download option (开放实时下载选项)** is off by default. Turn it on, review the change, and confirm saving. In supported browsers, choose **Live streaming (experimental)** (流式下载（实验）) on a chunked Telegram file’s single-file download page to avoid staging a second full copy; it does not change the default, batch downloads, or other backends. Keep the download page open and check the browser’s download list for the final save result. Turning it off withdraws the option for new downloads without interrupting attachments already started. This uses the existing KV binding; changes can take time to reach every edge location. No migration or redeploy is needed to change the setting.
 
 ---
+
+## View transfers in the admin panel
+
+Open **Transfers** (传输, `/?view=transfers`; old `/admin/transfers` bookmarks still work) in the top navigation on desktop or the bottom navigation on narrow screens. Use **Queue** (队列) to follow uploads. When there are download or move records, expand **Downloads and other transfers** (下载与其他传输) to see their status. URL import has its own tab; **Local history** (本机历史) lets you search upload records by filename or link, filter by file type, and sort them. Switching workspace sections does not interrupt tasks on the current page; closing or reloading the page does not guarantee that tasks continue. A download handed to the browser is not marked as completed: check the browser’s download list for the final result. Tasks from other browser tabs are read-only.
 
 ## Integrations
 
