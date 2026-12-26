@@ -37,21 +37,44 @@ export function receiptLinkText(row,format,origin,kv) {
 export const TransferHistory={
   name:'NativeTransferHistory',props:{tx:Object,workspace:Object,bytes:Function},
   setup(p){
-    const win=/** @type {any} */(window),{ref,computed,onBeforeUnmount,watch}=win.Vue;
+    const win=/** @type {any} */(window),{ref,computed,onBeforeUnmount,watch,nextTick}=win.Vue;
     const query=ref(''),filter=ref('all'),sort=ref('new'),format=ref('url'),count=ref(60),selected=ref(new Set()),confirm=ref(null),checking=ref(false),progress=ref(0);
     let scan=null;
     const feedback=p.workspace.feedback??(message=>message);
     const epoch=p.workspace.auth.epoch, active=()=>p.tx.historyActive(epoch),s=p.tx.state;
     const list=computed(()=>{const kw=query.value.trim().toLowerCase();return s.history.filter(r=>(!kw||[r.name,r.link].some(v=>String(v||'').toLowerCase().includes(kw)))&&(filter.value==='all'||kind(r,win.KVault)===filter.value)).sort((a,b)=>sort.value==='name'?a.name.localeCompare(b.name,'zh-CN'):sort.value==='size'?b.size-a.size:sort.value==='old'?a.uploadTime-b.uploadTime:b.uploadTime-a.uploadTime);});
-    const historyList=ref(null);
+    const historyList=ref(null), historyTitle=ref(null), keepButton=ref(null);
+    /** @type {HTMLButtonElement|null} */let reviewOrigin=null;
     watch([query,filter,sort,()=>s.history.length],()=>{
       if(active())win.KVault?.animateListUpdate?.(historyList.value,win.Vue.nextTick);
     });
     const checked=computed(()=>list.value.filter(r=>selected.value.has(r.identity)));
     function toggle(row){const n=new Set(selected.value);if(n.has(row.identity))n.delete(row.identity);else n.add(row.identity);selected.value=n;}
     function all(){const n=new Set(selected.value),off=checked.value.length===list.value.length;for(const r of list.value)off?n.delete(r.identity):n.add(r.identity);selected.value=n;}
-    function review(rows){if(active()&&rows.length)confirm.value=rows.map(r=>r.identity);}
-    function remove(){if(active()&&confirm.value){p.tx.removeLocalHistory(confirm.value,epoch);confirm.value=null;selected.value=new Set();}}
+    /** @param {{identity:string}[]} rows @param {Event} [event] */
+    function review(rows,event){
+      if(!active()||!rows.length)return;
+      const trigger=event?.currentTarget;
+      reviewOrigin=typeof HTMLButtonElement!=='undefined'&&trigger instanceof HTMLButtonElement?trigger:null;
+      confirm.value=rows.map(r=>r.identity);
+      // An asynchronously completed link check may expose a review, but must not steal focus.
+      if(reviewOrigin){
+        const source=reviewOrigin,snapshot=confirm.value,focused=document.activeElement;
+        nextTick(()=>{if(active()&&reviewOrigin===source&&confirm.value===snapshot&&document.activeElement===focused)keepButton.value?.focus();});
+      }
+    }
+    /** @param {boolean} restore */
+    function closeReview(restore=false){
+      const source=reviewOrigin;reviewOrigin=null;confirm.value=null;
+      if(!restore)return;
+      const focused=document.activeElement;
+      nextTick(()=>{
+        if(!active()||confirm.value||(document.activeElement!==focused&&document.activeElement!==document.body))return;
+        if(source?.isConnected&&!source.disabled){source.focus();if(document.activeElement===source)return;}
+        historyTitle.value?.focus();
+      });
+    }
+    function remove(){if(active()&&confirm.value){p.tx.removeLocalHistory(confirm.value,epoch);closeReview(true);selected.value=new Set();}}
     async function copy(rows){if(!active())return;const links=rows.map(r=>receiptLinkText(r,format.value,location.origin,win.KVault)).filter(Boolean);
       if(!links.length){s.message='没有可安全复制的链接。';return;}
       try{await navigator.clipboard.writeText(links.join('\n'));if(active())s.message=feedback('已复制 '+links.length+' 条链接。');}
@@ -76,13 +99,13 @@ export const TransferHistory={
       if(missing.length)review(missing);
     }
     function stop(){scan?.abort();scan=null;checking.value=false;}
-    onBeforeUnmount(stop);watch(()=>[query.value,filter.value,sort.value],()=>{count.value=60;confirm.value=null;});
-    watch(()=>p.workspace.auth.checking,b=>{if(b){stop();confirm.value=null;}},{flush:'sync'});
+    onBeforeUnmount(stop);watch(()=>[query.value,filter.value,sort.value],()=>{count.value=60;closeReview();});
+    watch(()=>p.workspace.auth.checking,b=>{if(b){stop();closeReview();}},{flush:'sync'});
     const icon=r=>win.KVault?.fileIconClass?.(r.name,'',false)||'kv-file-icon kv-file-icon--file';
-    return {s,icon,historyList,query,filter,sort,format,count,selected,checked,list,confirm,review,remove,all,toggle,save,copy,scanLinks,stop,checking,progress};
+    return {s,icon,historyList,historyTitle,keepButton,query,filter,sort,format,count,selected,checked,list,confirm,review,closeReview,remove,all,toggle,save,copy,scanLinks,stop,checking,progress};
   },
   template:`<section class="ntx-history" aria-labelledby="ntx-history-title">
-    <h2 id="ntx-history-title" class="ntx-section-title">上传记录</h2>
+    <h2 ref="historyTitle" id="ntx-history-title" tabindex="-1" class="ntx-section-title">上传记录</h2>
     <p v-if="!s.history.length" class="ntx-empty">还没有本机上传记录。</p>
     <template v-else><label class="ntx-search">查找历史<input v-model="query" type="search" placeholder="文件名或链接"></label>
     <details class="ntx-options ntx-group"><summary>筛选、排序与链接格式</summary>
@@ -96,7 +119,7 @@ export const TransferHistory={
       <template v-if="checked.length">
         <button class="btn btn--ghost btn--sm" type="button" @click="copy(checked)">复制所选链接</button>
         <button class="btn btn--sm" type="button" :disabled="s.historyDownloadBusy || !checked.some(r=>r.link===r.url)" @click="tx.downloadHistory(checked.map(r=>r.identity),workspace.auth.epoch)">下载所选普通文件</button>
-        <button class="btn btn--sm" type="button" @click="review(checked)">移除所选本机记录</button>
+        <button class="btn btn--sm" type="button" @click="review(checked,$event)">移除所选本机记录</button>
       </template></div>
     <ol v-if="list.length" ref="historyList" class="ntx-list kv-reorder"><li v-for="r in list.slice(0,count)" :key="r.identity" class="kv-transfer-card ntx-card ntx-history-card">
       <label class="ntx-check"><input type="checkbox" :checked="selected.has(r.identity)" @change="toggle(r)" :aria-label="'选择 '+r.name"></label>
@@ -105,14 +128,14 @@ export const TransferHistory={
       <p class="kv-transfer-card__meta ntx-card__meta">{{bytes(r.size)}} · {{r.folderPath || '根目录'}} · {{r.storageMode}}<template v-if="r.uploadTime"> · {{new Date(r.uploadTime).toLocaleDateString()}}</template></p>
       <div class="ntx-card__actions ntx-history-actions"><button class="ntx-card__action" v-if="r.link===r.url" :disabled="s.historyDownloadBusy" type="button" @click="tx.downloadHistory([r.identity],workspace.auth.epoch)">下载</button><button class="ntx-card__action" v-if="r.link" type="button" @click="copy([r])">复制链接</button>
       <button class="ntx-card__action" v-if="workspace.auth.status==='admin'" type="button" @click="tx.close();workspace.navigate('files',{path:r.folderPath,scope:'folder',q:'',category:''})">查看云端目录</button>
-      <button class="ntx-card__action" type="button" @click="review([r])">移除本机记录</button></div></div></li></ol>
+      <button class="ntx-card__action" type="button" @click="review([r],$event)">移除本机记录</button></div></div></li></ol>
     <button class="btn btn--sm" v-if="list.length>count" type="button" @click="count+=60">显示更多</button>
     <details class="ntx-options ntx-group"><summary>维护本机记录</summary><div class="ntx-actions"><button class="btn btn--sm" type="button" v-if="checking" @click="stop">停止核对（{{progress}}）</button>
-    <button class="btn btn--sm" v-else type="button" :disabled="!list.length" @click="scanLinks">检查匹配的失效链接</button><button class="btn btn--sm" type="button" @click="review(s.history)">清空本机历史…</button></div></details>
+    <button class="btn btn--sm" v-else type="button" :disabled="!list.length" @click="scanLinks">检查匹配的失效链接</button><button class="btn btn--sm" type="button" @click="review(s.history,$event)">清空本机历史…</button></div></details>
     <transition name="collapse" @before-leave="el=>el.inert=true">
       <div v-if="confirm" class="collapse"><div class="collapse__inner">
-        <div class="ntx-msg" role="group" aria-label="确认移除本机记录"><p>仅移除这 {{confirm.length}} 条本机记录，云端文件和分享不会改变。</p>
-          <button class="btn btn--sm" type="button" @click="confirm=null">保留</button> <button class="btn btn--sm" type="button" @click="remove">确认移除</button>
+        <div class="ntx-msg" role="group" aria-label="确认移除本机记录" @keydown.esc.prevent.stop="closeReview(true)"><p>仅移除这 {{confirm.length}} 条本机记录，云端文件和分享不会改变。</p>
+          <button ref="keepButton" class="btn btn--sm" type="button" @click="closeReview(true)">保留</button> <button class="btn btn--sm" type="button" @click="remove">确认移除</button>
         </div>
       </div></div>
     </transition></template></section>`,
