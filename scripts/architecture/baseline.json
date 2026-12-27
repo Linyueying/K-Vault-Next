@@ -14,7 +14,6 @@
     {"rule":"request-timeout","path":"functions/utils/discord.js","key":"fe64ae436c1c268ad8d63995","count":1},
     {"rule":"request-timeout","path":"functions/utils/file-delivery/http-providers.js","key":"8e031b36ba4549d414e8cd44","count":1},
     {"rule":"request-timeout","path":"functions/utils/file-delivery/http-providers.js","key":"e7997554909baefc7b5f32d3","count":1},
-    {"rule":"request-timeout","path":"functions/utils/file-delivery/telegram-chunks.js","key":"982773caa497be1958672276","count":1},
     {"rule":"request-timeout","path":"functions/utils/file-delivery/telegram-origin.js","key":"bae0e9c969a1ceeab3cc737a","count":1},
     {"rule":"request-timeout","path":"functions/utils/file-delivery/telegram.js","key":"756ca6c27704627f4f5ab3ca","count":1},
     {"rule":"request-timeout","path":"functions/utils/github.js","key":"0ccd9c9574af4217881cbd0d","count":1},

@@ -56,7 +56,7 @@
 /** @typedef {{ name: string, url: string, size: number }} KVaultAdminUploadResult */
 
 /** @typedef {Error & {code?:unknown, status?:number, networkError?:boolean, isTimeout?:boolean, requireLogin?:boolean,
- * retryable?:boolean, upstreamStatus?:number, retryAfterMs?:number, longCooldown?:boolean}} UploadFault */
+ * retryable?:boolean, directRejected?:boolean, upstreamStatus?:number, retryAfterMs?:number, longCooldown?:boolean}} UploadFault */
 /** @typedef {typeof globalThis & {KVault?:Partial<KVaultClassicApi>, KVaultUploadMetrics?:Window['KVaultUploadMetrics']}} UploadGlobal */
 
 (function (/** @type {UploadGlobal} */ scope) {
@@ -65,7 +65,7 @@
   /** @typedef {{env?:Partial<UploadGlobal>, crypto?:Crypto, FormData?:typeof FormData, Blob?:typeof Blob, DOMException?:typeof DOMException,
    * fetch?:typeof fetch, document?:Document, kvault?:Partial<KVaultClassicApi>, getMetrics?:()=>Window['KVaultUploadMetrics']|null,
    * perfNow?:()=>number,dateNow?:()=>number,r2UploadWindow?:ReturnType<typeof createR2UploadWindow>|null,
-   * withR2RequestSlot?:ReturnType<typeof createRequestSemaphore>, withTelegramSlot?:ReturnType<typeof createTelegramUploadWindow>}} UploaderOptions */
+   * withR2RequestSlot?:ReturnType<typeof createRequestSemaphore>, withTelegramSlot?:ReturnType<typeof createTelegramUploadWindow>['withSlot']}} UploaderOptions */
 
   const MB = 1024 * 1024;
   const MAX_TOTAL_CHUNKS = 256;
@@ -405,34 +405,79 @@
     };
   }
 
-  // Overlap only two direct requests or two adjacent parts in one local
-  // upload. A waiting URL, another file or a retry retains FIFO exclusivity.
+  // Only raw direct uploads can grow past two outstanding replies. Every
+  // upload.load still releases at most one body, and the FIFO gate also owns
+  // exclusive URL requests and adjacent parts of a single multipart upload.
   function createTelegramUploadWindow(dateNow) {
-    let cooldownUntil = 0, serialUntil = 0;
+    const BASE = 2, MAX = 6, BYTE_LIMIT = 40 * MB;
+    let cooldownUntil = 0, serialUntil = 0, nextStart = 0;
+    let depth = BASE, samples = 0, sampledAt = 0, penaltyUntil = 0;
+
+    /** @returns {number} Task budget for a run of eligible workspace files. */
+    function directLimit() {
+      if (dateNow() - sampledAt > 60000) { depth = BASE; samples = 0; }
+      return depth;
+    }
+
+    function sampleReply(start, sent, receipt, bytes) {
+      if (sent == null || start < penaltyUntil || receipt?.error ||
+          typeof receipt?.src !== "string" || !receipt.src.startsWith("/file/") || receipt.src.length <= 6 ||
+          [receipt.size, receipt.fileSize].some(size => size != null && size !== bytes)) return;
+      const now = dateNow();
+      const capacity = directLimit();
+      sampledAt = now;
+      // Grow only when another body fits inside the observed reply latency.
+      // A floor on the sample keeps tiny bodies from opening the whole window.
+      const interval = Math.max(500, sent - start);
+      const target = Math.min(MAX, 1 + Math.ceil((now - sent) / interval));
+      if (target <= capacity) {
+        samples = 0;
+        depth = Math.max(BASE, target);
+      } else if (++samples >= 2) {
+        depth++;
+        samples = 0;
+      }
+    }
+
     const gate = createRequestGate((active, next) => {
       if (!active.size) return true;
       const [previous] = active;
-      if (active.size !== 1 || dateNow() < serialUntil) return false;
-      if (next.pipeline?.enabled) return next.pipeline === previous.pipeline;
-      return next.overlap && previous.sent;
+      if (dateNow() < serialUntil) return false;
+      if (next.pipeline?.enabled) return active.size === 1 && next.pipeline === previous.pipeline;
+      if (!next.overlap || active.size >= directLimit()) return false;
+      let bytes = next.streamBytes;
+      for (const entry of active) {
+        if (entry.sentAt == null || (active.size >= BASE && (!next.streamBytes || !entry.streamBytes))) return false;
+        bytes += entry.streamBytes;
+      }
+      return bytes <= BYTE_LIMIT;
     });
     /**
      * @template T
      * @param {AbortSignal} signal
      * @param {(bodySent?: () => void) => Promise<T>} request Notify only on XHR upload.load.
-     * @param {{direct?: boolean, overlap?: boolean, pipeline?: {enabled: boolean}, onWait?: (seconds: number) => void}} [options]
+     * @param {{direct?: boolean, overlap?: boolean, streamBytes?: number, pipeline?: {enabled: boolean},
+     *   onWait?: (seconds: number) => void, measureWait?: (run: () => Promise<void>) => Promise<void>}} [options]
      * @returns {Promise<T>}
      */
-    return function withTelegramSlot(signal, request, { direct = false, overlap = false, pipeline, onWait } = {}) {
+    function withSlot(signal, request, { direct = false, overlap = false, streamBytes = 0, pipeline, onWait, measureWait } = {}) {
       return gate(signal, async (entry, pump) => {
-        const wait = cooldownUntil - dateNow();
+        const wait = Math.max(cooldownUntil, nextStart) - dateNow();
         if (direct && wait > 0) {
           if (wait > 300000) throw uploadResponseError(429, { code: "TG_RATE_LIMITED", retryable: true }, "Telegram 长时间频控", wait);
-          await sleepWithSignal(wait, signal, onWait, dateNow);
+          const sleep = () => sleepWithSignal(wait, signal, onWait, dateNow);
+          await (measureWait ? measureWait(sleep) : sleep());
           signal?.throwIfAborted();
         }
+        const start = dateNow();
+        if (streamBytes && start < serialUntil) nextStart = Math.min(serialUntil, start + 3200);
         try {
-          return await request(entry.overlap ? () => { entry.sent = true; pump(); } : undefined);
+          const result = await request(entry.overlap ? () => {
+            entry.sentAt ??= dateNow();
+            pump();
+          } : undefined);
+          if (streamBytes && Array.isArray(result)) sampleReply(start, entry.sentAt, result[0], streamBytes);
+          return result;
         } catch (error) {
           // Record the refusal before releasing the slot. A second in-flight
           // reply must never shorten a FloodWait or immediately open two slots.
@@ -440,10 +485,16 @@
             cooldownUntil = Math.max(cooldownUntil, dateNow() + (error.retryAfterMs || 5000));
             serialUntil = cooldownUntil + 60000;
           }
+          if (streamBytes || isRateLimitError(error)) {
+            depth = BASE;
+            samples = 0;
+            penaltyUntil = Math.max(serialUntil, dateNow() + 60000);
+          }
           throw error;
         }
-      }, { overlap: direct && overlap, pipeline });
-    };
+      }, { overlap: direct && overlap, streamBytes, pipeline });
+    }
+    return { withSlot, directLimit };
   }
 
   // One admission window for the whole page, not one per file. Only opted-in
@@ -743,6 +794,12 @@
       : 0;
     const effectiveRetryMs = Math.max(Number(retryAfterMs) || 0, bodyRetryMs);
     if (Number.isFinite(effectiveRetryMs) && effectiveRetryMs > 0) error.retryAfterMs = effectiveRetryMs;
+    // A generic 429 (including an older server) is enough to slow the queue,
+    // but only a matching refusal and Retry-After may replay a direct write.
+    if (status === 429 && fields.code === "TG_RATE_LIMITED" && fields.directRejected === true &&
+        error.retryable && !error.requireLogin && !error.isTimeout && fields.ok !== true && fields.success !== true &&
+        fields.result == null && fields.src == null && Number.isSafeInteger(fields.retryAfter) &&
+        bodyRetrySec > 0 && bodyRetrySec <= 300 && retryAfterMs === bodyRetryMs) error.directRejected = true;
     return error;
   }
 
@@ -1065,12 +1122,12 @@
     rememberTelegramPermit(pacing, receipt?.nextPermit, pacing.confirmedAt);
   }
 
-  function rememberTelegramPermit(pacing, next, issuedAt) {
+  function rememberTelegramPermit(pacing, next, issuedAt, receivedAt = issuedAt) {
     const waitMs = next?.waitMs === undefined ? 0 : next.waitMs;
     if (typeof next?.ticket === "string" && next.ticket && Number.isInteger(next.chunkIndex) && Number.isFinite(next.validForMs) &&
         Number.isSafeInteger(waitMs) && waitMs >= 0 && waitMs <= 3200 &&
-        next.validForMs > waitMs + 1000 && next.validForMs <= 15000) {
-      pacing.permit = { ...next, readyAt: issuedAt + waitMs, expiresAt: issuedAt + next.validForMs - 1000 };
+        issuedAt + next.validForMs > receivedAt + waitMs + 1000 && next.validForMs <= 15000) {
+      pacing.permit = { ...next, readyAt: receivedAt + waitMs, expiresAt: issuedAt + next.validForMs - 1000 };
     }
   }
 
@@ -1172,7 +1229,8 @@
       ? options.r2UploadWindow
       : createR2UploadWindow(perfNow);
     const withR2RequestSlot = options.withR2RequestSlot || r2UploadWindow?.withSlot || createRequestSemaphore(2);
-    const withTelegramSlot = options.withTelegramSlot || createTelegramUploadWindow(dateNow);
+    const telegramWindow = createTelegramUploadWindow(dateNow);
+    const withTelegramSlot = options.withTelegramSlot || telegramWindow.withSlot;
     const telegramLink = createTelegramLinkTracker(dateNow);
     const queuePartHash = createPartHasher();
 
@@ -1234,9 +1292,10 @@
       let transferStarted;
       let rawR2Dispatched = false;
       const maxAttempts = 3;
-      const data = await retry(() => {
-        ctx.onStatus?.("上传中", "");
+      const data = await retry(attempt => {
+        if (attempt === 1) ctx.onStatus?.("上传中", "");
         return ctx.withSlot(mode, () => {
+          if (attempt > 1) ctx.onStatus?.("上传中", "");
           transferStarted = dateNow();
           let lastTime = transferStarted, lastLoaded = 0;
           rawR2Dispatched = mode === "r2" && !!descriptor;
@@ -1264,13 +1323,13 @@
             undefined,
             descriptor ? { [mode === "r2" ? "X-R2-File" : "X-Telegram-File"]: descriptor } : undefined,
           );
-        }, item.size, false, "direct");
+        }, item.size, false, "direct", undefined, !!descriptor);
       }, {
         maxAttempts,
         assertActive: ctx.assertActive,
         onFailure: async (err, { attempt, remaining }) => {
           if (!hasFields(err)) return;
-          if (descriptor && err.code === "USE_MULTIPART" && (mode !== "r2" || err.status === 415)) {
+          if (descriptor && err.code === "USE_MULTIPART" && err.status === 415) {
             descriptor = undefined;
             return "again";
           }
@@ -1297,6 +1356,15 @@
             return;
           }
           if (isRateLimitError(err)) getMetrics()?.add?.(item, "rateLimitCount");
+          if (mode === "telegram" && ctx.onDirectRejected && err.directRejected === true && remaining) {
+            // Re-enter the same FIFO gate. It owns the longest shared cooldown,
+            // including any later refusal from an outstanding request.
+            item.directStarted = item.directBodySent = false;
+            ctx.onDirectRejected();
+            ctx.onResetProgress?.();
+            ctx.onStatus?.("等待频道可用");
+            return "retry";
+          }
           // Admin surface must never replay a potentially accepted direct write.
           if (ctx.strictNoReplay && item.directStarted) return;
           if (err?.message === "__ABORTED__" || !isTransientUploadError(err)) return;
@@ -1457,7 +1525,7 @@
           folderPath: folderPath ?? "",
           shareOptions: shareOptions ?? null,
           fileId: item.fileId,
-          ...(firstAttemptId ? { firstAttemptId } : {}),
+          ...(firstAttemptId ? { firstAttemptId, pacedFirstPermit: true } : {}),
           resume: !forceFreshSession,
           ...(protectOriginal() ? { resumeOnly: true } : {}),
           uploadId: forceFreshSession ? undefined : (item.uploadId || undefined),
@@ -1621,7 +1689,8 @@
         // waiting for the shared channel slot also age it before first use.
         if (firstAttemptId && isTelegramChunked && initData.resumed === false && initData.firstPermit?.chunkIndex === 0 &&
             chunkSize === plannedChunkSize && !doneSet.size) {
-          rememberTelegramPermit(telegramPacing, initData.firstPermit, initStarted);
+          // Charge the entire init RTT to expiry, never to the server's remaining interval.
+          rememberTelegramPermit(telegramPacing, initData.firstPermit, initStarted, perfNow());
         }
         const prehashNext = index => {
           if (!isTelegramChunked || !integrity || index >= totalChunks || doneSet.has(index) ||
@@ -1998,6 +2067,7 @@
       r2UploadWindow,
       withR2RequestSlot,
       withTelegramSlot,
+      telegramDirectLimit: telegramWindow.directLimit,
       resolveChunkSizeForMode,
       sampleTelegramLink,
       hashPart,
@@ -2132,18 +2202,20 @@
       return matchesNativeS3Resume(saved, file, fileId) ? { ...saved, fileId } : null;
     }
 
-    /** @typedef {{ folderPath: string, storage: KVaultAdminUploadStorage, signal?: AbortSignal, onProgress?: (update: KVaultAdminUploadProgress) => void, metricsQueuedAt?: number, resumeSlot?: object, shareOptions?: Record<string, unknown>, onDispatch?: (kind:string) => void, onSession?: (uploadId:string, clear:()=>void, checkpoint?:{fileId:string,chunkSize:number}) => void, receiptOnly?:boolean, retryOriginal?: {name:string,size:number,lastModified:number,mode:string,folderPath:string,fileId?:string,uploadId?:string,chunkSize?:number}, onReceipt?: (result:Record<string,unknown>) => void }} AdminFilesUploadOptions */
+    /** @typedef {{ folderPath: string, storage: KVaultAdminUploadStorage, signal?: AbortSignal, onProgress?: (update: KVaultAdminUploadProgress) => void, metricsQueuedAt?: number, resumeSlot?: object, shareOptions?: Record<string, unknown>, onDispatch?: (kind:string) => void, onDirectRejected?: () => void, onSession?: (uploadId:string, clear:()=>void, checkpoint?:{fileId:string,chunkSize:number}) => void, receiptOnly?:boolean, retryOriginal?: {name:string,size:number,lastModified:number,mode:string,folderPath:string,fileId?:string,uploadId?:string,chunkSize?:number}, onReceipt?: (result:Record<string,unknown>) => void }} AdminFilesUploadOptions */
     /** @overload @param {File} file @param {AdminFilesUploadOptions} options @returns {Promise<KVaultAdminUploadResult>} */
     /**
      * Resolves only once the storage receipt has been verified. Cancellation
      * rejects; an uncertain result also rejects (with outcomeUnknown) and
      * must not be blindly replayed. Supply a stable, private resumeSlot per queue
      * row to preserve its same-page multipart checkpoint across pause/retry.
+     * Admin workspaces can opt into bounded FloodWait retries by handling
+     * onDirectRejected while retaining the original task and lock.
      * @param {File} file
      * @param {Partial<AdminFilesUploadOptions>} [options]
      * @returns {Promise<KVaultAdminUploadResult>}
      */
-    async function upload(file, { folderPath, storage, signal, onProgress, metricsQueuedAt, resumeSlot, shareOptions, onDispatch, onSession, onReceipt,retryOriginal,receiptOnly } = {}) {
+    async function upload(file, { folderPath, storage, signal, onProgress, metricsQueuedAt, resumeSlot, shareOptions, onDispatch, onDirectRejected, onSession, onReceipt,retryOriginal,receiptOnly } = {}) {
       binding.assertAllowed?.();
       signal?.throwIfAborted();
       if (!configured) await getOptions({ signal });
@@ -2275,7 +2347,7 @@
       signal?.addEventListener("abort", stop, { once: true });
 
       let telegramBodySent;
-      const withSlot = async (mode, send, bytes = file.size, adaptiveR2 = false, kind = "chunk", pipeline) => {
+      const withSlot = async (mode, send, bytes = file.size, adaptiveR2 = false, kind = "chunk", pipeline, raw = false) => {
         const slot = mode === "telegram" ? uploader.withTelegramSlot : mode === "r2" ? uploader.withR2RequestSlot : null;
         if (!slot) return send();
         const ctrl = new AbortController();
@@ -2292,6 +2364,8 @@
               return dispatch();
             }, {
               direct: true,
+              streamBytes: raw && !retryOriginal ? bytes : 0,
+              measureWait: run => measure("cooldownMs", run),
               // A second custom slug must see the first file's publication.
               overlap: !shareOptions?.slug && !shareOptions?.shareSlug,
               onWait(seconds) {
@@ -2462,6 +2536,7 @@
           limit: node,
           directThreshold: node.directThreshold,
           strictNoReplay: true,
+          onDirectRejected: binding.publicNodes ? undefined : onDirectRejected,
           disableResumeLookup: Boolean(retryOriginal),
           pinStorage: Boolean(retryOriginal || live),
           pinSession: Boolean(live),

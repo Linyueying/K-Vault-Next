@@ -112,6 +112,8 @@ npm run pages:deploy
 
 ### R2 和 Telegram 进阶用法
 
+工作台批量上传到 Telegram 时会根据回执速度自动调整在途文件数。遇到明确的频道限流时，工作台会等待并只重试被拒的文件。显示「结果待核对」时，请先检查频道和目标目录。[上传策略和测试条件](docs/reference/upload-download-optimization.md#工作台批量上传到-telegram)
+
 跨地域上传可在主桶 Settings 中启用 [R2 Local Uploads](https://developers.cloudflare.com/r2/buckets/local-uploads/)，分别测量上传完成和异地首次读取耗时。带司法辖区限制的桶不支持此功能。
 
 在管理后台的文件列表打开 Telegram 文件的「更多操作 → 移动到 R2」。此操作使用文件索引 `DB` 和主存储桶 `R2_BUCKET`。传输由服务端完成，分片进度保存在 D1，中断后可再次点击继续。超过一天未推进的任务会在后续发起迁移时分批回收。校验成功后，原链接和分享设置随原记录保留。Telegram 源副本进入回收站，彻底删除时才会尝试清理频道消息。

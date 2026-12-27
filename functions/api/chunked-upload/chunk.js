@@ -79,7 +79,11 @@ async function handleUploadRequest(context, timing) {
     if (!queryUploadId || queryChunkIndex === null) return jsonResponse({ error: '缺少分片坐标' }, 400);
     const uploadId = queryUploadId;
     const chunkIndex = Number(queryChunkIndex);
-    const taskData = await readUploadTask(env, uploadId, request.headers.get('X-Upload-Permit'));
+    const ticket = request.headers.get('X-Upload-Permit');
+    const pipeline = !ticket && chunkIndex > 0 && Number.isSafeInteger(chunkIndex) &&
+      request.headers.get('X-Telegram-Pipeline') === '1';
+    const taskData = await readUploadTask(env, uploadId, ticket, pipeline
+      ? { chunkIndex, attempt: request.headers.get('X-Telegram-Upload-Attempt'), ownerId } : null);
     if (taskData?.uploadProtocol !== 2 || isChunkTaskExpired(taskData)) {
       return await pendingTelegramSendResponse(env.DB, uploadId, ownerId) || jsonResponse({ code: 'UPLOAD_EXPIRED' }, 404);
     }

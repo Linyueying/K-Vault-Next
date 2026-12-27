@@ -243,6 +243,52 @@ paths:
         '413': {description: 'File exceeds the selected limit or multipart body exceeds 41 MiB including framing.'}
         '415': {description: 'Unsupported representation. Only a pre-write USE_MULTIPART code authorizes resending as multipart.'}
         '429': {description: 'Rate or guest quota limit.'}
+  /api/manage/upload/direct:
+    post:
+      tags: [Workbench uploads]
+      summary: Upload one file with a same-origin administrator session
+      security: [{siteSession: []}, {siteBasic: []}]
+      description: |
+        Uses the direct upload representations of /upload. Requires the site's
+        Origin. Never falls back to a guest upload. Only a proven Telegram
+        refusal allows a bounded automatic retry of the same file.
+      parameters:
+        - {name: Origin, in: header, required: true, schema: {type: string}}
+        - $ref: '#/paths/~1upload/post/parameters/0'
+        - name: X-Telegram-File
+          in: header
+          description: >-
+            For raw Telegram uploads, URI-encoded JSON {name,size,type,fields}.
+            Use a known positive length of at most 20 MiB matching Content-Length.
+            Send audio and passwords as multipart. Do not combine with X-R2-File.
+          schema: {type: string, maxLength: 8192}
+      requestBody:
+        $ref: '#/paths/~1upload/post/requestBody'
+      responses:
+        '200': {description: 'An array containing the published item and its src.'}
+        '401': {description: 'Administrator login required.'}
+        '403': {description: 'Same-origin request required.'}
+        '409': {description: 'Conflict or unknown storage outcome. Do not automatically replay.'}
+        '413': {description: 'File exceeds the selected limit or the multipart form is too large.'}
+        '415': {description: 'Only USE_MULTIPART before a write allows switching to multipart.'}
+        '429':
+          description: |
+            Respect the longest cooldown. To retry automatically, require
+            TG_RATE_LIMITED, retryable=true, directRejected=true and a numeric
+            Retry-After matching retryAfter (1 to 300 seconds). TG_RESULT_UNKNOWN
+            requires reconciliation even when accompanied by Retry-After.
+          headers:
+            Retry-After: {schema: {type: integer, minimum: 1}}
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code: {type: string}
+                  retryAfter: {type: integer, minimum: 1, maximum: 3600}
+                  retryable: {type: boolean}
+                  directRejected: {type: boolean, description: 'Pre-send cooldown or confirmed Bot API refusal.'}
+                  cooldownSource: {type: string, enum: [shared]}
   /api/chunked-upload/init:
     get:
       tags: [Workbench uploads]
@@ -278,6 +324,7 @@ paths:
                 folderPath: {type: string}
                 fileId: {type: string, description: 'Client file fingerprint; required in sampled form for local Telegram chunks.'}
                 firstAttemptId: {type: string, format: uuid, description: 'Opt in to a first-part permit for a new local Telegram upload. Reuse this value in X-Telegram-Upload-Attempt.'}
+                pacedFirstPermit: {type: boolean, description: 'With firstAttemptId, accept a reservation that requires waiting for the previous file’s channel interval.'}
                 uploadId: {$ref: '#/components/schemas/UploadId'}
                 rangeSource:
                   type: object
@@ -301,6 +348,7 @@ paths:
                       chunkIndex: {type: integer, enum: [0]}
                       ticket: {type: string, description: 'Send in X-Upload-Permit. Never log this value.'}
                       validForMs: {type: integer, minimum: 1, maximum: 15000}
+                      waitMs: {type: integer, minimum: 0, maximum: 3200, description: 'Minimum wait from receipt of init. Fall back to prepare if the permit would expire.'}
         '400': {description: 'Invalid size, number of chunks or fingerprint contract.'}
         '401': {description: 'A site identity is required.'}
         '409':

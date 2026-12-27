@@ -109,7 +109,7 @@
 /**
  * Telegram reports an acknowledged flood wait in seconds. A pending send
  * fence allows a recheck, not a new send; an unknown send forbids retry.
- * @typedef {{code: 'TG_RATE_LIMITED', retryable: true, retryAfter: number, error: string, cooldownSource?: 'shared'} |
+ * @typedef {{code: 'TG_RATE_LIMITED', retryable: true, retryAfter: number, error: string, cooldownSource?: 'shared', directRejected?: true} |
  * {code: 'TG_TASK_BUSY', retryable: true, uploadId: string, chunkIndex: number, error: string} |
  * {code: 'TG_RESULT_UNKNOWN', retryable: false, uploadId: string, chunkIndex: number, error: string, causeCode?: string}} TelegramSendProblem
  */

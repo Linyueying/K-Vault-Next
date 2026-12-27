@@ -41,16 +41,18 @@ const SEND_RECOVERY_GRACE_SECONDS = 2 * 24 * 60 * 60;
  * @param {any} db D1 binding
  * @param {{ uploadId: string, ownerId: string, telegramChatId: string }} task Newly persisted session
  * @param {unknown} attemptId Client opt-in for part zero
- * @returns {Promise<{ticket: string, expiresAt: number} | undefined>}
+ * @param {boolean} [paced] Client understands a first permit with a remaining channel interval.
+ * @returns {Promise<{ticket: string, expiresAt: number, readyAt?: number} | undefined>}
  */
-export async function offerFirstTelegramPermit(db, task, attemptId) {
+export async function offerFirstTelegramPermit(db, task, attemptId, paced = false) {
   if (!isAttemptId(attemptId)) return;
   const now = Date.now();
   const ticket = crypto.randomUUID();
   const expires = now + RESERVATION_MS;
   // As with receipt handoff, don't get ahead of a different queued upload.
-  // No readback is needed: only this conditional write can install our ticket.
-  const result = await db.prepare(`INSERT INTO telegram_channel_permits
+  // The previous file may have finished before its last 3.2s interval ended.
+  // Keep next_start_ms intact. Only the winning write can return a ticket.
+  const reserve = db.prepare(`INSERT INTO telegram_channel_permits
     (chat_id,upload_id,chunk_index,attempt,ticket,sha256,sending,until_ms,next_start_ms)
     SELECT s.chat_id,s.upload_id,0,?,?,?,0,?,0 FROM telegram_upload_sessions s
     WHERE s.upload_id=? AND s.owner_id=? AND s.chat_id=? AND s.next_index=0 AND s.remote=0 AND ${openSession}
@@ -59,9 +61,18 @@ export async function offerFirstTelegramPermit(db, task, attemptId) {
       AND NOT EXISTS (SELECT 1 FROM telegram_upload_cooldowns c WHERE c.chat_id=s.chat_id AND c.until_ms>?)
     ON CONFLICT(chat_id) DO UPDATE SET upload_id=excluded.upload_id,chunk_index=0,
       attempt=excluded.attempt,ticket=excluded.ticket,sha256=excluded.sha256,sending=0,until_ms=excluded.until_ms
-    WHERE telegram_channel_permits.next_start_ms<=? AND telegram_channel_permits.until_ms<=?`)
+    WHERE telegram_channel_permits.next_start_ms<=? AND telegram_channel_permits.until_ms<=?
+    ${paced ? 'RETURNING ticket,next_start_ms' : ''}`)
     .bind(attemptId, ticket, DIGEST_PENDING, expires, task.uploadId, task.ownerId, task.telegramChatId,
-      sendKey(task.uploadId), task.telegramChatId, task.uploadId, now, now, now).run();
+      sendKey(task.uploadId), task.telegramChatId, task.uploadId, now, paced ? now + TELEGRAM_SEND_SPACING_MS : now, now);
+  if (paced) {
+    const row = await reserve.first();
+    if (row?.ticket === ticket && Number.isSafeInteger(row.next_start_ms)) {
+      return { ticket, expiresAt: expires, readyAt: row.next_start_ms };
+    }
+    return;
+  }
+  const result = await reserve.run();
   if (result.success !== false && result.meta?.changes === 1) return { ticket, expiresAt: expires };
 }
 
@@ -272,7 +283,9 @@ export async function waitForTelegramHandoff(db, task, index, sha256, attemptId,
     }
   };
   for (let poll = 0; poll < maxPolls && !signal.aborted && Date.now() < deadline; poll++) {
-    const slot = await readSlot();
+    // A prefetched offer goes through the same prefix, digest and spacing
+    // checks. Only consumePermit can authorize it against live channel state.
+    const slot = poll === 0 && task.telegramHandoff ? task.telegramHandoff : await readSlot();
     const now = Date.now();
     if (!slot || !slot.until_ms || (slot.sending && slot.until_ms <= now) || signal.aborted || now >= deadline) return null;
     const ready = slot.chunk_index === index;

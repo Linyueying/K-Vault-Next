@@ -126,7 +126,7 @@ export function createWorkspaceTransfers(workspace, hooks = {}) {
     if (!role) return;
     const owner = {epoch:workspace.auth.epoch, role, admittedAt:Date.now(), scope:++serial,
       abort:new AbortController(), keys:role === 'admin' ? 'uploadHistory' : guestHistory,
-      protocol:null, client:null, fetched:null, populated:false,observer:null,historyJobs:new Set()};
+      protocol:null, client:null, fetched:null, populated:false,observer:null,historyJobs:new Set(),queueHead:0};
     current = owner;
     owner.protocol = engine.createFileUploader({env:win, fetch:(target, init) => request(owner,target,init)});
     owner.client = engine.createAdminFilesUploader({protocol:owner.protocol, assertAllowed:() => check(owner),
@@ -454,12 +454,33 @@ export function createWorkspaceTransfers(workspace, hooks = {}) {
   // A second unfinished Telegram session disables first/next permit handoff
   // for both files. Leave it queued, but let unrelated work use the other slot.
   const pump = engine.createTaskScheduler(active => {
-    if (!mayStart() || active.size >= (current.role === 'admin' ? 2 : 1)) return null;
+    if (!mayStart()) return null;
+    const limit=current.role==='admin' ? (current.protocol.telegramDirectLimit?.() ?? 2) : 1;
+    if (active.size>=limit) return null;
+    // Picks append. Skip the settled prefix once per batch, retaining queued
+    // rows blocked on a lock or another multipart file. Requeue/clear rewind it.
+    const rows=state.tasks;
+    while(current.queueHead<rows.length && rows[current.queueHead].status!=='queued')current.queueHead++;
+    if(current.queueHead===rows.length)return null;
     const node=state.nodes.find(n=>n.id==='telegram');
     const telegramParts=row=>node && row.kind==='file' && row.storage==='telegram' &&
       engine.usesChunkedUpload(row.total,node,internals.get(row.id)?.original?.uploadId);
+    // Borrow extra slots only for a contiguous run of local direct files.
+    // Never skip an earlier URL, multipart or other provider to fill them.
+    const eligible=row=>{
+      const d=internals.get(row.id);
+      return node?.streamDirect && row.kind==='file' && row.storage==='telegram' && row.total>0 &&
+        d?.owner===current && !d.original && !d.share?.slug && !d.share?.password &&
+        !/^audio\//i.test(d.file?.type) && !telegramParts(row);
+    };
+    if(active.size>=2 && ![...active].every(eligible))return null;
     const sendingParts=[...active].some(t=>telegramParts(t) && internals.get(t.id)?.dispatch!=='complete');
-    return state.tasks.find(t => t.status==='queued' && !active.has(t) && !(sendingParts && telegramParts(t)));
+    for(let i=current.queueHead;i<rows.length;i++){
+      const row=rows[i];
+      if(row.status!=='queued'||active.has(row)||sendingParts&&telegramParts(row))continue;
+      return active.size<2 || eligible(row) ? row : null;
+    }
+    return null;
   }, run);
   function recordFile(row,d,status,unknown){
     if(!owns(d.owner)||d.owner.role!=='admin'||row.kind!=='file'||!d.file || !records())return false;
@@ -492,7 +513,7 @@ export function createWorkspaceTransfers(workspace, hooks = {}) {
       if(row.status!=='queued'||!owns(owner))return;
       await perform(row);
       if(!owns(owner))return;
-      if(['failed','unknown'].includes(row.status)){
+      if(['failed','unknown'].includes(row.status) || d.directRejected){
         recordFile(row,d,'failed',row.status==='unknown');
         if(d.original)d.original=originalRecord(store.read(row.id));
       }
@@ -518,7 +539,7 @@ export function createWorkspaceTransfers(workspace, hooks = {}) {
       } else {
         const result = await owner.client.upload(d.file,{folderPath:row.path,storage:row.storage,metricsQueuedAt:d.queued,
           signal:abort.signal,shareOptions:d.share,resumeSlot:d,retryOriginal:d.original || undefined,
-          onDispatch:kind => { d.dispatch=kind; row.pauseable=false;
+          onDispatch:kind => { d.dispatch=kind; d.directRejected=false; row.pauseable=false;
             // Fence an existing retry BEFORE sending, or refuse it when storage is unavailable.
             if(owner.role==='admin'&&d.original&&!recordFile(row,d,'failed',true))throw Error('无法保存原任务的防重发标记。');
             if(!d.original)recordFile(row,d,'failed',true);
@@ -526,6 +547,9 @@ export function createWorkspaceTransfers(workspace, hooks = {}) {
             // publication with the next file, keeping this task's slot and lock.
             if(kind==='complete' && row.storage==='telegram')void pump();
           },
+          // Keep the on-disk fence and lock through automatic retries. A pause
+          // or cancellation here has no unconfirmed write to reconcile.
+          onDirectRejected:()=>{d.dispatch=null;d.directRejected=true;row.pauseable=true;},
           onSession:(id,clear,info) => { d.uploadId=id;d.clear=clear;if(info){d.fileId=info.fileId;d.chunkSize=info.chunkSize;} },
           onProgress:p => { if (!owns(owner) || row.status!=='running' || p.phase==='success') return;
             row.bytes=p.bytes; row.speedBps=p.speedBps; row.detail=p.text || '上传中'; },
@@ -748,6 +772,7 @@ export function createWorkspaceTransfers(workspace, hooks = {}) {
     if (!mayStart() || !owns(d?.owner) || !['paused','failed','cancelled'].includes(row.status) ||
         (row.status!=='paused' && !row.retryable) || row.cooldownUntil>Date.now()) return false;
     if(row.kind==='url') d.url.requeue();
+    current.queueHead=0;
     d.dispatch=null; row.pauseable=true;row.speedBps=0;row.detail='等待恢复';const last=row.status;row.status='queued';
     if(last==='paused')d.owner.observer?.update(row);else d.owner.observer?.bind(row);
     void pump();return true;
@@ -836,6 +861,7 @@ export function createWorkspaceTransfers(workspace, hooks = {}) {
     const removed=state.tasks.length-keep.length;
     if(removed){
       for(const row of state.tasks)if(selected.has(receiptKey(row)))internals.delete(row.id);
+      owner.queueHead=0;
       state.tasks=keep;
     }
     return removed+(owns(owner)&&owner.role==='admin'&&owner.observer ? owner.observer.dismiss(selected) : 0);

@@ -721,7 +721,8 @@ async function handleUploadRequest(context) {
     // A missed offer (including a lost D1 acknowledgement) falls back to prepare.
     // Only opt in after the task and its cleanup journal are durable.
     const firstPermitRequest = isTelegramChunked && !remoteSourceId && !normalizedResumeId && body.firstAttemptId && !request.signal?.aborted
-      ? offerFirstTelegramPermit(env.DB, { uploadId, ownerId, telegramChatId: uploadTask.telegramChatId }, body.firstAttemptId).catch(() => undefined)
+      ? offerFirstTelegramPermit(env.DB, { uploadId, ownerId, telegramChatId: uploadTask.telegramChatId },
+          body.firstAttemptId, body.pacedFirstPermit === true).catch(() => undefined)
       : undefined;
     const [offer] = await Promise.all([firstPermitRequest, Promise.allSettled(sideEffects)]);
     if (env.R2_BUCKET && typeof context.waitUntil === 'function') {
@@ -730,7 +731,9 @@ async function handleUploadRequest(context) {
       }));
     }
 
-    const validForMs = offer ? offer.expiresAt - Date.now() : 0;
+    const offeredAt = Date.now();
+    const validForMs = offer ? offer.expiresAt - offeredAt : 0;
+    const waitMs = Math.max(0, (offer?.readyAt || 0) - offeredAt);
     return jsonResponse({
       success: true,
       uploadId,
@@ -742,7 +745,8 @@ async function handleUploadRequest(context) {
       ...(r2Multipart && !remoteSourceId && r2AdaptiveUploadEnabled(env) ? { r2AdaptiveMultipart: true } : {}),
       telegramChunked: isTelegramChunked,
       ...(isTelegramChunked && !remoteSourceId && normalizedTotalChunks > 1 ? { telegramPipeline: true } : {}),
-      ...(validForMs > 0 ? { firstPermit: { chunkIndex: 0, ticket: offer.ticket, validForMs } } : {}),
+      ...(validForMs > waitMs ? { firstPermit: { chunkIndex: 0, ticket: offer.ticket, validForMs,
+        ...(waitMs ? { waitMs } : {}) } } : {}),
       resumed: false,
       uploadedChunks: [],
       parts: [],

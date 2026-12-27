@@ -12,7 +12,7 @@ const totalBytes = 9;
 const largeFile = 300 * 1024 * 1024;
 const etag = '"synthetic-v1"';
 
-function testPage({ respond, picker, path = '/share.html', center } = {}) {
+function testPage({ respond, picker, path = '/share.html', center, navigator = {} } = {}) {
   const anchors = [], calls = [], objects = new Map();
   class BrowserURL extends URL {
     static createObjectURL(blob) {
@@ -34,7 +34,7 @@ function testPage({ respond, picker, path = '/share.html', center } = {}) {
     },
   };
   const ctx = vm.createContext({
-    window, document, navigator: {}, URL: BrowserURL, Blob, DOMException, AbortController, ReadableStream,
+    window, document, navigator, crypto, URL: BrowserURL, Blob, DOMException, AbortController, ReadableStream,
     setTimeout(fn, delay) { return setTimeout(fn, delay).unref(); }, clearTimeout,
     fetch(url, options) {
       calls.push({ url: new URL(url), ...options });
@@ -724,6 +724,238 @@ function twoPartTelegramResponse(req) {
   if (req.method === 'HEAD') response.headers.set('X-KVault-Chunk-Lengths', '6,3');
   return response;
 }
+
+function listedTelegram(fileName) {
+  return { url: '/file/' + fileName, fileName, source: 'admin',
+    file: { metadata: { fileSize: totalBytes, storageType: 'telegram', telegramChunked: true } } };
+}
+
+test('listed Telegram downloads share the tail lanes, keep one foreground control and save in order', async () => {
+  const center = downloadHistory(), gate = Promise.withResolvers(), controls = [];
+  let active = 0, peak = 0;
+  const page = testPage({ path: '/admin/files', center, respond: async req => {
+    peak = Math.max(peak, ++active);
+    if (req.url.pathname === '/file/a' && req.method === 'GET') await gate.promise;
+    active--;
+    return twoPartTelegramResponse(req);
+  } });
+  const names = ['a', 'b', 'c'];
+  const transfer = page.run(names.map(name => ({
+    ...listedTelegram(name), onJob: () => controls.push(name), onSettled: () => controls.push('-' + name),
+  })));
+  await new Promise(setImmediate);
+  try {
+    assert.deepEqual(page.calls.map(c => [c.url.pathname, c.headers.Range || c.method]), [
+      ['/file/a', 'HEAD'], ['/file/a', 'bytes=0-5'], ['/file/a', 'bytes=6-8'],
+      ['/file/b', 'HEAD'], ['/file/b', 'bytes=0-5'],
+    ]);
+    assert.deepEqual(center.rows.map(r => r.status), ['running', 'running', 'queued']);
+    assert.deepEqual(controls, ['a']);
+    assert.equal(page.anchors.length, 0);
+  } finally { gate.resolve(); }
+  const result = await transfer;
+  assert.equal(peak, 3);
+  assert.deepEqual(controls, ['a', '-a', 'b', '-b', 'c', '-c']);
+  assert.deepEqual(page.anchors.map(a => a.download), names);
+  assert.deepEqual(center.rows.map(r => r.status), ['done', 'done', 'done']);
+  for (const [index, item] of result.outcomes.entries()) {
+    assert.equal(item.kind, 'saved');
+    assert.equal(item.details.metrics.receivedBytes, totalBytes);
+    assert.ok(!item.details.blob, 'a batch result must not pin every saved Blob');
+    const blob = page.objects.get(page.anchors[index].href);
+    assert.deepEqual([...new Uint8Array(await blob.arrayBuffer())], [0,1,2,3,4,5,6,7,8]);
+  }
+  assert.equal(page.calls.length, 9, 'no replay of the first window');
+});
+
+test('an overlapping Telegram range is cancelled by either control and cannot save a later file', async () => {
+  for (const which of [0, 1]) {
+    const center = downloadHistory(), gate = Promise.withResolvers();
+    const page = testPage({ path: '/admin/files', center, respond: async req => {
+      if (req.method === 'GET') await gate.promise;
+      return twoPartTelegramResponse(req);
+    } });
+    const transfer = page.run(['a', 'b'].map(listedTelegram));
+    await new Promise(setImmediate);
+    const pending = page.calls.find(c => c.url.pathname === '/file/b' && c.method === 'GET');
+    center.rows[which].onCancel();
+    gate.resolve();
+    const result = await transfer;
+    assert.equal(pending?.signal.aborted, true);
+    assert.equal(result.notStarted, which === 0 ? 1 : 0);
+    assert.deepEqual(page.anchors.map(a => a.download), which === 0 ? [] : ['a']);
+    assert.equal(center.rows[1].status, 'cancelled');
+  }
+});
+
+test('large adjacent Telegram files need spare OPFS quota and an open writer before borrowing a lane', async () => {
+  for (const quota of [largeFile - 1, largeFile * 2]) {
+    const center = downloadHistory(), gate = Promise.withResolvers(), events = [];
+    const folder = {
+      async getFileHandle() {
+        return { async createWritable() {
+          events.push('open');
+          return {
+            async write({ position, data }) { events.push([position, data.size ?? data.byteLength]); },
+            async abort() { events.push('abort'); },
+          };
+        } };
+      },
+      async removeEntry() { events.push('remove'); },
+    };
+    const navigator = {
+      deviceMemory: 8,
+      storage: { async estimate() { return { quota, usage: 0 }; },
+        async getDirectory() { return { async getDirectoryHandle() { return folder; } }; } },
+      serviceWorker: { async register() { return { active: { state: 'activated' } }; } },
+    };
+    const page = testPage({ path: '/admin/files', center, navigator, respond: async req => {
+      if (req.url.pathname === '/file/a') {
+        if (req.method === 'GET') await gate.promise;
+        return twoPartTelegramResponse(req);
+      }
+      if (req.method === 'HEAD') {
+        const response = oversizedTelegramProbe(req);
+        response.headers.set('ETag', etag);
+        response.headers.set('X-KVault-Chunk-Size', '4');
+        return response;
+      }
+      events.push(req.headers.Range);
+      return new Response(Uint8Array.of(1,2,3,4), { status: 206, headers: {
+        ETag: etag, 'Content-Range': 'bytes 0-3/' + largeFile, 'Content-Length': '4',
+      } });
+    } });
+    const transfer = page.run([listedTelegram('a'), { ...listedTelegram('b'), size: largeFile }]);
+    await new Promise(setImmediate);
+    center.rows[0].onCancel();
+    gate.resolve();
+    await transfer;
+    await new Promise(setImmediate);
+    assert.deepEqual(events, quota < largeFile ? [] : ['open', 'bytes=0-3', [0, 4], 'abort', 'remove']);
+    assert.equal(page.anchors.length, 0);
+  }
+});
+
+test('only fresh, size-matched, authorized Telegram manifests can start a second body', async () => {
+  for (const mode of ['revoked', 'size', 'missing-etag', 'moved', 'single-lane']) {
+    const gate = Promise.withResolvers();
+    let allowed = true, probed = false;
+    const page = testPage({ respond: async req => {
+      if (req.url.pathname === '/file/a' && req.method === 'GET') await gate.promise;
+      const response = twoPartTelegramResponse(req);
+      if (req.url.pathname === '/file/b' && req.method === 'HEAD' && !probed) {
+        probed = true;
+        if (mode === 'revoked') allowed = false;
+        if (mode === 'missing-etag') response.headers.delete('ETag');
+        if (mode === 'moved') response.headers.set('X-KVault-Storage', 'r2');
+      }
+      return response;
+    } });
+    const transfer = page.run([listedTelegram('a'), { ...listedTelegram('b'),
+      size: mode === 'size' ? 12 : totalBytes, maxConcurrency: mode === 'single-lane' ? 1 : 3,
+      allowStart: () => allowed }]);
+    await new Promise(setImmediate);
+    const early = page.calls.filter(c => c.url.pathname === '/file/b' && c.method === 'GET');
+    gate.resolve();
+    const result = await transfer;
+    assert.equal(early.length, 0, mode);
+    assert.equal(result.outcomes[1].kind, mode === 'revoked' ? 'cancelled' : 'saved');
+  }
+});
+
+test('paused prefix stays paused across handoff and resumes with its original validator', async () => {
+  const center = downloadHistory(), gate = Promise.withResolvers();
+  const page = testPage({ path: '/admin/files', center, respond: async req => {
+    if (req.url.pathname === '/file/a' && req.method === 'GET') await gate.promise;
+    return twoPartTelegramResponse(req);
+  } });
+  const transfer = page.run(['a', 'b'].map(listedTelegram));
+  await new Promise(setImmediate);
+  const row = center.rows[1];
+  row.onPause();
+  gate.resolve();
+  await new Promise(setImmediate);
+  const status = row.status;
+  row.onResume();
+  const result = await transfer;
+  assert.equal(status, 'paused');
+  assert.equal(result.outcomes[1].kind, 'saved');
+  assert.deepEqual(page.calls.filter(c => c.url.pathname === '/file/b').map(c => c.headers.Range || c.method),
+    ['HEAD', 'bytes=0-5', 'bytes=6-8']);
+});
+
+test('a changed or throttled prefix never causes a speculative retry or mixed file', async () => {
+  for (const status of [412, 429]) {
+    const center = downloadHistory(), gate = Promise.withResolvers();
+    let failed = false;
+    const page = testPage({ path: '/admin/files', center, respond: async req => {
+      if (req.url.pathname === '/file/a' && req.method === 'GET') await gate.promise;
+      if (req.url.pathname !== '/file/b' || req.method === 'HEAD' && !failed) return twoPartTelegramResponse(req);
+      if (!failed) {
+        failed = true;
+        return new Response(null, { status, headers: status === 412
+          ? { 'X-KVault-Download-Error': 'version-changed' } : { 'Retry-After': '60' } });
+      }
+      if (req.method === 'HEAD') {
+        const response = twoPartTelegramResponse(req);
+        response.headers.set('ETag', '"new"');
+        return response;
+      }
+      assert.equal(req.headers['If-Range'], '"new"');
+      const [,start,end] = /bytes=(\d+)-(\d+)/.exec(req.headers.Range).map(Number);
+      return new Response(new Uint8Array(end - start + 1).fill(42), { status: 206,
+        headers: { ETag: '"new"', 'Content-Range': 'bytes ' + start + '-' + end + '/9' } });
+    } });
+    const transfer = page.run(['a', 'b', 'c'].map(listedTelegram));
+    await new Promise(setImmediate);
+    const early = page.calls.filter(c => c.url.pathname === '/file/b').map(c => c.method);
+    gate.resolve();
+    await new Promise(setImmediate);
+    if (status === 429) {
+      assert.match(center.rows[1].detail, /限流/);
+      center.rows[1].onCancel();
+    }
+    const result = await transfer;
+    assert.deepEqual(early, ['HEAD', 'GET']);
+    if (status === 429) {
+      assert.equal(result.notStarted, 1);
+      assert.deepEqual(page.anchors.map(a => a.download), ['a']);
+      assert.equal(page.calls.length, 5);
+    } else {
+      assert.equal(result.outcomes[1].details.etag, '"new"');
+      const blob = page.objects.get(page.anchors[1].href);
+      assert.deepEqual([...new Uint8Array(await blob.arrayBuffer())], Array(9).fill(42));
+    }
+  }
+});
+
+test('short files do not reset Telegram congestion recovery at every batch boundary', async () => {
+  const active = {}, peak = {};
+  let limited = false;
+  const page = testPage({ respond: async req => {
+    if (req.method === 'HEAD') return twoPartTelegramResponse(req);
+    if (!limited) {
+      limited = true;
+      return new Response(null, { status: 503 });
+    }
+    const name = req.url.pathname;
+    active[name] = (active[name] || 0) + 1;
+    peak[name] = Math.max(active[name], peak[name] || 0);
+    await new Promise(setImmediate);
+    active[name]--;
+    return twoPartTelegramResponse(req);
+  } });
+  let timeout;
+  try {
+    const result = await Promise.race([
+      page.run(['a', 'b', 'c', 'd'].map(listedTelegram)),
+      new Promise((_, reject) => { timeout = setTimeout(() => reject(Error('recovery stalled')), 3000); }),
+    ]);
+    assert.deepEqual(Array.from(result.outcomes, item => item.kind), Array(4).fill('saved'));
+    assert.equal(result.outcomes[0].details.metrics.retries, 1);
+    assert.deepEqual([peak['/file/b'], peak['/file/c'], peak['/file/d']], [1, 1, 2]);
+  } finally { clearTimeout(timeout); }
+});
 
 test('a Telegram batch rechecks a storage move before handoff and can pause during an inherited HEAD', async () => {
   for (const mode of ['moved', 'paused']) {

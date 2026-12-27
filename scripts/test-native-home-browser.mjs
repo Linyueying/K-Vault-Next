@@ -698,6 +698,40 @@ test('browser: desktop folder drop inside Files preserves nested uploads, empty 
   } finally {await ctx.close();await browser.close();}
 });
 
+test('browser: Telegram batch keeps the first receipt while retrying a refused direct file',
+  {skip:!enabled,timeout:30_000},async()=>{
+  const browser=await createBrowser();
+  try {
+    for(const width of [390,1280]){
+      const {page,ctx,errors}=await pageFixture(browser,{width});
+      try {
+        page.setDefaultTimeout(7000);
+        const files=['first.txt','second.txt'],sent=[];
+        await page.route('**/api/manage/upload/options',r=>r.fulfill({json:{options:[{
+          id:'telegram',label:'Telegram',maxBytes:1048576,directThreshold:1048576,streamDirect:true}]}}));
+        await page.route('**/api/manage/upload/direct',async r=>{
+          const request=r.request(), {name}=JSON.parse(decodeURIComponent(request.headers()['x-telegram-file']));
+          const retry=sent.includes(name);
+          sent.push(name);
+          if(name===files[1]&&!retry)return r.fulfill({status:429,headers:{'Retry-After':'1'},
+            json:{code:'TG_RATE_LIMITED',directRejected:true,retryAfter:1,retryable:true}});
+          return r.fulfill({json:[{src:'/file/'+name,size:7}]});
+        });
+        await page.goto(origin+'/?view=transfers');
+        const view=page.locator('[data-native-transfer-view]'),picker=page.waitForEvent('filechooser');
+        await view.getByRole('button',{name:'选择文件',exact:true}).click();
+        await (await picker).setFiles(files.map(name=>({name,mimeType:'text/plain',buffer:Buffer.from('fixture')})));
+        for(const name of files)await view.locator('.kv-transfer-card').filter({hasText:name})
+          .getByRole('link',{name:'打开文件',exact:true}).waitFor();
+        assert.deepEqual(sent.sort(),[...files,files[1]]);
+        assert.deepEqual(await page.evaluate(()=>JSON.parse(localStorage.uploadHistory).map(row=>row.name).sort()),files);
+        assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
+        assert.deepEqual(errors,[]);
+      }finally{await ctx.close();}
+    }
+  }finally{await browser.close();}
+});
+
 test('browser: running and queued uploads finish while hidden, without a session check or duplicate send',
   {skip:!enabled,timeout:35_000},async()=>{
   const browser=await createBrowser();

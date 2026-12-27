@@ -263,7 +263,8 @@ async function handleDirectUpload(context, timing, /** @type {DirectUploadOption
         context,
         timing,
         beforeStorage,
-        admission
+        admission,
+        adminOnly
       );
     }
 
@@ -388,11 +389,12 @@ async function uploadToTelegramStorage(
   context,
   timing,
   beforeStorage,
-  admission
+  admission,
+  adminOnly
 ) {
   const chat = envValue(env, 'TG_CHAT_ID');
   const cooldown = await getTelegramCooldownRemainingSec(env, chat);
-  if (cooldown) return telegramRateLimitResponse(cooldown, true);
+  if (cooldown) return telegramRateLimitResponse(cooldown, true, adminOnly);
   if (admission) {
     if (!isUploadBackendConfigured('telegram', env)) return errorResponse('Telegram 未配置。');
     await admission.beforeWrite(uploadFile.size);
@@ -405,26 +407,32 @@ async function uploadToTelegramStorage(
   signal.addEventListener('abort', abort, { once: true });
   if (signal.aborted) abort();
   const timer = setTimeout(abort, 240000);
+  // A retryable admin response must be evidence about a single POST. Never
+  // infer rejection from a gateway status alone or follow a POST redirect.
+  const rejected = (reply, status) => reply.response.status === status &&
+    reply.data?.ok === false && reply.data.error_code === status && reply.data.result == null;
   let result;
   try {
     timing.phase('storage');
     beforeStorage?.();
     if (uploadFile.body) {
       result = await sendTelegramFileStreaming(buildTelegramBotApiUrl(env, method), chat, fileName,
-        uploadFile.body, uploadFile.size, ctrl, () => timing.phase('telegramReply'), field, uploadFile.type);
+        uploadFile.body, uploadFile.size, ctrl, () => timing.phase('telegramReply'), field, uploadFile.type,
+        adminOnly ? () => ctrl.signal.throwIfAborted() : undefined);
     } else {
       const send = async (endpoint, name) => {
         const form = new FormData();
         form.append('chat_id', chat);
         form.append(name, uploadFile);
         const response = await fetch(buildTelegramBotApiUrl(env, endpoint), {
-          method: 'POST', body: form, signal: ctrl.signal,
+          method: 'POST', body: form, signal: ctrl.signal, ...(adminOnly ? { redirect: 'manual' } : {}),
         });
         return { response, data: await response.json().catch(() => null) };
       };
       result = await send(method, field);
       // Audio has a replayable body and Telegram explicitly rejected its format.
-      if (method === 'sendAudio' && result.response.status === 400 && result.data?.ok === false) {
+      if (method === 'sendAudio' && result.response.status === 400 && result.data?.ok === false &&
+          (!adminOnly || rejected(result, 400))) {
         result = await send('sendDocument', 'document');
       }
     }
@@ -437,10 +445,12 @@ async function uploadToTelegramStorage(
   }
   if (result.response.status === 429) {
     const seconds = await recordTelegramCooldown(env, chat, telegramRetryAfter(result.response, result.data));
-    return telegramRateLimitResponse(seconds);
+    if (adminOnly && !rejected(result, 429)) return unknownTelegramOutcome(timing, seconds);
+    return telegramRateLimitResponse(seconds, false, adminOnly);
   }
   if (!result.response.ok) {
-    if (result.response.status >= 500 || result.response.status === 408) return unknownTelegramOutcome(timing);
+    if (result.response.status >= 500 || result.response.status === 408 ||
+        (adminOnly && !rejected(result, result.response.status))) return unknownTelegramOutcome(timing);
     return errorResponse(result.data?.description || 'Telegram 拒绝了上传', result.response.status === 413 ? 413 : 422);
   }
   timing.phase('receipt');
@@ -508,9 +518,10 @@ async function uploadToTelegramStorage(
   });
 }
 
-function unknownTelegramOutcome(timing) {
+function unknownTelegramOutcome(timing, cooldown = 0) {
   timing.failure = 'telegram_result_unknown';
-  return Response.json({ code: 'TG_RESULT_UNKNOWN', error: '未收到 Telegram 的有效确认，请先检查频道再决定是否重传。' }, { status: 409 });
+  return Response.json({ code: 'TG_RESULT_UNKNOWN', error: '未收到 Telegram 的有效确认，请先检查频道再决定是否重传。' },
+    cooldown ? { status: 429, headers: { 'Retry-After': String(cooldown) } } : { status: 409 });
 }
 
 // A stream is not a replayable Blob. Pass bytes through workerd's exact-length

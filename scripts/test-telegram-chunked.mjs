@@ -2378,6 +2378,29 @@ for (const stop of ['abort','deadline']) {
   });
 }
 
+test('Telegram pipeline picks up an already available handoff with the task read', async t => {
+  const {env,telegram,send}=localPermitFixture(t);
+  const attempt=crypto.randomUUID();
+  const {body:{uploadId,firstPermit}}=await initWithFirstPermit(env,attempt);
+  const pipeline={pipeline:true,paced:true};
+  const first=await send(uploadId,0,firstPermit.ticket,attempt,pipeline);
+  assert.ok(first.body.nextPermit);
+  const dbPrepare=env.DB.prepare.bind(env.DB);
+  let reads=0;
+  t.mock.method(env.DB,'prepare',sql=>{
+    const stmt=dbPrepare(sql);
+    if(sql.includes('telegram_upload_sessions') && sql.startsWith('SELECT')){
+      const read=stmt.first.bind(stmt);
+      stmt.first=async(...args)=>{reads++;return read(...args);};
+    }
+    return stmt;
+  });
+  const second=await send(uploadId,1,null,attempt,pipeline);
+  assert.equal(second.status,200);
+  assert.equal(telegram.stats.sendDocumentCalls,2);
+  assert.equal(reads,1,'no second lookup for a ready handoff');
+});
+
 test('Telegram pipeline respects spacing, cancellation, live cooldown and single consumption', async t => {
   const { env, telegram, send } = localPermitFixture(t, 1000, ['Date','setTimeout']);
   const attempt = crypto.randomUUID();
@@ -2520,6 +2543,26 @@ test('Telegram init first permit cancellation releases the slot and prevents lat
   assert.equal(telegram.stats.sendDocumentCalls, 0);
   const next = await initWithFirstPermit(env, crypto.randomUUID(), { fileName: 'next.bin' });
   assert.ok(next.body.firstPermit?.ticket);
+});
+
+test('a paced first permit carries the last file’s remaining interval without advancing the channel', async t => {
+  const { env, telegram, send } = localPermitFixture(t, 800);
+  const previous = crypto.randomUUID(), next = crypto.randomUUID();
+  const single = { fileSize: MB, totalChunks: 1 };
+  const first = await initWithFirstPermit(env, previous, single);
+  assert.equal((await send(first.body.uploadId, 0, first.body.firstPermit.ticket, previous)).status, 200);
+  const { body: { uploadId, firstPermit } } = await initWithFirstPermit(env, next, {
+    ...single, fileName: 'following.bin', pacedFirstPermit: true,
+  });
+  assert.equal(firstPermit?.waitMs, 2400);
+  t.mock.timers.tick(2399);
+  assert.equal((await send(uploadId, 0, firstPermit.ticket, next)).status, 409);
+  assert.equal(telegram.stats.sendDocumentCalls, 1);
+  t.mock.timers.tick(1);
+  assert.equal((await send(uploadId, 0, firstPermit.ticket, next)).status, 200);
+  assert.equal(telegram.stats.sendDocumentCalls, 2);
+  const { body } = await initWithFirstPermit(env, crypto.randomUUID(), { ...single, fileName:'legacy.bin' });
+  assert.equal(body.firstPermit, undefined);
 });
 
 test('Telegram init first permit cannot reserve a cooling channel', async t => {
@@ -2816,6 +2859,38 @@ test('Telegram streams direct bytes and shares FloodWait with multipart clients'
   const blocked = await directUpload(makeContext(authedRequest('https://vault.test/upload', { method: 'POST', body: form }), env));
   assert.equal(blocked.status, 429);
   assert.equal(telegram.stats.sendDocumentCalls, 2);
+});
+
+test('admin direct retry proof requires a pre-send cooldown or an unambiguous Telegram refusal', async t => {
+  const { env } = makeEnv();
+  const request = (stream = false) => {
+    const form = new FormData();
+    form.append('file', new Blob(['abc']), 'test.bin');
+    return directUpload(makeContext(authedRequest('https://vault.test/api/manage/upload/direct', {
+      method:'POST', body:stream ? new Uint8Array(3) : form,
+      ...(stream ? {headers:{'Content-Length':'3','Content-Type':'application/octet-stream',
+        'X-Telegram-File':encodeURIComponent(JSON.stringify({name:'test.bin',size:3,type:'application/octet-stream',fields:{}}))}} : {}),
+    }), env), { adminOnly:true });
+  };
+  t.mock.timers.enable({apis:['Date'],now:Date.now()});
+  let answer = { ok:false, error_code:429, parameters:{retry_after:8} };
+  const send = t.mock.method(globalThis,'fetch',async () => Response.json(answer,{status:429}));
+  for (const shared of [false,true]) {
+    const response = await request(!shared);
+    assert.equal(response.status,429);
+    assert.equal(response.headers.get('Retry-After'),'8');
+    const body = await response.json();
+    assert.equal(body.directRejected,true);
+    assert.equal(body.cooldownSource==='shared',shared);
+  }
+  assert.equal(send.mock.callCount(),1);
+  t.mock.timers.tick(8100);
+  answer = { ...answer, result:{ message_id:12 } };
+  const ambiguous = await (await request()).json();
+  assert.equal(ambiguous.code,'TG_RESULT_UNKNOWN');
+  assert.equal(ambiguous.directRejected,undefined);
+  assert.equal(send.mock.callCount(),2);
+  for (const call of send.mock.calls) assert.equal(call.arguments[1].redirect,'manual');
 });
 
 test('Telegram retains an early FloodWait body before aborting the outgoing stream', async (t) => {

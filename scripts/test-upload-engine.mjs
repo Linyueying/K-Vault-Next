@@ -136,6 +136,40 @@ test('Telegram permits stay exclusive and queued parts cannot be overtaken by di
   assert.deepEqual(events, ['body','prepare','next']);
 });
 
+test('Telegram limits outstanding bytes, avoids probing slow bodies and backs off after a failed send', async () => {
+  let now=1000;
+  const {withTelegramSlot,telegramDirectLimit}=UploadEngine.createFileUploader({dateNow:()=>now});
+  const signal=new AbortController().signal;
+  const direct={direct:true,overlap:true,streamBytes:MB};
+  const sample=(bodyMs,replyMs)=>withTelegramSlot(signal,async sent=>{
+    now+=bodyMs;sent();now+=replyMs;
+    return [{src:'/file/confirmed',size:MB}];
+  },direct);
+  for(let i=0;i<4;i++)await sample(5000,1000);
+  assert.equal(telegramDirectLimit(),2);
+  for(let i=0;i<4;i++)await sample(50,3000);
+  assert.ok(telegramDirectLimit()>2);
+  const pending=[],started=[];
+  const requests=[20,20,1].map((n,i)=>withTelegramSlot(signal,sent=>{
+    started.push(i);
+    const response=Promise.withResolvers();
+    pending.push(response);
+    sent();
+    return response.promise;
+  },{...direct,streamBytes:n*MB}));
+  assert.deepEqual(started,[0,1]);
+  pending[0].resolve([{src:'/file/one'}]);
+  await requests[0];
+  assert.deepEqual(started,[0,1,2]);
+  pending[1].reject(new Error('connection lost'));
+  await assert.rejects(requests[1],/connection lost/);
+  assert.equal(telegramDirectLimit(),2);
+  pending[2].resolve([{src:'/file/three'}]);
+  await requests[2];
+  for(let i=0;i<2;i++)await sample(50,3000);
+  assert.equal(telegramDirectLimit(),2,'penalty survives late successes');
+});
+
 test('Telegram respects the longest outstanding FloodWait and resumes serially', async t => {
   t.mock.timers.enable({apis:['Date','setTimeout'],now:1000});
   const { withTelegramSlot } = UploadEngine.createFileUploader();

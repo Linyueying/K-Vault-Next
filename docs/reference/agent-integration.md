@@ -277,6 +277,8 @@ curl -s -X POST "https://your-kvault-domain/mcp" \
 | **本地文件**（不超过 v1 直传上限，至多 40 MiB） | 命令行 `node scripts/kvault-upload.mjs upload <路径>`（见 §3.13） |
 | 超过当前目标直传上限 | 网页端**分片上传**（R2 原生 multipart，最高 10 GiB）—— 需 Cookie/Basic 会话，不接受 API Token |
 
+工作台的 [Telegram 批量调度与拒绝回执](upload-download-optimization.md#工作台批量上传到-telegram) 只用于浏览器上传。v1 / MCP 不使用 `directRejected` 或分片许可。请勿根据 HTTP 429 自动重发整批文件。
+
 > 为什么本地文件不该硬塞进 `kvault_upload_file`：base64 会使体积膨胀约 33%，而 `/mcp` 请求体上限 1MiB，实际只能传约 750KB 的原文件。超过后模型只能反复重试同一个必然失败的工具。
 
 **`kvault_get_file` 的文件响应**统一返回 `download`、`fileId`、`status` 和 `contentType`，包括 MIME 为 `application/json` 的用户文件。仅当实际文件内容不超过 4096 字节、完整读取成功且 UTF-8 解码结果非空时，才增加文本字段 `preview`。预览不是解析后的 JSON 控制响应；大文件用 `download` 获取。REST v1 仍返回文件字节，密码、权限、过期等错误仍由 MCP 透传为 v1 的 JSON 错误信封。
