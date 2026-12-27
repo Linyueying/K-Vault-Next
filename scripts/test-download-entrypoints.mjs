@@ -1,6 +1,9 @@
 import { readAdminOptions } from './test-utils.mjs';
+import { readWorkspaceAssets, readWorkspaceTemplate } from './source-pages.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
+import { relative, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import vm from 'node:vm';
 
@@ -26,6 +29,10 @@ test('shared presentation uses distinct, safe file families', () => {
   assert.equal(cls('reports.ZIP', 'application/octet-stream'), 'kv-file-icon kv-file-icon--archive');
   assert.equal(cls('说明.PDF'), 'kv-file-icon kv-file-icon--pdf');
   assert.equal(cls('无扩展名', 'application/pdf; charset=utf-8'), 'kv-file-icon kv-file-icon--pdf');
+  assert.equal(cls('Android 客户端.APK', 'application/zip'), 'kv-file-icon kv-file-icon--apk');
+  assert.equal(cls('安装包', ' Application/Vnd.Android.Package-Archive; charset=utf-8'), 'kv-file-icon kv-file-icon--apk');
+  assert.equal(cls('安卓.apk', '', true), 'kv-file-icon kv-file-icon--folder');
+  assert.equal(cls('安卓.apk.zip'), 'kv-file-icon kv-file-icon--archive');
   assert.equal(cls('unknown.__proto__'), 'kv-file-icon kv-file-icon--file');
   assert.equal(cls('"><img src=x>'), 'kv-file-icon kv-file-icon--file');
 });
@@ -334,6 +341,7 @@ for (const entry of ENTRIES) {
     await h.start();
     assert.equal(requests.filter(request => request.method === 'HEAD').length, 1);
     assert.equal(requests.filter(request => request.method !== 'HEAD').length, 3);
+    assert.deepEqual(requests.map(req => new Headers(req.headers).get('X-KVault-Download-Start')), ['1', null, null, null]);
     assert.deepEqual(h.native, []);
     h.assertIdle();
   });
@@ -547,7 +555,7 @@ test('actual Show button keeps the permission gate and closes with the normal li
   assert.equal(calls[1][1].source, 'show');
 });
 
-for (const page of ['index.html', 'index2.html']) {
+for (const page of ['index2.html']) {
   test(page + ': real delivery callback uses scheduler before GET and posts the receipt only after handoff', async () => {
     const calls = [];
     const h = mount('home', { fetch: async (path, options) => {
@@ -558,10 +566,17 @@ for (const page of ['index.html', 'index2.html']) {
       }
       return new Response(new Uint8Array([1, 2, 3]), { headers: { 'X-KVault-Download-Receipt': 'fixture-receipt' } });
     } });
-    const body = section(source(page), '    async function downloadAirdropFiles(files)', '\n    }\n');
+    const html = source(page);
+    const homeAssets = page === 'index.html' ? await readWorkspaceAssets(page) : null;
+    const homeAsset = homeAssets?.viewClassicScripts.find(path => path.split('?')[0] === '/assets/js/home-workbench.js');
+    if (homeAssets) assert.ok(homeAsset, 'the index entry must load the workbench script');
+    const actualSource = homeAsset ? source(homeAsset.split('?')[0].slice(1)) : html;
+    const body = section(actualSource, '    async function downloadAirdropFiles(files)', '\n    }\n');
     const fileStatus = page === 'index.html'
-      ? section(source(page), '    function setFileStatusText(', '    function absUrl(') : '';
-    const receive = h.run(fileStatus + body + '\n    }\ndownloadAirdropFiles', {
+      ? section(actualSource, '    function setFileStatusText(', '    function absUrl(') : '';
+    if (page === 'index2.html') assert.match(html, /<script src="\/assets\/js\/airdrop-wire\.js"><\/script>/);
+    const wire = source('assets/js/airdrop-wire.js') + '\n';
+    const receive = h.run(wire + fileStatus + body + '\n    }\ndownloadAirdropFiles', {
       airdropRecv: { code: '123456', token: 'synthetic-secret' },
       $: () => ({ textContent: '', value: '', replaceChildren() {} }),
       document: { createElement: () => ({setAttribute(){}}), createTextNode: text => text },
@@ -577,20 +592,65 @@ for (const page of ['index.html', 'index2.html']) {
   });
 }
 
+test('the native workbench mounts a single shared Airdrop receiver and confirms receipt after handoff', async () => {
+  const html=source('index.html');
+  const order=['/assets/js/airdrop-wire.js','/assets/js/airdrop.js','/assets/js/native-workspace/app.mjs'].map(s=>html.indexOf(s));
+  assert.ok(order[0]>=0&&order[1]>order[0]&&order[2]>order[1], 'wire then component then entry');
+  assert.match(source('assets/js/native-workspace/app.mjs'), /app\.component\('airdrop-panel',(?:win|window)\.AirdropPanel\)/);
+  assert.equal((html.match(/<workspace-airdrop-panel\b/g)||[]).length,1,'only the workbench root owns the panel');
+  assert.doesNotMatch(source('assets/js/native-workspace/home.mjs'), /<airdrop-panel\b/);
+  assert.match(source('assets/js/native-workspace/airdrop.mjs'), /<airdrop-panel\b[^>]*\bpreserve-session\b/);
+  const events=[];
+  const fetched=async (url,init={})=>{
+    const route=new URL(url,'https://vault.test').pathname,method=init.method||'GET';
+    events.push(method+' '+route);
+    if(method==='GET') return new Response(new Uint8Array([1,2,3]),{
+      headers:{'X-KVault-Download-Receipt':'sent-by-server','Content-Length':'3'},
+    });
+    if(route==='/api/airdrop/download'){
+      assert.ok(events.includes('browser handed off'));
+      assert.equal(new Headers(init.headers).get('X-KVault-Download-Receipt'),'sent-by-server');
+    }
+    return Response.json({ok:true});
+  };
+  const win={KVault:{scheduleDownload:async args=>{
+    const file=await args.loadBlob();
+    assert.equal(file.blob.size,3);
+    events.push('browser handed off');
+    return {kind:'handed-off',method:'blob',size:file.blob.size};
+  }}};
+  const ctx={window:win,fetch:fetched,Headers,Response,Blob,URL,URLSearchParams,AbortController,Uint8Array,setTimeout,clearTimeout};
+  vm.runInNewContext(source('assets/js/airdrop-wire.js')+'\n'+source('assets/js/airdrop.js'),ctx);
+  const receiver={leaving:false,phase:'linked',session:{files:[{size:3,name:'fixture.bin'}]},
+    riskAccepted:true,code:'123456',token:'fixture-receipt-owner',api:path=>path,
+    stopPolling(){},onFinished(){events.push('finished');},failWith(message){assert.fail(message);}};
+  await win.AirdropPanel.methods.beginDownload.call(receiver);
+  assert.equal(receiver.phase,'done');
+  assert.deepEqual(events,['GET /api/airdrop/download','browser handed off',
+    'POST /api/airdrop/download','POST /api/airdrop/complete','finished']);
+});
+
 test('review and browser actions do not reintroduce executable download bypasses', async () => {
-  const root = new URL('../', import.meta.url);
+  const root = fileURLToPath(new URL('../', import.meta.url));
   const pages = readdirSync(root).filter(name => name.endsWith('.html'));
-  const javascript = readdirSync(new URL('assets/js/', root))
-    .filter(name => name.endsWith('.js') && name !== 'download-engine.js').map(name => 'assets/js/' + name);
-  for (const path of [...pages, ...javascript]) {
-    const code = source(path);
+  const javascript = readdirSync(join(root, 'assets/js'), { recursive: true, withFileTypes: true })
+    .filter(entry => entry.isFile() && /\.m?js$/.test(entry.name) && entry.name !== 'download-engine.js')
+    .map(entry => relative(root, join(entry.parentPath, entry.name)));
+  const parts = [...pages, ...javascript].map(path => [path, source(path)]);
+  const workspaceViews = ['index.html', 'upload.html', 'admin.html'];
+  for (const path of workspaceViews) parts.push([path + ' workspace template', await readWorkspaceTemplate(path)]);
+  for (const [path, code] of parts) {
     assert.doesNotMatch(code, /<a\b[^>]*\s(?::?download)(?:[\s=>])|\.download\s*=(?!=)|setAttribute\(\s*['"]download['"]|\b(?:downloadResumable|prepareResumableDownload)\s*\(/,
       path + ' must delegate file delivery to the shared web entry');
   }
-  const requiredPages = [
-    'index.html', 'index2.html', 'upload.html', 'admin.html',
-    'share.html', 'preview.html', 'show.html', 'vault.html',
-  ];
+  const requiredPages = ['index2.html', 'share.html', 'preview.html', 'show.html', 'vault.html'];
+  for (const path of workspaceViews) {
+    const { classicScripts } = await readWorkspaceAssets(path);
+    const names = classicScripts.map(src => src.split('?')[0]);
+    const corePos = names.indexOf('/assets/js/app-core.js');
+    const enginePos = names.indexOf('/assets/js/download-engine.js');
+    assert.ok(corePos >= 0 && enginePos > corePos, path + ' must load download-engine.js after app-core.js');
+  }
   // Check what the browser receives instead of assuming the template lives in the route source.
   const { telegramDownloadPage } = await import('../functions/file/[[path]].js');
   const generated = await telegramDownloadPage('sample.bin', 42).text();

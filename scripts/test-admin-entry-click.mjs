@@ -1,11 +1,11 @@
 import { readAdminAppSource } from './test-utils.mjs';
+import { readWorkspaceTemplate } from './source-pages.mjs';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 
-const html = readFileSync(new URL('../admin.html', import.meta.url), 'utf8');
-const script = readAdminAppSource(html);
+const html = await readWorkspaceTemplate('admin.html');
+const script = readAdminAppSource();
 let methods, components;
 runInNewContext(script, {
   window: {},

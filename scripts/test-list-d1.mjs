@@ -10,11 +10,15 @@
  *   [6] d1FileToKey 形状与 KV getWithMetadata 对齐（下游零改动的前提）
  *   [7] D1 未绑定 → disabled，调用方回落 KV
  *   [8] 排序白名单：非法 sort 不得注入 SQL
+ *   [9] KV 不完整页、循环游标与失败扫描缓存
  *
  * 运行：node scripts/test-list-d1.mjs
  */
 
+import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
+import { onRequest as manageList } from '../functions/api/manage/list.js';
+import { invalidateFileList, listAllKeys } from '../functions/utils/file-list.js';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
@@ -230,6 +234,67 @@ async function main() {
       `files=${res.files.length} total=${res.total}`);
     const stillThere = env._db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='files'").get();
     check('files 表未被破坏', Boolean(stillThere));
+  }
+
+  // Real management list route and shared, read-only KV collector.
+  console.log('[9] KV 非末页游标、循环游标与重试');
+  {
+    const entry = id => ({ name: 'r2:' + id + '.txt', metadata: {
+      fileName: id + '.txt', fileSize: 1, storageType: 'r2', TimeStamp: 1,
+    } });
+    const env = { img_url: { async get() { return null; } } };
+    const url = 'https://fixture.invalid/api/manage/list?includeStats=1';
+    const call = () => manageList({ env, request: new Request(url) });
+    invalidateFileList();
+    let calls = [];
+    env.img_url.list = async ({ cursor }) => {
+      calls.push(cursor);
+      return { keys: [entry('incomplete')], list_complete: false };
+    };
+    const incomplete = await call();
+    const issue = await incomplete.json();
+    assert.equal(incomplete.status, 503, 'the incomplete first page must not look like a complete listing');
+    assert.match(incomplete.headers.get('cache-control'), /no-store/);
+    assert.equal(issue.keys, undefined);
+    assert.equal(issue.stats, undefined);
+    assert.deepEqual(calls, [undefined]);
+
+    // Failed scans are not cached as empty or partial results. An empty page
+    // with a valid continuation is legitimate (e.g. after expiration).
+    env.img_url.list = async ({ cursor }) => {
+      calls.push(cursor);
+      if (cursor === undefined) return {keys:[entry('one')],list_complete:false,cursor:'next-1'};
+      if (cursor === 'next-1') return {keys:[],list_complete:false,cursor:'next-2'};
+      return {keys:[entry('two')],list_complete:true};
+    };
+    const recovered = await call();
+    assert.equal(recovered.status, 200);
+    const actual = await recovered.json();
+    assert.deepEqual(actual.keys.map(key => key.name).sort(), ['r2:one.txt','r2:two.txt']);
+    assert.equal(actual.stats.total, 2);
+    assert.deepEqual(calls, [undefined, undefined, 'next-1', 'next-2']);
+    assert.equal((await call()).status, 200);
+    assert.equal(calls.length, 4, 'complete scans continue to use the existing short TTL cache');
+
+    for (const [steps, expected] of [
+      [['repeat','repeat'], 2], [['a','b','a'], 3], [[undefined], 1], [[123], 1],
+    ]) {
+      invalidateFileList();
+      let attempts = 0;
+      env.img_url.list = async () => ({ keys: [], list_complete: false, cursor: steps[attempts++ % steps.length] });
+      const pair = await Promise.allSettled([listAllKeys(env), listAllKeys(env)]);
+      assert.ok(pair.every(result => result.status === 'rejected'));
+      assert.equal(attempts, expected, 'abort the shared scan on the first non-progressing cursor');
+    }
+    for (const malformed of [{ list_complete: true }, { keys:[], list_complete: 'true' }]) {
+      invalidateFileList();
+      env.img_url.list = async () => malformed;
+      const res = await call();
+      assert.equal(res.status, 503);
+      assert.equal((await res.json()).keys, undefined);
+    }
+    invalidateFileList();
+    check('[9] 不完整不回成功，重复游标立即停止，空页继续，失败后可重试', true);
   }
 
   console.log(`\n===== 结果: ${pass} 通过 / ${fail} 失败 =====`);

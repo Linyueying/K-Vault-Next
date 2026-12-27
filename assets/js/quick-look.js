@@ -1,14 +1,67 @@
+// @ts-check
+/// <reference path="../../types/quick-look-globals.d.ts" />
 (function () {
   "use strict";
 
-  const gestures = window.KVaultPreviewGestures;
-  const images = /\.(?:avif|gif|ico|jpe?g|jfif|png|webp|bmp|svg)$/i;
+  /**
+   * 速览项（admin-files.js / index.js / share.html 的 describe 回调使用此形状）。
+   * size 保留 KV 元数据中的数字字符串；download 的返回值不被消费，可由调用方返回 Promise。
+   * 复制按钮依赖非空 copyUrl；下载按钮依赖 download 回调或合法的 HTTP(S) downloadUrl，回调优先。
+   * @typedef {{
+   *   key?: string, url: string, name: string, size?: string|number,
+   *   nativeImage?: boolean, useStoredThumbnail?: boolean,
+   *   copyUrl?: string, downloadUrl?: string, download?: () => void, mayPlay?: () => boolean
+   * }} QuickLookItem
+   */
+
+  /**
+   * 手势门面（preview-gestures.js 的 KVaultPreviewGesturesApi；attach 的 options 见 QuickLookGestureOptions）。
+   * @typedef {{
+   *   attach: (surface: HTMLElement, image: HTMLImageElement, options?: QuickLookGestureOptions) => {zoom: (step: number) => void, dispose: () => void},
+   *   fitRect: (rect: DOMRect, width: number, height: number) => {left: number, top: number, width: number, height: number},
+   *   supportsMotion: () => boolean
+   * }} QuickLookGesturesApi
+   */
+
+  /**
+   * attach() 的可选回调（preview-gestures.js 的 GestureOptions：swipe 只在手势结束时触发，方向只取 next/previous/close）。
+   * @typedef {{
+   *   swipe?: (direction: "next"|"previous"|"close") => void,
+   *   changed?: (scale: number) => void
+   * }} QuickLookGestureOptions
+   */
+
+  /**
+   * @typedef {{ name: string, source: () => string }} TrackChoice
+   */
+
+  /**
+   * 对外挂载的速览入口。
+   * @typedef {{
+   *   open: (items: Array<any>, index: number, source: Element|null, describe?: (item: any) => QuickLookItem) => void,
+   *   tracksFor: (reader: Document) => TrackChoice[],
+   *   close: () => void
+   * }} QuickLookApi
+   */
+
+  // 三个入口都先执行 preview-gestures.js；断言不改变已有的手势对象读取。
+  // KVault 由仅供类型检查的 .d.ts 声明，仍在每次调用时解析原有裸全局标识符。
+  const gestures = /** @type {Window & {KVaultPreviewGestures?: QuickLookGesturesApi}} */ (window).KVaultPreviewGestures;
+  const images = /\.(?:avif|gif|ico|jpe?g|jfif|pjpeg|pjp|apng|png|webp|bmp|svg)$/i;
   const icons = {
     close: "xmark", previous: "chevron-left", next: "chevron-right", copy: "link",
     download: "arrow-down", out: "minus", reset: "expand", in: "plus",
   };
+  /** @type {{destroy: () => void, tracksFor: (reader: Document) => TrackChoice[]}|null|undefined} */
   let active;
 
+  /**
+   * 造一个速览工具栏按钮（out 用文字减号，其余用 Font Awesome 图标）。
+   * @param {string} action - 按钮动作名
+   * @param {string} label - 无障碍标签与悬停提示
+   * @param {boolean} [showLabel] - 是否同时显示文字标签
+   * @returns {HTMLButtonElement}
+   */
   function button(action, label, showLabel = false) {
     const element = document.createElement("button");
     element.className = "ql-button";
@@ -30,6 +83,11 @@
     return element;
   }
 
+  /**
+   * 只接受 http(s) 地址（相对地址按当前页解析；其余一律返回 null）。
+   * @param {unknown} input - 待校验的地址
+   * @returns {URL|null}
+   */
   function safeUrl(input) {
     if (typeof input !== "string" || !input.trim()) return null;
     try {
@@ -40,26 +98,49 @@
     }
   }
 
+  /**
+   * 拼 iframe 预览地址（preview.html 嵌入模式 + 速览标记；有大小时带上 size）。
+   * @param {QuickLookItem} item - 速览项
+   * @returns {string}
+   */
   function previewHref(item) {
     const params = new URLSearchParams({ url: item.url, title: item.name, embed: "1", quickLook: "1" });
-    if (item.size > 0) params.set("size", String(item.size));
+    // > 原本就会对数字字符串作数值比较；断言只满足 tsc，不添加运行时转换。
+    if (/** @type {number} */ (item.size) > 0) params.set("size", String(item.size));
     return "/preview.html?" + params;
   }
 
+  /**
+   * 打开速览（已有实例先销毁；空列表或越界下标直接返回）。
+   * @param {Array<any>} items - 原始列表项
+   * @param {number} index - 打开第几项
+   * @param {Element|null} source - 触发元素（用于取缩略图与失焦回位）
+   * @param {(item: any) => QuickLookItem} [describe] - 原始项到速览项的映射，默认恒等
+   * @returns {void}
+   */
   function open(items, index, source, describe = item => item) {
     if (!items.length || !items[index]) return;
     if (active) active.destroy();
     active = create(items.slice(), index, source, describe);
   }
 
+  /**
+   * 建一个速览实例（dialog + 手势 + 键盘 + 拖拽关闭；返回 destroy 供 open/close 调用）。
+   * @param {Array<any>} items - 原始列表项（已切片副本）
+   * @param {number} index - 打开第几项
+   * @param {Element|null} source - 触发元素
+   * @param {(item: any) => QuickLookItem} describe - 原始项到速览项的映射
+   * @returns {{destroy: () => void, tracksFor: (reader: Document) => TrackChoice[]}}
+   */
   function create(items, index, source, describe) {
     const aborter = new AbortController();
     const listen = { signal: aborter.signal };
     const originIndex = index;
     const focused = document.activeElement;
     const trigger = source instanceof Element ? source : focused;
-    const sourceImage = trigger?.matches?.("img") ? trigger :
-      trigger?.querySelector?.("[data-ql-thumb], img");
+    // 现有入口的缩略图是 img；[data-ql-thumb] 是兼容选择器，缺少触发元素时结果可为 undefined。
+    const sourceImage = /** @type {HTMLImageElement|null|undefined} */ (trigger?.matches?.("img") ? trigger :
+      trigger?.querySelector?.("[data-ql-thumb], img"));
     const dialog = document.createElement("dialog");
     dialog.className = "ql-dialog";
     dialog.setAttribute("aria-labelledby", "ql-title");
@@ -67,20 +148,24 @@
       <section class="ql-panel" tabindex="-1">
         <header class="ql-bar">
           <span class="ql-grip" aria-hidden="true"></span>
+          <span class="ql-mark" aria-hidden="true"><i></i></span>
           <div class="ql-heading" aria-live="polite">
             <h2 id="ql-title" class="ql-title"></h2>
             <span class="ql-meta"></span>
           </div>
-          <span class="ql-count" aria-hidden="true"></span>
+          <div class="ql-pager"><span class="ql-count" aria-hidden="true"></span></div>
         </header>
         <main class="ql-stage"></main>
         <footer class="ql-footer">
           <div class="ql-zoom-tools" hidden></div>
+          <div class="ql-actions"></div>
         </footer>
         <div class="ql-feedback" role="status" hidden></div>
       </section>`;
 
-    const find = selector => dialog.querySelector(selector);
+    // 所有使用的选择器均对应上方固定模板中的 HTMLElement，断言不改变查询结果。
+    /** @param {string} selector */
+    const find = selector => /** @type {HTMLElement} */ (dialog.querySelector(selector));
     const panel = find(".ql-panel");
     const bar = find(".ql-bar");
     const title = find(".ql-title");
@@ -101,11 +186,12 @@
     zoomReset.classList.add("ql-zoom-value");
     zoomReset.textContent = "100%";
     zoomTools.append(zoomOut, zoomReset, zoomIn);
-    bar.insertBefore(previous, title.parentElement);
-    bar.append(next, close);
+    find(".ql-pager").prepend(previous);
+    find(".ql-pager").append(next);
+    find(".ql-pager").hidden = items.length < 2;
+    bar.append(close);
     download.classList.add("ql-button--primary");
-    footer.append(copy, download);
-    previous.hidden = next.hidden = items.length < 2;
+    find(".ql-actions").append(copy, download);
 
     let closing = false, content, frame, image, thumbnail, zoom, current, flight, painted, dragFrame = 0;
     let generation = 0, feedbackTimer = 0;
@@ -139,16 +225,22 @@
       if (itemIndex === originIndex && sourceImage?.isConnected && sourceImage.naturalWidth) return sourceImage;
       const key = current?.key;
       if (!key) return null;
-      const node = document.querySelector(`[data-ql-key="${CSS.escape(String(key))}"] img`);
+      // 选择器末尾即 img，转换断言图片元素（同一值）。
+      const node = /** @type {HTMLImageElement|null} */ (document.querySelector(`[data-ql-key="${CSS.escape(String(key))}"] img`));
       return node?.naturalWidth ? node : null;
     }
 
+    /**
+     * 飞入 / 飞出动画（无动画偏好或缩略图太小 / 在视口外时直接返回 null）。
+     * @param {boolean} reverse - 是否反向（关闭时）
+     * @returns {Animation|null}
+     */
     function fly(reverse) {
       if (!gestures.supportsMotion() || !dialog.animate) return null;
       const thumbnail = thumbnailFor(index);
-      if (!thumbnail) return null;
+      if (!thumbnail || thumbnail.hidden || thumbnail.closest("[inert]")) return null;
       const start = thumbnail.getBoundingClientRect();
-      if (start.width < 8 || start.height < 8 || start.bottom < 0 || start.top > innerHeight) return null;
+      if (start.width < 8 || start.height < 8 || start.bottom <= 0 || start.top >= innerHeight || start.right <= 0 || start.left >= innerWidth) return null;
       const target = gestures.fitRect(stage.getBoundingClientRect(), image?.naturalWidth || thumbnail.naturalWidth,
         image?.naturalHeight || thumbnail.naturalHeight);
       if (target.width < 8 || target.height < 8) return null;
@@ -172,6 +264,13 @@
       return animation;
     }
 
+    /**
+     * 显示已加载内容（隐藏加载态；有方向时做 14px 横向淡入）。
+     * @param {HTMLElement} node - 已加载的内容节点
+     * @param {HTMLElement} loading - 加载态节点
+     * @param {number} direction - 切换方向（-1/0/1）
+     * @returns {void}
+     */
     function reveal(node, loading, direction) {
       loading.hidden = true;
       if (direction && gestures.supportsMotion() && node.animate) {
@@ -180,15 +279,22 @@
       }
     }
 
+    /**
+     * 加载当前项（原图走 img + 手势缩放，其余走 preview.html iframe；地址非法时只留提示）。
+     * @param {number} [direction] - 切换方向（-1/0/1），默认 0
+     * @returns {void}
+     */
     function load(direction = 0) {
       flight?.cancel();
       release();
       const revision = ++generation;
       current = describe(items[index]);
+      find(".ql-mark i").className = KVault.fileIconClass(current.name);
       title.textContent = current.name;
       title.title = current.name;
       const ext = current.name.includes(".") ? current.name.split(".").pop().toUpperCase() : "";
-      meta.textContent = [ext, current.size > 0 ? KVault.formatBytes(current.size) : ""].filter(Boolean).join(" · ");
+      // 与 previewHref 相同，保留 > 对数字字符串的原有隐式转换。
+      meta.textContent = [ext, /** @type {number} */ (current.size) > 0 ? KVault.formatBytes(current.size) : ""].filter(Boolean).join(" · ");
       count.textContent = items.length > 1 ? `${index + 1} / ${items.length}` : "";
       previous.disabled = index === 0;
       next.disabled = index === items.length - 1;
@@ -197,6 +303,7 @@
       copy.hidden = !current.copyUrl;
       download.hidden = typeof current.download !== "function" && !safeUrl(current.downloadUrl);
       const noActions = copy.hidden && download.hidden;
+      find(".ql-actions").hidden = noActions;
       zoomTools.hidden = true;
       zoomOut.disabled = zoomReset.disabled = true;
       zoomIn.disabled = false;
@@ -285,6 +392,11 @@
       full.src = sourceUrl.href;
     }
 
+    /**
+     * 执行一个速览动作（关闭 / 上一 / 下一 / 缩放 / 复制直链 / 下载；未知动作返回 false）。
+     * @param {string} value - 动作名
+     * @returns {boolean}
+     */
     function action(value) {
       if (closing) return false;
       if (value === "close") {
@@ -293,7 +405,8 @@
         const direction = value === "next" ? 1 : -1;
         if (!items[index + direction]) return false;
         index += direction;
-        const focusedAction = document.activeElement?.dataset.action;
+        // 当前页面使用 HTML 焦点目标；保留原有空值处理及 dataset 读取。
+        const focusedAction = /** @type {HTMLElement|null} */ (document.activeElement)?.dataset.action;
         load(direction);
         if ((focusedAction === "previous" && previous.disabled) || (focusedAction === "next" && next.disabled)) close.focus();
       } else if (value === "in" || value === "out" || value === "reset") {
@@ -323,6 +436,10 @@
       return true;
     }
 
+    /**
+     * 同步销毁实例（关 dialog、清定时器与监听、焦点回到触发元素）。
+     * @returns {void}
+     */
     function destroy() {
       closing = true;
       release();
@@ -338,6 +455,10 @@
       else if (trigger instanceof HTMLElement && trigger.isConnected) trigger.focus({ preventScroll: true });
     }
 
+    /**
+     * 带淡出动画的关闭（无动画偏好时直接销毁）。
+     * @returns {void}
+     */
     function dismiss() {
       closing = true;
       dialog.dataset.state = "closing";
@@ -356,7 +477,8 @@
     dialog.addEventListener("click", event => {
       if (event.target === dialog) action("close");
       else {
-        const value = event.target.closest("[data-action]")?.dataset.action;
+        // DOM 点击目标为元素；仅断言，保留原有 closest 调用和可选链位置。
+        const value = /** @type {HTMLElement|null} */ ((/** @type {Element} */ (event.target)).closest("[data-action]"))?.dataset.action;
         if (value) action(value);
       }
     }, listen);
@@ -367,7 +489,8 @@
     }, listen);
     dialog.addEventListener("keydown", event => {
       if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
-      if (event.key !== "Escape" && event.target.closest("input, textarea, select, [contenteditable]")) return;
+      // DOM 键盘目标为元素；保持 Escape 短路和原有 closest 调用。
+      if (event.key !== "Escape" && (/** @type {Element} */ (event.target)).closest("input, textarea, select, [contenteditable]")) return;
       const value = { Escape: "close", ArrowLeft: "previous", ArrowRight: "next", "+": "in", "=": "in", "-": "out", "0": "reset" }[event.key];
       if (value && action(value)) {
         event.preventDefault();
@@ -429,8 +552,36 @@
         { opacity: 1, transform: "none" },
       ], { duration: 230, easing: "cubic-bezier(.2,.8,.25,1)" });
     }
-    return { destroy };
+    return { destroy, tracksFor };
+
+    /**
+     * 只返回本次速览中已有的同源候选，不枚举目录，也不把相邻文件的密码写进 iframe 地址。
+     * 选中后仍使用各自原本的文件流地址；切换、关闭或权限变化后旧引用作废。
+     * @param {Document} reader - 仅允许正在展示的预览文档查询
+     * @returns {TrackChoice[]}
+     */
+    function tracksFor(reader) {
+      const revision = generation;
+      const isCurrent = () => !closing && generation === revision && reader && reader === frame?.contentDocument &&
+        /^\/preview(?:\.html)?\/?$/.test(reader.location.pathname) && /\.m4s$/i.test(current.name);
+      if (!isCurrent()) return [];
+      const choices = [];
+      for (const [i, row] of items.entries()) {
+        if (i === index) continue;
+        const item = describe(row);
+        if (!/\.(m4s|m4a|aac|mp3|wav|ogg|opus|flac|mp4|m4v|webm)$/i.test(item.name)) continue;
+        const source = () => {
+          if (!isCurrent() || item.mayPlay?.() === false) return "";
+          const url = safeUrl(item.url);
+          return url?.origin === location.origin && /^\/file\/.+/.test(url.pathname) ? url.href : "";
+        };
+        if (source()) choices.push({ name: item.name, source });
+      }
+      return choices;
+    }
   }
 
-  window.KVaultQuickLook = { open, close: () => active?.destroy() };
+  (/** @type {Window & {KVaultQuickLook?: QuickLookApi}} */ (window)).KVaultQuickLook = {
+    open, close: () => active?.destroy(), tracksFor: reader => active?.tracksFor(reader) || [],
+  };
 })();

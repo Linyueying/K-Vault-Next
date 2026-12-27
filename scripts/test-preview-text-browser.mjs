@@ -5,11 +5,16 @@ import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { extname } from 'node:path';
 import test from 'node:test';
+import { inflateSync } from 'node:zlib';
+import { getMimeType, isolateDownload } from '../functions/utils/file-delivery/responses.js';
 
 const root = new URL('../', import.meta.url);
 const initial = 128 * 1024, expanded = 512 * 1024;
 const files = new Map(Object.entries({
   'notes.txt': '青色 <sample> & teal',
+  'empty.txt': '',
+  'empty-full.txt': '',
+  'whitespace.txt': ' \n\t',
   'notes.md': '# 笔记\r\n\r\n> `code` & <sample>\n\n- 第一项\n- 第二项\n\n```\n<tag>\n```',
   'data.jsonc': '{\n// fixture\n"note": "<sample>",\n}',
   'bad.json': '{ not JSON }',
@@ -18,6 +23,8 @@ const files = new Map(Object.entries({
   'big.txt': 'a'.repeat(expanded + 3),
   'long.csv': 'x'.repeat(initial + 3),
   'wide.csv': Array(263).fill(Array(41).fill('ok').join(',')).join('\n'),
+  'safe.srt': '1\n00:00:01,000 --> 00:00:03,000\n<i>只读字幕</i>',
+  'source.html': '<script>throw Error(1)</script><h1>只读源码</h1>',
   'pending.txt': 'unread',
   'private.txt': '测试预览',
 }));
@@ -91,6 +98,9 @@ async function serveFixtures() {
         const headers = { 'Cache-Control': 'no-store', 'Content-Type': 'text/plain; charset=utf-8',
           'Content-Length': bytes.length, 'Content-Disposition': 'inline; filename="' + id + '"' };
         if (req.method === 'HEAD') return res.writeHead(200, headers).end();
+        // Ordinary empty files may reject a Range or return an empty complete entity.
+        if (id === 'empty.txt') return res.writeHead(416, { ...headers, 'Content-Range': 'bytes */0' }).end();
+        if (id === 'empty-full.txt') return res.writeHead(200, headers).end();
         const match = /^bytes=0-(\d+)$/.exec(range || '');
         if (!match) return res.writeHead(400).end();
         const length = Math.min(Number(match[1]) + 1, bytes.length);
@@ -116,6 +126,50 @@ async function serveFixtures() {
 }
 
 const enabled = process.env.KVAULT_PREVIEW_BROWSER || process.env.KVAULT_PLAYWRIGHT_MODULE;
+test('ordinary empty text previews show a settled readable empty state', {
+  skip: !enabled && 'Set KVAULT_PREVIEW_BROWSER=1 or KVAULT_PLAYWRIGHT_MODULE to run Chromium',
+}, async t => {
+  const { chromium } = await import(process.env.KVAULT_PLAYWRIGHT_MODULE || 'playwright-core');
+  const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH,
+    args: ['--no-sandbox', '--disable-dev-shm-usage'] });
+  t.after(() => browser.close());
+  const { server, requests, origin } = await serveFixtures();
+  t.after(() => { server.closeAllConnections(); return new Promise(resolve => server.close(resolve)); });
+  for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 }]) {
+    const page = await browser.newPage({ viewport });
+    try {
+      const errors = [];
+      page.on('pageerror', error => errors.push(error.message));
+      await page.route('**/*', route => {
+        if (new URL(route.request().url()).origin === origin) return route.continue();
+        errors.push('non-local request');
+        return route.abort();
+      });
+      for (const name of ['empty.txt', 'empty-full.txt']) {
+        requests.length = 0;
+        await page.goto(origin + '/preview.html?file=' + name);
+        await page.locator('#viewer .ql-text-bar, #viewer .status.info').waitFor({ timeout: 5000 });
+        assert.equal(await page.getByText('没有可展示的文本', { exact: true }).count(), 1,
+          'settled viewer: ' + await page.locator('#viewer').innerText());
+        assert.equal(await page.locator('#viewer [role=status]').count(), 1);
+        assert.equal(await page.locator('#viewer .spinner').count(), 0);
+        assert.equal(await page.locator('#viewer .ql-text-bar').count(), 0);
+        assert.equal(await page.locator('#viewer [role=alert]').count(), 0);
+        assert.equal(await page.locator('#downloadBtn').isEnabled(), true);
+        assert.deepEqual(requests.map(r => r.method), ['HEAD', 'GET']);
+        assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+      }
+      for (const name of ['whitespace.txt', 'notes.txt']) {
+        await page.goto(origin + '/preview.html?file=' + name);
+        assert.equal(await page.locator('pre.text-view').textContent(), files.get(name));
+        assert.equal(await page.getByRole('button', { name: '自动换行' }).count(), 1);
+        assert.equal(await page.getByText('没有可展示的文本', { exact: true }).count(), 0);
+      }
+      assert.deepEqual(errors, []);
+    } finally { await page.close(); }
+  }
+});
+
 test('standalone preview renders text using the real entry', {
   skip: !enabled && 'Set KVAULT_PREVIEW_BROWSER=1 or KVAULT_PLAYWRIGHT_MODULE to run Chromium',
 }, async t => {
@@ -252,6 +306,125 @@ test('standalone preview renders text using the real entry', {
   });
 });
 
+// Synthetic 4 s fMP4, compressed for a browser regression without ffmpeg on CI.
+// ffmpeg: color=teal:s=64x36:r=4 (libvpx-vp9) / anullsrc=r=48000:cl=mono
+// (libopus, frame_duration 60), -movflags +frag_keyframe+empty_moov+default_base_moof.
+const movie = inflateSync(Buffer.from('eJydUz9rFEEUf7uHTRA8yBVXXLGSK0I04Rb1TLoj11xCDCIqChZubna5JTO3w8zcEC1jSC0SsPEDaOc30MLPINilsLAUC9v1zewtmVvIgnnc7G9+8968v3MA0EnUK57K7B6ADwZx9Rm/GyL/zrJMAwBlekJgQRq/LHj2dyHeolWVD6BWfLzwQ4noEPcv1KGN2ajx/n9xzadrlTNG0gg3ASPVuooMn3yzsD4hVJQanZLYtXyKPBtFU0JjY+MFLJ0muGlpZp26KXRJoesQESdOitdnggbz/blUBxTxTCpJHJsTzXtblzZggCWNEEelRXsv0uN+uBFubYS9MKDpgeZH65qXLqCd5zZLPh5ad0vHvu9bzVKSxtSeNXkk+TyeWU2plHSiIpdjh7eQv65khjbjzOGrTMdHiIESFst6qjVFM6LMcJ6z2KKRm+4gcHgi4py6l26nVCrE7ieVmaAdEtnL1jl2JMGO3MeG3EH6EV+1GUKTJRO30W/x5dkhKXPuw2Zx3jT6Na9Is6USoioZP1NiNsXHew0K489FN2EN142rL2+ZYRHHO2+2ofHb78Nmt9PeBei9BFj+kv/dB1jJ8/z9T/zkj1YATmHw7gM8xH9MAPCYF3T/fIFWtA8Gddr6u7vBZdqvtdqrx8W2DFkizFhvKUTvYnQuzsX/49mZ4ZRF+QyH/wApvrb4', 'base64'));
+const sound = inflateSync(Buffer.from('eJztVMFKw0AQnU0vgh4K9thDBQ+CWixq7bHQi6DQgwiKXtJuQkOzTdidhOrJ3xC8ix8gCF79Ey9+g4I6u0nbTYWC906yeTuTmd2Zl50AQNXHmzhQ0SGAAxppNEV80CD9XkRRCgChSAccClL6MMDMPRNW9JrX27BQHAp4QOkOaX6NQ7NnacHqxsb+vS9rCR64NKkJPl/X651+nr8ZZXfAQzl5o6JkZHuekc6P3REPPePzLoKRT1hWorDoJs/sVS4930pvLZFhLZ8/KuyFhFcKFbd8Trpxov6UxKA8SxXWeTdWRENraoFKDyVm0898UFqICmZCuupbeoX02yIX2qcfWfqWSL0xYQ2lwUla8+y7CUfN76XwDGrZsLkk/qUbx6EdtBOESie9+YSR3rTKXRNsFj91U7/ZqB/VG3v7ZIrpYBquhT+w+GIXdHgM16jtDrQy+2qbcMXJC0WfYzFjRgXpj2vOUodwnMUsB9H2Qn1JjeLiV+nnW19LXKKNumeEL3WvbiMhm/ZjAXNxnplpM2pdOfm3dH4B5m5QgA==', 'base64'));
+test('Quick Look: image fitting, inert source and paired M4S playback', {
+  skip: !enabled && 'Set KVAULT_PREVIEW_BROWSER=1 or KVAULT_PLAYWRIGHT_MODULE to run Chromium',
+}, async t => {
+  const { chromium } = await import(process.env.KVAULT_PLAYWRIGHT_MODULE || 'playwright-core');
+  const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH, args: ['--no-sandbox', '--disable-dev-shm-usage'] });
+  t.after(() => browser.close());
+  const { server, origin } = await serveFixtures();
+  t.after(() => { server.closeAllConnections(); return new Promise(resolve => server.close(resolve)); });
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+  t.after(() => page.close());
+  page.setDefaultTimeout(5000);
+  const errors = [], tracks = [];
+  const split = movie.indexOf('moof') - 4;
+  page.on('pageerror', e => errors.push(e.message));
+  await page.route('**/*', route => {
+    const url = new URL(route.request().url());
+    if (url.origin !== origin) { errors.push('external request'); return route.abort(); }
+    if (url.pathname === '/file/tall.svg') return route.fulfill({ contentType: 'image/svg+xml',
+      body: '<svg width="2000" height="5000" xmlns="http://www.w3.org/2000/svg"><rect width="100%" height="100%" fill="teal"/></svg>' });
+    if (url.pathname.endsWith('.m4s')) {
+      tracks.push(url.pathname);
+      const body = url.pathname === '/file/raw.m4s' ? movie.subarray(split) : url.pathname === '/file/movie.m4s' ? movie : sound;
+      const start = Number(/^bytes=(\d+)-/.exec(route.request().headers().range)?.[1] || 0);
+      const status = route.request().headers().range ? 206 : 200;
+      const { headers } = isolateDownload(new Response(null, { status, headers: {
+        'content-type': getMimeType(url.pathname), 'accept-ranges': 'bytes',
+        'content-disposition': 'inline; filename="fixture.m4s"',
+        'content-length': String(body.length - start),
+        ...(status === 206 ? { 'content-range': 'bytes ' + start + '-' + (body.length - 1) + '/' + body.length } : {}),
+      } }));
+      return route.fulfill({ status, headers: Object.fromEntries(headers),
+        body: route.request().method() === 'HEAD' ? undefined : body.subarray(start) });
+    }
+    return route.continue();
+  });
+  await page.goto(origin + '/share.html?b=fixture');
+  await page.evaluate(() => window.KVaultQuickLook.open([
+    { name: '很长的名称'.repeat(32) + '.svg', url: '/file/tall.svg', nativeImage: true },
+    { name: 'source.html', url: '/file/source.html' },
+    { name: 'movie.m4s', url: '/file/movie.m4s' },
+    { name: 'sound.m4s', url: '/file/sound.m4s' },
+    { name: 'denied.m4s', url: '/file/denied.m4s', mayPlay: () => false },
+    { name: 'unsafe.mp3', url: 'https://example.invalid/file/unsafe.mp3' },
+  ].map(item => ({ ...item, copyUrl: item.url, downloadUrl: item.url })), 0, null));
+  await page.locator('.ql-zoom-tools').waitFor();
+  const fits = async locator => {
+    const box = await locator.evaluate(img => {
+      const surface = img.closest('.ql-image-surface');
+      const frame = surface.getBoundingClientRect(), rect = img.getBoundingClientRect();
+      return {
+        contained: getComputedStyle(img).objectFit === 'contain' && img.naturalHeight === 5000,
+        delta: Math.max(...['x', 'y', 'width', 'height'].map(k => Math.abs(rect[k] - frame[k]))),
+        visible: frame.width > 0 && frame.height > 0 && frame.x >= 0 && frame.y >= 0 &&
+          frame.right <= innerWidth && frame.bottom <= innerHeight,
+        overflow: !!document.querySelector('.ql-footer') && document.querySelector('.ql-footer').scrollWidth > innerWidth,
+      };
+    });
+    assert.ok(box.contained && box.delta < 1 && box.visible && !box.overflow, JSON.stringify(box));
+  };
+  await fits(page.locator('.ql-image'));
+  await page.getByRole('button', { name: '下一个文件' }).click();
+  const frame = page.frameLocator('.ql-frame');
+  assert.equal(await frame.locator('.text-view').textContent(), files.get('source.html'));
+  assert.equal(await frame.locator('#viewer script').count(), 0);
+  await frame.getByRole('button', { name: '自动换行' }).click();
+  assert.equal(await frame.locator('pre').evaluate(el => getComputedStyle(el).whiteSpace), 'pre');
+  await page.getByRole('button', { name: '下一个文件' }).click();
+  const picker = frame.locator('.ql-tracks select');
+  await picker.locator('option').nth(1).waitFor({ state: 'attached' });
+  assert.deepEqual(await picker.locator('option').allTextContents(), ['不合并音轨', 'sound.m4s']);
+  assert.ok(!tracks.includes('/file/sound.m4s'));
+  await picker.selectOption({ label: 'sound.m4s' });
+  const video = frame.locator('video.preview-video');
+  await frame.getByRole('button', { name: '组合播放' }).click();
+  await page.waitForFunction(() => {
+    const doc = document.querySelector('.ql-frame').contentDocument;
+    return doc.querySelector('video')?.currentTime > .15 && doc.querySelector('audio')?.currentTime > .15;
+  });
+  await frame.getByRole('button', { name: '重新同步' }).click();
+  await frame.getByText('已组合', { exact: false }).waitFor();
+  await video.evaluate(el => { el.pause(); el.currentTime = 2; el.playbackRate = 1.25; });
+  await page.waitForFunction(() => {
+    const audio = document.querySelector('.ql-frame').contentDocument.querySelector('audio');
+    return audio.paused && Math.abs(audio.currentTime - 2) < .1 && audio.playbackRate === 1.25;
+  });
+  assert.ok(!tracks.includes('/file/denied.m4s'));
+  await video.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide')));
+  assert.equal(await frame.locator('video, audio').count(), 0);
+  await page.setViewportSize({ width: 320, height: 640 });
+  await page.goto(origin + '/preview.html?file=tall.svg&title=tall.svg');
+  await page.locator('.ql-inline-zoom').waitFor();
+  await fits(page.locator('.preview-image'));
+  await page.goto(origin + '/preview.html?file=safe.srt&title=safe.srt');
+  assert.equal(await page.locator('.ql-cues p span').textContent(), '00:00:01,000');
+  assert.equal(await page.locator('.ql-cues i').count(), 0);
+  await page.getByRole('button', { name: '查看源码' }).click();
+  assert.equal(await page.locator('.text-view').textContent(), files.get('safe.srt'));
+
+  await page.goto(origin + '/preview.html?file=raw.m4s&title=raw.m4s');
+  await page.getByRole('button', { name: '补充初始化段' }).waitFor();
+  assert.ok(await page.locator('#downloadBtn').isVisible());
+  const opened = page.waitForEvent('filechooser');
+  await page.getByRole('button', { name: '补充初始化段' }).click();
+  await (await opened).setFiles({ name: 'init.mp4', mimeType: 'video/mp4', buffer: movie.subarray(0, split) });
+  await page.waitForFunction(() => document.querySelector('video')?.videoWidth === 64);
+  const released = await page.evaluate(async () => {
+    const url = document.querySelector('video').src;
+    window.dispatchEvent(new PageTransitionEvent('pagehide'));
+    return url.startsWith('blob:') && await fetch(url).then(() => false, () => true);
+  });
+  assert.equal(released, true);
+  assert.deepEqual(errors, []);
+});
+
 test('public file glyphs are distinct in share lists, previews and failed Show media', {
   skip: !enabled && 'Set KVAULT_PREVIEW_BROWSER=1 or KVAULT_PLAYWRIGHT_MODULE to run Chromium',
 }, async t => {
@@ -304,4 +477,63 @@ test('public file glyphs are distinct in share lists, previews and failed Show m
     await page.goto(origin + '/show.html');
     await verifyIcon('#cover-work .media-unavailable', 'image');
   });
+});
+
+test('Show keeps cover, filters, pagination and preview in sync across display styles', {
+  skip: !enabled && 'Set KVAULT_PREVIEW_BROWSER=1 or KVAULT_PLAYWRIGHT_MODULE to run Chromium',
+}, async t => {
+  const { chromium } = await import(process.env.KVAULT_PLAYWRIGHT_MODULE || 'playwright-core');
+  const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH, args: ['--no-sandbox'] });
+  t.after(() => browser.close());
+  const { server, origin } = await serveFixtures();
+  t.after(() => { server.closeAllConnections(); return new Promise(resolve => server.close(resolve)); });
+  const item = (id, tag) => ({ id, tag, title: '作品' + id, kind: 'image', src: '/file/healthy.png?' + id });
+  for (const [style, width] of [['journal', 1280], ['gallery', 390], ['filmstrip', 320]]) {
+    const page = await browser.newPage({ viewport: { width, height: 800 }, reducedMotion: 'reduce' });
+    t.after(() => page.close());
+    page.setDefaultTimeout(4000);
+    await page.route('**/*', route => {
+      const url = new URL(route.request().url());
+      if (url.origin !== origin) return route.abort();
+      if (url.pathname !== '/api/show') return route.continue();
+      const more = url.searchParams.get('before') === '7';
+      return route.fulfill({ json: {
+        settings: { style: 'gallery', showShareButton: false, allowDownload: style === 'gallery' },
+        items: more ? [item(3, 'all'), item(4, 'ALL')] : [item(1, '海'), item(2, '海'), item(3, 'all')],
+        next: more ? null : 7,
+      } });
+    });
+    await page.goto(origin + '/show.html?preview_style=' + style);
+    const cover = page.locator('#cover-work [aria-haspopup="dialog"]');
+    await cover.waitFor();
+    await page.getByRole('button', { name: '下一件作品' }).click();
+    assert.equal(await cover.getAttribute('aria-label'), '放大 作品2');
+    await cover.press('ArrowLeft');
+    assert.equal(await cover.getAttribute('aria-label'), '放大 作品1');
+    assert.equal(await page.locator('html').getAttribute('data-show-style'), style);
+    assert.equal(await page.locator('#share-page').isVisible(), false);
+    await page.locator('#show-filter-bar button').filter({ hasText: 'all' }).click();
+    await page.locator('#more-work').click();
+    await page.locator('#more-work').waitFor({ state: 'hidden' });
+    assert.equal(await page.locator('#show-stat-works').textContent(), '04');
+    assert.equal(await page.locator('#journal-grid [aria-haspopup="dialog"]:visible').count(), 2);
+    assert.equal(await page.locator('#show-filter-bar [aria-pressed=true]').count(), 1);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+    await cover.click();
+    assert.equal(await page.locator('#lightbox-title').textContent(), '作品3');
+    assert.equal(await page.locator('#lightbox-download').isVisible(), style === 'gallery');
+    await page.keyboard.press('ArrowRight');
+    assert.equal(await page.locator('#lightbox-title').textContent(), '作品4');
+    await page.keyboard.press('Escape');
+    await page.locator('#show-lightbox').waitFor({ state: 'hidden' });
+    assert.equal(await cover.evaluate(el => el === document.activeElement), true);
+    await page.locator('#show-filter-bar button').first().click();
+    assert.equal(await page.locator('#journal-grid [aria-haspopup="dialog"]:visible').count(), 4);
+    const first = page.locator('#journal-grid [aria-haspopup="dialog"]').first();
+    await first.click();
+    await page.keyboard.press('ArrowRight');
+    assert.equal(await page.locator('#lightbox-title').textContent(), '作品2');
+    await page.getByRole('button', { name: '关闭放大预览' }).click();
+    assert.equal(await first.evaluate(el => el === document.activeElement), true);
+  }
 });

@@ -1,3 +1,4 @@
+// @ts-check
 /**
  * 根级中间件 —— 阻止生产环境把源码 / 配置 / 开发产物当静态资源发出去。
  *
@@ -52,12 +53,21 @@ const BLOCKED_EXACT = new Set([
   // 部署到线上就成了侦察材料。
   '/readme.md',
   '/readme-en.md',
+  // Repository-only architecture/design instructions and type-check inputs.
+  // Keep public pages, assets, license and security contact policy untouched.
+  '/agents.md',
+  '/architecture-design-spec.md',
+  '/design.md',
+  '/upload-system-refactor.md',
+  '/tsconfig.json',
+  '/tsconfig.core.json',
   // 目录本身（不带尾斜杠的请求）也要拦，否则 list 不到但直接访问仍可能命中
   '/scripts',
   '/docs',
   '/demo',
   '/migrations',
   '/functions',
+  '/types',
   '/node_modules',
 ]);
 
@@ -66,6 +76,7 @@ const BLOCKED_PREFIXES = [
   '/.git/',
   '/.github/',
   '/functions/',
+  '/types/',
   '/migrations/',
   '/scripts/',
   '/docs/',
@@ -95,8 +106,10 @@ function isBlocked(paths) {
   return false;
 }
 
+import { serveWorkspacePage } from './utils/workspace-page.js';
 import { emitOperationalEvent } from './utils/operational-events.js';
 import { requireOperationalD1 } from './utils/d1-authority.js';
+import { missingRequiredBindings, missingBindingsResponse } from './utils/deployment-bindings.js';
 import { resolveCorsHeaders } from './utils/cors.js';
 import { getClientIp } from './utils/ratelimit.js';
 import { previewAccessGuard } from './utils/auth.js';
@@ -151,8 +164,17 @@ const SECURITY_HEADERS = {
     "frame-ancestors 'self'",
 };
 
+/**
+ * @typedef {Parameters<typeof serveWorkspacePage>[0] & {
+ *   env: import('./utils/auth-sessions.js').AuthEnv & import('./utils/d1-authority.js').D1AuthorityEnv,
+ *   next: (request?: Request) => Promise<Response>
+ * }} SiteContext
+ * @typedef {{matches: (path: string) => boolean, max: number, public?: boolean, media?: boolean,
+ *   hits: Map<string, number>, windowStart: number}} SiteRateBucket
+ */
 const LOCAL_WINDOW_MS = 60_000;
 // 路径只用于选桶。各 IP 在桶内共享额度，媒体的 Range 和缩略图批量加载有独立额度。
+/** @type {SiteRateBucket[]} */
 const rateBuckets = [
   { matches: (path) => path === '/api/collect' || path === '/api/collect/', max: 384, public: false },
   { matches: (path) => path === '/api/share-info', max: 60, public: true },
@@ -168,6 +190,7 @@ const notFoundCooldown = createFailureCooldown({
   cooldownMs: 60_000,
 });
 
+/** @param {SiteRateBucket} bucket @param {string} ip */
 function localRateLimit(bucket, ip) {
   const now = Date.now();
   const windowStart = Math.floor(now / LOCAL_WINDOW_MS) * LOCAL_WINDOW_MS;
@@ -181,17 +204,35 @@ function localRateLimit(bucket, ip) {
   return 0;
 }
 
-function needsD1Authority(request) {
-  if (request.method === 'OPTIONS') return false;
-  const path = normalizePathname(new URL(request.url).pathname).replace(/\/+$/, '').toLowerCase();
-  // This handler checks the capability shape before its own stricter cutover guard.
-  if (path === '/api/collect') return false;
-  if (['/api/status', '/api/admin/db-status', '/api/admin/d1-upgrade', '/api/manage/login'].includes(path) ||
-      path.startsWith('/api/auth/')) return false;
-  return ['/upload', '/file', '/thumb', '/s', '/mcp', '/dav', '/api'].some(base =>
-    path === base || path.startsWith(base + '/'));
+// Only these existing handlers can help an administrator establish a session or
+// explicitly diagnose/recover a binding before takeover. Their own auth and
+// method checks still apply. The status endpoint actively probes/sweeps storage.
+const RECOVERY_METHODS = new Map([
+  ['/api/admin/db-status', ['GET', 'POST']],
+  ['/api/admin/d1-upgrade', ['GET', 'POST']],
+  ['/api/manage/login', ['GET', 'HEAD']],
+  ['/api/auth/check', ['GET']],
+  ['/api/auth/login', ['POST']],
+  ['/api/auth/logout', ['POST']],
+  ['/api/auth/passkey', ['GET', 'POST']],
+  ['/api/auth/sessions', ['GET', 'DELETE']],
+]);
+
+/** @param {Request} request @param {string[]} paths */
+function needsD1Authority(request, paths) {
+  return paths.some(candidate => {
+    const path = candidate.replace(/\/+$/, '');
+    // Only collector GET/POST can reach its stricter authority guard after
+    // credential shape checks. Other methods (including OPTIONS) still require
+    // the root gate. WebDAV OPTIONS has authentication and metadata I/O.
+    if ((path === '/api/collect' && ['GET', 'POST'].includes(request.method)) ||
+        RECOVERY_METHODS.get(path)?.includes(request.method)) return false;
+    return ['/upload', '/file', '/thumb', '/s', '/mcp', '/dav', '/api'].some(base =>
+      path === base || path.startsWith(base + '/'));
+  });
 }
 
+/** @param {SiteContext} context @returns {Promise<Response>} */
 export async function onRequest(context) {
   // 预览部署门禁必须排在**最前面**：它要在静态资源回落、业务中间件、
   // 甚至是下面的静态文件黑名单之前生效，否则 `/wrangler.toml` 之类的
@@ -210,6 +251,11 @@ export async function onRequest(context) {
     });
   }
 
+  // A deployment without either required binding cannot run any route,
+  // including login, public reads, setup APIs and preflights. No business I/O.
+  const missing = missingRequiredBindings(context.env);
+  if (missing.length) return harden(missingBindingsResponse(context.request, paths, missing), context);
+
   const bucket = rateBuckets.find(({ matches }) => paths.some(matches));
   const ip = bucket ? (getClientIp(context.request) || 'unknown') : null;
   if (bucket) {
@@ -218,6 +264,13 @@ export async function onRequest(context) {
     if (delay) return harden(tooManyRequests(delay), context);
   }
 
+  if (needsD1Authority(context.request, paths)) {
+    try {
+      await requireOperationalD1(context.env);
+    } catch {
+      return unavailableD1Response(context);
+    }
+  }
   const hotlink = bucket?.media && context.request.method !== 'OPTIONS'
     ? await getRuntimeConfig(context.env, 'hotlink')
     : null;
@@ -225,15 +278,13 @@ export async function onRequest(context) {
     return harden(new Response('Forbidden', { status: 403 }), context, true);
   }
 
-  if (needsD1Authority(context.request)) {
-    try {
-      await requireOperationalD1(context.env);
-    } catch {
-      return unavailableD1Response(context);
-    }
-  }
   try {
-    const response = await context.next();
+    // Keep previously bookmarked .html URLs on the native entry. Do not
+    // change any other public document or run upload POST on an HTML alias.
+    const pathname = new URL(context.request.url).pathname.replace(/\/+$/, '');
+    const response = await (pathname === '/admin.html' || pathname === '/upload.html'
+      ? serveWorkspacePage(context)
+      : context.next());
     if (bucket?.public && response && !notFoundCooldown.retryAfter(ip)) {
       if (response.status === 404) notFoundCooldown.fail(ip);
       else if (context.request.method !== 'OPTIONS' && response.status !== 429) notFoundCooldown.reset(ip);
@@ -245,14 +296,17 @@ export async function onRequest(context) {
   }
 }
 
+/** @param {SiteContext} context */
 function unavailableD1Response(context) {
   emitOperationalEvent('d1_unavailable', 'request');
-  return harden(Response.json({
+  const init = {
+    status: 503, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'CDN-Cache-Control': 'no-store',
+      'Cloudflare-CDN-Cache-Control': 'no-store', 'Retry-After': '30' },
+  };
+  return harden(context.request.method === 'HEAD' ? new Response(null, init) : Response.json({
     success: false, code: 'D1_UNAVAILABLE',
-    error: '站点数据库暂不可用。请稍后重试，或在后台检查 D1 绑定。',
-  }, {
-    status: 503, headers: { 'Cache-Control': 'no-store', 'Retry-After': '30' },
-  }), context);
+    error: '站点数据库尚未接管或暂不可用。请管理员在设置的数据库升级中检查状态；不要更换原绑定或删除旧数据。',
+  }, init), context);
 }
 
 function tooManyRequests(retryAfterMs = 0) {
@@ -271,10 +325,14 @@ function tooManyRequests(retryAfterMs = 0) {
  *
  * 静态资源响应的 headers 有可能是只读的，直接 `set` 会抛；
  * 这时复制一份头再构造新 Response，而不是让整条请求 500。
+ * @param {Response} response
+ * @param {SiteContext} context
+ * @param {boolean} [hotlinkEnabled]
  */
 async function harden(response, context, hotlinkEnabled = false) {
   if (!response || !response.headers) return response;
 
+  /** @type {Record<string, string>} */
   const extra = { ...SECURITY_HEADERS };
   if (hotlinkEnabled) {
     // 仍可使用 handler 内部的字节缓存，每次对外交付都先经过 Referer 校验。
@@ -284,10 +342,19 @@ async function harden(response, context, hotlinkEnabled = false) {
   }
 
   const pathname = normalizePathname(new URL(context.request.url).pathname).replace(/\/+$/, '').toLowerCase();
+  if (pathname.startsWith('/file/__kvault_internal/bundle/')) {
+    extra['Referrer-Policy'] = 'no-referrer';
+    extra['Cache-Control'] = 'private, no-store, no-transform, max-age=0';
+  }
   if (['/collect', '/collect.html', '/collect-admin', '/collect-admin.html'].includes(pathname)) {
     extra['Content-Security-Policy'] = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'; object-src 'none'";
     extra['Referrer-Policy'] = 'no-referrer';
     extra['X-Frame-Options'] = 'DENY';
+    extra['Cache-Control'] = 'no-store';
+  } else if (pathname === '/login' || pathname === '/login.html') {
+    extra['Content-Security-Policy'] = "default-src 'none'; script-src 'self'; script-src-attr 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; worker-src 'none'";
+    extra['X-Frame-Options'] = 'DENY';
+    extra['Referrer-Policy'] = 'same-origin';
     extra['Cache-Control'] = 'no-store';
   } else if (pathname === '/vault' || pathname === '/vault.html') {
     extra['Content-Security-Policy'] = "default-src 'none'; script-src 'self'; script-src-attr 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; worker-src 'none'";
@@ -331,7 +398,9 @@ async function harden(response, context, hotlinkEnabled = false) {
   }
 }
 
-/** 复制一份响应头后重建 Response（用于只读 headers 或需要删头的场景） */
+/** 复制一份响应头后重建 Response（用于只读 headers 或需要删头的场景）
+ * @param {Response} response @param {Record<string, string>} extraHeaders @param {string[]} [dropHeaders]
+ */
 function rebuild(response, extraHeaders, dropHeaders = []) {
   const headers = new Headers(response.headers);
   for (const key of dropHeaders) headers.delete(key);

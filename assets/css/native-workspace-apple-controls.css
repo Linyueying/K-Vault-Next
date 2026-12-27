@@ -1,0 +1,312 @@
+/* Native workspace only. Keep the product components' semantics, keyboard
+   handling, loading states and contrast tokens. No additional backdrop layers. */
+.nv-body :is(.nf-view,.nshare,.native-settings,.ntx-inline) {
+  --nv-hairline:color-mix(in srgb,var(--text-main) 9%,transparent);
+  --nv-lift:0 1px 3px color-mix(in srgb,var(--text-main) 4%,transparent),0 7px 24px -12px color-mix(in srgb,var(--text-main) 9%,transparent);
+  --nv-well:color-mix(in srgb,var(--text-main) 6%,var(--ui-bg));
+  --ns-line:var(--nv-hairline); --ns-separator:var(--nv-hairline); --ns-shadow:var(--nv-lift);
+}
+.nv-body :is(.nf-original-title h2,.ns-bar h1,.native-settings .ns-title,.ntx-page-title h1) {
+  margin:0; font-size:clamp(1.75rem,3vw,2.25rem); font-weight:710; line-height:1.2; letter-spacing:-.04em; color:var(--text-main);
+}
+.nf-view .nf-original-title,.native-settings .ns-head,.ntx-inline .ntx-page-title {
+  min-height:var(--h-ctrl-lg); margin:0 0 var(--sp-3); padding:0;
+}
+
+/* A joined track for primary selectors. Secondary filters stay unboxed;
+   selected text, shape and pressed state all carry meaning without color. */
+.nv-body :is(.nf-view,.ntx-inline,.nshare) .kv-segment {
+  gap:2px; padding:3px; background:var(--nv-well); border-radius:var(--r-md);
+}
+.nv-body :is(.nf-view,.ntx-inline,.nshare) .kv-segment__item {
+  border-radius:calc(var(--r-md) - 3px); min-height:var(--h-ctrl); font-weight:550; color:var(--text-sub);
+}
+.nv-body :is(.nf-view,.ntx-inline,.nshare) .kv-segment__item:is([aria-pressed=true],[aria-selected=true],[aria-current=true]) {
+  background:var(--nv-panel); color:var(--nv-accent); box-shadow:var(--shadow-sm); font-weight:650;
+}
+.nv-body .nshare .kv-segment[role=group],.nv-body .nf-inline-filter .kv-segment { padding:0; background:none; gap:var(--sp-1) }
+.nv-body :is(.nshare,.nf-inline-filter) .kv-segment[role=group] .kv-segment__item {
+  border-radius:var(--r-pill); padding-inline:var(--sp-2); font-size:var(--fs-sm); box-shadow:none;
+}
+.nv-body :is(.nshare,.nf-inline-filter) .kv-segment[role=group] .kv-segment__item[aria-pressed=true] { background:var(--nv-soft) }
+.nv-body .kv-segment__count { font-variant-numeric:tabular-nums }
+.nshare .ns-search {
+  min-height:var(--h-ctrl-lg); border:1px solid var(--nv-line); border-radius:var(--r-sm);
+  background:var(--nv-panel);
+}
+.nshare .ns-search:focus-within {
+  border-color:var(--focus-ring); outline:3px solid var(--nv-soft); outline-offset:0;
+}
+.nf-view .nf-search input:focus-visible,.nshare .ns-search input:focus-visible { outline:none }
+.nshare .ns-bar .ns-iconbtn {
+  height:var(--h-ctrl-lg); width:var(--h-ctrl-lg); border-radius:50%; color:var(--nv-accent); background:var(--nv-soft);
+}
+
+/* A real moving thumb for the file area selector. Wrapped and
+   scrolling segments keep their own flexible labels and per-item highlight. */
+.nv-body .nf-view .nf-file-areas .kv-segment__item { min-height:var(--h-ctrl-lg); min-width:var(--h-ctrl-lg); padding-inline:var(--sp-2) }
+@supports selector(:has(*)) {
+  .nv-body .nf-view .nf-file-areas {
+    display:inline-grid; grid-template-columns:repeat(2,1fr); position:relative; isolation:isolate; padding-block:0; background:transparent;
+  }
+  .nv-body .nf-view .nf-file-areas::after {
+    content:''; position:absolute; inset:var(--sp-1) 0; pointer-events:none;
+    border-radius:var(--r-sm); background:var(--nv-well); z-index:-2;
+  }
+  .nv-body .nf-view .nf-file-areas::before {
+    content:''; position:absolute; inset:7px auto 7px 3px; width:calc(50% - 4px); pointer-events:none;
+    border-radius:calc(var(--r-sm) - 3px); box-shadow:var(--shadow-sm); background:var(--nv-panel); z-index:-1;
+  }
+  .nv-body .nf-view .nf-file-areas:has(>:last-child:is([aria-current=true],[aria-pressed=true]))::before { transform:translateX(calc(100% + 2px)) }
+  .nv-body .nf-view .nf-file-areas .kv-segment__item:is([aria-current=true],[aria-pressed=true]) { background:none; box-shadow:none }
+}
+/* Classic grid/list selector. Keep the sliding thumb separate from the hit targets. */
+.nv-body .nf-view .nf-view-toggle {
+  display:inline-flex; flex:none; position:relative; isolation:isolate; padding:2px; gap:2px;
+  border-radius:9px; background:var(--nf-fill);
+}
+.nv-body .nf-view .nf-view-toggle .kv-segment__item {
+  width:30px; min-width:0; min-height:30px; padding:0; color:var(--text-muted); border-radius:7px;
+}
+.nv-body .nf-view .nf-view-toggle .kv-segment__item[aria-pressed=true] {
+  background:none; color:var(--text-main); box-shadow:none;
+}
+.nf-view-toggle::before {
+  content:''; position:absolute; inset:2px auto 2px 2px; width:calc(50% - 3px); border-radius:7px;
+  background:var(--nf-raised); box-shadow:0 1px 2px rgba(15,23,42,.1),0 0 0 .5px rgba(15,23,42,.04);
+  z-index:-1; pointer-events:none;
+}
+.nf-view-toggle:has(>:last-child[aria-pressed=true])::before { transform:translateX(calc(100% + 2px)) }
+/* Files: compact local controls. Keep global search separate: it clears
+   filters, while the directory query can retain them and switch scope. */
+[data-section=files] > .nv-main { padding-top:var(--sp-4) }
+.nv-body .nf-view .nf-original-title { gap:var(--sp-2); margin:0 }
+.nv-body .nf-view .nf-original-title h2 { font-size:var(--fs-2xl) }
+.nf-view .nf-bottom button {
+  border:none; padding-inline:var(--sp-3); border-radius:var(--r-sm); background:var(--nv-panel);
+  color:var(--nv-accent); box-shadow:var(--nv-lift); font-weight:560;
+}
+.nf-view .nf-bin-panel .nf3-rows:not(:empty),
+.native-settings :is(.ns-groups,.ns-card,.ns-bindings),
+.ntx-inline :is(.ntx-config,.ntx-group,.ntx-url,.ntx-msg,.kv-transfer-card) {
+  background:var(--nv-panel); border:1px solid var(--nv-hairline); border-radius:var(--r-lg); box-shadow:var(--nv-lift);
+}
+.native-settings .ns-groups li+li,.nshare .nf3-rows>.ns-row+.ns-row {
+  position:relative; border-top:0;
+}
+.native-settings .ns-groups li+li::before,.nshare .nf3-rows>.ns-row+.ns-row::before {
+  content:''; position:absolute; inset:0 var(--sp-4) auto 3.5rem; height:1px; background:var(--nv-hairline); pointer-events:none;
+}
+.nf-file-rows .nf-icon { font-size:1.32rem }
+.nf-view .nf-entry .nf-more { min-height:44px; min-width:44px; border-radius:var(--r-md); color:var(--text-muted); font-weight:750; letter-spacing:.07em }
+.nf-view .nf-entry .nf-more[aria-expanded=true] { color:var(--nv-accent); background:var(--nv-soft) }
+/* Geometry only: product-controls owns the solid card, separators and command rows. */
+.nf-view .file-action-dialog {
+  /* Anchor coordinates must take effect on the first frame, including reduced motion. */
+  transition-property:none;
+  position:fixed; inset:0 auto auto 0; margin:0; padding:0; border:0; overflow:hidden; font:inherit;
+  --actions-width:calc(100vw - 24px); width:max-content; min-width:min(196px,var(--actions-width)); max-width:min(264px,var(--actions-width));
+}
+.nf-view .file-action-dialog[open] { display:flex; flex-direction:column }
+.nf-view .file-action-dialog::backdrop { background:transparent; backdrop-filter:none }
+.nf-view .file-action-body { min-height:0; overflow-y:auto; overscroll-behavior:contain; padding:6px 0; overflow-wrap:anywhere }
+/* A menu may cover its trigger while the browser is still painting the tap highlight. */
+.nf-view :is(.nf-more,.file-action-opt) { -webkit-tap-highlight-color:transparent }
+.nf-view .file-action-opt > :is(span,svg) { pointer-events:none }
+.nf-view .file-action-opt:focus-visible { outline-offset:-2px }
+.nf-view .file-action-opt:disabled { background:transparent; cursor:not-allowed }
+.nf-view .file-action-opt.is-danger,.nf-view .file-action-opt.is-danger svg { color:var(--c-danger-strong); opacity:1 }
+.nf-view .file-action-opt.is-danger:hover { background:var(--c-danger-soft) }
+.nf-view .nf-bottom { gap:var(--sp-2); justify-content:center; padding-block:var(--sp-2) }
+.nv-body .nf3-dialog { border-radius:var(--r-xl); padding:clamp(1rem,3vw,1.5rem); border:1px solid var(--nv-line) }
+
+/* Settings: one symbol for each real settings group; chevrons are disclosure
+   affordances, not additional navigation. */
+.native-settings .ns-groups { padding:0 }
+.native-settings .ns-group { gap:var(--sp-3); min-height:4.75rem }
+.native-settings .ns-groups li+li::before { inset-inline-start:calc(var(--ns-inset) + 36px + var(--sp-3)) }
+.native-settings .ns-group-text strong { font-weight:610 }
+.native-settings .ns-group-mark {
+  width:36px; height:36px; padding:7px; border-radius:var(--r-sm); flex:none;
+  color:white; fill:none; stroke:currentColor; stroke-width:1.85; stroke-linecap:round; stroke-linejoin:round;
+  background:linear-gradient(155deg,color-mix(in srgb,var(--mark) 82%,white),var(--mark) 75%);
+  --mark:var(--c-info);
+}
+.native-settings [data-settings-group=storage] .ns-group-mark { --mark:#3869de }
+.native-settings [data-settings-group=security] .ns-group-mark { --mark:#169a74 }
+.native-settings [data-settings-group=services] .ns-group-mark { --mark:#8255d1 }
+.native-settings [data-settings-group=site] .ns-group-mark { --mark:#df7a1d }
+.native-settings [data-settings-group=maintenance] .ns-group-mark { --mark:#65768e }
+.native-settings .ns-btn { border-radius:var(--r-md); padding-inline:var(--sp-3) }
+.native-settings .ns-row { min-height:3.75rem }
+.native-settings .ns-scope,.nshare .ns-badge,.ntx-page-title small { background:var(--nv-soft); border-radius:var(--r-pill); padding:.2rem .55rem }
+.native-settings .ns-scope { flex:none; font-size:var(--fs-xs); color:var(--nv-accent) }
+
+/* Match the Settings inset separator to the Files icon and allow Vue
+   to lift outgoing rows out of flow while the retained rows settle. */
+.nshare .nf3-rows>.ns-row+.ns-row::before { inset-inline:calc(var(--ns-gutter) + var(--h-ctrl) + var(--sp-3)) var(--ns-gutter) }
+.nshare .nf3-rows>.ns-row.list-leave-active { position:absolute }
+.nshare .ns-badge.ns-badge--warn { background:color-mix(in srgb,var(--c-warn) 14%,transparent); color:var(--text-sub) }
+.nshare .ns-row-actions :is(.ns-iconbtn.is-danger,.ns-danger-text) { color:color-mix(in srgb,var(--c-danger) 85%,var(--text-main)) }
+html[data-theme=dark] .nshare .ns-row-actions :is(.ns-iconbtn.is-danger,.ns-danger-text) { color:color-mix(in srgb,var(--c-danger) 60%,var(--text-main)) }
+.ntx-inline .ntx-drop {
+  border:1px dashed color-mix(in srgb,var(--nv-accent) 45%,transparent); border-radius:var(--r-xl);
+  background:linear-gradient(150deg,var(--nv-soft),transparent 82%),var(--nv-panel);
+}
+.ntx-inline .ntx-drop.dragover { background:var(--nv-soft); outline:2px solid var(--nv-accent) }
+.ntx-inline .kv-transfer-drop__icon { border-radius:var(--r-lg); color:var(--nv-accent); background:var(--nv-panel); border:0; box-shadow:var(--nv-lift) }
+.ntx-inline .ntx-drop .btn { border-radius:var(--r-pill); min-height:var(--h-ctrl-lg) }
+.ntx-inline .ntx-drop .btn--primary { background:var(--nv-accent); color:var(--ui-group) }
+.ntx-inline .ntx-config :is(.ntx-dest,.ntx-setting+.ntx-setting) { border-color:var(--nv-hairline) }
+.ntx-inline .ntx-config .ntx-glyph { color:var(--nv-accent) }
+.ntx-inline .ntx-setting,.ntx-inline .ntx-options>summary { font-size:var(--fs-md); min-height:52px }
+.ntx-inline .ntx-section-title { font-size:var(--fs-xl); font-weight:640 }
+.ntx-inline .kv-transfer-card__status {
+  padding:.18rem .5rem; background:color-mix(in srgb,currentColor 10%,transparent);
+  border-radius:var(--r-pill); font-size:var(--fs-sm); line-height:1.45;
+}
+.ntx-inline .kv-transfer-progress { height:6px; border-radius:var(--r-pill); background:var(--nv-well) }
+.ntx-inline :is(.ntx-url textarea,.ntx-url input,.ntx-search input) { border-color:transparent; background:var(--nv-well); border-radius:var(--r-sm) }
+.nv-body .nv-empty {
+  display:grid; place-items:center; gap:var(--sp-2); text-align:center; padding:var(--sp-5);
+  border-radius:var(--r-lg); background:var(--nv-panel); color:var(--text-muted); font-size:var(--fs-md);
+}
+.nv-body .nv-empty-mark {
+  width:48px; height:48px; padding:var(--sp-3); color:var(--nv-accent); background:var(--nv-soft);
+  border-radius:var(--r-md); fill:none; stroke:currentColor; stroke-width:1.75; stroke-linecap:round; stroke-linejoin:round;
+}
+@media(max-width:680px) {
+  .ntx-inline .ntx-switch { display:flex; width:100% }
+  .ntx-inline .ntx-switch .kv-segment__item { flex:1 0 auto; padding-inline:var(--sp-2) }
+}
+@media(max-width:540px) {
+  .nv-body .nf3-dialog { border-radius:var(--r-xl) var(--r-xl) 0 0; padding-block-end:max(1rem,env(safe-area-inset-bottom)) }
+  .nv-body .nf3-dialog::before { content:''; display:block; width:36px; height:4px; margin:0 auto var(--sp-3); border-radius:var(--r-pill); background:var(--nv-line) }
+}
+@media(pointer:coarse) {
+  .nv-body .nf-view .nf-view-toggle .kv-segment__item { min-height:40px }
+  .nv-body :is(.nf-view,.ntx-inline,.nshare) .kv-segment__item,
+  .nf-view .nf-local-buttons button,.nf-view button.nf-filter-trigger,.nf-view .nf-bottom button,.nf-view .nf-search,.nf-view button.nf-icon-control { min-height:var(--h-ctrl-lg) }
+  .nf-view .nf-search input,.nshare .ns-search input,.ntx-inline .ntx-url textarea { font-size:var(--fs-lg) }
+}
+@media(hover:hover) {
+  .nshare .ns-row:hover { background:var(--nv-well) }
+  .native-settings .ns-group:hover .ns-chevron { color:var(--nv-accent) }
+}
+@media(prefers-reduced-motion:no-preference) {
+  html:not([data-perf=low]) .nf-view-toggle::before { transition:transform .28s var(--ease-apple) }
+  html:not([data-perf=low]) .nf-view .nf-file-areas::before { transition:transform var(--dur-base) var(--ease-fluid) }
+  html:not([data-perf=low]):not([data-native-covered]) [data-nv-panel-enter=a] { animation:paneItemIn var(--dur-base) var(--ease-fluid) backwards }
+  html:not([data-perf=low]):not([data-native-covered]) [data-nv-panel-enter=b] { animation:riseInSm var(--dur-base) var(--ease-fluid) backwards }
+  html:not([data-perf=low]) .nf-view .file-action-dialog[open] { animation:nf-menu-in .2s var(--ease-fluid) backwards }
+  @supports (transition-behavior:allow-discrete) and (overlay:auto) {
+    html:not([data-perf=low]) .nf-view .file-action-dialog.is-closing {
+      transition:overlay var(--dur-fast) allow-discrete,display var(--dur-fast) allow-discrete;
+      animation:menuOut var(--dur-fast) var(--ease-apple) forwards
+    }
+  }
+  html:not([data-perf=low]) .nf-view .nf-picked { animation:nf-pick .22s var(--ease-fluid) backwards }
+  html:not([data-perf=low]) .nv-body .nf3-dialog[open] { animation:adminFileDialogIn var(--dur-base) var(--ease-fluid) backwards }
+  html:not([data-perf=low]) .nv-body .nf3-dialog[open]::backdrop { animation:fadeIn var(--dur-fast) var(--ease-fluid) backwards }
+  html:not([data-perf=low]) .nf-browser .nf-entry:not(.nf-item-enter-active,.nf-item-move,.nf-item-still) { transition:background-color .18s ease }
+  html:not([data-perf=low]) .nf-browser :is(.nf-local-buttons button,.nf-filter-trigger,.nf-search,.nf-more,.nf-crumbs button) {
+    transition:background-color .16s ease,color .16s ease,border-color .16s ease,box-shadow .16s ease,transform .12s var(--ease-press);
+  }
+  html:not([data-perf=low]) .nf-browser .nf-more:active { transform:scale(.92) }
+  html:not([data-perf=low]):not([data-native-covered]) {
+    & .ntx .ntx-options>summary::after,
+    & .native-settings .ns-chevron { transition:transform var(--dur-fast) var(--ease-fluid) }
+    & :is(.ntx .ntx-options>summary,.nshare .ns-metrics summary,.nshare .nf3-actions button[aria-pressed],
+          .nshare .ns-search,.nshare .ns-row:not(.list-move,.list-enter-active,.list-leave-active)) {
+      transition:var(--transition-state)
+    }
+    & .nshare .ns-iconbtn,
+    & .nshare :where(.nshare-panel,.nshare-destination) button:where(:not([class~="btn"],[aria-pressed],.kv-choice-trigger,.kv-command-item)) {
+      transition:var(--transition-press);
+      &:active:not(:disabled) { scale:var(--press-scale); transition-duration:var(--dur-press) }
+    }
+    @media(hover:hover) {
+      & .native-settings .ns-group:hover .ns-chevron { transform:translateX(2px) }
+    }
+  }
+}
+.nshare :is(.ns-metrics summary,.nshare-picker button[aria-pressed]):not(:disabled):active {
+  background:var(--nv-soft); color:var(--nv-accent)
+}
+.ntx .ntx-options>summary:active { color:var(--nv-accent) }
+html[data-perf=low] .nv-body :is(.nf-view,.ntx-inline,.nshare) .kv-segment__item { transition:none }
+@media(forced-colors:active) {
+  .nv-body :is(.nf-view,.nshare,.native-settings,.ntx-inline) :is(.kv-segment,.ns-group-mark,.nv-empty,.nf-actions,.file-action-dialog,.ntx-drop,.ntx-config,.ns-groups,.ns-card) { border:1px solid CanvasText }
+  .nv-body .kv-segment__item:is([aria-current=true],[aria-pressed=true],[aria-selected=true]) { outline:2px solid Highlight; outline-offset:-2px }
+}
+
+/* On phones the current folder opens the tree. Only its parent and the
+   current folder share the space left by the three trailing controls. */
+@media(max-width:959px) {
+  .nv-body [data-section=files] > .nv-main { padding-top:calc(var(--sp-2) + env(safe-area-inset-top)) }
+  .nf-browser .ambient-glow,.nf-searchline[hidden] { display:none }
+  .nf-view .nf-classic-toolbar { --nf-gap:4px; padding:0; margin-bottom:var(--sp-2) }
+  .nf-browser .nf-pathline { flex-wrap:nowrap; gap:0; min-height:52px }
+  .nf-browser .nf-pathline > button,.nf-browser .nf-options > button {
+    display:grid; place-items:center; flex:none; padding:0; min-width:44px; min-height:44px; color:var(--text-main);
+  }
+  .nf-browser .nf-pathline > button.nf-more { font-size:var(--fs-xl); font-weight:750; letter-spacing:.08em }
+  .nf-browser .nf-pathline > button .nf-glyph { width:21px; height:21px }
+  .nf-pathline > .nf-crumbs,.nf-browser .nf-cross-label { display:flex; align-items:center; gap:var(--sp-2); overflow:visible }
+  .nf-pathline > .nf-crumbs > li+li::before,.nf-browser .nf-tree .nf-nav-item::before { display:none }
+  .nf-pathline > .nf-crumbs > li:first-child:not(:only-child) { width:clamp(66px,calc(100% - 116px),44%) }
+  .nf-pathline > .nf-crumbs > li:last-child { flex:1; justify-content:center }
+  .nf-pathline > .nf-crumbs > li:only-child { justify-content:flex-start }
+  .nf-pathline > .nf-crumbs > li:first-child:not(:last-child) > button,.nf-browser .nf-cross-label button {
+    display:flex; align-items:center; padding:0; gap:2px; color:var(--primary-text); font-size:var(--fs-md); min-height:44px;
+  }
+  .nf-pathline > .nf-crumbs > li:first-child:not(:last-child) > button span { display:block }
+  .nf-browser .nf-tree button.nf-nav-item,.nf-browser .nf-cross-label strong {
+    color:var(--text-main); font-size:var(--fs-xl); font-weight:680; min-height:44px; padding:0; opacity:1;
+  }
+  .nf-browser .nf-cross-label button { flex:none }
+  .nf-browser .nf-cross-label strong { min-height:auto; overflow:hidden; text-overflow:ellipsis }
+  .nf-browser .nf-tree .nf-nav-item .nf-glyph {
+    width:18px; height:18px; padding:3px; border-radius:50%; background:var(--nf-fill); color:var(--text-sub);
+  }
+  .nf-browser .nf-tree .nf-nav-item[aria-expanded=true] .nf-glyph { transform:rotate(180deg) }
+  .nf-browser .nf-options { width:100%; gap:0; margin:0 }
+  .nf-browser .nf-file-sort { margin-right:auto; min-width:0 }
+  .nf-browser .nf-file-sort :is(.kv-choice-trigger,select) { max-width:132px; padding-inline-start:2px; font-size:var(--fs-md); min-height:44px }
+  .nf-browser .nf-options button.nf-select-mode { color:var(--primary-text); font-size:var(--fs-md); padding-inline:var(--sp-2) }
+  .nf-browser .nf-options .nf-glyph { width:18px; height:18px }
+  .nf-browser .nf-options .nf-filter-count { top:0; right:0 }
+  .nv-body .nf-browser .nf-view-toggle { padding:0; background:none }
+  .nv-body .nf-browser .nf-view-toggle::before,.nv-body .nf-browser .nf-view-toggle button[aria-pressed=true] { display:none }
+  .nv-body .nf-browser .nf-view-toggle button.kv-segment__item { width:44px; min-height:44px; color:var(--text-sub) }
+  .nf-browser .nf-search input { font-size:1rem }
+  .nf-browser .nf-list--list .nf-entry { min-height:72px }
+  .nf-browser .nf-list--list .nf-identity strong { font-size:.95rem }
+  .nf-browser .nf-list--list .nf-identity small { font-size:var(--fs-sm); color:var(--text-muted) }
+  /* Four independent 44px actions on one row; only the title may compress. */
+  .nf-browser .nf-pathline--compact { justify-content:flex-end; flex-wrap:nowrap; gap:0 }
+  .nf-browser .nf-pathline--compact > button { inline-size:44px; flex:0 0 44px; border-radius:var(--r-sm) }
+  .nf-browser .nf-pathline--compact > button.nf-quick-refresh { color:var(--primary-text) }
+  .nf-browser .nf-pathline--compact > button.nf-quick-add { background:color-mix(in srgb,var(--primary) 12%,transparent); color:var(--primary-text); border-radius:12px }
+  .nf-pathline--compact > .nf-crumbs,.nf-pathline--compact > .nf-cross-label { min-width:0; gap:0 }
+  .nf-pathline--compact > .nf-crumbs > li:first-child:not(:last-child) { flex:0 0 44px; width:44px }
+  .nf-pathline--compact > .nf-crumbs > li:first-child:not(:last-child) > button { justify-content:flex-start; min-width:44px }
+  .nf-pathline--compact > .nf-crumbs > li:first-child:not(:last-child) > button span { position:absolute; inline-size:1px; block-size:1px; overflow:hidden; clip-path:inset(50%) }
+  .nf-pathline--compact > .nf-crumbs > li:last-child { flex:1 1 0; min-width:0; justify-content:flex-start }
+  .nf-pathline--compact .nf-tree { width:100% }
+  .nf-view .nf-pathline--compact .nf-tree .nf-nav-item { width:100%; justify-content:flex-start; min-width:0; max-width:100%; gap:4px }
+  .nf-pathline--compact .nf-tree .nf-nav-item span { min-width:0; text-overflow:ellipsis; overflow:hidden }
+  .nf-pathline--compact .nf-cross-label button { flex:0 0 44px; min-width:44px; overflow:hidden; font-size:0 }
+  .nf-pathline--compact .nf-cross-label button .nf-glyph { width:20px; height:20px }
+  .nf-pathline--compact .nf-cross-label strong { min-width:0; white-space:nowrap }
+  .nf-mobile-tools { display:grid; gap:var(--sp-1); padding:var(--sp-1); border-block-end:1px solid var(--nv-hairline); margin-block-end:var(--sp-1) }
+  .nf-menu-setting { display:flex; align-items:center; justify-content:space-between; gap:var(--sp-2); min-width:0; padding-inline:var(--sp-2); font-size:var(--fs-sm); font-weight:600; color:var(--text-sub) }
+  .nf-menu-setting > span:first-child { flex:none }
+  .nf-mobile-tools .nf-file-sort { flex:1; margin:0; display:flex; justify-content:flex-end }
+  .nf-mobile-tools .nf-file-sort :is(.kv-choice-trigger,select) { min-width:0; max-width:100%; min-height:44px; font-size:var(--fs-sm) }
+  .nv-body .nf-browser .nf-mobile-tools .nf-view-toggle { padding:2px; gap:2px; background:var(--nf-fill) }
+  .nv-body .nf-browser .nf-mobile-tools .nf-view-toggle button.kv-segment__item { display:flex; align-items:center; gap:3px; min-width:44px; min-height:44px; width:auto; padding-inline:6px; font-size:var(--fs-xs) }
+  .nv-body .nf-browser .nf-mobile-tools .nf-view-toggle button[aria-pressed=true] { display:flex; color:var(--primary-text); background:rgba(var(--primary-rgb),.12) }
+  .nf-mobile-tools .nf-view-toggle .nf-glyph { width:15px; height:15px }
+
+}

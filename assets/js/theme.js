@@ -17,7 +17,8 @@
    * @typedef {{
    *   getTheme: () => string,
    *   setTheme: (theme: string) => string,
-   *   toggleTheme: () => string
+   *   toggleTheme: () => string,
+   *   refreshToggles: () => void
    * }} ThemeManagerApi
    */
 
@@ -225,6 +226,7 @@
   /** @type {ThemeManagerApi} */
   var ThemeManager = {
     getTheme: getCurrentTheme,
+    refreshToggles: initDom,
     setTheme: function (theme) {
       return applyTheme(theme, { persist: true, broadcast: true });
     },

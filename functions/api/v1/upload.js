@@ -1,23 +1,26 @@
+// @ts-check
 import { STORAGE_MODES } from '../../utils/storage-capabilities.js';
 import { readUploadForm, UploadBodyTooLarge } from '../../utils/upload-body.js';
+import { MAX_IN_MEMORY_ASSEMBLY } from '../../utils/chunk-limits.js';
+import { fingerprintUploadIdentity, findVerifiedLegacyDedupReceipt } from '../../utils/upload-idempotency-identity.js';
 import { onRequestPost as uploadInternal } from '../../upload.js';
-import { parseSignedTelegramFileId, shouldWriteTelegramMetadata } from '../../utils/telegram.js';
+import { hasTelegramSigningSecret, parseSignedTelegramFileId, shouldUseSignedTelegramLinks, shouldWriteTelegramMetadata } from '../../utils/telegram.js';
 import { checkUploadPolicy } from '../../utils/policy-enforce.js';
 import { apiError, buildAbsoluteUrl, parsePositiveInt } from '../../utils/api-v1.js';
-import { getRecordWithKey, putRecordIndex, putKvFileMetadata } from '../../utils/file-record.js';
+import { putRecordIndex, putKvFileMetadata } from '../../utils/file-record.js';
 import { normalizeFolderPath } from '../../utils/file-list.js';
 import { findDuplicate, recordDuplicate } from '../../utils/dedup-index.js';
 import { isD1Enabled } from '../../utils/metadata-d1.js';
 import { shouldWriteKvLegacy } from '../../utils/runtime-config.js';
 import { findShareSlugOwner } from '../../utils/share-options.js';
+import { persistUploadMetadata } from '../../utils/upload-record.js';
 import {
   begin as beginIdempotency,
   complete as completeIdempotency,
   release as releaseIdempotency,
 } from '../../utils/idempotency.js';
 
-// 注意：本文件原有的前缀顺序以 r2: 开头，与其他文件不同。
-// 保留原顺序语义（同名 ID 命中多个前缀时，命中的记录必须与优化前一致）。
+// 保留分享元数据登记使用的原有存储前缀集合。
 const STORAGE_PREFIXES = ['r2:', 's3:', 'discord:', 'hf:', 'webdav:', 'github:', 'img:', 'vid:', 'aud:', 'doc:', ''];
 const SHARE_SLUG_KEY_PREFIX = 'share_slug:';
 const DEDUP_TTL_SECONDS = 90 * 24 * 3600;
@@ -78,7 +81,7 @@ async function sha256Hex(input) {
     .join('');
 }
 
-async function buildUploadRequestHash(formData, file, url, requiresCurrentSettings) {
+async function buildLegacyUploadRequestHash(formData, file, url, requiresCurrentSettings) {
   const options = [];
   for (const [key, value] of formData.entries()) {
     if (key === 'file') continue;
@@ -95,8 +98,8 @@ async function buildUploadRequestHash(formData, file, url, requiresCurrentSettin
   }
   options.sort((left, right) => JSON.stringify(left).localeCompare(JSON.stringify(right)));
 
-  // File content is deliberately excluded: the later dedup path remains the only
-  // place that may read the whole file, and only for files below its size limit.
+  // Keep this exact historical hash for checking a completed dedup receipt.
+  // It is never sufficient to claim a new content-bound idempotency lease.
   return sha256Hex(JSON.stringify({
     file: { name: file.name || '', size: file.size || 0, type: file.type || '' },
     options,
@@ -114,53 +117,6 @@ function uploadJsonResponse(body, status = 200, replayed = false) {
       ...(replayed ? { 'Idempotency-Replayed': 'true' } : {}),
     },
   });
-}
-
-async function findRecordByFileId(env, fileId) {
-  if (!env?.img_url) return null;
-
-  const rawId = String(fileId || '').trim();
-  const signed = await parseSignedTelegramFileId(rawId, env);
-  const hasKnownPrefix = STORAGE_PREFIXES.some((prefix) => prefix && rawId.startsWith(prefix));
-
-  // 快路径：裸 ID（非签名串）先查索引，命中即 1~2 次读直达。
-  // 未命中则回落到下面的客户端候选列表，候选顺序与优化前逐项一致。
-  if (!signed && !hasKnownPrefix) {
-    const located = await getRecordWithKey(env, rawId, { prefixes: STORAGE_PREFIXES });
-    if (located?.record?.metadata) {
-      return { key: located.kvKey, record: located.record };
-    }
-  }
-
-  const candidates = [];
-  const seen = new Set();
-  const pushCandidate = (value) => {
-    const normalized = String(value || '').trim();
-    if (!normalized || seen.has(normalized)) return;
-    seen.add(normalized);
-    candidates.push(normalized);
-  };
-
-  pushCandidate(rawId);
-
-  if (signed) {
-    const extension = signed.fileExtension || 'bin';
-    pushCandidate(`${signed.fileId}.${extension}`);
-    pushCandidate(signed.fileId);
-  }
-
-  if (!hasKnownPrefix && !signed) {
-    STORAGE_PREFIXES.forEach((prefix) => pushCandidate(`${prefix}${rawId}`));
-  }
-
-  for (const key of candidates) {
-    const record = await env.img_url.getWithMetadata(key);
-    if (record?.metadata) {
-      return { key, record };
-    }
-  }
-
-  return null;
 }
 
 function sanitizeSlug(rawValue = '') {
@@ -188,7 +144,7 @@ export async function applyApiUploadMetadata(env, key, originalMetadata, options
   //
   // 为什么必须在这里写：D1 的 `files.content_sha` 列取自
   // `metadata.contentSha || metadata.sha256`（见 metadata-d1.js 的
-  // metadataToColumns），而 `content_sha` 上那条唯一索引正是去重查询的
+  // metadataToColumns），而 `content_sha` 上的查询索引正是去重查询的
   // 依据。此前 SHA-256 只在「预检分支」里算了一次、用完即弃，从未写回元
   // 数据 —— 于是**首次上传的 D1 行 content_sha 恒为 NULL**，第二次传同
   // 一份内容时查不到任何记录，去重永远不会命中（`--dedupe` 形同虚设）。
@@ -353,21 +309,17 @@ export async function onRequestPost(context) {
     folderPath,
     request,
   });
-  if (!policyCheck.ok) {
+  if (policyCheck.ok === false) {
     return apiError(policyCheck.code, policyCheck.message, policyCheck.status);
   }
 
-  if (hasShareSettings && (
-    !env?.img_url?.put ||
-    (storage === 'telegram' && !shouldWriteTelegramMetadata(env)) ||
-    (!isD1Enabled(env) && !await shouldWriteKvLegacy(env))
-  )) {
-    return apiError('SHARE_METADATA_UNAVAILABLE', '当前存储配置无法保存分享设置。', 409);
+  function uploadAborted() {
+    return apiError('UPLOAD_ABORTED', '已取消本次上传请求，请保留原 Idempotency-Key；如已有未确认上传，先核对原回执。', 408);
   }
-
-  const requestHash = idempotencyKey
-    ? await buildUploadRequestHash(formData, file, url, hasShareSettings || folderPath || apiToken?.policies?.folderPrefix)
-    : '';
+  if (idempotencyKey && request.signal.aborted) return uploadAborted();
+  if (idempotencyKey && file.size > MAX_IN_MEMORY_ASSEMBLY) {
+    return apiError('FILE_TOO_LARGE', '上传体积超过直传上限。', 413);
+  }
 
   // ==========================================================================
   // 内容指纹：用于去重和元数据；S3 也可用它为同一个 File 的正文签名
@@ -388,21 +340,39 @@ export async function onRequestPost(context) {
   // 体积闸门（`DEDUP_MAX_INLINE_BYTES = 25MB`）是刻意的：要把整个文件读进
   // 内存才能算哈希，对大文件做这件事会吃掉 Worker 的内存预算，收益（省一次
   // 上传）也远不如小文件场景明显。
-  let contentSha256 = '';
+  let contentSha256 = '', identitySha256 = '', legacyMetadataHash = '', requestHash = '';
   let s3Body;
-  // The content index is unique. A file with new share settings needs an independent record.
+  // A file with new share settings needs an independent record, never a dedup hit.
   if (!hasShareSettings && file.size > 0 && file.size <= DEDUP_MAX_INLINE_BYTES && env?.img_url) {
     try {
       const bytes = await file.arrayBuffer();
       contentSha256 = await sha256HexBuffer(bytes);
-      // Reuse the bytes we just hashed only for the same native multipart File.
-      if (storage === 's3' && typeof File === 'function' && file instanceof File &&
-          file.arrayBuffer === File.prototype.arrayBuffer &&
+      // Reuse only a digest of this exact immutable native multipart File.
+      if (typeof File === 'function' && file instanceof File && file.arrayBuffer === File.prototype.arrayBuffer &&
           bytes instanceof ArrayBuffer && bytes.byteLength === file.size) {
-        s3Body = bytes;
+        if (idempotencyKey) identitySha256 = contentSha256;
+        if (storage === 's3') s3Body = bytes;
       }
     } catch {
       contentSha256 = '';
+    }
+  }
+
+  if (idempotencyKey) {
+    try {
+      // No-Key uploads do not run this extra pass. Ordinary small files reuse
+      // the existing dedup/S3 digest; other explicit keys hash the native stream.
+      identitySha256 ||= await fingerprintUploadIdentity(file, request.signal, DEDUP_MAX_INLINE_BYTES);
+      request.signal.throwIfAborted();
+      legacyMetadataHash = await buildLegacyUploadRequestHash(formData, file, url,
+        hasShareSettings || folderPath || apiToken?.policies?.folderPrefix);
+      requestHash = await sha256Hex(JSON.stringify({ version: 'upload-content-v1', metadataHash: legacyMetadataHash,
+        contentSha256: identitySha256 }));
+      request.signal.throwIfAborted();
+    } catch {
+      if (request.signal.aborted) return uploadAborted();
+      return apiError('IDEMPOTENCY_CONTENT_UNAVAILABLE', '暂无法确认请求文件的完整内容。请保留原 Idempotency-Key；如曾发起上传，先核对原回执。', 503,
+        { retryable: true });
     }
   }
 
@@ -411,98 +381,201 @@ export async function onRequestPost(context) {
     key: idempotencyKey,
     requestHash,
   };
-  const idempotency = idempotencyKey
-    ? await beginIdempotency(env, idempotencyContext)
-    : null;
+  function idempotencyUnavailable(resultUnknown = false) {
+    return apiError('D1_UNAVAILABLE', resultUnknown
+      ? '上传幂等回执暂无法确认，请保留原 Idempotency-Key，先核对文件列表，不要重新上传。'
+      : '上传幂等状态暂不可用，请保留原 Idempotency-Key 并稍后重试。', 503);
+  }
+  /** @type {Awaited<ReturnType<typeof beginIdempotency>>|null} */
+  let idempotency = null;
+  try {
+    if (idempotencyKey) idempotency = await beginIdempotency(env, idempotencyContext);
+  } catch (error) {
+    if (error?.code === 'D1_UNAVAILABLE') return idempotencyUnavailable();
+    throw error;
+  }
   if (idempotency?.state === 'completed') {
     return uploadJsonResponse(idempotency.body, idempotency.status, true);
   }
   if (idempotency?.state === 'conflict') {
-    return apiError('IDEMPOTENCY_CONFLICT', '同一 Idempotency-Key 不能用于不同请求。', 409);
+    if (deduplicate && idempotency.backend === 'd1') {
+      // Historical ordinary receipts have no immutable content proof. A
+      // verified old explicit-dedup receipt may replay, never acquire or send.
+      try {
+        const previous = await findVerifiedLegacyDedupReceipt(env, {
+          tokenId: idempotencyContext.tokenId, key: idempotencyKey,
+          metadataHash: legacyMetadataHash, contentSha256: identitySha256, size: file.size,
+        });
+        if (previous) return uploadJsonResponse(previous, 200, true);
+      } catch { return idempotencyUnavailable(); }
+    }
+    return apiError('IDEMPOTENCY_CONFLICT', '同一 Idempotency-Key 不能用于不同请求；若原回执来自旧版且无法确认内容，请保留原键并先核对文件，不要盲目换键重传。', 409);
   }
   if (idempotency?.state === 'processing') {
     return apiError('IDEMPOTENCY_IN_PROGRESS', '相同 Idempotency-Key 的上传正在进行中。', 409);
   }
 
   let idempotencySettled = false;
+  let idempotencyProviderStarted = false;
+  let canceledBeforeStorage = false;
+  let idempotencyReceiptAttempted = false;
+  const d1Lease = idempotency?.state === 'acquired' && idempotency.backend === 'd1';
+  // A lost completion response may be committed. Never turn it into a fresh
+  // provider write or release the processing lease on the way out.
+  /** @param {unknown} body @param {number} [status] @returns {Promise<Response|null>} */
+  async function settleIdempotency(body, status = 200) {
+    if (idempotency?.state !== 'acquired') return null;
+    if (d1Lease) idempotencyReceiptAttempted = true;
+    try {
+      const result = await completeIdempotency(env, { ...idempotencyContext, lease: idempotency.lease, body, status });
+      if (d1Lease && result.ok !== true) return idempotencyUnavailable(true);
+      idempotencySettled = true;
+      return null;
+    } catch (error) {
+      if (d1Lease) return idempotencyUnavailable(true);
+      throw error;
+    }
+  }
+
+  async function unknownUploadReceipt() {
+    const response = apiError('UPLOAD_RESULT_UNKNOWN',
+      '存储可能已接收文件，但缺少可确认的上传回执。请先核对原任务和存储，不要自动重传。', 409, { retryable: false });
+    if (idempotency?.state === 'acquired') {
+      // The provider may have written successfully. Do not release the lease
+      // in finally even if saving the non-success snapshot itself is uncertain.
+      idempotencySettled = true;
+      try {
+        await completeIdempotency(env, { ...idempotencyContext, lease: idempotency.lease,
+          status: response.status, body: await response.clone().json() });
+      } catch {
+        // Preserve the existing processing reservation; recovery follows the
+        // existing idempotency lifetime and requires reconciliation, not resend.
+      }
+    }
+    return response;
+  }
+
   try {
+    if (idempotencyKey && request.signal.aborted) return uploadAborted();
+    // A finished task can be replayed after configuration changes. Only a
+    // new request needs the current configuration to register share settings.
+    if (hasShareSettings && (
+      !env?.img_url?.put ||
+      (storage === 'telegram' && !shouldWriteTelegramMetadata(env)) ||
+      (!isD1Enabled(env) && !await shouldWriteKvLegacy(env))
+    )) {
+      return apiError('SHARE_METADATA_UNAVAILABLE', '当前存储配置无法保存分享设置。', 409);
+    }
+
     if (normalizedSlug && await findShareSlugOwner(env, normalizedSlug)) {
       return apiError('SLUG_CONFLICT', '自定义短链标识已被占用。', 409);
     }
 
     // 去重预检：只有显式要求时才查（查重本身很便宜，但语义上该由调用方决定）。
     if (deduplicate && contentSha256) {
+      /** @type {Awaited<ReturnType<typeof findDuplicate>>} */
+      let hit;
       try {
-        // D1 优先（content_sha 唯一索引 + 90 天窗口），未命中回落 KV 的存量键。
+        // 重新核对当前 D1 权威后查询 content_sha（90 天窗口），不回落旧 KV。
         // 命中后统一成 `existing` 的原形状，下面拼响应的代码无需改动。
-        const hit = await findDuplicate(env, contentSha256, {
+        hit = await findDuplicate(env, contentSha256, {
           ttlSeconds: DEDUP_TTL_SECONDS,
+          strictD1: true,
           folderPath: apiToken?.policies?.folderPrefix ? folderPath : undefined,
         });
-        const existing = hit?.kvKey
-          ? {
-              publicId: hit.kvKey,
-              fileName: hit.fileName,
-              size: hit.size,
-              mime: hit.mime,
-              storage: hit.storage,
-              uploadedAt: hit.uploadedAt,
-            }
-          : null;
-        if (existing?.publicId) {
-          const dedupBody = {
-            success: true,
-            file: {
-              id: existing.publicId,
-              name: existing.fileName || file.name,
-              size: Number(existing.size || file.size),
-              type: existing.mime || file.type || mapMimeType(file.name, 'application/octet-stream'),
-              storage: existing.storage || storage || 'telegram',
-              uploadedAt: existing.uploadedAt || new Date().toISOString(),
-              sha256: contentSha256,
-            },
-            links: {
-              download: buildAbsoluteUrl(request, `/file/${encodeURIComponent(existing.publicId)}`),
-              share: buildAbsoluteUrl(request, `/s/${encodeURIComponent(existing.publicId)}`),
-              delete: buildAbsoluteUrl(request, `/api/v1/file/${encodeURIComponent(existing.publicId)}`),
-            },
-            deduplicated: true,
-          };
-          if (idempotency?.state === 'acquired') {
-            await completeIdempotency(env, {
-              ...idempotencyContext,
-              lease: idempotency.lease,
-              body: dedupBody,
-            });
-            idempotencySettled = true;
+      } catch {
+        // No provider has been dispatched. The outer finally releases only
+        // this request's acquired idempotency lease; completed replays above
+        // never perform this lookup.
+        return apiError('DEDUP_INDEX_UNAVAILABLE', '内容查重暂不可用，请稍后重试同一请求。', 503,
+          { retryable: true }, { 'Retry-After': '1' });
+      }
+      const existing = hit?.kvKey
+        ? {
+            publicId: hit.kvKey,
+            fileName: hit.fileName,
+            size: hit.size,
+            mime: hit.mime,
+            storage: hit.storage,
+            uploadedAt: hit.uploadedAt,
           }
-          return uploadJsonResponse(dedupBody);
-        }
-      } catch { /* dedup failures fall through to a normal upload */ }
+        : null;
+      if (existing?.publicId) {
+        const dedupBody = {
+          success: true,
+          file: {
+            id: existing.publicId,
+            name: existing.fileName || file.name,
+            size: Number(existing.size || file.size),
+            type: existing.mime || file.type || mapMimeType(file.name, 'application/octet-stream'),
+            storage: existing.storage || storage || 'telegram',
+            uploadedAt: existing.uploadedAt || new Date().toISOString(),
+            sha256: contentSha256,
+          },
+          links: {
+            download: buildAbsoluteUrl(request, `/file/${encodeURIComponent(existing.publicId)}`),
+            share: buildAbsoluteUrl(request, `/s/${encodeURIComponent(existing.publicId)}`),
+            delete: buildAbsoluteUrl(request, `/api/v1/file/${encodeURIComponent(existing.publicId)}`),
+          },
+          deduplicated: true,
+        };
+        const unsettled = await settleIdempotency(dedupBody);
+        if (unsettled) return unsettled;
+        return uploadJsonResponse(dedupBody);
+      }
     }
+
+    // A brand-new unsigned Telegram file without registration has no
+    // usable file record in this D1+KV deployment. An existing completed
+    // task or an explicit dedup hit above needs no further provider send.
+    const telegramMetadataDisabled = storage === 'telegram' && !shouldWriteTelegramMetadata(env);
+    if (telegramMetadataDisabled && (!shouldUseSignedTelegramLinks(env) || !hasTelegramSigningSecret(env))) {
+      return apiError('TELEGRAM_METADATA_REQUIRED',
+        'Telegram 元数据写入已关闭且未配置可用的签名直链。请启用元数据写入，或配置签名直链后再上传。', 409);
+    }
+    // Capture what this admitted send must confirm, not the state discovered
+    // by probing older records after a provider has received the bytes.
+    const expectsMetadata = hasShareSettings || (Boolean(env?.img_url) && !telegramMetadataDisabled);
 
     formData.set('storageMode', storage);
     formData.set('folderPath', folderPath);
+    /** @type {{ key:string, record:{metadata:Awaited<ReturnType<typeof applyApiUploadMetadata>>} }|undefined} */
     let storedRecord;
+    /** @type {unknown} */
     let metadataError;
+    if (idempotencyKey && request.signal.aborted) return uploadAborted();
     const uploadResponse = await uploadInternal(context, {
       parsedForm: formData,
+      ...(d1Lease ? { beforeStorage: () => {
+        if (request.signal.aborted) {
+          canceledBeforeStorage = true;
+          request.signal.throwIfAborted();
+        }
+        idempotencyProviderStarted = true;
+      } } : {}),
       s3Fingerprint: storage === 's3' && contentSha256 ? { file, sha256: contentSha256, body: s3Body } : undefined,
-      writeMetadata: hasShareSettings ? async (targetEnv, key, originalMetadata) => {
+      writeMetadata: async (targetEnv, key, originalMetadata) => {
         try {
-          const metadata = await applyApiUploadMetadata(targetEnv, key, originalMetadata, shareOptions);
+          // Register the original file identity and content fingerprint together.
+          // Do not look up or rewrite the newly published record afterwards.
+          const metadata = hasShareSettings
+            ? await applyApiUploadMetadata(targetEnv, key, originalMetadata, shareOptions)
+            : { ...originalMetadata, ...(contentSha256 ? { contentSha: contentSha256 } : {}) };
+          if (!hasShareSettings) await persistUploadMetadata(targetEnv, key, metadata, { requireRegistered: true });
           storedRecord = { key, record: { metadata } };
         } catch (error) {
           metadataError = error;
           throw error;
         }
-      } : undefined,
+      },
     });
+    if (canceledBeforeStorage && !idempotencyProviderStarted) return uploadAborted();
     if (metadataError) {
-      if (metadataError.message?.includes('已被占用')) {
+      if (typeof metadataError === 'object' && 'message' in metadataError &&
+          typeof metadataError.message === 'string' && metadataError.message.includes('已被占用')) {
         return apiError('SLUG_CONFLICT', '自定义短链标识已被占用。', 409);
       }
-      return apiError('UPLOAD_METADATA_FAILED', '写入上传分享设置失败。', 500);
+      return apiError('UPLOAD_METADATA_FAILED', hasShareSettings ? '写入上传分享设置失败。' : '写入上传元数据失败。', 500);
     }
 
     let uploadPayload = null;
@@ -516,16 +589,16 @@ export async function onRequestPost(context) {
       const message = uploadPayload?.error || uploadPayload?.message || '上传失败。';
       const status = resolveUploadErrorStatus(uploadResponse.status || 500, message);
       if (uploadPayload?.code === 'TG_RATE_LIMITED') {
+        // A confirmed Telegram rate rejection (or pre-dispatch cooldown)
+        // did not send a file. Keep the existing same-key retry behavior.
+        idempotencyProviderStarted = false;
         return apiError('TG_RATE_LIMITED', message, 429, { retryAfter: uploadPayload.retryAfter },
           { 'Retry-After': String(uploadPayload.retryAfter) });
       }
       if (uploadPayload?.code === 'TG_RESULT_UNKNOWN') {
         const response = apiError('TG_RESULT_UNKNOWN', message, 409);
-        if (idempotency?.state === 'acquired') {
-          await completeIdempotency(env, { ...idempotencyContext, lease: idempotency.lease,
-            status: response.status, body: await response.clone().json() });
-          idempotencySettled = true;
-        }
+        const unsettled = await settleIdempotency(await response.clone().json(), response.status);
+        if (unsettled) return unsettled;
         return response;
       }
       const code = status === 413 ? 'FILE_TOO_LARGE' : 'UPLOAD_FAILED';
@@ -533,34 +606,19 @@ export async function onRequestPost(context) {
     }
 
     const publicId = extractUploadResultId(uploadPayload);
-    if (!publicId) {
-      return apiError('UPLOAD_FAILED', '上传响应中缺少文件标识。', 502);
+    if (!publicId || (expectsMetadata && !storedRecord?.record.metadata)) {
+      return await unknownUploadReceipt();
     }
 
-    if (hasShareSettings && !storedRecord?.record.metadata) {
-      return apiError('UPLOAD_METADATA_FAILED', '写入上传分享设置失败。', 500);
-    }
-
-    // Signed Telegram uploads without metadata have no delete link.
+    // A signed-only Telegram response deliberately lacks a managed record.
+    // Other successful registered uploads use the exact writer receipt;
+    // a historical KV record (or a D1 hit for an older upload) is not proof
+    // of the just-completed metadata registration.
     const signedTelegram = await parseSignedTelegramFileId(publicId, env);
-    const skipTelegramMetadata = Boolean(signedTelegram) && !shouldWriteTelegramMetadata(env);
-    const lookup = storedRecord ?? (skipTelegramMetadata
-      ? null
-      : await findRecordByFileId(env, publicId));
-    let metadata = lookup?.record?.metadata || {};
-    if (!storedRecord && lookup?.key && contentSha256) {
-      try {
-        metadata = await applyApiUploadMetadata(env, lookup.key, lookup.record.metadata, {
-          contentSha: contentSha256,
-        });
-      } catch (error) {
-        const message = error?.message || '写入上传元数据失败。';
-        if (message.includes('已被占用')) {
-          return apiError('SLUG_CONFLICT', message, 409);
-        }
-        return apiError('UPLOAD_METADATA_FAILED', message, 500);
-      }
-    }
+    const skipTelegramMetadata = telegramMetadataDisabled && !storedRecord?.record.metadata;
+    if (skipTelegramMetadata && !signedTelegram) return await unknownUploadReceipt();
+    const lookup = storedRecord;
+    const metadata = lookup?.record?.metadata || {};
 
     const canonicalId = lookup?.key || publicId;
     const fileName = metadata.fileName || file.name || signedTelegram?.fileName || canonicalId;
@@ -598,21 +656,20 @@ export async function onRequestPost(context) {
       uploadedAt: uploadedAtValue,
     });
 
-    if (idempotency?.state === 'acquired') {
-      await completeIdempotency(env, {
-        ...idempotencyContext,
-        lease: idempotency.lease,
-        body: responseBody,
-      });
-      idempotencySettled = true;
-    }
+    const unsettled = await settleIdempotency(responseBody);
+    if (unsettled) return unsettled;
     return uploadJsonResponse(responseBody);
   } finally {
-    if (idempotency?.state === 'acquired' && !idempotencySettled) {
-      await releaseIdempotency(env, {
-        ...idempotencyContext,
-        lease: idempotency.lease,
-      });
+    // Only a definitely pre-storage failure (or confirmed rejection) may
+    // release a D1 lease. The existing legacy no-D1 behavior is unchanged.
+    if (idempotency?.state === 'acquired' && !idempotencySettled &&
+        !idempotencyProviderStarted && !idempotencyReceiptAttempted) {
+      try {
+        await releaseIdempotency(env, { ...idempotencyContext, lease: idempotency.lease });
+      } catch (error) {
+        if (d1Lease && error?.code === 'D1_UNAVAILABLE') return idempotencyUnavailable();
+        throw error;
+      }
     }
   }
 }

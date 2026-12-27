@@ -92,6 +92,20 @@ async function assertMutationOk(response) {
   return result;
 }
 
+// UI import and unlock finish before the encrypted cloud write/read. Bind
+// test phases to the actual receipt and the revision applied by the client.
+async function waitForSyncedRevision(page, revision) {
+  assert.ok(Number.isSafeInteger(revision) && revision > 0);
+  await page.waitForFunction(v =>
+    document.querySelector('.sync-trigger')?.getAttribute('title') === '已同步 v' + v, revision);
+}
+
+async function waitForCommittedMutation(page, response) {
+  const result = await assertMutationOk(await response);
+  await waitForSyncedRevision(page, result.revision);
+  return result;
+}
+
 async function unlock(page) {
   await page.locator('#unlock-master').fill(vaultPassword);
   await page.getByRole('button', { name: '解锁', exact: true }).click();
@@ -134,8 +148,10 @@ try {
   if (await page.locator('#setup-master').isVisible()) {
     await page.locator('#setup-master').fill(vaultPassword);
     await page.locator('#setup-confirm').fill(vaultPassword);
+    const creating = waitForMutation(page, 'PUT');
     await page.getByRole('button', { name: '创建密码库' }).click();
     await page.getByRole('button', { name: '更多', exact: true }).waitFor();
+    await waitForCommittedMutation(page, creating);
   } else {
     await unlock(page);
   }
@@ -146,8 +162,10 @@ try {
     name: 'synthetic.csv', mimeType: 'text/csv',
     buffer: Buffer.from('name,login_username,login_password\nSynthetic browser entry,user,synthetic-entry-secret\n'),
   });
+  const importingCsv = waitForMutation(page, 'PUT');
   await page.getByRole('button', { name: '导入', exact: true }).last().click();
   await page.getByText('Synthetic browser entry', { exact: true }).first().waitFor();
+  const csvReceipt = await waitForCommittedMutation(page, importingCsv);
 
   await openMoreTool(page, '导入导出');
   await page.getByRole('button', { name: '导出', exact: true }).click();
@@ -194,22 +212,34 @@ try {
     name: 'synthetic-encrypted.json', mimeType: 'application/json', buffer: Buffer.from(backupText),
   });
   await phone.locator('#vault-backup-import').fill(backupPassword);
+  const importingPhone = waitForMutation(phone, 'PUT');
   await phone.getByRole('button', { name: '导入', exact: true }).last().click();
   await phone.getByText(/已导入 \d+ 条记录/).waitFor();
+  // The import toast only confirms the local document edit, not its debounced
+  // cloud save. Do not race that write against later destructive actions.
+  const phoneReceipt = await waitForCommittedMutation(phone, importingPhone);
+  assert.equal(phoneReceipt.revision, csvReceipt.revision + 1);
   await phone.clock.install();
   await openMoreTool(phone, '设置');
   const picker = phone.getByRole('button', { name: /^自动锁定：/ });
+  const savingLockSetting = waitForMutation(phone, 'PUT');
   await picker.press('Enter');
   await phone.keyboard.press('Home');
   await phone.keyboard.press('Enter');
   assert.equal(await picker.getAttribute('aria-label'), '自动锁定：1 分钟');
+  // Auto-lock settings are part of the encrypted Vault document too.
+  const lockSettingReceipt = await waitForCommittedMutation(phone, savingLockSetting);
+  assert.equal(lockSettingReceipt.revision, phoneReceipt.revision + 1);
   await phone.clock.fastForward(61_000);
   await phone.locator('#unlock-master').waitFor();
 
   // A real, step-up-protected cloud delete establishes a durable tombstone.
   // Use the second desktop tab without a virtual clock for the authenticated actions.
   await unlock(second);
+  // Unlock renders immediately, then asynchronously pulls the new cloud version.
+  await waitForSyncedRevision(second, lockSettingReceipt.revision);
   const beforeDelete = await cloudRecord(desktop);
+  assert.equal(beforeDelete.revision, lockSettingReceipt.revision);
   assert.equal(beforeDelete.exists, true);
   assert.ok(beforeDelete.revision > 0);
   assert.equal(beforeDelete.envelope.context.purpose, 'sync');

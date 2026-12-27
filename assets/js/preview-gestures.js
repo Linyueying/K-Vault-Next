@@ -1,16 +1,25 @@
 // @ts-check
+/** @typedef {{x: number, y: number}} GesturePoint */
+
+/**
+ * attach() 的可选回调：swipe 为滑动方向（手势结束时触发），changed 为缩放变化通知。
+ * @typedef {{
+ *   swipe?: (direction: "next"|"previous"|"close") => void,
+ *   changed?: (scale: number) => void
+ * }} GestureOptions
+ */
+
+/**
+ * 对外暴露的预览手势门面（preview-page.js / quick-look.js 使用）。
+ * @typedef {{
+ *   attach: (surface: HTMLElement, image: HTMLImageElement, options?: GestureOptions) => {zoom: (step: number) => void, dispose: () => void},
+ *   fitRect: (rect: DOMRect, width: number, height: number) => {left: number, top: number, width: number, height: number},
+ *   supportsMotion: () => boolean
+ * }} KVaultPreviewGesturesApi
+ */
+
 (function (global) {
   "use strict";
-
-  /** @typedef {{x: number, y: number}} GesturePoint */
-
-  /**
-   * attach() 的可选回调：swipe 为滑动方向（手势结束时触发），changed 为缩放变化通知。
-   * @typedef {{
-   *   swipe?: (direction: "next"|"previous"|"close") => void,
-   *   changed?: (scale: number) => void
-   * }} GestureOptions
-   */
 
   const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
   const distance = (a, b) => Math.hypot(b.x - a.x, b.y - a.y);
@@ -164,13 +173,5 @@
     };
   }
 
-  /**
-   * 对外暴露的预览手势门面（preview-page.js / quick-look.js 使用）。
-   * @typedef {{
-   *   attach: (surface: HTMLElement, image: HTMLImageElement, options?: GestureOptions) => {zoom: (step: number) => void, dispose: () => void},
-   *   fitRect: (rect: DOMRect, width: number, height: number) => {left: number, top: number, width: number, height: number},
-   *   supportsMotion: () => boolean
-   * }} KVaultPreviewGesturesApi
-   */
   (/** @type {Window & {KVaultPreviewGestures?: KVaultPreviewGesturesApi}} */ (global)).KVaultPreviewGestures = { attach, fitRect, supportsMotion };
 })(window);

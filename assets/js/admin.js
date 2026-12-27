@@ -1,3 +1,4 @@
+// @ts-check
 /* ============ q-tip：标题旁的灰色小问号 + 说明浮层 ============
    把设置区大量常驻的「功能解释」收进浮层，悬停显示、点击固定。
 
@@ -96,7 +97,9 @@ const qTipComponent = {
 `,
 };
 
-const __kvApp = Vue.createApp({
+/** @param {ClassicAdminWorkspaceContext|null} [workspace] Existing shell context; null denotes a standalone page. */
+function createAdminApp(workspace = null) {
+const __kvApp = /** @type {ClassicVueFactory<ClassicAdminRuntime>} */ (Vue.createApp)({
   mixins: [window.KVaultCollectAdmin, window.KVaultAdminUpload],
   components: {
     'folder-node': window.KVaultAdminFiles.folderNodeComponent,
@@ -111,6 +114,7 @@ const __kvApp = Vue.createApp({
        （见 goSection / mounted）。
        dockDrag 是滑动指示器的跟手拖拽状态，pos 以「格」为单位（可为小数）。 */
     activeSection: adminSectionFromPath(location.pathname),
+    animateSectionSwitch: false,
     deploymentVersionReady: false,
     deploymentVersionPilot: null,
     deploymentVersionModuleLoading: false,
@@ -193,6 +197,8 @@ const __kvApp = Vue.createApp({
 
     ...window.KVaultAdminAccess.tokenData(),
     /* ---------- 访客上传设置 ---------- */
+    ...window.KVaultSettingsGroups.data(),
+    workspaceAuthMessage: '认证检查失败，请重试',
     settingsLoading: false,
     settingsLoadState: {
       settings:     { loaded: false, hintVisible: false, entering: false },
@@ -358,6 +364,7 @@ const __kvApp = Vue.createApp({
   },
 
   created() {
+    if (this.activeSection === 'files') this.checkExplicitUploadDestination();
     /* 实例级（非响应式）状态 */
     const dragPointer = matchMedia('(any-hover: hover) and (any-pointer: fine)');
     this._updateDragPointer = () => { this.desktopDrag = dragPointer.matches; };
@@ -391,7 +398,7 @@ const __kvApp = Vue.createApp({
         /* 只在「刚转为失败」的那一次提示，避免重试期间的中间态也弹 toast */
         if (state === 'failed' && prev !== 'failed') {
           const err = this.syncDetail.lastError;
-          const msg = (err && err.message) ? err.message : '网络异常';
+          const msg = (err && (typeof err === 'object' || typeof err === 'function') && 'message' in err && err.message) ? err.message : '网络异常';
           this.showToast(`同步失败（已自动重试 2 次）：${msg}`, 'error');
         }
       });
@@ -401,6 +408,7 @@ const __kvApp = Vue.createApp({
   },
 
   methods: {
+    ...window.KVaultSettingsGroups.methods,
     ...window.KVaultAdminFormat.methods,
     ...window.KVaultAdminFiles.thumbnailMethods,
     ...window.KVaultAdminStorage.consistencyMethods,
@@ -590,6 +598,7 @@ const __kvApp = Vue.createApp({
       )) return;
       await this.checkD1Upgrade({ action: phase === 'done' ? 'cleanup_restart' : 'cleanup' });
     },
+    /** @param {{action?:string}} [options] */
     async checkD1Upgrade({ action } = {}) {
       if (this._d1UpgradeStopped) return;
       if (this.d1UpgradeBusy) {
@@ -626,19 +635,83 @@ const __kvApp = Vue.createApp({
       }
     },
     ...window.KVaultAdminFiles.listMethods,
+    /** @returns {{key: string, folder: string|null}|null} */
+    readUploadResultLocation() {
+      const params = new URLSearchParams(location.search);
+      const value = params.get('locate') || '';
+      const key = value.length <= 2048 && !/[\x00-\x1f\x7f]/.test(value) ? value : '';
+      const path = params.get('folder');
+      const folder = path !== null && path.length <= 1024 && !/[\x00-\x1f\x7f]/.test(path) &&
+        this.normalizeFolderPath(path) === path ? path : null;
+      return key || folder !== null ? {key, folder} : null;
+    },
+    checkExplicitUploadDestination() {
+      const params = new URLSearchParams(location.search);
+      const target = this.readUploadResultLocation();
+      this.fileUploadRouteState = target ? 'waiting' : (params.has('folder') || params.has('locate') ? 'missing' : '');
+      return target;
+    },
+    useRootUploadDestination() {
+      const path = new URL(location.href);
+      path.searchParams.delete('locate');
+      path.searchParams.delete('folder');
+      path.searchParams.delete('q');
+      path.searchParams.delete('scope');
+      path.searchParams.delete('type');
+      this.fileUploadRouteState = '';
+      this._explicitFileQuery = this._explicitScopedSearch = false;
+      this.libraryCategory = this.search = '';
+      this.searchScope = 'folder';
+      try { history.pushState({kvaultFileFolder:'',kvaultFileTrail:[]},'',path); } catch { /* History is optional. */ }
+      this.selectFolder('');
+      this.queueScopedFileList();
+    },
+    /** @param {{key: string, folder: string|null}} target @returns {Promise<void>} */
+    async showUploadResultLocation({key, folder}) {
+      if (this.loadError || (folder !== null && this.folderLoadError)) {
+        this.fileUploadRouteState = 'failed';
+        return;
+      }
+      if (!this.fileListReady || this.loadingMore || (folder !== null && (!this.folderListReady || this.folderLoading))) return;
+      const file = key ? this.files.find(item => item.name === key) : null;
+      const destination = file ? this.entryParent(file) : folder;
+      if (destination === null || (!file && destination &&
+          !this.folderTreeNodes.some(node => node.path === destination || node.path.startsWith(destination + '/')) &&
+          !this.files.some(item => this.entryParent(item) === destination))) {
+        this.fileUploadRouteState = 'missing';
+        this.showToast(key ? '暂未找到该文件，可刷新页面后再试。' : '暂未找到该文件夹。', 'info');
+        return;
+      }
+      this.folderPath = destination;
+      this.fileUploadRouteState = '';
+      this.currentPage = 1;
+      if (destination) this.autoExpandAncestors(destination);
+      if (!file) return;
+      await this.$nextTick();
+      const index = this.currentEntries.findIndex(entry => !entry.__isFolder && entry.name === key);
+      if (index < 0) return;
+      this.currentPage = Math.floor(index / this.pageSize) + 1;
+      await this.$nextTick();
+      if (this.activeSection === 'files') this.focusFileEntry(index % this.pageSize);
+    },
     async initializeFileWorkspace() {
       if (['checking', 'ready', 'redirecting'].includes(this.fileWorkspaceAuth)) return;
       this.fileWorkspaceAuth = 'checking';
       let a;
       try {
-        const response = await fetch('/api/auth/check', { credentials: 'include' });
-        if (response.status === 401) {
-          a = { authRequired: true, authenticated: false };
+        if (workspace) {
+          a = workspace.session;
+          if (a.authenticated !== true || a.authRequired !== true) throw new Error('管理员权限未确认');
         } else {
-          if (!response.ok) throw new Error('认证服务暂不可用');
-          a = await response.json();
-          if (typeof a?.authRequired !== 'boolean' || typeof a.authenticated !== 'boolean') {
-            throw new Error('认证响应无效');
+          const response = await fetch('/api/auth/check', { credentials: 'include' });
+          if (response.status === 401) {
+            a = { authRequired: true, authenticated: false };
+          } else {
+            if (!response.ok) throw new Error('认证服务暂不可用');
+            a = await response.json();
+            if (typeof a?.authRequired !== 'boolean' || typeof a.authenticated !== 'boolean') {
+              throw new Error('认证响应无效');
+            }
           }
         }
       } catch {
@@ -648,31 +721,54 @@ const __kvApp = Vue.createApp({
       }
       if (a.authRequired && !a.authenticated) {
         this.fileWorkspaceAuth = 'redirecting';
-        location.href = '/login.html?redirect=' + encodeURIComponent(location.pathname + location.search);
+        // Only a settings group from the public allowlist may be forwarded through login.
+        const hash = this.activeSection === 'system' && window.KVaultSettingsGroups.fromRoute('',location.hash)
+          ? location.hash : '';
+        location.href = '/login.html?redirect=' + encodeURIComponent(location.pathname + location.search + hash);
         return;
       }
 
+      if (!a.authRequired) {
+        this.fileWorkspaceAuth = 'failed';
+        this.workspaceAuthMessage = '此站点尚未配置管理员登录';
+        return;
+      }
       this.fileWorkspaceAuth = 'ready';
       this.passkeyAvailable = a.passkeyAvailable === true;
-      if (this.passkeyAvailable && this.activeSection === 'system') this.loadPasskeys();
       this.collectAdmin.authReady = true;
       this.deploymentVersionReady = a.authenticated === true && a.authRequired === true;
       this.transferHistoryEnabled = a.authenticated === true && a.authRequired === true;
       window.KVaultTransferCenter?.setHistoryEnabled(this.transferHistoryEnabled);
       this.loadTransferRecords();
-      if (this.activeSection === 'system') this.loadDeploymentVersion();
-      if (this.activeSection === 'shares' && this.shareTab === 'collect') this.activateCollectPanel();
-
+      if (this.activeSection === 'transfers') this.checkD1Upgrade();
+      fetch('/api/status', { credentials: 'include' })
+        .then(r => r.json())
+        .then(r => { this.status = Object.assign({}, this.status, r, { github: r.github || this.status.github }); })
+        .catch(() => {});
+      await this.onSectionEnter(this.activeSection);
+    },
+    async initializeFileListing() {
+      if (this._fileListingStarted || this.fileWorkspaceAuth !== 'ready' || this.activeSection !== 'files') return;
+      this._fileListingStarted = true;
+      this._workspaceFilesDirty = false;
       this.checkD1Upgrade();
 
-      /* 恢复偏好 */
+      const locationTarget = this.checkExplicitUploadDestination();
+      /* 恢复偏好；显式定位不应用可能遮住目标的旧筛选。 */
       try {
         this.sort      = localStorage.getItem('sort') || this.sort;
-        this.filter    = localStorage.getItem('filter') || this.filter;
-        this.fileType  = localStorage.getItem('fileType') || this.fileType;
-        this.storage   = localStorage.getItem('storage') || this.storage;
-        this.folderPath = this.normalizeFolderPath(localStorage.getItem('adminFolderPath') || '');
+        if (!locationTarget) {
+          this.filter   = localStorage.getItem('filter') || this.filter;
+          this.fileType = localStorage.getItem('fileType') || this.fileType;
+          this.storage  = localStorage.getItem('storage') || this.storage;
+          this.folderPath = this.normalizeFolderPath(localStorage.getItem('adminFolderPath') || '');
+        }
       } catch (e) {}
+      this.applyScopedFileRoute();
+      if (locationTarget) {
+        this.search = '';
+        this._explicitFileQuery = false;
+      }
 
       /* 展开态必须在 loadFolders 之前恢复：loadFolders 成功后会用 pruneExpanded
          按实际目录清单裁剪展开键，若此刻尚未载入，就会把全部键清空。 */
@@ -680,11 +776,6 @@ const __kvApp = Vue.createApp({
       if (this.folderPath) this.autoExpandAncestors(this.folderPath);
 
       await this.refresh();
-
-      fetch('/api/status', { credentials: 'include' })
-        .then(r => r.json())
-        .then(r => { this.status = Object.assign({}, this.status, r, { github: r.github || this.status.github }); })
-        .catch(() => {});
     },
     ...window.KVaultAdminFiles.treeMethods,
     ...window.KVaultAdminStorage.usage,
@@ -745,7 +836,7 @@ const __kvApp = Vue.createApp({
     },
     loadTransferRecords(event) {
       if (this.activeSection !== 'transfers' || !this.transferHistoryEnabled) return;
-      const store = window.KVaultTransferRecords;
+      const store = /** @type {Window & ClassicAdminExtensions} */ (window).KVaultTransferRecords;
       if (event?.type === 'storage' && event.key && !event.key.startsWith(store?.prefix || 'kvault:transfer:')) return;
       try {
         this.transferRecords = store.list();
@@ -786,8 +877,9 @@ const __kvApp = Vue.createApp({
     sectionFromPath(path = location.pathname) {
       return adminSectionFromPath(path);
     },
-    isLegacyStorageRoute(path = location.pathname) {
-      return /^\/admin\/storage\/?$/.test(path);
+    /** @param {string} [path] @returns {string} Original aliases still lead directly to the associated settings group. */
+    legacySettingsHash(path = location.pathname) {
+      return /^\/admin\/(storage|access)\/?$/.test(path) ? '#'+window.KVaultSettingsGroups.fromRoute(path,'')+'-settings' : '';
     },
     revealStorageSettings() {
       if (this.activeSection !== 'system' || location.hash !== STORAGE_SETTINGS_HASH) return;
@@ -800,11 +892,82 @@ const __kvApp = Vue.createApp({
     /* 切板块唯一入口：改状态 + 写路径 + 触发进入钩子。
        同一板块重复点击直接返回，避免在浏览器历史里堆栈。
        用真实路径（非 hash）是为了去掉锚点滚动与历史污染带来的卡顿。 */
+    workspaceAdminHref(name, href) {
+      return workspace ? workspace.adminHref(name, href) : href;
+    },
+    navigateWorkspaceAdmin(href) {
+      if (!workspace) return false;
+      if ((location.pathname + location.search + location.hash) !== href) workspace.navigate(href);
+      return true;
+    },
+    async activateWorkspaceAdmin(route, historyReplay = false) {
+      if (!workspace) return;
+      const section = workspace.sectionOf(route), previousRoute = this._workspaceAdminRoute;
+      const targetKey = route.url.pathname + route.url.search + route.url.hash;
+      const changing = this.activeSection !== section;
+      if (historyReplay) this.animateSectionSwitch = false;
+      if (previousRoute === targetKey && !this._workspaceAdminInactive) {
+        // Folder steps may return to the same last shell URL with different
+        // native history state; restore the folder without restarting the view.
+        const folder = history.state?.kvaultFileFolder;
+        if (section === 'files' && this._fileListingStarted && typeof folder === 'string' && folder !== this.folderPath) {
+          this.restoreFileFolderHistory(folder);
+        }
+        return;
+      }
+      this._workspaceAdminRoute = targetKey;
+      this._workspaceAdminInactive = false;
+      if (this.activeSection === 'system' && changing) this.leaveSettingsGroup();
+      if (this.activeSection === 'shares' && changing) this.clearCollectSecret();
+      if (changing) {
+        KVaultQuickLook.close();
+        this.closeAccessSheet();
+        this.openMenu = null;
+        this._clearSettingsEntering();
+        this.animateSectionSwitch = Boolean(previousRoute) && !historyReplay;
+      }
+      this.activeSection = section;
+      if (section === 'shares') this.readCollectShareRoute();
+      if (section === 'files' && this._fileListingStarted) {
+        this.applyScopedFileRoute();
+        this.restoreFileFolderHistory(history.state?.kvaultFileFolder);
+        const target = this.checkExplicitUploadDestination();
+        if (target) {
+          // Explicit destinations take precedence over an old library query.
+          this.libraryCategory = '';
+          this.search = '';
+          this._explicitFileQuery = false;
+          this._temporaryFileFilters = true;
+          this.fileType = this.filter = this.storage = 'all';
+          await this.refresh();
+          return;
+        }
+      }
+      if (this.fileWorkspaceAuth === 'ready') await this.onSectionEnter(section);
+      else await this.initializeFileWorkspace();
+    },
+    deactivateWorkspaceAdmin() {
+      if (!workspace) return;
+      this._workspaceAdminInactive = true;
+      this.clearCollectSecret();
+      if (this.activeSection === 'system') this.leaveSettingsGroup();
+      this.closeAccessSheet();
+      this.openMenu = null;
+      this.closeFileActions?.();
+      if (this.$refs.adminUploadDialog?.open) this.closeAdminUpload();
+      KVaultQuickLook.close();
+    },
     goSection(name, href = null) {
       if (name === 'access') name = 'system';
       if (!FILE_SUB_SECTIONS.includes(name) && !SECTION_ORDER.includes(name)) name = 'files';
+      if (workspace) {
+        const target = href || (name === 'shares' ? this.collectTabHref(this.shareTab) : null);
+        return this.navigateWorkspaceAdmin(this.workspaceAdminHref(name, target));
+      }
       if (this.activeSection === name) return;
+      if (this.activeSection === 'system') this.leaveSettingsGroup();
       if (this.activeSection === 'shares') this.clearCollectSecret();
+      this.animateSectionSwitch = true;
       this.activeSection = name;
       try { history.pushState(null, '', href || (name === 'shares' ? this.collectTabHref(this.shareTab) : '/admin/' + name)); }
       catch (e) { /* 极端环境下 pushState 不可用：状态照切，只是地址栏不同步 */ }
@@ -813,11 +976,23 @@ const __kvApp = Vue.createApp({
       this.closeAccessSheet();
       this._clearSettingsEntering();
       window.scrollTo(0, 0);
-      this.onSectionEnter(name);
+      if (name === 'files' && this._fileListingStarted && this.checkExplicitUploadDestination()) {
+        this.refresh();
+      } else this.onSectionEnter(name);
     },
     /* 进入板块时的按需加载：每个板块只在进入时拉自己的数据，
        避免首屏把各板块的接口一次性打满。 */
     onSectionEnter(name) {
+      if (this.fileWorkspaceAuth !== 'ready') return;
+      if (name === 'files') {
+        if (!this._fileListingStarted) return this.initializeFileListing();
+        if (this._workspaceFilesDirty) {
+          this._workspaceFilesDirty = false;
+          return this.refresh();
+        }
+        this.queueScopedFileList();
+        return;
+      }
       if (name === 'shares') {
         this.shareFilter = 'all';
         this.shareSearch = '';
@@ -825,12 +1000,6 @@ const __kvApp = Vue.createApp({
         this.loadShares();
         this.loadShareBundles();
         if (this.shareTab === 'collect') this.activateCollectPanel();
-        // 隔空投送的设置卡片已迁到「分享」分区，数据也必须在这里加载。
-        // 之前挂在 storage 分支下是搬迁时漏改的：进「分享」不加载 → airdropBackend
-        // 保持初始 { name: null } → 误显示"未检测到 R2"；手动切天数走 @change
-        // 才拉到数据，于是出现"一进来报错、点一下就好"的怪象。
-        this.loadAirdropSettings();
-        this.loadAirdropStats();
       } else if (name === 'trash') {
         this.loadTrash();
       } else if (name === 'transfers') {
@@ -838,16 +1007,7 @@ const __kvApp = Vue.createApp({
         this.dismissTransferNotice();
         this.loadTransferRecords();
       } else if (name === 'system') {
-        this.loadDeploymentVersion();
-        if (this.d1Upgrade && !this.d1UpgradeBusy) this.checkD1Upgrade();
-        if (this.passkeyAvailable) this.loadPasskeys();
-        const settingsRead = this.readSettingsForView();
-        this.loadSettings(settingsRead);
-        this.loadThumbSettings(settingsRead);
-        this.loadWebdavMountRoot();
-        this.tokenSecret = null;
-        this.resetTokenForm();
-        this.loadTokens();
+        return this.enterSettingsGroup();
       }
     },
     ...window.KVaultAdminBrand.dockMethods,
@@ -861,7 +1021,7 @@ const __kvApp = Vue.createApp({
     /* ================= 上传设置（访客上传） ================= */
     _isSettingsGroupVisible(key) {
       if (key === 'settings' || key === 'thumb') return this.activeSection === 'system';
-      if (key === 'airdrop' || key === 'airdropStats') return this.activeSection === 'shares';
+      if (key === 'airdrop' || key === 'airdropStats') return this.activeSection === 'system' && this.settingsGroup === 'security';
       return false;
     },
     _clearSettingsEntering() {
@@ -943,21 +1103,35 @@ const __kvApp = Vue.createApp({
       return { ok: res.ok, data: await res.json() };
     },
 
-    async loadSettings(read = this.readSettingsForView()) {
+    /** Apply only a visible group's portion of the aggregated response; a departed group's read cannot write over new edits.
+     * @param {Promise<{ok:boolean,data:object}>} [read] @param {string} [id] @param {number} [visit] @returns {Promise<boolean>} */
+    async loadSettings(read = this.readSettingsForView(), id, visit) {
       const loadSeq = this._beginSettingsLoad('settings');
       this.settingsLoading = true;
       let loadedOk = false;
       try {
         const { ok, data } = await read;
         if (!ok) throw new Error(KVault.errorMessage(data, '读取设置失败'));
-        this.applySettingsView(data);
+        if ((this._settingsLoadSeq?.settings || 0) !== loadSeq || (visit !== undefined && this._groupVisit !== visit)) return false;
+        if (!id) this.applySettingsView(data);
+        else for (const key of ({
+          security:['guest','session','hotlink','airdrop'], storage:['thumb','download'],
+          services:['webdav','mcp'], site:['branding','show','office'], maintenance:['storage']
+        })[id] || []) {
+          // Never overwrite an unsaved draft or an in-flight save, including edits made just before a group switch.
+          if (this[key+'Dirty'] || this[key+'Saving'] || this._cfgSaveInFlight?.[key]) continue;
+          if (key === 'airdrop') this.applyAirdropView(data);
+          else if (key === 'thumb') this.applyThumbView(data);
+          else this.applySettingsView(data, key);
+        }
         loadedOk = true;
       } catch (e) {
-        this.showToast(e.message || '读取设置失败', 'error');
+        if (visit === undefined || this._groupVisit === visit) this.showToast(e.message || '读取设置失败', 'error');
       } finally {
         if ((this._settingsLoadSeq?.settings || 0) === loadSeq) this.settingsLoading = false;
         this._endSettingsLoad('settings', loadSeq, loadedOk);
       }
+      return loadedOk;
     },
 
     /* 把后端返回的视图铺进表单：字节 → MB 便于填写 */
@@ -1135,21 +1309,23 @@ const __kvApp = Vue.createApp({
       }
     },
 
-    goHome() { location.href = '/'; },
+    goHome() { if (workspace) workspace.goHome(); else location.href = '/'; },
 
     async loadPasskeys() {
+      const seq = this._passkeyReadSeq = (this._passkeyReadSeq || 0) + 1;
       this.passkeyBusy = true;
       this.passkeyError = '';
       try {
         const data = await KVaultPasskey.list();
+        if (this._passkeyReadSeq !== seq) return;
         if (!Array.isArray(data.credentials)) throw new Error('Passkey 列表格式无效');
         this.passkeys = data.credentials;
         this.passkeysLoaded = true;
         this.passkeyRp = data.rpID;
       } catch (error) {
-        this.passkeyError = error.message;
+        if (this._passkeyReadSeq === seq) this.passkeyError = error.message;
       } finally {
-        this.passkeyBusy = false;
+        if (this._passkeyReadSeq === seq) this.passkeyBusy = false;
       }
     },
 
@@ -1175,7 +1351,7 @@ const __kvApp = Vue.createApp({
       try {
         const result = await KVaultPasskey.revoke(id);
         if (result.signedOut) {
-          location.replace('/login.html?redirect=%2Fadmin%2Fsystem');
+          location.replace('/login.html?redirect=' + encodeURIComponent(this.settingsHref('security')));
           return;
         }
         await this.loadPasskeys();
@@ -1218,17 +1394,18 @@ const __kvApp = Vue.createApp({
     });
 
     /* 主题：无显式偏好时跟随系统（HIG 要求） */
-    try {
+    if (workspace) this.currentTheme = document.documentElement.dataset.theme || 'light';
+    else try {
       const saved = localStorage.getItem('theme');
       const mq = window.matchMedia('(prefers-color-scheme: dark)');
       this.currentTheme = saved || (mq.matches ? 'dark' : 'light');
     } catch (e) {
       this.currentTheme = 'light';
     }
-    document.documentElement.setAttribute('data-theme', this.currentTheme);
+    if (!workspace) document.documentElement.setAttribute('data-theme', this.currentTheme);
 
     /* 系统深浅色切换时同步（仅在用户未手动覆盖时） */
-    try {
+    if (!workspace) try {
       const mq = window.matchMedia('(prefers-color-scheme: dark)');
       this._schemeHandler = (e) => {
         let hasPref = false;
@@ -1257,7 +1434,7 @@ const __kvApp = Vue.createApp({
          「从下方 16px 升起」的首屏动画，会在每次切目录时被新卡片反复重播，
          这正是切目录抽搐的根因。这里直接操作 DOM class，绕开响应式，
          保证门控一定关得上。 */
-      const appEl = document.getElementById('app');
+      const appEl = document.getElementById(workspace ? 'admin-app' : 'app');
       if (appEl) appEl.classList.add('is-booted');
     }, bootDelay);
 
@@ -1268,6 +1445,7 @@ const __kvApp = Vue.createApp({
     /* 键盘：Esc 关闭弹层（按层级从前往后）。
        板块本身不响应 Esc —— 它是页面结构，不是浮层。 */
     this._escHandler = (e) => {
+      if (workspace && !['files','settings'].includes(workspace.getRoute().view)) return;
       if (e.key !== 'Escape' || e.defaultPrevented || document.querySelector('dialog[open]')) return;
       if (this.accessSheet) { this.closeAccessSheet(); return; }
       if (this.qrVisible) { this.qrVisible = false; return; }
@@ -1275,7 +1453,7 @@ const __kvApp = Vue.createApp({
       if (this.moveVisible) { this.closeMovePicker(); return; }
       if (this.dialog.visible) { this.dialogCancel(); return; }
       if (this.openMenu) { this.openMenu = null; return; }
-      if (this.filterSheetOpen && this.activeSection === 'files') { this.filterSheetOpen = false; return; }
+      if (this.filterSheetOpen && this.activeSection === 'files') { this.setFileFiltersOpen(false); return; }
       if (this.activeSection === 'files' && (this.longPressActive || this.selectedCount)) this.clearSelection();
     };
     document.addEventListener('keydown', this._escHandler);
@@ -1289,21 +1467,33 @@ const __kvApp = Vue.createApp({
     window.addEventListener('pageshow', this.loadTransferRecords);
     window.addEventListener('pagehide', this.clearCollectSecret);
     window.addEventListener('pagehide', this.pauseGlobalConsistency);
+    if (workspace) {
+      this._noteWorkspacePublish = () => {
+        this._workspaceFilesDirty = true;
+        if (this.activeSection === 'files' && !this._workspaceAdminInactive && workspace.getRoute().view === 'files') {
+          this.onSectionEnter('files');
+        }
+      };
+      window.addEventListener('kvault:upload-published',this._noteWorkspacePublish);
+      return;
+    }
     if (this.activeSection === 'files') this.search = new URLSearchParams(location.search).get('q') || '';
     if (this.activeSection === 'shares') this.readCollectShareRoute();
-    const initialHash = this.isLegacyStorageRoute() ? STORAGE_SETTINGS_HASH : location.hash;
+    const initialHash = this.legacySettingsHash() || location.hash;
     try { history.replaceState(null, '', '/admin/' + this.activeSection + location.search + initialHash); } catch (e) { /* noop */ }
-    this.onSectionEnter(this.activeSection);
-    this.revealStorageSettings();
+    // Privileged section loading only starts after the administrative session is confirmed.
     /* pushState 不触发 hashchange，历史回退走 popstate */
-    this._popHandler = () => {
+    this._popHandler = (event) => {
       const s = this.sectionFromPath();
-      if (this.isLegacyStorageRoute()) {
-        try { history.replaceState(null, '', '/admin/system' + location.search + STORAGE_SETTINGS_HASH); } catch (e) { /* noop */ }
+      const settingsHash = this.legacySettingsHash();
+      if (settingsHash) {
+        try { history.replaceState(null, '', '/admin/system' + location.search + settingsHash); } catch (e) { /* noop */ }
       }
       if (s === 'shares') this.readCollectShareRoute();
       else if (this.activeSection === 'shares') this.clearCollectSecret();
       if (s !== this.activeSection) {
+        if (this.activeSection === 'system') this.leaveSettingsGroup();
+        this.animateSectionSwitch = false;
         this.activeSection = s;
         KVaultQuickLook.close();
         this.openMenu = null;
@@ -1311,10 +1501,25 @@ const __kvApp = Vue.createApp({
         this._clearSettingsEntering();
         window.scrollTo(0, 0);
         this.onSectionEnter(s);
+      } else if (s === 'system') {
+        this.enterSettingsGroup();
+      }
+      if (s === 'files') {
+        this.restoreFileFolderHistory(event.state?.kvaultFileFolder);
+        this.applyScopedFileRoute();
+        const target = this.checkExplicitUploadDestination();
+        if (target && this.fileWorkspaceAuth === 'ready' && this._fileListingStarted) this.refresh();
+        else this.queueScopedFileList();
       }
       this.revealStorageSettings();
     };
     window.addEventListener('popstate', this._popHandler);
+    this._settingsHashHandler = () => {
+      if (this.activeSection === 'system' && this.settingsGroup !== window.KVaultSettingsGroups.fromRoute(location.pathname, location.hash)) {
+        this.enterSettingsGroup();
+      }
+    };
+    window.addEventListener('hashchange', this._settingsHashHandler);
 
     await this.initializeFileWorkspace();
   },
@@ -1325,15 +1530,18 @@ const __kvApp = Vue.createApp({
     this._d1UpgradeStopped = true;
     clearTimeout(this._d1UpgradeTimer);
     this.cancelCardPress();
+    clearTimeout(this._scopedFileTimer);
     this._detachDragPointer?.();
     document.removeEventListener('click', this._closeMenusHandler);
     document.removeEventListener('keydown', this._escHandler);
     window.removeEventListener('popstate', this._popHandler);
+    window.removeEventListener('hashchange', this._settingsHashHandler);
     this._unsubscribeTransfers?.();
     clearTimeout(this._transferNoteDelay);
     this.dismissTransferNotice();
     window.removeEventListener('storage', this.loadTransferRecords);
     window.removeEventListener('pageshow', this.loadTransferRecords);
+    if (this._noteWorkspacePublish) window.removeEventListener('kvault:upload-published', this._noteWorkspacePublish);
     window.removeEventListener('pagehide', this.clearCollectSecret);
     window.removeEventListener('pagehide', this.pauseGlobalConsistency);
     if (this._stageLockTimer) { clearTimeout(this._stageLockTimer); this._stageLockTimer = null; }
@@ -1358,12 +1566,13 @@ const __kvApp = Vue.createApp({
     activeSection(next) {
       if (next !== 'system') { this.pauseGlobalConsistency(); this.cancelConsistency(); }
     },
-    search() { this.resetFileQuerySelection(); },
-    searchScope() { this.resetFileQuerySelection(); },
+    search() { this.resetFileQuerySelection(); this.syncExplicitFileQuery(); this.queueScopedFileList(); },
+    searchScope() { this.resetFileQuerySelection(); this.syncExplicitFileQuery(); this.queueScopedFileList(); },
+    folderPath() { this.queueScopedFileList(); },
     sort(v)      { try { localStorage.setItem('sort', v); } catch (e) {} },
-    filter(v)    { this.resetFileQuerySelection(); try { localStorage.setItem('filter', v); } catch (e) {} },
-    fileType(v)  { this.resetFileQuerySelection(); try { localStorage.setItem('fileType', v); } catch (e) {} },
-    storage(v)   { this.resetFileQuerySelection(); try { localStorage.setItem('storage', v); } catch (e) {} },
+    filter(v)    { this.resetFileQuerySelection(); try { if (!this._temporaryFileFilters) localStorage.setItem('filter', v); } catch (e) {} },
+    fileType(v)  { this.resetFileQuerySelection(); try { if (!this._temporaryFileFilters) localStorage.setItem('fileType', v); } catch (e) {} },
+    storage(v)   { this.resetFileQuerySelection(); try { if (!this._temporaryFileFilters) localStorage.setItem('storage', v); } catch (e) {} },
     totalPages(total) {
       this.currentPage = Math.min(this.currentPage, total);
     },
@@ -1372,5 +1581,12 @@ const __kvApp = Vue.createApp({
     }
   }
 });
-window.KVaultControls?.installVue(__kvApp);
-window.kvApp = __kvApp.mount('#app');
+/** @type {Window & ClassicAdminExtensions} */ (window).KVaultControls?.installVue(__kvApp);
+return __kvApp;
+}
+window.KVaultAdminWorkspace = {
+  mount(host, workspace) { return createAdminApp(workspace).mount(host); }
+};
+if (typeof document === 'undefined' || !document.getElementById?.('workspace-entry')) {
+  window.kvApp = createAdminApp().mount('#app');
+}

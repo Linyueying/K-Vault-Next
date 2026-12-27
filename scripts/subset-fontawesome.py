@@ -38,6 +38,7 @@ import os
 import re
 import sys
 import glob
+from page_sources import read_page
 import shutil
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -50,7 +51,7 @@ CSS_FULL = CSS_MIN + ".full"          # 原始完整版（首次运行时备份�
 WEBFONTS = os.path.join(ASSETS_VENDOR, "webfonts")
 
 # 需要扫描的页面与脚本（新增页面或共享脚本目录时补到这里）
-PAGE_GLOBS = ["*.html", "assets/js/*.js"]
+PAGE_GLOBS = ["*.html", "assets/js/**/*.js"]
 CSS_GLOBS = ["*.html", "assets/css/*.css"]
 
 # 族前缀 -> 字体文件
@@ -116,8 +117,9 @@ def collect_used_icons(codepoints=None):
     used = {"fas": set(), "far": set(), "fab": set()}
     files = []
     for pattern in PAGE_GLOBS:
-        files.extend(sorted(glob.glob(os.path.join(ROOT, pattern))))
+        files.extend(sorted(glob.glob(os.path.join(ROOT, pattern), recursive=True)))
     sources = [(path, open(path, encoding="utf-8").read()) for path in files]
+    sources.extend((name, read_page(name)) for name in ("index.html", "admin.html", "upload.html"))
     for _, src in sources:
         # 形如 "fas fa-cloud"、"fab fa-github"，也可能是 JS 里拼接的字符串
         for m in re.finditer(r"\b(fas|far|fab|fa-solid|fa-regular|fa-brands)\s+fa-([\w-]+)", src):

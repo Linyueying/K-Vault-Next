@@ -1,3 +1,4 @@
+// @ts-check
 // Fresh record lookups and file/bundle share checks. The route decides when each gate runs.
 import { getRecordWithKey as findRecordWithKey } from '../file-record.js';
 import { checkBundlePassword, checkFilePassword } from '../public-share-password.js';
@@ -10,6 +11,7 @@ export async function getRecordWithKey(env, fileId, options = {}) {
   return findRecordWithKey(env, fileId, { ...options, fresh: true, strictIndex: true });
 }
 
+/** @param {Request} request @returns {string} */
 function getSharePassword(request) {
   const url = new URL(request.url);
   return String(

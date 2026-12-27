@@ -81,7 +81,7 @@ strong.k,code{font-family:'JetBrains Mono',monospace}
 /* =========================================================
 App 布局
 ========================================================= */
-#app{
+:is(#app,#admin-app){
   --admin-bottom-safe-area:env(safe-area-max-inset-bottom,env(safe-area-inset-bottom,0px));
   position:relative;z-index:2;
 }
@@ -141,7 +141,7 @@ html[data-theme="dark"] .icon-round:hover{background:rgba(255,255,255,.08)}
 /* =========================================================
 文件操作栏：扁平轻量、去外框嵌套、紧凑三行（路径 / 搜索 / 左右分组操作）
 ========================================================= */
-.toolbar-card{padding:2px 0 8px;margin-bottom:6px;display:flex;flex-direction:column;gap:8px;overflow:visible;z-index:10;background:transparent;border:0;box-shadow:none}
+.toolbar-card{--file-tools-gap:8px;padding:2px 0 8px;margin-bottom:6px;display:flex;flex-direction:column;gap:var(--file-tools-gap);overflow:visible;z-index:10;background:transparent;border:0;box-shadow:none}
 .file-toolbar-path{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;min-width:0;min-height:28px}
 .toolbar-top{display:flex;align-items:center;width:100%;min-width:0}
 .toolbar-tools{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;flex-wrap:nowrap}
@@ -152,7 +152,7 @@ html[data-theme="dark"] .icon-round:hover{background:rgba(255,255,255,.08)}
 .file-workspace-error{display:flex;align-items:center;justify-content:space-between;gap:var(--sp-2);color:var(--c-danger);font-size:var(--fs-sm)}
 .file-result-count{font-size:var(--fs-xs);color:var(--text-muted)}
 .file-view-options{display:inline-flex;align-items:center;gap:8px;flex:none;flex-wrap:nowrap}
-.file-sort{display:inline-flex;align-items:center;margin:0}
+.file-sort .kv-choice-trigger{max-width:132px;font-size:.82rem}
 .file-sort select{
   appearance:none;-webkit-appearance:none;
   height:34px;max-width:132px;padding:0 22px 0 8px;
@@ -218,7 +218,12 @@ html[data-theme="dark"] .view-toggle__thumb{
 .filter-pill.clear-all{background:transparent;color:var(--text-muted);padding:4px 6px}
 .filter-pill.clear-all:hover{color:var(--c-danger);background:rgba(244,63,94,.08)}
 /* 筛选抽屉 */
-.filter-sheet{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:var(--sp-3);padding:12px;border-radius:14px;background:var(--group-bg);border:1px solid rgba(15,23,42,.06);box-shadow:0 2px 10px -4px rgba(15,23,42,.06);animation:dropIn .28s var(--ease-fluid) backwards;width:100%;}
+/* Animate the gap inside the reveal, so it never appears/disappears in a separate frame. */
+.file-filter-reveal{margin-block-start:calc(-1 * var(--file-tools-gap))}
+.file-filter-reveal .collapse__inner > *{margin-block-start:var(--file-tools-gap)}
+.file-filter-reveal:is(.collapse-enter-active,.collapse-leave-active) .filter-sheet{box-shadow:none}
+html[data-perf="low"] .file-filter-reveal:is(.collapse-enter-active,.collapse-leave-active){animation-duration:.01ms}
+.filter-sheet{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:var(--sp-3);padding:12px;border-radius:14px;background:var(--group-bg);border:1px solid rgba(15,23,42,.06);box-shadow:0 2px 10px -4px rgba(15,23,42,.06);width:100%;}
 html[data-theme="dark"] .filter-sheet{border-color:rgba(148,163,184,.12);box-shadow:none}
 .filter-field{display:flex;flex-direction:column;gap:6px;min-width:0}
 .filter-field>label{font-size:.74rem;font-weight:600;color:var(--text-muted);padding-left:2px}
@@ -244,6 +249,14 @@ html[data-theme="dark"] .tool-btn:active{background:rgba(255,255,255,.14)}
 .tool-btn:disabled{opacity:.45;cursor:not-allowed}
 .tool-btn.danger:hover{color:var(--c-danger-strong);background:var(--c-danger-soft)}
 .tool-ghost-btn{padding:0 10px;border-radius:8px}
+.file-search-tools{gap:var(--sp-2)}
+.file-search-tools .file-refresh-trigger{flex:none;width:36px;height:36px;padding:0}
+@media (pointer:coarse){
+  .file-search-tools .file-refresh-trigger{width:44px;height:44px}
+}
+@media (prefers-reduced-motion:reduce){
+  .file-refresh-trigger .rec-spin{animation:none}
+}
 .filter-trigger{width:34px;padding:0}
 .filter-trigger .badge-count{position:absolute;top:1px;right:1px}
 /* 目录操作组：左侧分组，全栏唯一品牌主色 CTA 为「新建文件夹」 */
@@ -417,87 +430,28 @@ html[data-theme="dark"] .folder-tree-row.active{background:linear-gradient(135de
 .folder-crumb.entry-location:hover{background:rgba(15,23,42,.05);color:var(--text-main);text-decoration:none}
 html[data-theme="dark"] .folder-crumb.entry-location:hover{background:rgba(255,255,255,.07)}
 .folder-crumb-sep{color:var(--text-muted);opacity:.55;flex:none}
-/* 卡片网格 */
-.vault-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(178px,1fr));gap:var(--sp-3)}
-/* 空态并入 grid/list 分支内部后（切目录零转场，见视图分支注释）：
-   网格里的空态必须横跨整行，否则只占 178px 的一列、缩在左上角。
-   列表分支是 flex 列，空态自然撑满，无需规则。 */
-.vault-grid>.empty-state{grid-column:1/-1}
-/* 注意：卡片不能设 overflow:hidden —— 它会把「更多操作」弹出菜单整块裁掉。
-   圆角裁剪改由 .card-thumb 自己负责。 */
-/* 默认不带 backdrop-filter：卡片数量 = 列表长度，每张都模糊等于每帧重算 N 层，
-   hover 的 transform 又会为每张卡再建一次合成层 —— admin 列表是本项目最大单项开销。
-   底色改用 --glass-surface-flat（不透明度高一档，补偿没有 blur 时的对比度损失）。 */
-.vault-card{position:relative;--kv-corner-fill:var(--group-bg);background:var(--kv-corner-fill);border:1px solid var(--hairline);border-radius:var(--r-md);transition:border-color .18s ease,transform .2s var(--ease-apple),box-shadow .18s ease,background-color .18s ease;display:flex;flex-direction:column;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;}
-@media(hover:hover){.vault-card:hover{border-color:rgba(var(--primary-rgb),.34);--kv-corner-fill:var(--group-bg-elevated);background:var(--kv-corner-fill);box-shadow:0 4px 12px -4px rgba(15,23,42,.08)}}
-html[data-theme="dark"] .vault-card:hover{border-color:rgba(148,163,184,.34);box-shadow:none}
-.vault-card:active{transform:scale(.99);transition-duration:.1s}
-.vault-card.selected,.vault-row.selected{border-color:var(--primary);--kv-corner-fill:var(--primary-surface);background:var(--kv-corner-fill);box-shadow:0 0 0 1px rgba(var(--primary-rgb),.12)}
+/* 平铺用独立的轻边框卡片；舞台仍负责与列表共用的目录切换高度过渡。 */
+.vault-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(178px,1fr));align-content:start;gap:var(--sp-2)}
+.vault-grid>.empty-state{grid-column:1/-1;background:var(--group-bg);border:1px solid var(--hairline);box-shadow:none;backdrop-filter:none}
+.vault-card{position:relative;display:flex;flex-direction:column;text-align:start;min-width:0;min-height:104px;padding:10px var(--sp-3) var(--sp-2);background:var(--group-bg);border:1px solid var(--hairline);border-radius:var(--r-sm);transition:background-color .18s ease;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
 .vault-card.dragging,.vault-row.dragging{opacity:.45}
-.vault-card.drop-target{border-color:#22c55e;box-shadow:0 0 0 2px rgba(34,197,94,.28)}
-/* 卡片右上角下载按钮（原 .card-fav 是收藏遗留类名，语义已归位） */
-/* 卡片选中角标：替换原先常显的圆形勾选框。
-   只在选中时出现，因此不占位、不影响未选中卡片的排版密度。 */
-/* L2：`<transition name="pop">` 已从 admin.html 的行模板里移除 —— 它在 v-for 内，
-   N 个 item 就是 N 个 Transition 实例 + N 份 .transition 标记。挂载时由这条
-   animation 直接播同一个 pop，代价是失去离场（取消选中时角标直接消失）。 */
+.vault-card:focus-visible{outline-offset:-2px}
+/* 选中角标只有选中时才展示，不改变图标布局。 */
 .card-picked{position:absolute;top:10px;left:10px;z-index:4;width:24px;height:24px;border-radius:50%;background:var(--primary);color:#fff;display:flex;align-items:center;justify-content:center;font-size:.68rem;box-shadow:0 2px 8px rgba(var(--primary-rgb),.4);animation:pop .26s var(--ease-spring) both}
-.card-thumb{height:132px;display:flex;align-items:center;justify-content:center;background:var(--fill-secondary);cursor:pointer;overflow:hidden;position:relative;border-bottom:1px solid var(--hairline);border-radius:calc(var(--r-md) - 1px) calc(var(--r-md) - 1px) 0 0;}
-.card-thumb img{width:100%;height:100%;object-fit:cover;display:block;transition:transform .28s var(--ease-apple)}
-.vault-card:hover .card-thumb img{transform:scale(1.02)}
-.card-thumb>i{font-size:2.4rem;color:var(--primary);opacity:.55}
-.card-badge{position:absolute;bottom:7px;right:7px;font-size:.66rem;font-weight:700;letter-spacing:.03em;padding:2px var(--sp-2);border-radius:var(--r-pill);background:rgba(15,23,42,.55);color:#fff;backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px);animation:pop .28s var(--ease-apple) backwards}
-.card-body{padding:var(--sp-2) var(--sp-3) var(--sp-3);flex:1;min-width:0}
-.card-name{font-size:.82rem;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.card-meta{display:flex;gap:var(--sp-2);font-size:var(--fs-xs);color:var(--text-muted);margin-top:var(--sp-1);font-weight:600}
-.card-meta span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.card-meta i{font-size:.66rem}
-.card-meta .push{margin-left:auto}
-/* =========================================================
-文件夹条目（与文件卡片 / 行混排在同一内容区，对齐百度网盘）
-========================================================= 
-   文件夹不是文件：没有下载 / 预览 / 大小 / 存储后端，因此单独一套视觉：
-     · 缩略图区用文件夹图标 + 品牌色底，而不是图片占位
-     · 角标写「文件夹」，替换掉文件类型角标
-     · 整块可点进入，箭头提示「进入」语义
-   尺寸、圆角、间距完全复用卡片 / 行的既有变量，保证两种条目并排时不跳脱。 */
-.card-thumb--folder{
-  background:rgba(245,158,11,.08);
-  cursor:pointer;
-}
-html[data-theme="dark"] .card-thumb--folder{
-  background:rgba(245,158,11,.09);
-}
-.card-thumb--folder>i{
-  font-size:2.6rem;color:#f59e0b;opacity:.88;
-  transition:transform .24s var(--ease-apple);
-}
-@media(hover:hover){.vault-card:hover .card-thumb--folder>i{transform:scale(1.03)}}
-/* 文件夹角标：与文件角标同位置同尺寸，只换配色，避免并排时错位 */
-.card-thumb--folder .card-badge{background:rgba(245,158,11,.86)}
-/* 文件夹专属：进入箭头（hover 时从卡片右侧滑入，给出「可进入」的动势） */
-.card-thumb--folder::after{
-  content:'\f105';font-family:'Font Awesome 6 Free';font-weight:900;
-  position:absolute;top:50%;right:12px;transform:translate(10px,-50%);
-  font-size:.9rem;color:#f59e0b;opacity:0;
-  transition:opacity .22s var(--ease-apple),transform .26s var(--ease-apple);
-}
-@media(hover:hover){.vault-card:hover .card-thumb--folder::after{opacity:.8;transform:translate(0,-50%)}}
-/* 文件夹卡片有操作按钮，hover 位移比文件卡片更克制（避免顶到邻格） */
-.vault-card.is-folder:active{transform:scale(.99)}
-/* 列表视图：文件夹行缩略图 */
-.row-thumb--folder{
-  --kv-corner-fill:rgba(245,158,11,.10);background:var(--kv-corner-fill);
-  border-color:rgba(245,158,11,.24);
-  color:#f59e0b;
-}
-.row-thumb--folder>i{font-size:1.15rem}
-html[data-theme="dark"] .row-thumb--folder{
-  --kv-corner-fill:rgba(245,158,11,.12);background:var(--kv-corner-fill);
-  border-color:rgba(245,158,11,.22);
-}
-/* 列表视图：文件夹行没有勾选框，用同宽占位符对齐文件行的缩进
-   （宽高与 .check 一致，见下方 .check 定义） */
+.card-thumb{width:40px;height:40px;display:flex;align-items:center;justify-content:center;position:relative;border-radius:var(--r-sm);cursor:pointer;color:var(--primary-text);background:rgba(var(--primary-rgb),.10)}
+.card-thumb--folder{color:#b45309;background:rgba(245,158,11,.14)}
+html[data-theme="dark"] .card-thumb--folder{color:#fcd34d}
+.card-thumb:has(>.kv-file-icon--apk){background:rgba(34,197,94,.13)}
+.card-thumb:has(>img){width:64px;max-width:100%;background:var(--fill-secondary)}
+.card-thumb img{width:100%;height:100%;object-fit:cover;display:block;border-radius:inherit}
+.card-thumb>.kv-file-icon{font-size:26px}
+.card-thumb>.card-picked{top:auto;left:auto;right:-5px;bottom:-3px;width:18px;height:18px;font-size:.55rem}
+.file-entry-primary .kv-file-icon--apk{color:var(--c-success-text)}
+.vault-card.is-folder{cursor:pointer}
+.vault-card.is-folder .card-name{color:var(--primary-text)}
+.card-body{padding-top:var(--sp-1);min-width:0}
+.card-name{font-size:.86rem;font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
 /* 文件夹行：整行可点进入 */
 .vault-row.is-folder{cursor:pointer}
 .vault-row.is-folder .row-name{color:var(--primary-text)}
@@ -505,22 +459,32 @@ html[data-theme="dark"] .row-thumb--folder{
   background:rgba(245,158,11,.14);color:#b45309;
 }
 html[data-theme="dark"] .vault-row.is-folder .row-meta .tag{color:#fcd34d}
-/* 拖拽到文件夹上：卡片 / 行都要有明确的落点反馈 */
-.vault-card.is-folder.drop-target,
-.vault-row.is-folder.drop-target{
-  border-color:#22c55e;
-  box-shadow:0 0 0 2px rgba(34,197,94,.28);
-  --kv-corner-fill:rgba(34,197,94,.06);background:var(--kv-corner-fill);
+/* 让底板在切换期间留在舞台上，不跟着离场分支消失。 */
+.vault-list{display:flex;flex-direction:column;gap:0;width:100%;flex:1}
+ul.vault-list{list-style:none;margin:0;padding:0}
+.vault-list[role="list"]{--file-list-radius:var(--r-md);border:1px solid transparent;border-radius:var(--file-list-radius)}
+.view-stage:not(.view-stage--grid){border-radius:var(--r-md);background:var(--group-bg);box-shadow:inset 0 0 0 1px var(--hairline)}
+.view-stage .vault-list>.empty-state{background:transparent;border-color:transparent;box-shadow:none;backdrop-filter:none}
+@media(forced-colors:active){
+  .view-stage:not(.view-stage--grid){outline:1px solid CanvasText;outline-offset:-1px}
+  .vault-card{outline:1px solid CanvasText;outline-offset:-1px}
+  .vault-card:focus-visible{outline:2px solid Highlight;outline-offset:-2px}
 }
-/* 列表视图（错峰入场，见动画应用层） */
-.vault-list{display:flex;flex-direction:column;gap:6px;width:100%;flex:1}
-/* 同 .vault-card：列表行数量随数据量增长，逐行模糊扛不住。 */
-.vault-row{min-height:64px;padding:var(--sp-2) var(--sp-3);border-radius:14px;border:1px solid var(--hairline);--kv-corner-fill:var(--group-bg);background:var(--kv-corner-fill);transition:border-color .18s ease,transform .18s var(--ease-apple),background-color .18s ease;width:100%;box-sizing:border-box;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;}
-@media(hover:hover){.vault-row:hover{border-color:rgba(var(--primary-rgb),.34);--kv-corner-fill:var(--group-bg-elevated);background:var(--kv-corner-fill)}}
-html[data-theme="dark"] .vault-row:hover{border-color:rgba(148,163,184,.34)}
-.vault-row:active{transform:scale(.995);transition-duration:.1s}
-.row-thumb{position:relative;width:44px;height:44px;border-radius:10px;flex-shrink:0;overflow:hidden;display:flex;align-items:center;justify-content:center;--kv-corner-fill:var(--fill-secondary);background:var(--kv-corner-fill);border:1px solid var(--hairline);color:var(--primary);font-size:1.1rem;cursor:pointer;}
-.row-thumb--media{--kv-corner-fill:initial;background:var(--fill-secondary)}
+.vault-row{min-height:64px;padding:var(--sp-2) var(--sp-3);border:0;background:transparent;transition:background-color .18s ease;width:100%;box-sizing:border-box;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+.vault-row+.vault-row{border-top:1px solid var(--hairline)}
+.vault-row:first-child{border-start-start-radius:calc(var(--file-list-radius) - 1px);border-start-end-radius:calc(var(--file-list-radius) - 1px)}
+.vault-row:last-child{border-end-start-radius:calc(var(--file-list-radius) - 1px);border-end-end-radius:calc(var(--file-list-radius) - 1px)}
+@media(hover:hover){
+  .vault-row:where(:not(.selected,.drop-target,.is-menu-open)):hover{background:var(--fill-secondary)}
+  .vault-card:where(:not(.selected,.drop-target,.is-menu-open)):hover{background:var(--group-bg-elevated);background:color-mix(in srgb,var(--group-bg-elevated),var(--text-main) 5%)}
+}
+.vault-row:focus-visible{outline-offset:-2px}
+.vault-row.selected,.vault-card.selected{background:var(--primary-surface)}
+.vault-row.is-folder.drop-target,.vault-card.is-folder.drop-target{background:rgba(34,197,94,.10);outline:2px solid #22c55e;outline-offset:-2px}
+.row-thumb{position:relative;width:34px;height:34px;flex-shrink:0;display:flex;align-items:center;justify-content:center;color:var(--primary-text);font-size:1.15rem;cursor:pointer}
+.row-thumb--folder{color:#b45309}
+html[data-theme="dark"] .row-thumb--folder{color:#fcd34d}
+.row-thumb--media{overflow:hidden;border-radius:var(--r-sm);background:var(--fill-secondary)}
 .row-thumb img{width:100%;height:100%;object-fit:cover;display:block}
 .row-info{flex:1;min-width:0}
 .row-name{font-size:.85rem;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -529,8 +493,8 @@ html[data-theme="dark"] .vault-row:hover{border-color:rgba(148,163,184,.34)}
 /* 行/卡片操作区：40px 触控目标，热区撑到 44px（HIG） */
 .row-actions,.card-actions{display:flex;align-items:center;gap:2px;flex:none;flex-wrap:nowrap;justify-content:flex-end}
 /* 卡片操作区不再贴边 */
-.card-actions{position:absolute;inset:6px 6px auto auto}
-.card-actions .act{background:var(--group-bg-elevated);border:1px solid var(--hairline);color:var(--text-main)}
+.card-actions{position:absolute;inset:3px 4px auto auto}
+.card-actions .act{width:44px;height:44px;border-radius:var(--r-sm)}
 .file-entry-primary{min-width:0}
 .vault-row .file-entry-primary{display:flex;align-items:center;gap:var(--sp-2)}
 .file-entry-subtitle{min-width:0;font-size:var(--fs-xs);color:var(--text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -538,9 +502,16 @@ html[data-theme="dark"] .vault-row:hover{border-color:rgba(148,163,184,.34)}
 .file-entry-subtitle .entry-location{display:block;max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .file-list-heading,.vault-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(8.5rem,.42fr) minmax(5rem,.22fr) minmax(6rem,.32fr) 44px;align-items:center;gap:var(--sp-3)}
 .file-list-heading{padding:0 var(--sp-3);color:var(--text-muted);font-size:var(--fs-xs);font-weight:600}
+.vault-row.trash-list-row{grid-template-columns:28px minmax(0,1fr) 44px;column-gap:6px}
+.trash-list-row .act{width:44px;height:44px}
+/* Use the row's leading padding for the checkbox hit area instead of reserving another column. */
+.trash-row-check{display:grid;place-items:center;justify-self:start;width:44px;min-height:44px;margin-inline-start:-10px;cursor:pointer}
+.trash-list-row .file-entry-primary{gap:6px}
+.trash-list-row .row-thumb{width:24px;cursor:default}
+.trash-row-details{display:flex;flex-wrap:wrap;column-gap:var(--sp-2)}
 .file-list-detail{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:var(--fs-xs);color:var(--text-sub)}
 .file-compact-details{display:none}
-.row-thumb .card-picked{inset:auto 2px 2px auto;width:17px;height:17px;font-size:.55rem}
+.row-thumb .card-picked{inset:auto 0 0 auto;width:17px;height:17px;font-size:.55rem}
 @media (max-width:680px){
   .file-list-heading,.file-list-detail{display:none}
   .vault-row{grid-template-columns:minmax(0,1fr) 44px}
@@ -556,7 +527,6 @@ html[data-theme="dark"] .vault-row:hover{border-color:rgba(148,163,184,.34)}
 /* 卡片内浮动勾选 */
 /* 长按多选进行中：给可选项一点"可点"的提示（光标/轻微内缩） */
 .vault-card.picking,.vault-row.picking{cursor:pointer}
-.vault-card.picking:active,.vault-row.picking:active{transform:scale(.985)}
 .act.liked{color:#b45309}
 /* 分页 */
 .pager{display:flex;align-items:center;justify-content:center;gap:var(--sp-3);flex-wrap:wrap;margin-top:6px}
@@ -1027,19 +997,19 @@ html[data-theme="dark"] .badge-env{color:#fbbf24}
 /* =========================================================
 Apple 风格动效 · 应用层（首屏错峰入场）
 ========================================================= */
-#app:not(.is-booted) .micro-topbar   {animation:riseInSm .5s var(--ease-fluid) .02s backwards;}
-#app:not(.is-booted) .brand-box      {animation:riseInSm .5s var(--ease-fluid) .04s backwards;}
-#app:not(.is-booted) .top-actions > *{animation:riseInSm .5s var(--ease-fluid) backwards;}
-#app:not(.is-booted) .top-actions > *:nth-child(1){animation-delay:.06s;}
-#app:not(.is-booted) .top-actions > *:nth-child(2){animation-delay:.1s;}
-#app:not(.is-booted) .top-actions > *:nth-child(3){animation-delay:.14s;}
-#app:not(.is-booted) .top-actions > *:nth-child(4){animation-delay:.18s;}
-#app:not(.is-booted) .folders-panel  {animation:riseIn .56s var(--ease-fluid) .12s backwards;}
-#app:not(.is-booted) .content-area   {animation:riseIn .52s var(--ease-fluid) .16s backwards;}
-#app:not(.is-booted) .folder-tree-row{animation:riseInSm .4s var(--ease-fluid) backwards;}
-#app:not(.is-booted) .empty-state    {animation:riseIn .52s var(--ease-fluid) .2s backwards;}
-#app:not(.is-booted) .pager          {animation:riseInSm .44s var(--ease-fluid) .22s backwards;}
-#app:not(.is-booted) .kv-usage-panel {animation:panelIn .5s var(--ease-fluid) backwards;}
+:is(#app,#admin-app):not(.is-booted) .micro-topbar   {animation:riseInSm .5s var(--ease-fluid) .02s backwards;}
+:is(#app,#admin-app):not(.is-booted) .brand-box      {animation:riseInSm .5s var(--ease-fluid) .04s backwards;}
+:is(#app,#admin-app):not(.is-booted) .top-actions > *{animation:riseInSm .5s var(--ease-fluid) backwards;}
+:is(#app,#admin-app):not(.is-booted) .top-actions > *:nth-child(1){animation-delay:.06s;}
+:is(#app,#admin-app):not(.is-booted) .top-actions > *:nth-child(2){animation-delay:.1s;}
+:is(#app,#admin-app):not(.is-booted) .top-actions > *:nth-child(3){animation-delay:.14s;}
+:is(#app,#admin-app):not(.is-booted) .top-actions > *:nth-child(4){animation-delay:.18s;}
+:is(#app,#admin-app):not(.is-booted) .folders-panel  {animation:riseIn .56s var(--ease-fluid) .12s backwards;}
+:is(#app,#admin-app):not(.is-booted) .content-area   {animation:riseIn .52s var(--ease-fluid) .16s backwards;}
+:is(#app,#admin-app):not(.is-booted) .folder-tree-row{animation:riseInSm .4s var(--ease-fluid) backwards;}
+:is(#app,#admin-app):not(.is-booted) .empty-state    {animation:riseIn .52s var(--ease-fluid) .2s backwards;}
+:is(#app,#admin-app):not(.is-booted) .pager          {animation:riseInSm .44s var(--ease-fluid) .22s backwards;}
+:is(#app,#admin-app):not(.is-booted) .kv-usage-panel {animation:panelIn .5s var(--ease-fluid) backwards;}
 /* .batch-dock 不参与这里的首屏 animation 编排。
    它的入场由设计系统 .bar-enter-active 的 animation 负责；两套 animation 同时
    作用于同一元素会争抢 opacity / transform 轨道，在「选中后立刻取消」时会丢掉
@@ -1048,7 +1018,7 @@ Apple 风格动效 · 应用层（首屏错峰入场）
 /* 目录切换改回「原地换内容、不重挂载」：视图分支 key 固定为 grid/list/empty，
    切目录时同一分支不重挂载，卡片仅按 :key 原地更新（参考 9fcf47d 的稳定做法）。
    这样切目录不再有任何进出场动画 / 高度 FLIP / 位移，彻底消除「切目录抽搐」
-   （下方拉伸 + 整页抖动 + 滚动条闪现）。首屏错峰入场仍由 #app:not(.is-booted)
+   （下方拉伸 + 整页抖动 + 滚动条闪现）。首屏错峰入场仍由 :is(#app,#admin-app):not(.is-booted)
    门控的 riseIn 负责，且 is-booted 现已在挂载即触发、稳定关闭，不会重播。
    删除 / 增改单个文件时，Vue 按 key 复用节点原地更新，无需 transition-group。 */
 
@@ -1076,6 +1046,9 @@ Apple 风格动效 · 应用层（首屏错峰入场）
    本页自行管理切换期间的位置（lockStageHeight / preSettleStage），
    不需要浏览器的锚定补偿。 */
 .view-stage{position:relative;display:flex;flex-direction:column;gap:var(--sp-3);width:100%;align-items:stretch;overflow-anchor:none}
+/* Keep scrolling and pinch-to-zoom native while recognizing an in-page folder swipe. */
+.view-stage.can-swipe-folder{touch-action:pan-y pinch-zoom}
+
 
 /* 切换视图时锁住舞台高度，吞掉离场瞬间的高度塌陷。
    ── 背景（2026-10-02 实测）──
@@ -1134,7 +1107,7 @@ Apple 风格动效 · 应用层（首屏错峰入场）
 @media (prefers-contrast: more){
   :root{--text-muted:#334155;--glass-border:rgba(15,23,42,.28);--glass-border-ice:rgba(2,132,199,.5)}
   .liquid-card,.dropdown-panel,.dialog-panel,.batch-dock{background:#fff}
-  .vault-card,.vault-row{--kv-corner-fill:#fff;background:var(--kv-corner-fill)}
+  .view-stage:not(.view-stage--grid),.vault-card:where(:not(.selected,.drop-target)),.vault-grid>.empty-state{background:var(--group-bg-elevated)}
 }
 /* L5：settleBreathe 已删。改一次性过渡到静态值，保留「正在收敛」的状态语义，
    不再常驻循环（理由同 index.css .upload-zone__icon.is-settling）。 */
@@ -1194,7 +1167,7 @@ Apple 风格动效 · 应用层（首屏错峰入场）
       calc(var(--sp-3) + env(safe-area-inset-left,0px));
   }
   .brand-text-wrap h1{font-size:1.02rem}
-  .toolbar-card{padding:0 0 6px;gap:6px;margin-bottom:6px}
+  .toolbar-card{--file-tools-gap:6px;padding:0 0 6px;margin-bottom:6px}
   .file-toolbar-path{min-height:24px}
   .search-box{height:34px;padding:0 10px}
   .search-box input{font-size:.82rem}
@@ -1207,11 +1180,11 @@ Apple 风格动效 · 应用层（首屏错峰入场）
   .file-new-folder__short{display:inline}
   .tool-ghost-btn{padding:0 8px;font-size:.8rem}
   .file-view-options{gap:4px}
+  .file-sort .kv-choice-trigger{max-width:96px;font-size:.78rem}
+  .file-sort .cfg-picker-arrows{width:13px;height:13px}
   .file-sort select{max-width:92px;padding:0 18px 0 6px;font-size:.78rem}
   .view-toggle button{width:28px;height:30px}
-  .vault-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--sp-3)}
-  .card-thumb{height:118px}
-  .card-body{padding:var(--sp-2) var(--sp-3)}
+  .vault-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
   .row-actions{flex-wrap:nowrap}
   .kv-ops-grid{grid-template-columns:repeat(2,1fr)}
   .filter-sheet{grid-template-columns:1fr;padding:10px;gap:10px}
@@ -1232,7 +1205,7 @@ Apple 风格动效 · 应用层（首屏错峰入场）
   .dir-actions{gap:4px}
   .tool-ghost-btn{padding:0 6px;font-size:.78rem}
 }
-@media (max-width:350px){.toolbar-tools{flex-wrap:wrap}}
+@media (max-width:380px){.toolbar-tools{flex-wrap:wrap}}
 
 /* 加载指示器保留慢速转动，避免在减弱动效下看起来像卡死。 */
 @media (prefers-reduced-motion: reduce){
@@ -1248,10 +1221,13 @@ Apple 风格动效 · 应用层（首屏错峰入场）
    板块分页容器
    ---------------------------------------------------------
    四个主板块（文件 / 分享 / 设置 / 传输）同处一页，
-   由 v-show 控制显隐 —— 切板块不重挂载，保留搜索词、列表与滚动位置，
-   也不会重播首屏动画（与「切目录不抽搐」的既有理念一致）。
+   由 v-show 控制显隐，保留搜索词和列表，不重挂载或重播首屏。
+   主动切换只淡入新内容：不叠放旧页，不位移或改变浮层定位。
    ========================================================= */
 .section-host{display:block}
+@media(prefers-reduced-motion:no-preference){
+  html:not([data-perf="low"]) .section-host.has-section-motion>.section{animation:fadeIn var(--dur-fast) var(--ease-fluid)}
+}
 /* 批量栏浮在主导航上方，额外留出双行空间，使文件列表最后一行仍能滚到操作栏上方。 */
 .section-host.has-batch-dock{padding-bottom:96px}
 .section,.storage-settings{display:flex;flex-direction:column;gap:var(--sp-4)}
@@ -1709,15 +1685,15 @@ html[data-theme="dark"] .rec-empty{border:1px solid rgba(148,163,184,.12);box-sh
 .file-action-dialog.is-up.is-closing{transform:scale(.92) translate3d(0,4px,0)}
 .file-action-dialog::backdrop{background:transparent;backdrop-filter:none;-webkit-backdrop-filter:none}
 .file-action-body{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;padding:6px 0}
+.file-action-opt:disabled{opacity:.45;cursor:not-allowed;background:transparent}
 .file-action-dialog .file-action-opt.is-danger,
 .file-action-dialog .file-action-opt.is-danger .file-action-opt__ico{color:var(--c-danger-strong);opacity:1}
 .file-action-dialog .file-action-opt.is-danger:hover,
 html[data-theme="dark"] .file-action-dialog .file-action-opt.is-danger:hover{background:var(--c-danger-soft)}
 .file-action-dialog .file-action-opt.is-danger:active,
 html[data-theme="dark"] .file-action-dialog .file-action-opt.is-danger:active{background:rgba(244,63,94,.18)}
-.vault-row.is-menu-open:not(.selected),.vault-card.is-menu-open:not(.selected){--kv-corner-fill:rgba(15,23,42,.055);background:var(--kv-corner-fill);border-color:rgba(15,23,42,.08)}
-html[data-theme="dark"] .vault-row.is-menu-open:not(.selected),
-html[data-theme="dark"] .vault-card.is-menu-open:not(.selected){--kv-corner-fill:rgba(255,255,255,.07);background:var(--kv-corner-fill);border-color:rgba(148,163,184,.22)}
+.vault-row.is-menu-open:where(:not(.selected,.drop-target)){background:var(--fill-secondary)}
+.vault-card.is-menu-open:where(:not(.selected,.drop-target)){background:var(--group-bg-elevated);background:color-mix(in srgb,var(--group-bg-elevated),var(--text-main) 5%)}
 /* =========================================================
    极简设置选项样式（分组圆角卡片 + 精致弹出选择框）
    ========================================================= */
@@ -1984,6 +1960,8 @@ html[data-theme="dark"] .share-icon-btn:hover{background:rgba(255,255,255,.08);c
 }
 @media (max-width:640px){
   .cfg-row{padding:14px 16px;min-height:54px}
+  .cfg-row--consistency-status{display:grid;grid-template-columns:minmax(0,1fr);gap:8px}
+  .cfg-row--consistency-status>.cfg-pill{justify-self:start;min-width:0;max-width:100%;text-align:start;overflow-wrap:anywhere}
   .kv-usage-drawer{padding:0 16px 16px}
   .cfg-input{width:150px;max-width:48vw}
   .cfg-num-wrap input{width:58px}
@@ -2103,3 +2081,11 @@ html[data-theme="dark"] .share-icon-btn:hover{background:rgba(255,255,255,.08);c
   .transfer-hub .transfer-task-actions { grid-column: 1 / -1; max-width: none; justify-content: flex-start; }
   .transfer-hub .transfer-task-actions :is(button,a) { min-height: 44px; }
 }
+
+/* Keep settings navigation on the same quiet surface as its controls. */
+.settings-group-link { color:inherit; text-decoration:none; }
+.settings-group-link:focus-visible { outline:2px solid var(--primary); outline-offset:-2px; }
+
+.workspace-admin-tools{display:flex;flex-wrap:wrap;gap:var(--sp-2);margin:0 0 var(--sp-3)}
+/* The existing dock already exposes transfer state while this workspace is active. */
+.workspace-shell:has(.workspace-admin:not([hidden])) .workspace-shell__view[data-workspace-view="admin"]:not([hidden]) ~ .workspace-shell__transfers{display:none}

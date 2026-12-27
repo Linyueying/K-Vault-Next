@@ -1,24 +1,25 @@
 // @ts-check
+/**
+ * readTextPrefix 的返回：文件开头的解码文本、是否被截断、已知总字节数
+ *（total 为 null 表示响应未给出可信总长）。
+ * @typedef {{text: string, truncated: boolean, total: number|null}} TextPrefixResult
+ */
+
+/**
+ * 对外暴露的文本预览读取门面（preview-page.js 使用）。
+ * @typedef {{
+ *   INITIAL_BYTES: number,
+ *   EXPANDED_BYTES: number,
+ *   readFragment: (response: Response, limit: number) => Promise<Blob>,
+ *   readTextPrefix: (response: Response, limit: number) => Promise<TextPrefixResult>
+ * }} KVaultPreviewReadApi
+ */
+
 (function (global) {
   "use strict";
 
   const INITIAL_BYTES = 128 * 1024;
   const EXPANDED_BYTES = 512 * 1024;
-
-  /**
-   * readTextPrefix 的返回：文件开头的解码文本、是否被截断、已知总字节数
-   *（total 为 null 表示响应未给出可信总长）。
-   * @typedef {{text: string, truncated: boolean, total: number|null}} TextPrefixResult
-   */
-
-  /**
-   * 对外暴露的文本预览读取门面（preview-page.js 使用）。
-   * @typedef {{
-   *   INITIAL_BYTES: number,
-   *   EXPANDED_BYTES: number,
-   *   readTextPrefix: (response: Response, limit: number) => Promise<TextPrefixResult>
-   * }} KVaultPreviewReadApi
-   */
 
   /**
    * 读响应体开头的文本（最多 limit 字节），附带是否截断与已知总长。
@@ -69,5 +70,36 @@
     return { text: parts.join(""), truncated, total: knownSize };
   }
 
-  (/** @type {typeof globalThis & {KVaultPreviewRead?: KVaultPreviewReadApi}} */ (global)).KVaultPreviewRead = { INITIAL_BYTES, EXPANDED_BYTES, readTextPrefix };
+  /**
+   * 读取用户主动配对初始化段的单个远端分片，拒绝部分内容和越界流。
+   * @param {Response} response - 同源带鉴权的媒体响应
+   * @param {number} max - 本次读取的字节上限
+   * @returns {Promise<Blob>}
+   */
+  async function readFragment(response, max) {
+    const range = /^bytes 0-(\d+)\/(\d+)$/.exec(response.headers.get("Content-Range") || "");
+    const length = response.status === 206 ? Number(range?.[2]) : Number(response.headers.get("Content-Length"));
+    if (!Number.isSafeInteger(max) || max <= 0 || !response.ok || !response.body || length > max ||
+        (response.status === 206 && (!range || Number(range[1]) + 1 !== length))) {
+      response.body?.cancel().catch(() => {});
+      throw new Error("分片不可用");
+    }
+    const reader = response.body.getReader();
+    const parts = [];
+    let size = 0;
+    while (size <= max) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > max) {
+        reader.cancel().catch(() => {});
+        throw new Error("分片过大");
+      }
+      parts.push(value);
+    }
+    if (!size || (length && size !== length)) throw new Error("分片不完整");
+    return new Blob(parts);
+  }
+
+  (/** @type {typeof globalThis & {KVaultPreviewRead?: KVaultPreviewReadApi}} */ (global)).KVaultPreviewRead = { INITIAL_BYTES, EXPANDED_BYTES, readTextPrefix, readFragment };
 })(globalThis);

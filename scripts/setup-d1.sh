@@ -2,14 +2,14 @@
 #
 # 一键创建 D1 数据库并写入 wrangler.toml。
 #
-# 这是整个 D1 迁移里**唯一**需要手动做的事——Cloudflare 没有「部署时建库」
-# 的 API，数据库实例本身必须由 CLI 创建。建表不用你管，运行时自动完成。
+# 本脚本只准备 D1 资源和 CLI 配置，不会替站点完成 D1 接管。
+# Pages 必须同时绑定 D1 和 KV，并由管理员登录后明确核对和接管。
 #
 # 用法：
 #   bash scripts/setup-d1.sh                 # 创建默认名 k_vault 并写入配置
 #   bash scripts/setup-d1.sh --name mydb     # 指定数据库名
 #   bash scripts/setup-d1.sh --id <uuid>     # 库已存在，只把 id 写进配置
-#   bash scripts/setup-d1.sh --apply         # 顺带执行 migrations/*.sql（可选兜底）
+#   bash scripts/setup-d1.sh --apply         # 仅隔离空库：远程执行结构 SQL，不接管
 #   bash scripts/setup-d1.sh --dry-run       # 只打印将执行的操作
 #
 set -euo pipefail
@@ -161,7 +161,11 @@ if [[ "$APPLY" -eq 1 ]]; then
         || die "执行 $sql 失败"
     fi
   done
-  ok "迁移执行完毕"
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    warn "dry-run：仅列出 SQL，未执行远程迁移"
+  else
+    ok "表结构 SQL 执行完毕（未完成 D1 接管）"
+  fi
 fi
 
 # ---------------------------------------------------------------------------
@@ -172,18 +176,28 @@ cat <<EOF
 ────────────────────────────────────────────
 接下来：
 
-  1. 在 Cloudflare Pages 后台绑定 D1：
-       Settings → Functions → D1 database bindings
-       变量名必须是 \`DB\`，数据库选 $DB_NAME
-     （wrangler.toml 只用于 CLI，Pages 的 binding 仍要在后台配）
+  1. 在 Cloudflare Pages 项目「设置 → 绑定」配置两种真实资源：
+       D1 绑定名 \`DB\`，新站可选 $DB_NAME
+       KV 绑定名 \`img_url\`
+     旧站必须核对并保留原 D1 与 KV 绑定，先备份，勿改绑空库或清空旧数据。
+     wrangler.toml 是 CLI 配置；Pages 实际绑定仍须单独核对。
 
-  2. 保持 KV \`img_url\` 绑定不动 —— 未命中 D1 时会回落 KV，双保险
+  2. 重新部署并用管理员账号登录，在「设置 → 系统维护 → 数据库维护」
+     点击「开始或重启迁移」，按提示继续，直到页面确认 D1 已接管。
+     DB 与 img_url 缺任一个时返回 503 REQUIRED_BINDINGS_MISSING；
+     双绑定未接管或原库异常时普通业务返回 503 D1_UNAVAILABLE，不回退 KV。
 
-  3. 部署后访问自检端点确认：
-       https://<你的域名>/api/admin/db-status
-     看到 \`"verdict": "D1 已就绪，表与迁移均完整。"\` 就成了
-     若显示迁移缺失，加 ?apply=1 再访问一次即可立即建表
+  3. 管理员可在原绑定上核对状态：
+       GET /api/admin/db-status?counts=0 （只读）
+     同时确认 d1.healthy 为 true 且 upgrade.phase 为 ready，再验证文件与分享。
+     表或迁移记录齐全不代表已经接管。旧 KV 清理不是必需步骤。
 
-  建表是运行时自动完成的，本脚本的 --apply 只是提前验证用的可选项。
+  4. 如确需补齐结构，先备份并在隔离预览确认原库，从同源使用已认证的：
+       POST /api/admin/db-status?apply=1&counts=0
+       Content-Type: application/json
+     旧 GET ?apply=1 不会执行写入。此操作只修复表结构，不会接管 D1。
+
+  --apply 会按 --name（默认 k_vault）对远程库执行 SQL，仅用于已确认的隔离空库；
+  先核对数据库名称与 ID 一致，不要在已有业务数据或已执行迁移的库重复回放。
 ────────────────────────────────────────────
 EOF

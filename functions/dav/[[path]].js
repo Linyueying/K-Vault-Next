@@ -1,3 +1,4 @@
+// @ts-check
 import { emitOperationalEvent } from '../utils/operational-events.js';
 /**
  * WebDAV **服务端** 路由（`/dav/*`）。
@@ -122,7 +123,11 @@ function xmlResponse(xml, status = 207) {
   });
 }
 
-/** 把业务错误码映射成 WebDAV 状态码。 */
+/**
+ * 把业务错误码映射成 WebDAV 状态码。未知代码仍走常规错误响应。
+ * @param {{code?:unknown, message?:string, retryAfter?:number}|null|undefined} error
+ * @returns {Response}
+ */
 function errorResponse(error) {
   const code = error?.code || '';
   const message = error?.message || 'WebDAV 操作失败。';
@@ -133,6 +138,7 @@ function errorResponse(error) {
   if (code === 'PAYLOAD_TOO_LARGE') return textResponse(message, 413);
   if (code === 'MOUNT_UNAVAILABLE') return textResponse(message, 503, { 'X-WebDAV-Mount': 'unavailable' });
   if (code === 'BAD_REQUEST') return textResponse(message, 400);
+  if (code === 'TG_RATE_LIMITED') return textResponse(message, 429, { 'Retry-After': String(error?.retryAfter || 5) });
   console.error('WebDAV request failed');
   return textResponse(message, 500);
 }
@@ -483,6 +489,7 @@ async function copyTree(env, sourcePath, destPath, overwrite, scoped) {
   const existed = destStat.type !== 'none';
 
   if (existed && !overwrite) {
+    /** @type {import('../utils/webdav-server.js').DavError} */
     const err = new Error('目标已存在。');
     err.code = 'PRECONDITION_FAILED';
     throw err;
@@ -491,6 +498,7 @@ async function copyTree(env, sourcePath, destPath, overwrite, scoped) {
   if (existed && destStat.type === 'folder') {
     // 允许合并进已存在的目录
   } else if (existed) {
+    /** @type {import('../utils/webdav-server.js').DavError} */
     const err = new Error('目标已存在但不是目录。');
     err.code = 'PRECONDITION_FAILED';
     throw err;

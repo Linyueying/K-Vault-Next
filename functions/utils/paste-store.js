@@ -1,3 +1,4 @@
+// @ts-check
 /**
  * Paste 存储层 —— D1 优先，KV 兜底。
  *
@@ -73,11 +74,16 @@ function normalizeExpiresIn(rawValue) {
   return parsed;
 }
 
+/** @typedef {import('./paste-d1.js').PasteRecord} PasteRecord */
+/** @param {Partial<PasteRecord>} [record] @param {number} [now] */
 function isExpired(record = {}, now = Date.now()) {
   const expiresAt = Number(record.expiresAt || 0);
   return Number.isFinite(expiresAt) && expiresAt > 0 && now > expiresAt;
 }
 
+/** Public metadata only: never expose passwordHash, passwordSalt or content.
+ * @param {Partial<PasteRecord>} [record]
+ */
 function summarize(record = {}) {
   return {
     id: record.id,
@@ -110,6 +116,7 @@ async function hashPassword(password, salt) {
   return sha256Hex(`${salt}:${password}`);
 }
 
+/** @param {string} id */
 function buildKey(id) {
   return `${PASTE_KEY_PREFIX}${id}`;
 }
@@ -133,6 +140,9 @@ async function generateUniquePasteId(env, maxAttempts = 10) {
   throw new Error('Failed to generate a unique paste id.');
 }
 
+/**
+ * @param {{content: string, language?: string, expiresIn?: number|string|null, password?: string}} input
+ */
 export async function createPaste(
   {
     content,
@@ -161,6 +171,7 @@ export async function createPaste(
   const passwordHash = normalizedPassword ? await hashPassword(normalizedPassword, passwordSalt) : null;
   const id = await generateUniquePasteId(env);
 
+  /** @type {PasteRecord} */
   const record = {
     id,
     content: normalizedContent,
@@ -250,7 +261,7 @@ export async function getPasteById(id, env, { password = '' } = {}) {
 /**
  * 密码校验 + 组装返回体。D1 与 KV 两条路共用，保证校验与响应逐字段一致。
  *
- * @param {object} record - 完整记录（含 passwordHash / passwordSalt / content）
+ * @param {PasteRecord} record - 完整记录（含 passwordHash / passwordSalt / content）
  * @param {string} password - 访问者提供的明文密码
  */
 async function finishPasteRead(record, password = '') {

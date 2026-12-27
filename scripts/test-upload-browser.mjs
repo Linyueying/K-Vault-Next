@@ -1,6 +1,7 @@
 // Required by the PR's Chromium job. Only loopback traffic is permitted. The
 // page and Pages handlers are real; KV, D1 and the R2 binding are test doubles.
 // The first attempt writes part 0 and leaves its other XHRs awaiting a reply.
+import { historicWorkspaceFixtureFile as workspaceFixtureFile, historicDocumentBytes } from './browser-workspace-fixture.mjs';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
@@ -10,6 +11,7 @@ import { extname, join } from 'node:path';
 import { Readable } from 'node:stream';
 import test from 'node:test';
 import { onRequestGet as authCheck } from '../functions/api/auth/check.js';
+import { onRequest as listFiles } from '../functions/api/manage/list.js';
 import { onRequestPost as init } from '../functions/api/chunked-upload/init.js';
 import { onRequestPost as chunk } from '../functions/api/chunked-upload/chunk.js';
 import { onRequestPost as complete } from '../functions/api/chunked-upload/complete.js';
@@ -20,8 +22,9 @@ const hash = buf => createHash('sha256').update(buf).digest('hex');
 const browserTest = { skip: !process.env.KVAULT_FIRST_PAINT_BROWSER, timeout: 90_000 };
 const types = {'.html':'text/html', '.js':'text/javascript', '.mjs':'text/javascript', '.css':'text/css',
   '.svg':'image/svg+xml', '.woff2':'font/woff2'};
-const routes = { '/api/auth/check': authCheck, '/api/chunked-upload/init': init,
-  '/api/chunked-upload/chunk': chunk, '/api/chunked-upload/complete': complete };
+const routes = { '/api/auth/check': authCheck, '/api/manage/list': listFiles, '/api/chunked-upload/init': init,
+  '/api/chunked-upload/chunk': chunk, '/api/chunked-upload/complete': complete,
+  '/api/manage/upload/init': init, '/api/manage/upload/chunk': chunk, '/api/manage/upload/complete': complete };
 
 function memoryKv() {
   const data = new Map();
@@ -139,14 +142,15 @@ async function workbench(t, mobile, names, folders = []) {
       if (!response.ok) errors.push(u.pathname + ' ' + response.status + ' ' + payload.toString());
       calls.set(handler,(calls.get(handler) || 0) + 1);
       res.writeHead(response.status, Object.fromEntries(response.headers)).end(payload);
-    } else if (req.method === 'GET' && (u.pathname === '/upload.html' || u.pathname.startsWith('/assets/'))) {
-      const body = await readFile(join(ROOT, u.pathname)).catch(() => null);
-      res.writeHead(body ? 200 : 404, {'Content-Type':types[extname(u.pathname)] || 'application/octet-stream'}).end(body);
+    } else if (req.method === 'GET' && (u.pathname === '/upload.html' || u.pathname === '/admin/files' || u.pathname.startsWith('/assets/'))) {
+      const path = workspaceFixtureFile(u.pathname);
+      const body = historicDocumentBytes(path) ?? await readFile(join(ROOT, path)).catch(() => null);
+      res.writeHead(body ? 200 : 404, {'Content-Type':types[extname(path)] || 'application/octet-stream'}).end(body);
     } else if (req.method === 'POST' && u.pathname === '/api/upload-metrics') {
       req.resume(); res.writeHead(204).end();
     } else {
       if (req.method !== 'GET') errors.push('Unexpected ' + req.method + ' ' + u.pathname);
-      res.writeHead(u.pathname === '/api/manage/folders' ? 200 : 404, {'Content-Type':'application/json'})
+      res.writeHead(['/api/manage/folders','/api/status'].includes(u.pathname) ? 200 : 404, {'Content-Type':'application/json'})
         .end(JSON.stringify({folders: u.pathname === '/api/manage/folders' ? folders : []}));
     }
   }
@@ -217,6 +221,21 @@ test('upload browser: pause an in-flight file and immediately resume the same se
   assertResumed(file,sessions);
   assert.deepEqual(await checkpoints(page),[]);
   assert.equal(calls.get(complete),1);
+  await page.evaluate(() => {
+    localStorage.setItem('adminFolderPath','old');
+    localStorage.setItem('filter','favorites');
+  });
+  const [admin] = await Promise.all([
+    page.waitForEvent('popup'),
+    page.getByRole('link',{name:'在文件管理中查看',exact:true}).click(),
+  ]);
+  await admin.waitForFunction(() => document.activeElement?.dataset.entryKey?.startsWith('file:r2:') &&
+    document.activeElement.textContent.includes('pause.bin'));
+  assert.equal(new URL(admin.url()).pathname,'/admin/files');
+  assert.equal(await admin.locator('[data-file-entry][aria-selected="true"]').count(),0);
+  assert.equal(await page.evaluate(() => localStorage.getItem('filter')),'favorites');
+  assert.match(page.url(), /upload\.html$/);
+  await admin.close();
   assert.deepEqual(errors,[]);
 });
 
@@ -251,6 +270,58 @@ test('upload browser: mobile refresh/reselect while another tab owns a different
   assertResumed(b,sessions);
   assert.deepEqual(await checkpoints(one),[]);
   assert.equal(calls.get(complete),2);
+  await one.close();
+  const [admin] = await Promise.all([
+    two.waitForEvent('popup'),
+    two.getByRole('link',{name:'在文件管理中查看',exact:true}).tap(),
+  ]);
+  await admin.waitForFunction(() => document.activeElement?.dataset.entryKey?.startsWith('file:r2:') &&
+    document.activeElement.textContent.includes('other.bin'));
+  await admin.close();
+  assert.deepEqual(errors,[]);
+});
+
+test('upload browser: batch results open their common destination without interrupting the workbench', browserTest, async t => {
+  const {files, open, start, errors, sessions, calls} = await workbench(t,true,['batch-a.bin','batch-b.bin']);
+  const page = await open();
+  for (const file of files) {
+    await start(page,file);
+    const task = page.locator('.task').filter({
+      has: page.locator('.task__name[title="' + file.name + '"]'),
+    });
+    const uploadId = [...sessions].find(([, session]) => session.file === file)?.[0];
+    assert.ok(uploadId, 'the upload must have its own server session');
+    assert.deepEqual(file.writes,[1], 'only the first part has a provider receipt');
+    assert.equal(file.completed,0);
+    await task.getByRole('button',{name:'暂停',exact:true}).tap();
+    // The button event must actually pause this file, not just complete the
+    // touch gesture. The original task/checkpoint must still be recoverable.
+    await task.locator('.task__status[title="已暂停"]').waitFor();
+    assert.deepEqual(await checkpoints(page),[uploadId]);
+    assert.equal(file.inits.length,1);
+    assert.equal(file.completed,0);
+    const resume = task.getByRole('button',{name:'继续上传',exact:true});
+    await resume.waitFor();
+    await resume.tap();
+    await result(page,file);
+    assertResumed(file,sessions);
+    assert.deepEqual(await checkpoints(page),[]);
+    // This is a sequential batch fixture: the result row appears before the
+    // success task's delayed removal. Observe that real removal before the
+    // next file, otherwise the queue may reflow under its mobile pause tap.
+    // The completed result must survive, as the destination check below
+    // verifies. This fixture does not model overlapping cleanup and input.
+    await task.waitFor({state:'detached'});
+  }
+  assert.equal(calls.get(complete),files.length);
+  const link = page.getByRole('link',{name:'打开目标文件夹',exact:true});
+  assert.match(await link.getAttribute('href'), /\?folder=$/);
+  const [admin] = await Promise.all([page.waitForEvent('popup'), link.tap()]);
+  await admin.locator('[data-file-entry]').filter({hasText:'batch-a.bin'}).waitFor();
+  await admin.locator('[data-file-entry]').filter({hasText:'batch-b.bin'}).waitFor();
+  assert.match(page.url(), /upload\.html$/);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),true);
+  await admin.close();
   assert.deepEqual(errors,[]);
 });
 
@@ -335,6 +406,7 @@ test('upload, Airdrop and collect render distinct file formats at desktop and ph
   const samples = [
     {name:'说明.PDF', mimeType:'application/octet-stream', family:'pdf'},
     {name:'备份.TAR.GZ', mimeType:'', family:'archive'},
+    {name:'安卓客户端.APK', mimeType:'application/octet-stream', family:'apk'},
     {name:'下载文件', mimeType:'application/octet-stream', family:'file'},
   ];
   const inputs = samples.map(({name,mimeType}) => ({name,mimeType,buffer:Buffer.from('icon fixture')}));
@@ -360,9 +432,9 @@ test('upload, Airdrop and collect render distinct file formats at desktop and ph
       if (path === '/api/manage/folders') return route.fulfill({json:{folders:[]}});
       if (path === '/api/manage/list') return route.fulfill({json:{keys:samples.map(({name,mimeType},i) =>
         ({name:'r2:cloud-'+i, metadata:{fileName:name,fileType:mimeType,fileSize:32}}))}});
-      if (path === '/api/airdrop/create') return route.fulfill({json:{code:'123456',senderToken:'synthetic',
+      if (path === '/api/airdrop/create') return route.fulfill({json:{ok:true,code:'123456',senderToken:'synthetic',
         expiresAt:Date.now()+120000}});
-      if (path === '/api/airdrop/status') return route.fulfill({json:{session:{status:'linked'}}});
+      if (path === '/api/airdrop/status') return route.fulfill({json:{ok:true,session:{status:'linked'}}});
       if (path === '/api/status') return route.fulfill({json:{r2:{configured:true}}});
       if (path === '/api/collect') return route.fulfill({json:{title:'示例文件收集',
         maxFileBytes:MiB, expiresAt:2000000000000}});
@@ -373,7 +445,8 @@ test('upload, Airdrop and collect render distinct file formats at desktop and ph
       }
       if (path === '/api/upload-metrics') return route.fulfill({status:204});
       if (path === '/upload.html' || path === '/collect.html' || path.startsWith('/assets/')) {
-        const body = await readFile(join(ROOT,path)).catch(() => null);
+        const logical=workspaceFixtureFile(path);
+        const body=historicDocumentBytes(logical) ?? await readFile(join(ROOT,logical)).catch(() => null);
         return route.fulfill({status:body ? 200 : 404, body:body ?? '',
           contentType:types[extname(path)] || 'application/octet-stream'});
       }
@@ -405,7 +478,7 @@ test('upload, Airdrop and collect render distinct file formats at desktop and ph
       await assertIcons(page.locator('.task'));
       receipt.resolve();
       await assertIcons(page.locator('.list--card .row'));
-      assert.equal(uploads,3);
+      assert.equal(uploads,samples.length);
       await page.getByRole('button',{name:'隔空投送',exact:true}).click();
       await page.getByRole('button',{name:/发送.*创建连接/}).click();
       await page.getByRole('button',{name:'从云端选取',exact:true}).click();

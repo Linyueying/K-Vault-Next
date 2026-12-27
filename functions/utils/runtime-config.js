@@ -383,7 +383,26 @@ export function parseOriginsFromString(raw) {
     .filter(Boolean);
 }
 
-/** 分片暂存后端归一化：非 r2/kv 一律回落 auto（有 R2 就用 R2） */
+/**
+ * These are config groups, not provider IDs or upload task states. A legacy
+ * metadata-write switch cannot select a storage adapter.
+ * @typedef {{chunkBackend: 'kv'|'r2'|'auto'}} UploadConfig
+ * @typedef {{telegramLiveEnabled: boolean}} DownloadConfig
+ * @typedef {{writeKvLegacy: boolean}} StorageConfig
+ * @typedef {{upload: UploadConfig, download: DownloadConfig, storage: StorageConfig}} TransferConfigs
+ * @typedef {{CHUNK_BACKEND?: unknown, KV_LEGACY_WRITE?: unknown, img_url?: {get?: (key: string, options: {type: 'json'}) => Promise<unknown>}}} ConfigReadEnv
+ */
+/**
+ * @template {object} T
+ * @typedef {{key: string, cache?: boolean, fromEnv: (env: ConfigReadEnv) => T,
+ *   normalize: (raw: Partial<Record<keyof T, unknown>>, base: T) => T}} TransferConfigGroup
+ */
+
+/**
+ * 分片暂存后端归一化：非 r2/kv 一律回落 auto（有 R2 就用 R2）。
+ * @param {unknown} raw
+ * @returns {UploadConfig['chunkBackend']}
+ */
 function normalizeChunkBackend(raw) {
   const mode = String(raw ?? '').trim().toLowerCase();
   return mode === 'kv' || mode === 'r2' ? mode : 'auto';
@@ -402,6 +421,9 @@ const GUEST_ENV_MAP = {
  * 环境变量只有字符串，KV 里却可能是真布尔。历史上 guest.enabled 用的是
  * `String(v) === 'true'`（即只认字面量 'true'），这里保持同样的严格度：
  * 不把 '1' / 'yes' 当 true，避免出现「写了 1 以为开了其实没开」。
+ * @param {unknown} value
+ * @param {boolean} fallback
+ * @returns {boolean}
  */
 function toBool(value, fallback) {
   if (typeof value === 'boolean') return value;
@@ -439,32 +461,33 @@ const GROUPS = {
         : base.allowedOrigins
     })
   },
-  upload: {
+  upload: /** @satisfies {TransferConfigGroup<UploadConfig>} */ ({
     key: 'config:upload',
     fromEnv: (env) => ({ chunkBackend: normalizeChunkBackend(env?.CHUNK_BACKEND) }),
     normalize: (raw, base) => ({
       chunkBackend: normalizeChunkBackend(raw?.chunkBackend ?? base?.chunkBackend)
     })
-  },
-  download: {
+  }),
+  download: /** @satisfies {TransferConfigGroup<DownloadConfig>} */ ({
     key: 'config:download',
     // 仅在决定是否提供/启动新实验任务时读取；不要用进程内旧值放行新任务。
     cache: false,
     fromEnv: () => ({ telegramLiveEnabled: false }),
     normalize: (raw) => ({ telegramLiveEnabled: raw?.telegramLiveEnabled === true })
-  },
-  storage: {
+  }),
+  storage: /** @satisfies {TransferConfigGroup<StorageConfig>} */ ({
     key: STORAGE_CONFIG_KEY,
     // 环境变量基线：缺省即 true（保持双写），只有显式写 'false' 才停写。
     fromEnv: (env) => ({
       writeKvLegacy: toBool(env?.KV_LEGACY_WRITE, true)
     }),
     normalize: (raw, base) => normalizeStorageConfig(raw, base)
-  },
+  }),
   branding: {
     key: BRANDING_CONFIG_KEY,
     // 环境变量基线：缺省即 K-Vault-NEXT。SITE_NAME 是站点对外显示名
     // （如原「一云」），SITE_TITLE 是浏览器标签标题。
+    /** @param {BrandingBaselineEnv|null} [env] @returns {BrandingDisplayConfig} */
     fromEnv: (env) => ({
       siteName: String(env?.SITE_NAME ?? '').trim() || 'K-Vault-NEXT',
       siteTitle: String(env?.SITE_TITLE ?? '').trim() || 'K-Vault-NEXT'
@@ -518,6 +541,7 @@ const GROUPS = {
     key: THUMB_CONFIG_KEY,
     // 环境变量基线。enabled 缺省 true（显式写 'false' 才关），与 airdrop
     // 组的「缺省开启」同源；理由见 DEFAULT_THUMB_ENABLED 上方注释。
+    /** @param {ThumbBaselineEnv|null} [env] @returns {ThumbConfig} */
     fromEnv: (env) => ({
       enabled: toBool(env?.THUMB_ENABLED, DEFAULT_THUMB_ENABLED),
       maxEdge: normalizeThumbMaxEdge(env?.THUMB_MAX_EDGE, DEFAULT_THUMB_MAX_EDGE),
@@ -578,11 +602,19 @@ export async function getSessionConfig(env) {
   return getRuntimeConfig(env, 'session');
 }
 
+/**
+ * @template T
+ * @param {unknown} val
+ * @param {number} maxLen
+ * @param {T} fallback
+ * @returns {string|T}
+ */
 function cleanShowText(val, maxLen, fallback) {
   const s = typeof val === 'string' ? val.trim() : '';
   return s ? s.slice(0, maxLen) : fallback;
 }
 
+/** @param {unknown} val */
 export function normalizeShowStyle(val, fallback = DEFAULT_SHOW_STYLE) {
   const s = typeof val === 'string' ? val.trim().toLowerCase() : '';
   return SHOW_STYLES.includes(s) ? s : fallback;
@@ -654,6 +686,9 @@ export function readGuestConfigFromEnv(env) {
  * `writeKvLegacy` 未传入时**保持 base 原值**（与 updateFileMetadataFields
  * 的「只改显式传入的字段」同源），这样后台只提交 `{storage:{writeKvLegacy}}`
  * 一个字段时不会顺手把未来新增的字段抹掉。
+ * @param {{writeKvLegacy?: unknown}|null|undefined} raw
+ * @param {StorageConfig|null} [fallback]
+ * @returns {StorageConfig}
  */
 export function normalizeStorageConfig(raw, fallback) {
   const base = fallback || { writeKvLegacy: true };
@@ -662,6 +697,9 @@ export function normalizeStorageConfig(raw, fallback) {
     writeKvLegacy: toBool(raw.writeKvLegacy, toBool(base.writeKvLegacy, true))
   };
 }
+
+/** @typedef {Readonly<{SITE_NAME?: unknown, SITE_TITLE?: unknown}>} BrandingBaselineEnv */
+/** @typedef {{siteName: string, siteTitle: string}} BrandingDisplayConfig */
 
 /**
  * 归一化站点品牌配置。
@@ -675,6 +713,7 @@ export function normalizeStorageConfig(raw, fallback) {
 export function normalizeBrandingConfig(raw, fallback) {
   const base = fallback || { siteName: 'K-Vault-NEXT', siteTitle: 'K-Vault-NEXT' };
   if (!raw || typeof raw !== 'object') return { ...base };
+  /** @param {unknown} v @param {unknown} d @returns {string} */
   const clean = (v, d) => {
     const s = typeof v === 'string' ? v.trim() : '';
     return s ? s.slice(0, 120) : (typeof d === 'string' && d.trim() ? d : 'K-Vault-NEXT');
@@ -685,12 +724,18 @@ export function normalizeBrandingConfig(raw, fallback) {
   };
 }
 
-/** 从环境变量读取存储策略（部署期设定的基线，缺省 true） */
+/** 从环境变量读取存储策略（部署期设定的基线，缺省 true）
+ * @param {ConfigReadEnv} env
+ * @returns {StorageConfig}
+ */
 export function readStorageConfigFromEnv(env) {
   return GROUPS.storage.fromEnv(env);
 }
 
-/** 从环境变量读取站点品牌（部署期设定的基线，缺省 K-Vault-NEXT） */
+/** 从环境变量读取站点品牌（部署期设定的基线，缺省 K-Vault-NEXT）
+ * @param {BrandingBaselineEnv|null} [env]
+ * @returns {BrandingDisplayConfig}
+ */
 export function readBrandingConfigFromEnv(env) {
   return GROUPS.branding.fromEnv(env);
 }
@@ -838,6 +883,9 @@ export function normalizeThumbBackend(raw) {
  *
  * 夹逼到 [64, 2048]：下界保证缩略图并非毫无意义的糊图，上界防止
  * 误填天文数字导致「缩略图比原图还大」。非法值回落 fallback。
+ * @param {unknown} raw
+ * @param {number} fallback
+ * @returns {number}
  */
 function normalizeThumbMaxEdge(raw, fallback) {
   const num = Math.round(Number(raw));
@@ -848,6 +896,9 @@ function normalizeThumbMaxEdge(raw, fallback) {
 /**
  * 归一化 webp 质量，夹逼到 [0.1, 1]。
  * 0.1 以下画质已无意义；1 表示无损编码（体积大但可用）。
+ * @param {unknown} raw
+ * @param {number} fallback
+ * @returns {number}
  */
 function normalizeThumbQuality(raw, fallback) {
   const num = Number(raw);
@@ -855,6 +906,8 @@ function normalizeThumbQuality(raw, fallback) {
   return Math.min(Math.max(num, 0.1), 1);
 }
 
+/** @typedef {Readonly<{THUMB_ENABLED?: unknown, THUMB_MAX_EDGE?: unknown,
+ * THUMB_QUALITY?: unknown, THUMB_BACKEND?: unknown}>} ThumbBaselineEnv */
 /** @typedef {{ enabled: boolean, maxEdge: number, quality: number, backend: ThumbBackend }} ThumbConfig */
 /** @typedef {Partial<Record<keyof ThumbConfig, unknown>>} RawThumbConfig */
 
@@ -923,7 +976,10 @@ export async function getMcpConfig(env) {
   return getRuntimeConfig(env, 'mcp');
 }
 
-/** 从环境变量读取缩略图配置（部署期基线） */
+/** 从环境变量读取缩略图配置（部署期基线）
+ * @param {ThumbBaselineEnv|null} [env]
+ * @returns {ThumbConfig}
+ */
 export function readThumbConfigFromEnv(env) {
   return GROUPS.thumb.fromEnv(env);
 }
@@ -975,9 +1031,22 @@ export async function getAirdropConfig(env) {
 }
 
 /**
+ * @template {keyof TransferConfigs} G
+ * @overload
+ * @param {ConfigReadEnv} env
+ * @param {G} group
+ * @returns {Promise<TransferConfigs[G] & {source: 'kv'|'env'}>}
+ */
+/**
+ * @overload
+ * @param {object} env
+ * @param {string} group
+ * @returns {Promise<object>}
+ */
+/**
  * 读取任意配置组：KV 覆盖 > 环境变量基线。
  *
- * @param {object} env - Pages 环境（需要 img_url KV 绑定）
+ * @param {ConfigReadEnv} env - Pages 环境（需要 img_url KV 绑定）
  * @param {string} group - 分组名（见 CONFIG_GROUPS）
  * @returns {Promise<object>} 配置值并附带 `source: 'kv' | 'env'`
  */
@@ -1117,12 +1186,16 @@ export async function getCorsConfigResolved(env) {
   return getRuntimeConfig(env, 'cors');
 }
 
-/** 分片上传暂存后端（含 source 标记） */
+/** 分片上传暂存后端（含 source 标记）
+ * @param {ConfigReadEnv} env
+ * @returns {Promise<UploadConfig & {source: 'kv'|'env'}>} */
 export async function getUploadConfigResolved(env) {
   return getRuntimeConfig(env, 'upload');
 }
 
-/** 存储回滚模式配置（含 source 标记） */
+/** 存储回滚模式配置（含 source 标记）
+ * @param {ConfigReadEnv} env
+ * @returns {Promise<StorageConfig & {source: 'kv'|'env'}>} */
 export async function getStorageConfigResolved(env) {
   return getRuntimeConfig(env, 'storage');
 }
@@ -1149,7 +1222,7 @@ export async function getShowConfigResolved(env) {
  * 多写一次 KV 只是浪费额度，而错误地停写会让文件记录只剩 D1 一份，
  * 属于「宁可保守」的取舍。
  *
- * @param {object} env
+ * @param {ConfigReadEnv} env
  * @returns {Promise<boolean>}
  */
 export async function shouldWriteKvLegacy(env) {
@@ -1174,7 +1247,7 @@ export async function shouldWriteKvLegacy(env) {
  * 希望一次性决定写不写；把「异步回源」和「同步判定」拆成两个函数，
  * 调用方就能显式表达自己的取舍（常见做法是 `?? await ...`）。
  *
- * @param {object} env
+ * @param {ConfigReadEnv} env
  * @returns {boolean|null}
  */
 export function shouldWriteKvLegacySync(env) {

@@ -1,7 +1,9 @@
+// @ts-check
+/// <reference path="../../types/workspace-classic.d.ts" />
 (function () {
   "use strict";
 
-  const panel = document.querySelector("[data-direct-download]");
+  const panel = /** @type {HTMLElement|null} */ (document.querySelector("[data-direct-download]"));
   const { KVault } = window;
   if (!panel || !KVault) return;
 
@@ -15,21 +17,21 @@
     icon.replaceChildren(glyph);
   }
   const fileSize = Number(panel.dataset.fileSize);
-  const progress = element("progress");
+  const progress = /** @type {HTMLProgressElement|null} */ (element("progress"));
   const fill = element("fill");
   const percentage = element("percent");
   const bytes = element("bytes");
   const detail = element("detail");
   const status = element("status");
-  const start = element("start");
+  const start = /** @type {HTMLButtonElement|null} */ (element("start"));
   const startLabel = element("start-label");
-  const browserSave = element("browser-save");
-  const live = element("live");
+  const browserSave = /** @type {HTMLButtonElement|null} */ (element("browser-save"));
+  const live = /** @type {HTMLButtonElement|null} */ (element("live"));
   const liveNote = element("live-note");
   const liveCounts = element("live-counts");
-  const pause = element("pause");
+  const pause = /** @type {HTMLButtonElement|null} */ (element("pause"));
   const pauseLabel = element("pause-label");
-  const cancel = element("cancel");
+  const cancel = /** @type {HTMLButtonElement|null} */ (element("cancel"));
   const feedback = element("feedback");
   const feedbackTitle = element("feedback-title");
   const feedbackMessage = element("feedback-message");
@@ -284,8 +286,9 @@
         onProgress: updateProgress,
       });
       if (outcome.kind === "guided") return;
-      if (outcome.method === "telegram-live") {
-        const feedback = outcome.feedback || {};
+      if ("method" in outcome && outcome.method === "telegram-live") {
+        /** @type {Partial<KVaultDownloadFeedback>} */
+        const feedback = ("feedback" in outcome && outcome.feedback) || {};
         const otherMethod = canSave ? "可点击下方常规下载按钮，另行开始。" : browserHint;
         if (canSave) setText(startLabel, canChooseFile && needsStorage ? "选择保存位置（常规下载）" : "使用常规下载");
         if (outcome.kind === "handed-off") {
@@ -297,7 +300,7 @@
           showFeedback("notice", "浏览器已接收全部文件内容", "此页无法确认最终是否写入磁盘，现在可以关闭此页。");
         } else if (outcome.kind === "live-unavailable") {
           resultPhase = "unavailable";
-          if (outcome.error?.reason === "disabled") offerLive = false;
+          if (outcome.error && typeof outcome.error === "object" && "reason" in outcome.error && outcome.error.reason === "disabled") offerLive = false;
           showStatus(feedback.message || "流式下载不可用");
           showFeedback("notice", "未启动浏览器下载", otherMethod, { offerCopy: !canSave });
         } else if (outcome.kind === "cancelled") {
@@ -335,7 +338,7 @@
         setText(startLabel, startText);
       } else {
         resultPhase = "error";
-        const message = outcome.feedback?.message || outcome.message || "下载未开始";
+        const message = ("feedback" in outcome && outcome.feedback?.message) || ("message" in outcome && outcome.message) || "下载未开始";
         const id = /\s*·\s*下载编号 ([a-f0-9-]{36})$/i.exec(message);
         showStatus("下载失败", "重新下载会从头开始。");
         showFeedback("error", "下载失败", (id ? message.slice(0, id.index) : message) +

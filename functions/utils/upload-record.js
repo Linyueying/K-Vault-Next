@@ -2,6 +2,7 @@
 import { recordStorageNode } from './storage-location.js';
 import { putKvFileMetadata, putRecordIndex } from './file-record.js';
 import { isD1Required } from './d1-authority.js';
+import { isD1Enabled } from './metadata-d1.js';
 import { applyShareOptions, buildShareSummary, hasShareOptions } from './share-options.js';
 
 /** @typedef {import('./metadata-d1.js').FileMetadata} FileMetadata */
@@ -21,22 +22,43 @@ import { applyShareOptions, buildShareSummary, hasShareOptions } from './share-o
  * @typedef {(env: any, key: string, metadata: FileMetadata) => Promise<ReturnType<typeof buildShareSummary>>} UploadRecordWriter
  */
 
+/** A bound D1 must confirm publication before any optional legacy mirror.
+ * @param {any} env - Pages runtime bindings
+ * @param {string} key
+ * @param {FileMetadata} metadata
+ * @returns {Promise<boolean>} True when D1 registration was confirmed.
+ */
+async function registerBoundRecord(env, key, metadata) {
+  if (!isD1Enabled(env)) return false;
+  const result = await putRecordIndex(env, key, { metadata });
+  if (!result?.ok) throw new Error('文件元数据未登记。');
+  return true;
+}
+
 /**
- * Persist upload metadata: KV record (or D1 when required) plus the record index.
+ * Persist upload metadata: confirm D1 first when bound; retain legacy no-D1 writes.
  *
  * @param {any} env - Pages environment (needs the `img_url` KV binding and `DB`)
  * @param {string} key - Storage key of the file
  * @param {FileMetadata} metadata - File metadata to store
+ * @param {{requireRegistered?: boolean}} [options] - Also require actual KV registration on the old no-D1 path
  * @returns {Promise<void>}
  */
-export async function persistUploadMetadata(env, key, metadata) {
+export async function persistUploadMetadata(env, key, metadata, { requireRegistered = false } = {}) {
   recordStorageNode(env, metadata);
+  const indexed = await registerBoundRecord(env, key, metadata);
+  let writtenToKv = false;
   if (metadata.storageType === 'telegram') {
-    if (!await isD1Required(env)) await env.img_url.put(key, '', { metadata });
+    if (!await isD1Required(env)) {
+      await env.img_url.put(key, '', { metadata });
+      writtenToKv = true;
+    }
   } else {
-    await putKvFileMetadata(env, key, metadata);
+    writtenToKv = await putKvFileMetadata(env, key, metadata);
   }
-  await putRecordIndex(env, key, { metadata });
+  if (indexed) return;
+  const result = await putRecordIndex(env, key, { metadata });
+  if (requireRegistered && !writtenToKv && !result?.ok) throw new Error('文件元数据未登记。');
 }
 
 // URL imports historically respect the KV mirror switch even for Telegram.
@@ -46,17 +68,22 @@ export async function persistUploadMetadata(env, key, metadata) {
  * @param {any} env - Pages environment (needs the `img_url` KV binding)
  * @param {string} key - Storage key of the file
  * @param {FileMetadata} metadata - File metadata to store
+ * @param {{requireRegistered?: boolean}} [options]
  * @returns {Promise<void>}
  */
-export async function persistMirrorMetadata(env, key, metadata) {
+export async function persistMirrorMetadata(env, key, metadata, { requireRegistered = false } = {}) {
   recordStorageNode(env, metadata);
+  const indexed = await registerBoundRecord(env, key, metadata);
+  let writtenToKv;
   if (metadata.telegramChunked) {
     const { telegramChunks, ...index } = metadata;
-    await putKvFileMetadata(env, key, index, JSON.stringify(metadata));
+    writtenToKv = await putKvFileMetadata(env, key, index, JSON.stringify(metadata));
   } else {
-    await putKvFileMetadata(env, key, metadata);
+    writtenToKv = await putKvFileMetadata(env, key, metadata);
   }
-  await putRecordIndex(env, key, { metadata });
+  if (indexed) return;
+  const result = await putRecordIndex(env, key, { metadata });
+  if (requireRegistered && !writtenToKv && !result?.ok) throw new Error('文件元数据未登记。');
 }
 
 // Register protection with the file on its first write. The storage key here is

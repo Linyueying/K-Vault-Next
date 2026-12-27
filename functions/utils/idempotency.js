@@ -1,5 +1,25 @@
+// @ts-check
 import { d1Unavailable, isD1Required } from './d1-authority.js';
-import { changedCount } from './d1-result.js';
+
+/** @typedef {import('./d1-result.js').D1ChangeResult & {success?: boolean}} IdemD1Result */
+/** @typedef {{bind: (...values: (string|number|null)[]) => IdemStatement, run: () => Promise<IdemD1Result>,
+ *   first: <Row = Record<string, unknown>>() => Promise<Row|null>}} IdemStatement */
+/** @typedef {{ DB?: { prepare: (sql: string) => IdemStatement }, KVAULT_REQUIRE_D1?: string,
+ *   img_url?: {get: <Value = unknown>(key: string, options?: string|{type:'json'}) => Promise<Value|null>,
+ *   put: (key: string, value: string, options: {expirationTtl: number}) => Promise<unknown>,
+ *   delete: (key: string) => Promise<unknown>} }} IdempotencyEnv */
+/** @typedef {{request_hash: string, state: string, status: number|null,
+ *   response_json: string|null, updated_at: number, expires_at: number}} D1Snapshot */
+/** @typedef {{requestHash?: string, state?: string, status?: number|null, body?: unknown,
+ *   updatedAt?: number, expiresAt?: number}} KvSnapshot */
+/** Missing/empty key or requestHash disables the operation before any write.
+ * @typedef {{tokenId?: string, key?: string, requestHash?: string, now?: number}} BeginOptions */
+/** @typedef {BeginOptions & {status?: number, body?: unknown, lease?: number|null}} CompleteOptions */
+/** @typedef {Omit<BeginOptions, 'now'> & {lease?: number|null}} ReleaseOptions */
+/** Only an acquired reservation carries a lease; only a replay carries a snapshot.
+ * @typedef {{state:'acquired', backend:'d1'|'kv', lease:number} |
+ *   {state:'disabled', backend:'none'} | {state:'conflict'|'processing', backend:'d1'|'kv'} |
+ *   {state:'completed', backend:'d1'|'kv', status:number, body:unknown}} BeginResult */
 
 export const IDEMPOTENCY_TTL_SECONDS = 24 * 60 * 60;
 export const PROCESSING_STALE_MS = 15 * 60 * 1000;
@@ -46,6 +66,9 @@ async function kvStoreKey(tokenId, key) {
   return `${KV_KEY_PREFIX}${await sha256Hex(`${String(tokenId)}\0${String(key)}`)}`;
 }
 
+/** @param {{response_json?: string|null, body?: unknown, status?: number|null}} row
+ * @param {'d1'|'kv'} backend
+ * @returns {Extract<BeginResult, {state:'completed'}>} */
 function completedResult(row, backend) {
   let body = null;
   try {
@@ -61,13 +84,16 @@ function completedResult(row, backend) {
   };
 }
 
-/** Ensure the standalone table exists; the migration remains the production source of truth. */
+/** Ensure the standalone table exists; the migration remains the production source of truth.
+ * @param {Pick<IdempotencyEnv,'DB'>} env
+ * @returns {Promise<boolean>} */
 export async function ensureSchema(env) {
   if (!hasD1(env)) return false;
   await env.DB.prepare(CREATE_TABLE_SQL).run();
   return true;
 }
 
+/** @param {IdempotencyEnv} env @param {string} tokenId @param {string} key @returns {Promise<D1Snapshot|null>} */
 async function selectD1(env, tokenId, key) {
   return env.DB.prepare(`
     SELECT token_id, idem_key, request_hash, state, status, response_json,
@@ -75,6 +101,16 @@ async function selectD1(env, tokenId, key) {
     FROM api_idempotency
     WHERE token_id = ? AND idem_key = ?
   `).bind(tokenId, key).first();
+}
+
+// An ambiguous change receipt cannot prove acquisition, completion, or
+// release of an idempotency lease. D1's actual run() confirms success and
+// the count of changed rows; only a confirmed zero is an atomic miss.
+/** @param {IdemD1Result|null|undefined} result @returns {number} */
+function confirmedChangeCount(result) {
+  const changes = result?.meta?.changes;
+  if (result?.success !== true || (changes !== 0 && changes !== 1)) throw d1Unavailable();
+  return changes;
 }
 
 async function insertD1(env, tokenId, key, requestHash, now) {
@@ -85,9 +121,11 @@ async function insertD1(env, tokenId, key, requestHash, now) {
     ) VALUES (?, ?, ?, 'processing', NULL, NULL, ?, ?, ?)
     ON CONFLICT(token_id, idem_key) DO NOTHING
   `).bind(tokenId, key, requestHash, now, now, now + TTL_MS).run();
-  return changedCount(result) === 1;
+  return confirmedChangeCount(result) === 1;
 }
 
+/** @param {IdempotencyEnv} env @param {string} tokenId @param {string} key @param {string} requestHash
+ * @param {number} now @param {number} [staleAfter] @returns {Promise<BeginResult>} */
 async function beginD1(env, tokenId, key, requestHash, now, staleAfter = PROCESSING_STALE_MS) {
   // Each retry follows a lost conditional takeover/delete, never a blind retry.
   for (let attempt = 0; attempt < 4; attempt += 1) {
@@ -107,10 +145,11 @@ async function beginD1(env, tokenId, key, requestHash, now, staleAfter = PROCESS
       }
 
       // Expired snapshots no longer reserve the key. Only one racer can delete it.
-      await env.DB.prepare(`
+      const expired = await env.DB.prepare(`
         DELETE FROM api_idempotency
         WHERE token_id = ? AND idem_key = ? AND state = 'completed' AND expires_at <= ?
       `).bind(tokenId, key, now).run();
+      confirmedChangeCount(expired);
       continue;
     }
 
@@ -138,7 +177,7 @@ async function beginD1(env, tokenId, key, requestHash, now, staleAfter = PROCESS
       requestHash, now, lease, now + TTL_MS,
       tokenId, key, requestHash, updatedAt
     ).run();
-    if (changedCount(takeover) === 1) {
+    if (confirmedChangeCount(takeover) === 1) {
       return { state: 'acquired', backend: 'd1', lease };
     }
   }
@@ -146,7 +185,9 @@ async function beginD1(env, tokenId, key, requestHash, now, staleAfter = PROCESS
   return { state: 'processing', backend: 'd1' };
 }
 
+/** @param {IdempotencyEnv} env @param {string} storeKey @returns {Promise<KvSnapshot|null>} */
 async function readKv(env, storeKey) {
+  /** @type {KvSnapshot|string|null} */
   const value = await env.img_url.get(storeKey, { type: 'json' });
   if (!value) return null;
   if (typeof value === 'string') {
@@ -155,6 +196,8 @@ async function readKv(env, storeKey) {
   return value;
 }
 
+/** @param {IdempotencyEnv} env @param {string} tokenId @param {string} key @param {string} requestHash
+ * @param {number} now @returns {Promise<BeginResult>} */
 async function beginKv(env, tokenId, key, requestHash, now) {
   if (!hasKv(env)) return { state: 'disabled', backend: 'none' };
   try {
@@ -192,8 +235,9 @@ async function beginKv(env, tokenId, key, requestHash, now) {
 
 /**
  * Atomically acquire an idempotency key, or return its current conflict/replay state.
- * @returns {Promise<{state:'acquired'|'completed'|'conflict'|'processing'|'disabled',
- *   backend:string, lease?:number, status?:number, body?:any}>}
+ * @param {IdempotencyEnv} env
+ * @param {BeginOptions} [options]
+ * @returns {Promise<BeginResult>}
  */
 export async function begin(env, { tokenId = 'anon', key, requestHash, now } = {}) {
   if (!key || !requestHash) return { state: 'disabled', backend: 'none' };
@@ -207,7 +251,8 @@ export async function begin(env, { tokenId = 'anon', key, requestHash, now } = {
       await ensureSchema(env);
       return await beginD1(env, normalizedToken, normalizedKey, normalizedHash, at);
     } catch (error) {
-      console.warn('idempotency D1 begin failed; using KV:', error?.message || error);
+      console.warn('idempotency D1 begin failed:', error?.message || error);
+      throw d1Unavailable();
     }
   }
   if (await isD1Required(env)) throw d1Unavailable();
@@ -216,8 +261,9 @@ export async function begin(env, { tokenId = 'anon', key, requestHash, now } = {
 
 async function completeD1(env, tokenId, key, requestHash, status, body, lease, now) {
   const leaseClause = lease == null ? '' : ' AND updated_at = ?';
+  const responseJson = JSON.stringify(body ?? null);
   const params = [
-    status, JSON.stringify(body ?? null), now, now + TTL_MS,
+    status, responseJson, now, now + TTL_MS,
     tokenId, key, requestHash,
   ];
   if (lease != null) params.push(lease);
@@ -226,10 +272,14 @@ async function completeD1(env, tokenId, key, requestHash, status, body, lease, n
     SET state = 'completed', status = ?, response_json = ?, updated_at = ?, expires_at = ?
     WHERE token_id = ? AND idem_key = ? AND request_hash = ? AND state = 'processing'${leaseClause}
   `).bind(...params).run();
-  if (changedCount(result) === 1) return { ok: true, state: 'completed', backend: 'd1' };
+  if (confirmedChangeCount(result) === 1) return { ok: true, state: 'completed', backend: 'd1' };
 
   const row = await selectD1(env, tokenId, key);
-  if (row?.state === 'completed' && row.request_hash === requestHash) {
+  // A completed row proves this call's exact receipt only if the stored
+  // response matches. A stale owner cannot advertise a different result
+  // simply because another owner has completed the same request hash.
+  if (row?.state === 'completed' && row.request_hash === requestHash &&
+      row.status === status && row.response_json === responseJson) {
     return { ok: true, state: 'completed', backend: 'd1' };
   }
   return {
@@ -269,7 +319,10 @@ async function completeKv(env, tokenId, key, requestHash, status, body, lease, n
   }
 }
 
-/** Save the exact successful response body for 24-hour replay. */
+/** Save the exact successful response body for 24-hour replay.
+ * @param {IdempotencyEnv} env
+ * @param {CompleteOptions} [options]
+ */
 export async function complete(env, {
   tokenId = 'anon', key, requestHash, status = 200, body, lease, now,
 } = {}) {
@@ -288,7 +341,8 @@ export async function complete(env, {
         normalizedStatus, body, lease, at
       );
     } catch (error) {
-      console.warn('idempotency D1 complete failed; using KV:', error?.message || error);
+      console.warn('idempotency D1 complete failed:', error?.message || error);
+      throw d1Unavailable();
     }
   }
   if (await isD1Required(env)) throw d1Unavailable();
@@ -307,7 +361,7 @@ async function releaseD1(env, tokenId, key, requestHash, lease) {
     WHERE token_id = ? AND idem_key = ? AND request_hash = ?
       AND state = 'processing'${leaseClause}
   `).bind(...params).run();
-  return { ok: changedCount(result) === 1, state: 'released', backend: 'd1' };
+  return { ok: confirmedChangeCount(result) === 1, state: 'released', backend: 'd1' };
 }
 
 async function releaseKv(env, tokenId, key, requestHash, lease) {
@@ -329,7 +383,10 @@ async function releaseKv(env, tokenId, key, requestHash, lease) {
   }
 }
 
-/** Release only the caller's processing lease so a failed upload can be retried. */
+/** Release only the caller's processing lease so a failed upload can be retried.
+ * @param {IdempotencyEnv} env
+ * @param {ReleaseOptions} [options]
+ */
 export async function release(env, { tokenId = 'anon', key, requestHash, lease } = {}) {
   if (!key || !requestHash) return { ok: false, state: 'disabled', backend: 'none' };
   const normalizedToken = String(tokenId || 'anon');
@@ -341,7 +398,8 @@ export async function release(env, { tokenId = 'anon', key, requestHash, lease }
       await ensureSchema(env);
       return await releaseD1(env, normalizedToken, normalizedKey, normalizedHash, lease);
     } catch (error) {
-      console.warn('idempotency D1 release failed; using KV:', error?.message || error);
+      console.warn('idempotency D1 release failed:', error?.message || error);
+      throw d1Unavailable();
     }
   }
   if (await isD1Required(env)) throw d1Unavailable();

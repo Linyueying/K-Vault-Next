@@ -1,9 +1,12 @@
 ﻿// @ts-check
 import { parseSignedTelegramFileId } from '../../utils/telegram.js';
 import { getRecordWithKey as findRecordWithKey } from '../../utils/file-record.js';
+import { d1Unavailable } from '../../utils/d1-authority.js';
+import { emitOperationalEvent } from '../../utils/operational-events.js';
 import { checkAuthentication, isAuthRequired } from '../../utils/auth.js';
 import { resolveCorsHeaders, handleApiPreflight } from '../../utils/cors.js';
-import { buildShareRecord, hasActiveShare, verifySharePassword } from '../../utils/share-options.js';
+import { checkFilePassword } from '../../utils/public-share-password.js';
+import { buildShareRecord, hasActiveShare } from '../../utils/share-options.js';
 
 /** @typedef {import('../../utils/metadata-d1.js').FileMetadata} FileMetadata */
 
@@ -179,6 +182,12 @@ export async function onRequest(context) {
 
     return jsonResponse(body, 200, cors);
   } catch (error) {
+    if (error?.code === 'D1_UNAVAILABLE') {
+      emitOperationalEvent('d1_unavailable', 'request');
+      return jsonResponse({ error: 'D1_UNAVAILABLE', message: d1Unavailable().message }, 503, {
+        ...cors, 'Retry-After': '30',
+      });
+    }
     // 细节只在服务端留痕。回显 error.message 会把源码路径、KV/D1 内部报错
     // 甚至上游凭据片段递给匿名调用方。
     console.error('Error fetching file info:', error);
@@ -219,7 +228,15 @@ async function evaluateShareAccess(env, metadata, kvKey, request, cors = {}) {
     password = request.headers.get('X-Share-Password') || '';
   }
 
-  const passwordState = await verifySharePassword(metadata, password);
+  // Use the resolved record key, not the incoming ID: public entry points share one cooldown.
+  const { state: passwordState, retryAfter } = await checkFilePassword(request, kvKey, metadata, password);
+  if (passwordState === 'locked') {
+    return jsonResponse({
+      error: 'SHARE_PASSWORD_RATE_LIMITED',
+      message: '密码错误次数过多，请稍后重试。',
+      passwordProtected: true,
+    }, 429, { ...cors, 'Retry-After': retryAfter });
+  }
   if (passwordState === 'missing') {
     return jsonResponse({ error: 'SHARE_PASSWORD_REQUIRED', passwordProtected: true }, 401, cors);
   }

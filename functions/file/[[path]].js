@@ -1,5 +1,10 @@
+// @ts-check
+import { BUNDLE_MEMBER_PREFIX } from '../utils/bundle-visitor.js';
+import { serveBundleMember } from '../utils/file-delivery/bundle.js';
 import { collectTelegramEnv } from '../utils/collect-telegram-storage.js';
 import { withDownloadLength } from '../utils/download-length.js';
+import { d1Unavailable } from '../utils/d1-authority.js';
+import { emitOperationalEvent } from '../utils/operational-events.js';
 import { getRuntimeConfig } from '../utils/runtime-config.js';
 import { parseSignedTelegramFileId, readTelegramManifest } from '../utils/telegram.js';
 import { getRecordWithKey, verifyBundleAccess, verifyShareAccess } from '../utils/file-delivery/access.js';
@@ -62,10 +67,32 @@ export {
 } from '../utils/file-delivery/telegram-origin.js';
 
 /** Serve file data or its browser download page. */
+/** Preserve the historical length comparison on untrusted JSON without treating
+ * a malformed value as a validated Telegram part list. @param {unknown} manifest */
+function exceedsTelegramRangeSpan(manifest) {
+  if (typeof manifest === 'string') return manifest.length > TG_DOWNLOAD_MAX_CHUNKS;
+  return manifest !== null && typeof manifest === 'object' && 'length' in manifest &&
+    Number(manifest.length) > TG_DOWNLOAD_MAX_CHUNKS;
+}
 export async function onRequest(context) {
+  let path = requestFileId(context);
+  try { path = decodeURIComponent(path); } catch { /* ordinary route handles malformed IDs */ }
+  if (path.startsWith(BUNDLE_MEMBER_PREFIX)) {
+    return serveBundleMember(context.env,context.request,path,(hit,request) => {
+      // Keep the real, opaque request URL for browser downloads/ranges, but route using the server-resolved record.
+      const scoped = {...context,request,params:{...context.params,path:hit.kvKey},__kvBundleAccess:true,
+        waitUntil:typeof context.waitUntil === 'function' ? work => context.waitUntil(work) : undefined};
+      return deliver(scoped,hit);
+    });
+  }
+  return deliver(context);
+}
+
+/** @param {Parameters<typeof onRequest>[0]} context @param {import('../utils/file-record.js').FileLookup|null} [bundleMember] */
+async function deliver(context,bundleMember = null) {
   const startedAt = Date.now();
 
-  const response = await handleRequest(context);
+  const response = await handleRequest(context,bundleMember);
   if (context.__kvDownloadPage) {
     flushBackground(context);
     return response;
@@ -92,7 +119,7 @@ export async function onRequest(context) {
   });
 }
 
-async function handleRequest(context) {
+async function handleRequest(context,bundleMember) {
   const { request, env, params } = context;
 
   if (request.method === 'OPTIONS') return handleOptions();
@@ -108,7 +135,7 @@ async function handleRequest(context) {
     }
 
     try {
-      fileId = decodeURIComponent(fileId);
+      if (!bundleMember) fileId = decodeURIComponent(fileId);
     } catch (e) {}
 
     if (/^(?:r2:)?__kvault_internal\//.test(fileId)) return errorResponse('File not found', 404);
@@ -118,7 +145,7 @@ async function handleRequest(context) {
 
     // 合集成员链接（`?b=<slug>`）先过合集这道闸门。放在最前面是因为合集
     // 自带密码与独立配额：过期/超次/密码不对时，没必要再去读文件元数据。
-    const bundleAccess = await verifyBundleAccess(context);
+    const bundleAccess = bundleMember ? {response:null,slug:''} : await verifyBundleAccess(context);
     if (bundleAccess.response) return bundleAccess.response;
     // 合集成员文件：受合集自身的密码与配额保护，公共缓存必须让路
     if (bundleAccess?.slug) context.__kvBundleAccess = true;
@@ -127,7 +154,7 @@ async function handleRequest(context) {
     const previewDescription = request.method === 'HEAD' &&
       new URL(request.url).searchParams.get('preview') === '1' && !isExplicitDownload(request);
     const metadataStarted = Date.now();
-    const signedTelegramMeta = await parseSignedTelegramFileId(fileId, env);
+    const signedTelegramMeta = bundleMember ? null : await parseSignedTelegramFileId(fileId, env);
     if (signedTelegramMeta) {
       // 签名直链自带有效期，同样不进公共缓存
       context.__kvSignedLink = true;
@@ -169,7 +196,7 @@ async function handleRequest(context) {
     }
 
     // A cross-isolate cached record cannot authorize bytes after a D1 trash claim.
-    const recordResult = await getRecordWithKey(env, fileId, {
+    const recordResult = bundleMember || await getRecordWithKey(env, fileId, {
       background, fresh: true, strictIndex: true,
     });
     context.__kvMetadataMs = Date.now() - metadataStarted;
@@ -187,12 +214,12 @@ async function handleRequest(context) {
 
     const fullTelegramDownload = request.method === 'GET' && !request.headers.has('Range') &&
       record?.metadata?.telegramChunked === true &&
-      record.metadata.telegramChunks?.length > TG_DOWNLOAD_MAX_CHUNKS &&
+      exceedsTelegramRangeSpan(record.metadata.telegramChunks) &&
       inferStorageType(fileId, record.metadata) === 'telegram';
     const downloadPage = fullTelegramDownload && isBrowserFileNavigation(request);
 
     let shareAccess = null;
-    if (record?.metadata) {
+    if (record?.metadata && !bundleMember) {
       shareAccess = await verifyShareAccess(context, record.metadata, kvKey);
       if (shareAccess?.response) {
         return shareAccess.response;
@@ -297,6 +324,12 @@ async function handleRequest(context) {
 
     return response;
   } catch (error) {
+    // A fresh authoritative read may fail after the deployment guard passed.
+    // It is a database outage, not a provider error or a missing file.
+    if (error?.code === 'D1_UNAVAILABLE') {
+      emitOperationalEvent('d1_unavailable', 'request');
+      return errorResponse(d1Unavailable().message, 503, { 'Retry-After': '30' });
+    }
     if (isTelegramSubrequestLimit(error)) {
       console.warn('File route subrequest limit reached', { ray: readDownloadRay(request) });
       return errorResponse('Worker request budget exhausted', 503, { 'Retry-After': '2' });

@@ -1,3 +1,4 @@
+// @ts-check
 import { STORAGE_MODES as VALID_STORAGE_TYPES } from '../../utils/storage-capabilities.js';
 import { checkAuthentication } from '../../utils/auth.js';
 import { MAX_TOTAL_CHUNKS } from '../../utils/chunk-limits.js';
@@ -17,6 +18,7 @@ import {
 } from '../../utils/upload-completion/contract.js';
 import { replayR2Completion, replayExpiredTask } from '../../utils/upload-completion/replay.js';
 import { prepareR2Publication } from '../../utils/upload-completion/native-r2.js';
+import { r2ReceiptUnavailable } from '../../utils/r2-upload-part.js';
 import { prepareNativeS3Publication } from '../../utils/upload-completion/native-s3.js';
 import { prepareTelegramManifest } from '../../utils/upload-completion/telegram-manifest.js';
 import { prepareStagedPublication } from '../../utils/upload-completion/staged.js';
@@ -179,7 +181,7 @@ async function handleUploadRequest(context) {
       if (!releaseTelegramTask) {
         return jsonResponse({ error: '任务正在处理，请重试', code: 'TG_TASK_BUSY', retryable: true }, 503);
       }
-      prepared = await prepareTelegramManifest(context, job);
+      prepared = await prepareTelegramManifest(context, { ...job, taskData });
     } else {
       prepared = await prepareStagedPublication(context, job);
     }
@@ -193,7 +195,7 @@ async function handleUploadRequest(context) {
     // A receipt/index read can fail before we have even checked ownership.
     // Only the explicit, verified provider failures above can abandon an R2 session.
     if (releaseR2Task || isFencedR2Id(uploadId) || taskData?.storageMode === 'r2') {
-      return jsonResponse({ error: 'R2 完成状态暂时无法确认，请重试', code: 'R2_COMPLETE_RETRY', retryable: true }, 503);
+      return r2ReceiptUnavailable('complete');
     }
     if (rollback.file) await discardUncommittedObject(env, rollback);
 

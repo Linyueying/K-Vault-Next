@@ -267,6 +267,26 @@ function legacyOrdinaryFileId(row, metadata) {
 }
 
 /**
+ * Whether the protected D1 row identifies a Telegram source strongly enough to
+ * offer the existing move operation. This is local metadata, not a live probe.
+ * Never infer Telegram merely from KV storage, an ambiguous key or missing metadata.
+ * @param {TelegramRow} row @returns {boolean}
+ */
+export function hasTelegramMigrationLocator(row) {
+  if (!['telegram', 'kv'].includes(row.storage) || !isFileSize(row.file_size)) return false;
+  let metadata = {};
+  if (row.storage_extra !== null && row.storage_extra !== undefined) {
+    if (typeof row.storage_extra !== 'string' || row.storage_extra.length > MAX_INDEX_BYTES) return false;
+    try { metadata = JSON.parse(row.storage_extra); } catch { return false; }
+  }
+  if (!object(metadata)) return false;
+  if (metadata.telegramChunked === true) return 'parts' in sampleParts(metadata, row.file_size);
+  if (metadata.telegramChunks != null) return false;
+  const locator = Object.hasOwn(metadata, 'telegramFileId') ? metadata.telegramFileId : legacyOrdinaryFileId(row, metadata);
+  return isFileId(locator);
+}
+
+/**
  * A fresh Telegram metadata check. Never use media, caches, alternate credentials, D1/KV
  * or create new requests from a returned path. Telegram rejection does not
  * distinguish missing files from access, Bot identity or provider failure.

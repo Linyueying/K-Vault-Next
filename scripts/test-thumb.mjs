@@ -17,6 +17,9 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import { makeMigratedEnv } from './test-utils.mjs';
+import { requireOperationalD1 } from '../functions/utils/d1-authority.js';
+import { registerFileRecord } from '../functions/utils/file-record.js';
 
 import {
   putThumb,
@@ -30,6 +33,7 @@ import {
   THUMB_D1_TABLE,
 } from '../functions/utils/thumb-store.js';
 import { saveRuntimeConfig } from '../functions/utils/runtime-config.js';
+import { onRequest as serveThumb } from '../functions/thumb/[[path]].js';
 import { validateThumb } from '../functions/api/manage/settings.js';
 
 let pass = 0;
@@ -261,6 +265,190 @@ console.log('\n[10] 后台保存校验：未绑定的后端必须被拒');
   eq('质量越界被拒', Boolean(validateThumb({ quality: 2 }, onlyKv).error), true);
   eq('绑了 D1 后可选 d1', validateThumb({ backend: 'd1' }, { img_url: makeKv(), DB: makeD1() }).ok, true);
   eq('绑了 R2 后可选 r2', validateThumb({ backend: 'r2' }, { img_url: makeKv(), R2_BUCKET: makeR2() }).ok, true);
+}
+
+// Exercise the real route with buffered KV replies, not just the store adapter.
+// An unused ArrayBuffer needs no cancellation and must never enter the response.
+{
+  const kv = makeKv(), key = 'r2:buffered-thumb.png', env = { img_url: kv };
+  await kv.put(thumbKvKey(key), bytes(12).buffer, { metadata: { contentType: 'image/webp' } });
+  const req = query => serveThumb({ env, params: { path: key },
+    request: new Request('https://vault.example/thumb/' + key + query) });
+  const [miss] = await Promise.allSettled([req('?thumbOnly=1')]);
+  check('带孤立缓冲缩略图的 thumbOnly 请求仍返回空 404 且禁止缓存',
+    miss.status === 'fulfilled' && miss.value.status === 404 &&
+    miss.value.body === null && miss.value.headers.get('Cache-Control') === 'no-store', String(miss.reason || ''));
+  await kv.put(key, '', { metadata: { sharePasswordHash: 'test-only' } });
+  const [guard] = await Promise.allSettled([req('?dl=1')]);
+  check('受保护的缓冲缩略图不发送字节，匿名请求退回原文件鉴权', guard.status === 'fulfilled' &&
+    guard.value.status === 302 && guard.value.body === null &&
+    guard.value.headers.get('Location') === 'https://vault.example/file/' + key + '?dl=1', String(guard.reason || ''));
+}
+
+// Ordinary R2 thumbnail reads on a confirmed D1 file. HEAD opens an R2
+// object only for its headers and must release the unused body.
+{
+  const { DB, _db } = makeMigratedEnv(), kv = makeKv();
+  const marker = 'thumb-head-fixture', key = 'r2:ordinary-head-thumb.png';
+  const get = kv.get.bind(kv);
+  kv.get = (name, options) => get(name, typeof options === 'string' ? { type: options } : options);
+  let opens = 0, pulls = 0, cancels = 0, exists = true;
+  const env = { DB, img_url: kv, R2_BUCKET: {
+    async put() {}, async delete() {},
+    async get(name) {
+      eq('R2 读取精确附属对象',name,thumbR2Key(key));
+      opens++;
+      if (!exists) return null;
+      return { size: 2, httpEtag: '"ordinary-thumb"', httpMetadata: { contentType: 'image/webp' },
+        body: new ReadableStream({
+          pull(controller) { pulls++; controller.enqueue(Uint8Array.of(6,7)); controller.close(); },
+          cancel() { cancels++; },
+        },{highWaterMark:0}) };
+    },
+  }};
+  try {
+    _db.prepare('INSERT INTO deployment_d1_upgrade(singleton,database_id,ready_at) VALUES(1,?,1)').run(marker);
+    await kv.put('config:d1-authority',JSON.stringify({databaseId:marker}));
+    await requireOperationalD1(env);
+    check('普通原文件 D1 登记成功', (await registerFileRecord(env,key,{
+      fileName:'ordinary-thumb.png',fileSize:12,TimeStamp:1000,storageType:'r2',r2Key:key.slice(3),
+    })).ok);
+    await saveRuntimeConfig(env,'thumb',{backend:'r2'});
+    const req = (method, headers={}) => serveThumb({env,params:{path:key},
+      request:new Request('https://vault.example/thumb/'+encodeURIComponent(key)+'?thumbOnly=1',{method,headers})});
+    const head = await req('HEAD');
+    check('R2 HEAD 200 无响应体并且取消唯一未读流', head.status===200 && head.body===null &&
+      head.headers.get('Content-Length')==='2' && opens===1 && pulls===0 && cancels===1);
+    const afterHead = cancels;
+    const notModified = await req('GET',{'If-None-Match':head.headers.get('ETag')});
+    check('R2 条件 GET 304 无响应体并取消未读流', notModified.status===304 && notModified.body===null &&
+      opens===2 && pulls===0 && cancels===afterHead+1);
+    const after304 = cancels;
+    const full = await req('GET'), output = new Uint8Array(await full.arrayBuffer());
+    check('R2 正常 GET 交付原精确字节、ETag和原缓存头', full.status===200 && Buffer.from(output).equals(Buffer.from([6,7])) &&
+      opens===3 && pulls===1 && cancels===after304 && head.headers.get('ETag')===full.headers.get('ETag') &&
+      head.headers.get('Content-Type')===full.headers.get('Content-Type') &&
+      head.headers.get('Cache-Control')==='public, no-cache, max-age=0' &&
+      full.headers.get('Cache-Control')===head.headers.get('Cache-Control') &&
+      notModified.headers.get('Cache-Control')===head.headers.get('Cache-Control'));
+    exists=false;
+    const missing=await req('HEAD');
+    check('R2 缩略图确实不存在仍保留 thumbOnly 404/no-store',missing.status===404 && missing.body===null &&
+      missing.headers.get('Cache-Control')==='no-store' && opens===4 && pulls===1 && cancels===after304);
+  } finally { _db.close(); }
+}
+
+// D1 serializes BLOBs as number arrays, unlike node:sqlite's typed-array result.
+// Keep the real migrated schema and route; only emulate that binding conversion.
+{
+  const { DB, _db } = makeMigratedEnv();
+  const key = 'r2:d1-thumb-wire.png', kv = makeKv();
+  let invalidWireBlob;
+  const env = { img_url: kv, DB: { ...DB, prepare(sql) {
+    const stmt = DB.prepare(sql);
+    if (!sql.includes(`SELECT thumb, content_type FROM ${THUMB_D1_TABLE}`)) return stmt;
+    return { bind(...args) {
+      const bound = stmt.bind(...args);
+      return { async first() {
+        const row = await bound.first();
+        return row && { ...row, thumb: invalidWireBlob ?? Array.from(row.thumb) };
+      } };
+    } };
+  } } };
+  try {
+    await saveRuntimeConfig(env, 'thumb', { backend: 'd1' });
+    await kv.put(key, '', { metadata: { fileName: 'fixture.png' } });
+    const expected = Uint8Array.of(0, 82, 73, 70, 70, 128, 255);
+    const written = await putThumb(env, key, expected, { contentType: 'image/webp' });
+    eq('D1 字节回归使用实际写入路径', written.backend, 'd1');
+    const req = method => serveThumb({ env, params: { path: key },
+      request: new Request('https://vault.example/thumb/' + key + '?thumbOnly=1', { method }) });
+    const get = await req('GET'), head = await req('HEAD');
+    check('D1 GET 返回原始二进制而非逗号文本', get.status === 200 &&
+      Buffer.from(await get.arrayBuffer()).equals(Buffer.from(expected)));
+    check('D1 GET 使用存储的 MIME 和精确长度', get.headers.get('Content-Type') === 'image/webp' &&
+      get.headers.get('Content-Length') === String(expected.length));
+    check('D1 HEAD 无响应体，长度与 ETag 与 GET 一致', head.status === 200 && head.body === null &&
+      head.headers.get('Content-Length') === String(expected.length) && head.headers.get('ETag') === get.headers.get('ETag'));
+    // Local D1 adapters can supply a view into a larger backing buffer.
+    invalidWireBlob = Uint8Array.of(42, 6, 7, 43).subarray(1, 3);
+    const view = await req('GET');
+    check('D1 有偏移的字节视图不发送前后相邻数据', view.headers.get('Content-Length') === '2' &&
+      Buffer.from(await view.arrayBuffer()).equals(Buffer.from([6, 7])));
+    for (const invalid of [[0, 256], [1.5], ['42'], Array(1), 'not a BLOB']) {
+      invalidWireBlob = invalid;
+      const miss = await req('GET');
+      check('D1 畸形 BLOB 不作为缩略图发出', miss.status === 404 && miss.body === null);
+    }
+  } finally { _db.close(); }
+}
+
+// A normal registered source file, migrated D1 and KV, with only the
+// auxiliary object's binding wire shape substituted. No old keys are modified.
+for (const backend of ['kv','d1']) {
+  const { DB, _db } = makeMigratedEnv(), kv = makeKv();
+  const key = 'r2:ordinary-wire-'+backend+'.png', marker = 'thumb-wire-fixture-'+backend;
+  const get = kv.get.bind(kv);
+  kv.get = (name, options) => get(name, typeof options === 'string' ? { type: options } : options);
+  const env = { DB, img_url:kv };
+  try {
+    _db.prepare('INSERT INTO deployment_d1_upgrade(singleton,database_id,ready_at) VALUES(1,?,1)').run(marker);
+    await kv.put('config:d1-authority',JSON.stringify({databaseId:marker}));
+    await requireOperationalD1(env);
+    check(backend+' 普通原文件 D1 登记成功',(await registerFileRecord(env,key,{
+      fileName:'ordinary.png',fileSize:12,TimeStamp:1000,storageType:'r2',r2Key:key.slice(3),
+    })).ok);
+    await saveRuntimeConfig(env,'thumb',{backend});
+    check(backend+' 正常缩略图写入原后端',(await putThumb(env,key,Uint8Array.of(6,7))).backend===backend);
+    let wire, wireReads=0;
+    if (backend==='d1') {
+      const prepare=DB.prepare.bind(DB);
+      DB.prepare=sql=>{
+        const stmt=prepare(sql);
+        if(!sql.includes(`SELECT thumb, content_type FROM ${THUMB_D1_TABLE}`))return stmt;
+        return {bind(...args){
+          const bound=stmt.bind(...args);
+          return {async first(){wireReads++;const row=await bound.first();return row&&{...row,thumb:wire};}};
+        }};
+      };
+    } else {
+      const read=kv.getWithMetadata.bind(kv);
+      kv.getWithMetadata=async name=>{
+        const record=await read(name);
+        if(name!==thumbKvKey(key))return record;
+        wireReads++;
+        return {...record,value:wire};
+      };
+    }
+    const req = () => serveThumb({env,params:{path:key},
+      request:new Request('https://vault.example/thumb/'+encodeURIComponent(key)+'?thumbOnly=1')});
+    const backing=new Uint8Array(THUMB_MAX_BYTES+8);backing.set([6,7],2);
+    for(const [label,value,length] of [
+      ['完整小 ArrayBuffer',Uint8Array.of(6,7).buffer,2],
+      ['有偏移的字节视图',Uint8Array.of(42,6,7,43).subarray(1,3),2],
+      ['大 backing 中的合法小视图',backing.subarray(2,4),2],
+      ['精确达到512KiB',new Uint8Array(THUMB_MAX_BYTES).fill(7).buffer,THUMB_MAX_BYTES],
+      ...(backend==='d1'?[['合法 D1 数字数组',[6,7],2]]:[]),
+    ]){
+      wire=value;const before=wireReads;const response=await req();const output=new Uint8Array(await response.arrayBuffer());
+      check(backend+' '+label+' 只返回指定范围与准确长度',response.status===200 &&
+        response.headers.get('Content-Length')===String(length) && output.length===length &&
+        (length===2?output[0]===6&&output[1]===7:output[0]===7&&output[length-1]===7) &&
+        wireReads===before+1);
+    }
+    for(const [label,value] of [
+      ['空 ArrayBuffer',new ArrayBuffer(0)],
+      ['空字节视图',new Uint8Array([1]).subarray(0,0)],
+      ['超限 ArrayBuffer',new ArrayBuffer(THUMB_MAX_BYTES+1)],
+      ['超限字节视图',new Uint8Array(THUMB_MAX_BYTES+2).subarray(1)],
+      ['非二进制值','invalid-wire-value'],
+      ...(backend==='d1'?[['空数字数组',[]],['超限数字数组',Array(THUMB_MAX_BYTES+1).fill(1)]]:[]),
+    ]){
+      wire=value;const before=wireReads;const response=await req();
+      check(backend+' '+label+' 作为真实缩略图缺失返回404/no-store',response.status===404 &&
+        response.body===null && response.headers.get('Cache-Control')==='no-store' && wireReads===before+1);
+    }
+  } finally { _db.close(); }
 }
 
 /* ------------------------------------------------------------------ [11] */

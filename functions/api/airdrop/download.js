@@ -1,3 +1,4 @@
+// @ts-check
 /**
  * 隔空投送 —— 收端下载单个文件
  * GET /api/airdrop/download?code=012345&token=...&idx=0
@@ -26,6 +27,12 @@ import { getClientIp, fixedWindowRateLimit } from '../../utils/ratelimit.js';
 const RECEIPT_HEADER = 'X-KVault-Download-Receipt';
 const encoder = new TextEncoder();
 
+/** @typedef {Pick<import('../../utils/airdrop.js').AirdropSession, 'code'|'receiver_token'|'sender_token'>} ReceiptSession */
+/** @overload @param {ReceiptSession} session @param {{key:string}} file @param {number} idx @returns {Promise<string>} */
+/** @overload @param {ReceiptSession} session @param {{key:string}} file @param {number} idx @param {string} receipt @returns {Promise<boolean|string>} */
+/** A supplied nonempty receipt is verified; absent/empty input mints one.
+ * @param {ReceiptSession} session @param {{key:string}} file @param {number} idx @param {string} [receipt]
+ * @returns {Promise<boolean|string>} */
 async function downloadReceipt(session, file, idx, receipt) {
   const key = await crypto.subtle.importKey(
     'raw', encoder.encode(session.sender_token), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign', 'verify']
@@ -39,6 +46,7 @@ async function downloadReceipt(session, file, idx, receipt) {
   return btoa(String.fromCharCode(...signature));
 }
 
+/** @param {import('../../utils/airdrop.js').AirdropContext} context @param {boolean} [acknowledging] */
 async function getDownloadTarget(context, acknowledging = false) {
   const { request, env } = context;
   const params = new URL(request.url).searchParams;
@@ -97,6 +105,7 @@ async function getDownloadTarget(context, acknowledging = false) {
   return { session, files, file, idx };
 }
 
+/** @param {string|null} rangeHeader @param {number} totalSize */
 function parseAirdropRange(rangeHeader, totalSize) {
   const match = String(rangeHeader || '').trim().match(/^bytes=(\d+)-(\d*)$/);
   if (!match || !Number.isSafeInteger(totalSize) || totalSize <= 0) return null;
@@ -108,6 +117,7 @@ function parseAirdropRange(rangeHeader, totalSize) {
   return { start, end, length: end - start + 1 };
 }
 
+/** @param {import('../../utils/airdrop.js').AirdropContext} context @returns {Promise<Response>} */
 export async function onRequestGet(context) {
   const { request, env } = context;
   const target = await getDownloadTarget(context);
@@ -157,6 +167,7 @@ export async function onRequestGet(context) {
   }
 
   const isPartial = Boolean(parsedRange) || stream.status === 206;
+  /** @type {Record<string,string>} */
   const headers = {
     'Content-Type': file.type || 'application/octet-stream',
     'Content-Disposition': contentDisposition(file.name),
@@ -177,7 +188,8 @@ export async function onRequestGet(context) {
   return withDownloadLength(new Response(stream.body, { status: isPartial ? 206 : 200, headers }));
 }
 
-/** 接收端读完响应后回传该文件的回执，GET 本身不会更新接收状态。 */
+/** 接收端读完响应后回传该文件的回执，GET 本身不会更新接收状态。
+ * @param {import('../../utils/airdrop.js').AirdropContext} context @returns {Promise<Response>} */
 export async function onRequestPost(context) {
   const { request, env } = context;
   const receipt = request.headers.get(RECEIPT_HEADER) || '';

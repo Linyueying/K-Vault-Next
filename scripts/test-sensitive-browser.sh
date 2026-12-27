@@ -89,6 +89,8 @@ fi
 # CI supplies its already-installed pinned Chromium and Playwright module.
 # The temp install also makes this script usable with an explicit local Chrome.
 export KVAULT_PLAYWRIGHT_MODULE="${KVAULT_PLAYWRIGHT_MODULE:-$fixture/node_modules/playwright-core/index.mjs}"
+KVAULT_SETUP_PREVIEW="$origin" node scripts/test-d1-setup-browser.mjs | tee "$fixture/setup.log"
+grep -Fxq 'PASS: Chromium blank dual-binding login, explicit UI migration, ready file page and no legacy fallback' "$fixture/setup.log"
 KVAULT_PASSKEY_PREVIEW="$origin" npm run test:passkey:browser | tee "$fixture/passkey.log"
 grep -Fxq 'Local Wrangler/D1 and Chromium virtual authenticator: registration, Passkey login, step-up, revocation and password recovery passed.' "$fixture/passkey.log"
 KVAULT_VAULT_PREVIEW="$origin" npm run test:vault:browser | tee "$fixture/vault.log"
@@ -97,7 +99,8 @@ grep -Fxq 'Local Pages preview: Chromium Vault sync, cloud delete, and encrypted
 # Rehearse the upgrade in a separate workerd/D1/KV/R2 fixture. This uses the
 # same locked Wrangler executable but cannot touch the browser fixture's state.
 echo '::group::Required local Pages D1 migration rehearsal'
-KVAULT_WRANGLER_CLI="$fixture/node_modules/wrangler/bin/wrangler.js" \
+KVAULT_FIRST_PAINT_BROWSER=1 KVAULT_WRANGLER_CLI="$fixture/node_modules/wrangler/bin/wrangler.js" \
   node scripts/test-d1-upgrade-pages.mjs | tee "$fixture/d1.log"
+grep -Fxq 'PASS: Chromium missing-bindings notice on desktop and narrow screen, no application startup' "$fixture/d1.log"
 grep -Fxq 'PASS: initialized wrong D1 cannot bypass the visible maintenance marker' "$fixture/d1.log"
 echo '::endgroup::'

@@ -1,7 +1,7 @@
 // @ts-check
 import { buildPasswordFields, verifySharePassword } from './share-options.js';
 import { changedCount } from './d1-result.js';
-import { readD1Authority, requireOperationalD1 } from './d1-authority.js';
+import { hasD1Binding, isD1Required, readD1Authority, requireOperationalD1 } from './d1-authority.js';
 import { isSampledUpload, isChunkSha256 } from './upload-integrity.js';
 
 /** @typedef {import('./share-options.js').ShareOptions} ShareOptions */
@@ -33,12 +33,19 @@ import { isSampledUpload, isChunkSha256 } from './upload-integrity.js';
  * @property {string} sharePasswordHash
  */
 
+/** The CHECK constraint in migration 0038; not a status enum for old KV tasks.
+ * @typedef {'uploading'|'writing'|'stored'|'done'|'canceled'} StagedPhase
+ */
+/** Only the D1 read adds guaranteed expiry and phase, not the raw JSON input.
+ * @typedef {StagedTask & {expiresAt: number, stagedPhase: StagedPhase}} ReadStagedTask
+ */
+
 /**
  * staged_upload_sessions 表的一行（stagedRow 的 SELECT 字段）。
  * @typedef {object} StagedSessionRow
  * @property {string} owner_id
  * @property {string | null} contract
- * @property {string} phase
+ * @property {StagedPhase} phase
  * @property {string | null} digest
  * @property {string | null} receipt
  * @property {string | null} outcome
@@ -59,7 +66,7 @@ import { isSampledUpload, isChunkSha256 } from './upload-integrity.js';
  * @property {string} ownerId
  * @property {string | null} hash
  * @property {boolean} stored
- * @property {any} receipt
+ * @property {unknown} receipt - Persisted provider JSON; must be interpreted by its recovery path.
  */
 
 /**
@@ -178,10 +185,12 @@ export async function matchesStagedShare(task, requested) {
  */
 export async function findStagedSession(env, owner, request) {
   if (!STAGED.has(request.storageMode) || !isSampledUpload(request.fileId)) return null;
-  // A D1-required site continues to discover its existing sessions with
-  // enrollment disabled, without depending on a possibly stale KV pointer.
-  if (!enabled(env.UPLOAD_STAGED_SESSIONS_D1) && !enabled(env.KVAULT_REQUIRE_D1)) return null;
+  // All admitted business requests have D1 bound. Discover their existing
+  // sessions even if both flags are absent or the authority cache was
+  // invalidated after admission. Only the old no-binding path may skip this
+  // lookup. dbFor verifies the current binding; enrollment stays opt-in.
   try {
+    if (!hasD1Binding(env) && !enabled(env.UPLOAD_STAGED_SESSIONS_D1) && !await isD1Required(env)) return null;
     const db = await dbFor(env);
     return (await db.prepare(`SELECT upload_id FROM staged_upload_sessions WHERE owner_id=? AND resume_key=?
       AND expires_at>? AND ${active} ORDER BY created_at DESC LIMIT 1`)
@@ -232,11 +241,13 @@ export async function stagedRow(env, id) {
  * 读会话合同（任务）：无合同返回 null；校验器格式非法时抛 unavailable()。
  * @param {any} env - Pages 运行时绑定
  * @param {string} id
- * @returns {Promise<StagedTask | null>}
+ * @returns {Promise<ReadStagedTask | null>}
  */
 export async function stagedContract(env, id) {
   const row = await stagedRow(env, id);
   if (!row?.contract) return null;
+  // Serialized by createStagedSession; storage owns phase and expiry, not this JSON.
+  /** @type {StagedTask} */
   const task = JSON.parse(row.contract);
   const verifier = task.stagedShareProtection;
   if (verifier && (!/^[a-f0-9]{18}$/.test(verifier.sharePasswordSalt) || !isChunkSha256(verifier.sharePasswordHash))) throw unavailable();
@@ -335,7 +346,7 @@ export async function finishStagedSession(env, id, outcome) {
  * @param {any} env - Pages 运行时绑定
  * @param {string} id
  * @param {string} owner
- * @returns {Promise<string>}
+ * @returns {Promise<StagedPhase|'missing'|'forbidden'>}
  */
 export async function cancelStagedSession(env, id, owner) {
   try {

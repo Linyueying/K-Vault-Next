@@ -1,3 +1,4 @@
+import { historicWorkspaceFixtureFile as workspaceFixtureFile, historicDocumentBytes } from './browser-workspace-fixture.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -54,24 +55,24 @@ test('deployment version controller keeps local state, coalesces pending reads, 
 });
 
 test('browser: version module stays off the files and auth path, then works on desktop and narrow screens',
-  { skip: !process.env.KVAULT_FIRST_PAINT_BROWSER }, async () => {
+  { skip: !process.env.KVAULT_FIRST_PAINT_BROWSER, timeout: 45000 }, async () => {
     const { chromium } = await import(process.env.KVAULT_PLAYWRIGHT_MODULE || 'playwright-core');
     const browser = await chromium.launch({executablePath:process.env.CHROME_PATH, args:['--no-sandbox','--disable-dev-shm-usage']});
     const origin = 'http://127.0.0.1:49532';
-    const types = {'.js':'application/javascript','.css':'text/css','.html':'text/html','.svg':'image/svg+xml'};
+    const types = {'.js':'application/javascript','.mjs':'application/javascript','.css':'text/css','.html':'text/html','.svg':'image/svg+xml'};
     try {
       for (const width of [1280,360]) {
         const page = await browser.newPage({viewport:{width,height:850}});
         const moduleGate = Promise.withResolvers();
-        const requested = Promise.withResolvers();
         let versionCalls = 0;
         let modules = 0;
-        let authenticate = true;
+        const administrator = {authRequired:true,authenticated:true};
+        let session = administrator;
         let holdModule = false;
         await page.route('**/*', async route => {
           const u = new URL(route.request().url());
           if (u.origin !== origin) return route.abort();
-          if (u.pathname === '/api/auth/check') return route.fulfill({json:{authRequired:authenticate,authenticated:authenticate}});
+          if (u.pathname === '/api/auth/check') return route.fulfill({json:session});
           if (u.pathname === '/api/admin/d1-upgrade') return route.fulfill({json:{phase:'ready'}});
           if (u.pathname === '/api/manage/settings') return route.fulfill({json:{success:true}});
           if (u.pathname === '/api/manage/version') {
@@ -84,12 +85,11 @@ test('browser: version module stays off the files and auth path, then works on d
           if (u.pathname === '/assets/js/admin-deployment-version.js') {
             modules++;
             if (!holdModule) return route.abort();
-            requested.resolve();
             await moduleGate.promise;
           }
-          const filename = u.pathname.startsWith('/admin/') ? '/admin.html' : u.pathname;
-          if (!filename.includes('..') && (filename.startsWith('/assets/') || filename === '/admin.html')) {
-            try { return await route.fulfill({body:readFileSync(path.join(ROOT, filename)),
+          const filename = workspaceFixtureFile(u.pathname);
+          if (!filename.includes('..') && (filename.startsWith('/assets/') || ['/index.html','/promo.html','/admin.html','/upload.html','/login.html'].includes(filename))) {
+            try { return await route.fulfill({body:historicDocumentBytes(filename) ?? readFileSync(path.join(ROOT, filename)),
               contentType:types[path.extname(filename)] || 'application/octet-stream'}); } catch {}
           }
           return route.fulfill({status:404});
@@ -99,17 +99,27 @@ test('browser: version module stays off the files and auth path, then works on d
         const state = panel.getByRole('status');
         try {
           await Promise.all([page.waitForResponse(origin + '/api/auth/check'), page.goto(origin + '/admin/files')]);
-          await page.locator('#app.is-booted').waitFor();
+          await page.locator('#app.is-booted, #admin-app.is-booted').waitFor();
           assert.deepEqual([modules,versionCalls],[0,0]);
-          authenticate = false;
-          await page.goto(origin + '/admin/system');
-          await panel.getByText('等待检查', {exact:true}).waitFor();
-          assert.equal(await button.isDisabled(), true);
+          const maintenance = '/admin/system#maintenance-settings';
+          session = {authRequired:true,authenticated:false};
+          await page.goto(origin + maintenance);
+          await page.waitForURL(url=>url.pathname==='/login.html' &&
+            url.searchParams.get('redirect')===maintenance);
+          assert.equal(await button.count(),0);
           assert.deepEqual([modules,versionCalls],[0,0]);
-          authenticate = true;
+
+          session = {authRequired:false,authenticated:true};
+          await page.goto(origin + maintenance);
+          await page.getByText('此站点尚未配置管理员登录',{exact:false}).waitFor();
+          assert.equal(await button.count(),0);
+          assert.deepEqual([modules,versionCalls],[0,0]);
+
+          session = administrator;
           holdModule = true;
-          await page.reload();
-          await requested.promise;
+          const requested = page.waitForRequest(origin + '/assets/js/admin-deployment-version.js');
+          await page.reload({waitUntil:'domcontentloaded'});
+          await requested;
           await panel.getByText('检查中…', {exact:true}).waitFor();
           await page.getByRole('region', {name:'数据一致性检查'}).waitFor();
           assert.equal(await button.isDisabled(), true);

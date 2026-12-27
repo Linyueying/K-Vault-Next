@@ -10,6 +10,7 @@
 | :--- | :--- |
 | `StorageBackend` / `StoredFileBackend` | 前者仅描述七种受支持的写入后端；后者额外支持旧文件索引中的 `kv`。不把历史标签当成新上传目标。外部字符串仍须经过入口校验。 |
 | `FileMetadata` / `FileRecord` | 分别从 [元数据模块](../../functions/utils/metadata-d1.js) 和 [文件记录模块](../../functions/utils/file-record.js) 引用，不另定义一份字段。历史索引可缺少字段，提供商特有元数据由原模块解释；内部记录不能原样当成公开 API 响应。 |
+| `LocatedFileRecord` / `FileDeliveryAdapter` | R2、S3、Discord、Hugging Face、WebDAV、GitHub 的物理读取器接收路由已定位的记录，不额外探测旧 KV 记录来猜测文件身份。Telegram 无元数据签名直链仍走独立授权契约。 |
 | `SessionMethod` | 新签发会话的认证方式为 `password` 或 `passkey`；不是 Basic 鉴权、站点公开模式或请求鉴权结果。旧持久化数据不因类型别名而变成已验证输入。 |
 | `Result<Success, Code, Failure>` | 新增或对照确认已经同形的内部结果，使用字面量 `ok` 分支。成功字段与 `ok: true` 同层；失败至少为 `{ ok: false, code, message }`，可附该入口已有的字段。成功载荷和失败附加字段不要复用保留字段 `ok`、`code`、`message`。 |
 | `ApiErrorBody<Code>` | 仅描述 [`apiError` 已有的 v1 错误信封](../../functions/utils/api-v1.js) `{ success: false, error: { code, message, ... } }`。HTTP 状态、缓存头和序列化仍由原入口决定。 |
@@ -36,4 +37,4 @@
 
 严格检查会解析全部依赖；首批只把配置中显式列出的文件和无文件定位的诊断当成阻塞项。工具会报告范围外诊断数量；本地可用 `npx --no-install tsc --noEmit -p tsconfig.core.json` 查看未过滤的明细。扩大范围时先处理该模块的严格诊断，再将其加入显式清单；不要用 `@ts-nocheck` 掩盖问题。
 
-认证结果仍以 `authenticated` 和 `reason` 区分。旧 KV 会话可以缺少 D1 才有的会话标识；Passkey 新会话需要凭据 ID。D1 查询结果的类型断言局限在 SQL 投影边界，不额外改变持久化内容或鉴权行为。
+认证结果仍以 `authenticated` 和 `reason` 区分。历史 KV 会话可能没有 D1 会话标识，但本版本不再接受 KV 会话作为成功认证，旧 KV 会话须重新登录。当前浏览器会话身份来自核验通过的 D1 行，包含会话标识；Passkey 新会话需要凭据 ID。Basic 和公开访问的认证形状保持独立。D1 查询结果的类型断言局限在 SQL 投影边界，不额外改变持久化内容或鉴权行为。

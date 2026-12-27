@@ -13,7 +13,7 @@
  *
  * 用法（先按 README 起本地全栈 + chromium，见 scripts/verify/README.md）：
  *   # 本地全栈须带凭据绑定（开放实例 /upload 会 401 GUEST_UPLOAD_DISABLED）：
- *   npx wrangler pages dev ./ --kv "img_url" --r2=R2_BUCKET \
+ *   npx wrangler pages dev ./ --kv "img_url" --d1 DB --r2=R2_BUCKET \
  *     --compatibility-date=2026-05-03 --port 8099 --persist-to /tmp/kvdata \
  *     --binding BASIC_USER=admin --binding BASIC_PASS=123
  *

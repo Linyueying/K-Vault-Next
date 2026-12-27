@@ -1,3 +1,5 @@
+// @ts-check
+/// <reference path="../../types/workspace-classic.d.ts" />
 /**
  * 隔空投送（Airdrop · Beta）—— 前端组件
  *
@@ -218,8 +220,59 @@
     return plain ? plain[1] : '';
   }
 
+  // Static, local artwork. No icon font or network request is required to choose a role.
+  const glyph = path => `<svg class="ad-glyph" width="1em" height="1em" viewBox="0 0 24 24" fill="none"
+    stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"
+    aria-hidden="true" focusable="false"><path d="${path}"/></svg>`;
+  const art = {
+    air: glyph('M5.2 16.5a8 8 0 1 1 13.6 0m-10.5-1.7a4.5 4.5 0 1 1 7.4 0M12 15l4.5 6h-9z'),
+    send: glyph('M12 15V2m-5 5 5-5 5 5M7 10H5a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7a2 2 0 0 0-2-2h-2'),
+    receive: glyph('M12 2v13m-5-5 5 5 5-5M4 14v5a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5'),
+    plane: glyph('M3 10 21 3l-7 18-3-8-8-3Zm8 3L21 3'),
+    muted: glyph('M11 4 6 9H3v6h3l5 5zM16 10l5 5m0-5-5 5'),
+    sound: glyph('M11 4 6 9H3v6h3l5 5zM15 9a4.5 4.5 0 0 1 0 6m3-9a8.5 8.5 0 0 1 0 12'),
+    close: glyph('M6 6l12 12M18 6 6 18'),
+    more: glyph('m9 5 7 7-7 7'),
+    back: glyph('m15 5-7 7 7 7'),
+    check: glyph('m4 12 5 5L20 6'),
+    link: glyph('m10 14 4-4m-6 1-3 3a4 4 0 1 0 5 5l3-3m-2-8 3-3a4 4 0 1 1 5 5l-3 3'),
+    scan: glyph('M3 8V5q0-2 2-2h3m8 0h3q2 0 2 2v3M3 16v3q0 2 2 2h3m8 0h3q2 0 2-2v-3M5 12h14'),
+    copy: glyph('M11 8h8q2 0 2 2v9q0 2-2 2h-8q-2 0-2-2v-9q0-2 2-2ZM5 16q-2 0-2-2V5q0-2 2-2h8q2 0 2 2'),
+    folder: glyph('M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM3 10h18'),
+    cloud: glyph('M7 19a5 5 0 0 1-1-10 6.5 6.5 0 0 1 12.6 1A4.5 4.5 0 0 1 18 19z'),
+  };
+
+  // Mobile keyboards can resize and pan the visual viewport without resizing the page.
+  // Tie listeners to the visible mask, not to the longer-lived transfer session.
+  const viewportCleanup = new WeakMap();
+  const adViewport = {
+    mounted(mask, { value }) {
+      const view = window.visualViewport;
+      if (!value || !view) return;
+      const sync = () => {
+        if (!view.height || !view.width) return;
+        mask.style.setProperty('--ad-view-top', view.offsetTop + 'px');
+        mask.style.setProperty('--ad-view-left', view.offsetLeft + 'px');
+        mask.style.setProperty('--ad-view-width', view.width + 'px');
+        mask.style.setProperty('--ad-view-height', view.height + 'px');
+      };
+      sync();
+      view.addEventListener('resize', sync);
+      view.addEventListener('scroll', sync);
+      viewportCleanup.set(mask, () => {
+        view.removeEventListener('resize', sync);
+        view.removeEventListener('scroll', sync);
+      });
+    },
+    beforeUnmount(mask) {
+      viewportCleanup.get(mask)?.();
+      viewportCleanup.delete(mask);
+    }
+  };
+
   const AirdropPanel = {
     name: 'AirdropPanel',
+    directives: { adViewport },
 
     props: {
       visible: { type: Boolean, default: false },
@@ -230,10 +283,18 @@
       capability: { type: Object, default: () => ({}) },
       // index 页当前选的存储节点（如 'r2' / 'telegram' / 'auto'），用于默认选中
       defaultNode: { type: String, default: '' },
-      baseUrl: { type: String, default: '' }
+      baseUrl: { type: String, default: '' },
+      // Native workspace gates cloud reads separately from public local sending/receiving.
+      allowCloudPicker: { type: Boolean, default: true },
+      fetchCloud: { type: Function, default: null },
+      // Workspace is the single owner of route replay. Legacy standalone pages retain their defaults.
+      readAddress: { type: Boolean, default: true },
+      rootShareLink: { type: Boolean, default: false },
+      canStart: { type: Function, default: null },
+      preserveSession: { type: Boolean, default: false }
     },
 
-    emits: ['close', 'toast', 'request-open'],
+    emits: ['close', 'toast', 'request-open', 'minimize'],
 
     data() {
       return {
@@ -254,6 +315,7 @@
         noticeTone: 'info', // info|warn|error
         pollTimer: null,
         pollBusy: false,
+        startTicket: 0, // Ignore a pending create/join after the owning dialog or session was closed.
         leaving: false, // 正在主动离开（取消/关面板）：在途轮询的回包一律作废
         pausedByIdle: false, // C：等待相位 5 分钟无进展后自动暂停
         lastActivityAt: 0, // 最近一次「世界变了」的时间戳（状态/文件数/进度）
@@ -281,7 +343,6 @@
         linkPulse: false,
         soundOn: AdSound.enabled,
         opener: null,
-        copiedTick: false, // 复制连接码后的短暂"已复制"反馈（~2s）
       };
     },
 
@@ -312,7 +373,7 @@
 
       /** 当前环境可用节点列表 */
       nodeList() {
-        return Array.isArray(this.capability && this.capability.nodes) ? this.capability.nodes : [];
+        return window.KVaultAirdropWire.nodes(this.capability?.nodes);
       },
 
       /** 云端选取窗口底部显示的「已选 N 个」—— 只数来自云端的那些 */
@@ -329,6 +390,7 @@
       },
 
       /** 剩余时间文案：>60s 显示「M:SS」，否则显示「Ns」 */
+      /** @this {{expiresInSec:number}} */
       expiresLabel() {
         const s = this.expiresInSec;
         if (!s) return '';
@@ -341,6 +403,7 @@
       },
 
       /** 剩余不足 1 分钟时高亮提醒，让用户知道要抓紧 */
+      /** @this {{expiresAt:number;expiresInSec:number}} */
       expiresUrgent() {
         return this.expiresAt > 0 && this.expiresInSec <= 60;
       },
@@ -355,10 +418,12 @@
       },
 
       /** 发端选中的节点信息 */
+      /** @this {{nodeList:BrowserAirdropNode[];selectedNode:string}} */
       selectedNodeInfo() {
         return this.nodeList.find((n) => n.key === this.selectedNode) || this.nodeList[0] || null;
       },
 
+      /** @this {{selectedNodeInfo:BrowserAirdropNode|null}} */
       maxBytes() {
         return Number((this.selectedNodeInfo && this.selectedNodeInfo.maxBytes) || 0);
       },
@@ -368,6 +433,7 @@
       },
 
       /** 选中的节点标签，用于底部状态条 */
+      /** @this {{selectedNodeInfo:BrowserAirdropNode|null}} */
       backendLabel() {
         return this.selectedNodeInfo ? this.selectedNodeInfo.label : '未选择';
       },
@@ -380,7 +446,7 @@
       shareUrl() {
         if (!this.code) return '';
         try {
-          const u = new URL(window.location.href);
+          const u = this.rootShareLink ? new URL('/', window.location.origin) : new URL(window.location.href);
           u.search = '?airdrop=' + this.code;
           u.hash = '';
           return u.toString();
@@ -389,6 +455,7 @@
         }
       },
 
+      /** @this {{code:string, shareUrl:string}} */
       qrSvg() {
         if (!this.code || typeof window === 'undefined' || !window.QRCode) return '';
         const url = this.shareUrl;
@@ -430,7 +497,7 @@
 
       statusTitle() {
         const map = {
-          choose: '选择这一端要做什么',
+          choose: '在设备间传文件',
           joining: '输入对方的连接码',
           waiting: '等待对方连接',
           review: '等待确认文件风险',
@@ -449,15 +516,15 @@
 
       statusSub() {
         const map = {
-          choose: '两端都在本页打开隔空投送，一端发送、一端接收。',
-          joining: '也可以直接扫对方屏幕上的二维码。',
-          waiting: '让对方扫二维码，或输入这 6 位数字连接码。',
+          choose: '两台设备打开本站，一端发送，另一端接收。',
+          joining: '输入 6 位数字，或扫描发送方的二维码。',
+          waiting: this.phase === 'waiting' && this.qrSvg ? '请对方扫码或输入连接码，配对后再选文件。' : '请对方输入连接码，配对后再选文件。',
           review: '确认前浏览器不会下载文件。',
           linked: this.role === 'send' ? '对方已就位，选好节点和文件即可发送。' : '连接已建立，等对方选择文件。',
           picking: this.nodeList.length > 1 ? '选择中转节点，再选取要发送的文件（可多选）。' : `中转节点：${this.backendLabel} · 单文件上限 ${this.maxLabel}。`,
           uploading: '上传后会检查文件类型。有风险提示时，等待对方决定是否接收。',
           staged: '文件已就绪，等待对方接收。',
-          'waiting-file': '等待发送方选择文件。',
+          'waiting-file': '保持此页打开，文件到达后会在这里显示。',
           downloading: this.session?.fileCount ? `已接收 ${this.doneCount} / ${this.session.fileCount} 个文件` : '',
           /* 内置浏览器（微信/QQ）里下载根本落不了盘，已引导去系统浏览器重开。
              这里给出明确出口，避免用户以为是卡住了。 */
@@ -493,6 +560,15 @@
       visible(next) {
         if (next) this.onOpen();
         else this.onClose();
+      },
+      cloudOpen: {
+        flush: 'post',
+        handler(open) {
+          if (!this.visible || !this.preserveSession) return;
+          const target = open ? this.$refs.cloudClose : this.$refs.cloudTrigger;
+          if (target && !target.disabled) target.focus({ preventScroll: true });
+          else this.focusDialog();
+        }
       }
     },
 
@@ -501,8 +577,9 @@
         document.addEventListener('visibilitychange', this.onVisibilityChange);
       } catch (e) { /* 非浏览器环境忽略 */ }
       try {
+        if (this.readAddress === false) return;
         const p = new URLSearchParams(window.location.search).get('airdrop');
-        if (CODE_PATTERN.test(p || '')) {
+        if (this.mayReceive && CODE_PATTERN.test(p || '')) {
           this.pendingCode = p;
           this.$emit('request-open');
         }
@@ -512,6 +589,8 @@
     },
 
     beforeUnmount() {
+      ++this.startTicket;
+      this.leaving = true;
       try {
         document.removeEventListener('visibilitychange', this.onVisibilityChange);
       } catch (e) { /* 非浏览器环境忽略 */ }
@@ -535,7 +614,7 @@
           this.noticeTone = 'warn';
           return;
         }
-        if (this.pendingCode) {
+        if (this.pendingCode && this.mayReceive && (!this.canStart || this.canStart())) {
           this.role = 'recv';
           this.joinCode = this.pendingCode;
           this.pendingCode = '';
@@ -545,6 +624,13 @@
       },
 
       onClose() {
+        // The global shell may collapse a genuine room without canceling. Never retain a live camera while hidden.
+        if (this.preserveSession && this.inFlight && this.code && this.token) {
+          this.stopScan();
+          return;
+        }
+        ++this.startTicket;
+        if (!this.code && !this.token) this.busy = false;
         this.stopPolling();
         this.stopScan();
         if (this.code && this.token && this.inFlight) {
@@ -552,9 +638,31 @@
         }
       },
 
+      // The actual dialog renders inside a Transition slot. Its buttons may disappear
+      // between phases even when the outer AirDrop component itself does not update.
+      restorePanelFocus() {
+        if (this.visible && this.preserveSession && document.activeElement === document.body) this.focusDialog();
+      },
+
       focusDialog() {
         const panel = this.$refs.dialog;
-        if (panel && !panel.contains(document.activeElement)) this.$refs.closeDialog?.focus({ preventScroll: true });
+        if (!panel || panel.contains(document.activeElement)) return;
+        const target = this.phase === 'review' ? this.$refs.cancelRisk :
+          this.cloudOpen ? this.$refs.cloudClose : this.$refs.closeDialog;
+        target?.focus({ preventScroll: true });
+      },
+
+      /** @param {KeyboardEvent} event */
+      keepTabInside(event) {
+        const panel = this.$refs.dialog;
+        if (!this.preserveSession || !panel) return;
+        const controls = Array.from(panel.querySelectorAll('button:enabled,input:enabled'))
+          .filter(el => !el.closest('[inert]') && el.tabIndex >= 0 && el.getClientRects().length);
+        const first = controls[0], last = controls[controls.length - 1];
+        if (!first || document.activeElement === (event.shiftKey ? first : last)) {
+          event.preventDefault();
+          (event.shiftKey ? last : first)?.focus();
+        }
       },
 
       requestClose() {
@@ -567,6 +675,7 @@
       },
 
       reset() {
+        ++this.startTicket;
         this.stopPolling();
         this.stopTick();
         /* 必须停扫码：收端点「扫码」后直接点取消，走的就是 reset() 这条路。
@@ -599,8 +708,6 @@
         this.busy = false;
         this.leaving = false;
         this.pausedByIdle = false;
-        clearTimeout(this.copyTickTimer);
-        this.copiedTick = false;
         this.lastActivityAt = 0;
         this.activityKey = '';
         this.fileInputKey += 1;
@@ -617,22 +724,24 @@
 
       // ── 发端 ──────────────────────────────────────────
       async chooseSend() {
+        if (this.canStart && !this.canStart()) return;
+        if (this.busy || this.leaving) return;
         AdSound.unlock(); // 手势内解锁音频上下文（浏览器自动播放策略）
         if (!this.maySend) {
           this.notice = '当前身份不能发起投送，请登录后重试。';
           this.noticeTone = 'warn';
           return;
         }
+        const ticket = ++this.startTicket;
         this.busy = true;
         this.errorMsg = '';
         try {
-          const res = await fetch(this.api('/api/airdrop/create'), {
-            method: 'POST',
-            credentials: 'same-origin',
-            cache: 'no-store'
-          });
+          const res = await fetch(this.api('/api/airdrop/create'), window.KVaultAirdropWire.request({
+            method: 'POST', cache: 'no-store'
+          }));
           const data = await res.json().catch(() => ({}));
-          if (!res.ok) {
+          if (ticket !== this.startTicket || this.leaving || !this.maySend) return;
+          if (!window.KVaultAirdropWire.confirmed(res, data)) {
             this.errorMsg = data.error || '创建投送房间失败。';
             this.notice = this.errorMsg;
             this.noticeTone = 'error';
@@ -654,15 +763,17 @@
           this.lastActivityAt = Date.now();
           this.startPolling();
         } catch (e) {
+          if (ticket !== this.startTicket) return;
           this.notice = '网络异常，无法创建投送房间。';
           this.noticeTone = 'error';
         } finally {
-          this.busy = false;
+          if (ticket === this.startTicket) this.busy = false;
         }
       },
 
       // ── 收端 ──────────────────────────────────────────
       chooseRecv() {
+        if (this.canStart && !this.canStart()) return;
         AdSound.unlock(); // 手势内解锁音频上下文
         if (!this.mayReceive) {
           this.notice = '当前未开放访客接收投送，请登录后重试。';
@@ -686,7 +797,7 @@
       },
 
       async joinRoom() {
-        if (this.busy) return;
+        if (this.busy || this.leaving || !this.mayReceive || (this.canStart && !this.canStart())) return;
         AdSound.unlock();
         const code = this.joinCode.trim();
         if (!CODE_PATTERN.test(code)) {
@@ -694,16 +805,13 @@
           this.noticeTone = 'warn';
           return;
         }
+        const ticket = ++this.startTicket;
         this.busy = true;
         try {
-          const res = await fetch(this.api('/api/airdrop/join'), {
-            method: 'POST',
-            credentials: 'same-origin',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ code })
-          });
+          const res = await fetch(this.api('/api/airdrop/join'), window.KVaultAirdropWire.jsonPost({ code }));
           const data = await res.json().catch(() => ({}));
-          if (!res.ok) {
+          if (ticket !== this.startTicket || this.leaving || !this.mayReceive) return;
+          if (!window.KVaultAirdropWire.confirmed(res, data)) {
             this.errorMsg = data.error || '加入失败。';
             this.notice = this.errorMsg;
             this.noticeTone = 'error';
@@ -719,10 +827,11 @@
           this.playLinkPulse();
           this.startPolling();
         } catch (e) {
+          if (ticket !== this.startTicket) return;
           this.notice = '网络异常，无法连接对方。';
           this.noticeTone = 'error';
         } finally {
-          this.busy = false;
+          if (ticket === this.startTicket) this.busy = false;
         }
       },
 
@@ -955,8 +1064,8 @@
         const abortTimer = ctrl ? setTimeout(() => ctrl.abort(), STATUS_TIMEOUT) : null;
         try {
           const res = await fetch(
-            this.api('/api/airdrop/status?code=' + encodeURIComponent(this.code) + '&token=' + encodeURIComponent(this.token)),
-            { credentials: 'same-origin', cache: 'no-store', signal: ctrl ? ctrl.signal : undefined }
+            this.api(window.KVaultAirdropWire.status(code, token)),
+            window.KVaultAirdropWire.request({ cache: 'no-store', signal: ctrl ? ctrl.signal : undefined })
           );
           const data = await res.json().catch(() => ({}));
           // 修复：主动取消/重置后，早前在途的轮询回包一律作废 ——
@@ -1030,7 +1139,6 @@
         this.phase = 'failed';
         this.notice = message;
         this.noticeTone = 'error';
-        this.toast(message, 'error');
       },
 
       onFinished() {
@@ -1068,10 +1176,12 @@
        * 看到过期结果。
        */
       async pickCloud() {
+        if (!this.allowCloudPicker) return;
         this.cloudOpen = true;
         this.cloudLoading = true;
         try {
-          const res = await fetch(this.api('/api/manage/list?limit=200'), {
+          const readCloud = this.fetchCloud || fetch;
+          const res = await readCloud(this.api('/api/manage/list?limit=200'), {
             credentials: 'same-origin',
             cache: 'no-store'
           });
@@ -1176,23 +1286,30 @@
             if (!active()) return;
             const f = files[i];
             const isFinal = i === last;
-            const url = this.api('/api/airdrop/upload?code=' + encodeURIComponent(code) +
-              '&token=' + encodeURIComponent(token) +
-              '&node=' + encodeURIComponent(selectedNode) +
-              '&final=' + (isFinal ? '1' : '0'));
+            const url = this.api(window.KVaultAirdropWire.upload(code, token, selectedNode, isFinal));
 
+            const retry = {
+              telegram: selectedNode === 'telegram', active, expiresAt: () => this.expiresAt,
+              onWaiting: seconds => {
+                this.uploadProgress = total ? Math.min(1, this.sentBytes / total) : 0;
+                this.notice = seconds ? `Telegram 频道冷却，等待 ${seconds} 秒后继续当前文件（${i + 1}/${files.length}）。` : '';
+                this.noticeTone = 'info';
+              },
+            };
             if (f.kind === 'local') {
               const form = new FormData();
               form.append('file', f.file, f.name);
-              await this.xhrUpload(url, form, f.size, total, active);
+              if (!await this.xhrUpload(url, form, f.size, total, retry)) return;
             } else {
-              const {response: res, data} = await window.KVaultUploadEngine.fetchJson(url, {
-                request: {method: 'POST', credentials: 'same-origin', headers: {'Content-Type': 'application/json'},
-                  body: JSON.stringify({source: 'cloud', url: f.url, fileName: f.name})},
-                parse: response => response.json().catch(() => ({})),
-              });
-              if (!active()) return;
-              if (!res.ok) throw new Error((window.KVault && KVault.errorMessage) ? KVault.errorMessage(data, '发送失败') : '发送失败');
+              const sent = await window.KVaultAirdropWire.sendPendingFile(async () => {
+                const {response, data} = await window.KVaultUploadEngine.fetchJson(url, {
+                  request: window.KVaultAirdropWire.jsonPost({source: 'cloud', url: f.url, fileName: f.name}),
+                  parse: response => response.json().catch(() => ({})),
+                });
+                return {status:response.status, ok:response.ok, data, retryAfter:response.headers.get('Retry-After')};
+              }, retry);
+              if (!sent || !active()) return;
+              if (!window.KVaultAirdropWire.confirmed(sent, sent.data)) throw new Error((window.KVault && KVault.errorMessage) ? KVault.errorMessage(sent.data, '发送失败') : '发送失败');
               this.sentBytes += f.size;
               this.uploadProgress = total ? Math.min(1, this.sentBytes / total) : 1;
             }
@@ -1213,18 +1330,21 @@
        * 用 XHR 而不是 fetch：只有 XHR 能给出可靠的上传进度事件。
        * 云端文件是服务端自己拉的（不经过浏览器），所以那边没有进度可报。
        */
-      async xhrUpload(url, form, fileSize, total, active) {
-        // Sending to the relay isn't made idempotent by sharing a transport.
+      async xhrUpload(url, form, fileSize, total, retry) {
+        const {active} = retry;
         // A failed/ambiguous upload still follows the existing AirDrop flow.
-        const {status, ok, data} = await window.KVaultUploadEngine.xhrJson(url, {
+        // Only a confirmed Telegram cooldown may retry this individual file.
+        const sent = await window.KVaultAirdropWire.sendPendingFile(() => window.KVaultUploadEngine.xhrJson(url, {
           body: form, withCredentials: true,
           onProgress: (loaded, wireBytes) => {
             if (!active() || !wireBytes) return;
             const amount = window.KVaultUploadEngine.scaleProgress(loaded, wireBytes, fileSize);
             this.uploadProgress = Math.min(0.99, (this.sentBytes + amount) / (total || fileSize || 1));
           },
-        });
-        if (!ok) {
+        }), retry);
+        if (!sent || !active()) return null;
+        const {status, ok, data} = sent;
+        if (!window.KVaultAirdropWire.confirmed({ ok }, data)) {
           const fallback = '上传失败（HTTP ' + status + '）';
           throw new Error(window.KVault ? KVault.errorMessage(data, fallback) : fallback);
         }
@@ -1254,14 +1374,12 @@
         const total = this.session.totalSize || files.reduce((a, f) => a + (f.size || 0), 0);
         const { code, token } = this;
         const active = () => !this.leaving && this.code === code && this.token === token && this.phase === 'downloading';
-        const downloadUrl = this.api('/api/airdrop/download?code=' + encodeURIComponent(code) +
-          '&token=' + encodeURIComponent(token));
 
         try {
           for (let i = 0; i < files.length; i += 1) {
             if (!active()) return;
             const meta = files[i];
-            const url = downloadUrl + '&idx=' + i;
+            const url = this.api(window.KVaultAirdropWire.download(code, token, i));
             let receipt = '';
             const handoff = await window.KVault.scheduleDownload({
               guideUrl: this.shareUrl, quiet: true,
@@ -1303,22 +1421,19 @@
 
                   try {
                     resetStall();
-                    const res = await fetch(url, {
-                      credentials: 'same-origin',
-                      headers,
-                      signal: controller ? controller.signal : undefined
-                    });
+                    const res = await fetch(url, window.KVaultAirdropWire.request({
+                      headers, signal: controller ? controller.signal : undefined
+                    }));
                     if (!res.ok && res.status !== 206) {
                       let msg = '接收失败。';
                       try { const d = await res.json(); msg = d.error || msg; } catch (e) { /* 忽略 */ }
+                      /** @type {Error & {status?:number;retryAfterMs?:number}} */
                       const httpErr = new Error(msg);
                       httpErr.status = res.status;
                       httpErr.retryAfterMs = (Number(res.headers.get('Retry-After')) || 0) * 1000;
                       throw httpErr;
                     }
-                    const nextReceipt = res.headers.get('X-KVault-Download-Receipt');
-                    if (nextReceipt) receipt = nextReceipt;
-                    if (!receipt) throw new Error('未收到下载回执，请重新开始投送。');
+                    receipt = window.KVaultAirdropWire.requireReceipt(res, receipt);
 
                     const headerName = fileNameFromHeader(res.headers.get('content-disposition'));
                     if (headerName) name = headerName;
@@ -1358,6 +1473,7 @@
                     }
 
                     if (expectedLength !== null && received < expectedLength) {
+                      /** @type {Error & {transient?:boolean}} */
                       const truncErr = new Error('连接中断，正在尝试断点续传…');
                       truncErr.transient = true;
                       throw truncErr;
@@ -1401,18 +1517,16 @@
               return;
             }
             if (handoff.kind !== 'handed-off' || handoff.method !== 'blob') {
-              throw handoff.error || new Error('浏览器未能开始保存文件，请检查下载权限。');
+              throw ('error' in handoff && handoff.error) || new Error('浏览器未能开始保存文件，请检查下载权限。');
             }
-            if (!await this.confirmDelivery(url, { headers: { 'X-KVault-Download-Receipt': receipt } }, active)) return;
+            if (!await window.KVaultAirdropWire.acknowledge(url, receipt, active)) return;
             this.receivedBytes += handoff.size;
             this.doneCount += 1;
             this.downloadProgress = total ? Math.min(1, this.receivedBytes / total) : 1;
           }
 
-          const completed = await this.confirmDelivery(this.api('/api/airdrop/complete'), {
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ code, token })
-          }, active);
+          const completed = await window.KVaultAirdropWire.complete(
+            this.api('/api/airdrop/complete'), code, token, active);
           if (!completed) return;
           this.phase = 'done';
           this.stopPolling();
@@ -1420,33 +1534,6 @@
         } catch (e) {
           if (active()) this.failWith(e && e.message ? e.message : '接收失败。');
         }
-      },
-
-      async confirmDelivery(url, options, active) {
-        let message = '服务端未确认接收完成。已下载的文件可在浏览器下载记录中查看。';
-        for (let attempt = 0; attempt < 5 && active(); attempt += 1) {
-          if (attempt) await new Promise(resolve => setTimeout(resolve, 800));
-          if (!active()) return false;
-          const controller = typeof AbortController === 'function' ? new AbortController() : null;
-          const timeout = controller ? setTimeout(() => controller.abort(), STATUS_TIMEOUT) : null;
-          let response;
-          try {
-            response = await fetch(url, {
-              ...options, method: 'POST', credentials: 'same-origin', signal: controller?.signal
-            });
-          } catch (_) {
-            continue;
-          } finally {
-            if (timeout) clearTimeout(timeout);
-          }
-          if (!active()) return false;
-          if (response.ok) return true;
-          const data = await response.json().catch(() => ({}));
-          message = data.error || message;
-          if (response.status < 500 && response.status !== 429) break;
-        }
-        if (active()) throw new Error(message);
-        return false;
       },
 
       // ── 取消 / 重来 ───────────────────────────────────
@@ -1460,33 +1547,27 @@
         // 不许再改 UI，否则自己点取消却看到「对方取消了本次投送」。
         this.leaving = true;
         try {
-          await fetch(this.api('/api/airdrop/cancel'), {
-            method: 'POST',
-            credentials: 'same-origin',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ code: this.code, token: this.token })
-          });
+          await fetch(this.api('/api/airdrop/cancel'),
+            window.KVaultAirdropWire.jsonPost({ code: this.code, token: this.token }));
         } catch (e) {
           /* 取消失败也照样退出界面：房间会自己过期 */
         }
         this.reset();
         if (!silent) {
-          this.notice = '已取消本次投送。';
-          this.noticeTone = 'info';
+          this.toast('已退出本次投送', 'info');
         }
       },
 
       async copyCode() {
+        const code = this.code;
+        if (!code) return;
         try {
-          await navigator.clipboard.writeText(this.code);
-          this.copiedTick = true;
+          await navigator.clipboard.writeText(code);
+          if (this.code !== code || this.leaving || !this.visible) return;
           AdSound.play('scan');
           this.toast('连接码已复制', 'success');
-          // 反馈停留 2s 后还原；copyTickTimer 用于连点时重置节拍
-          clearTimeout(this.copyTickTimer);
-          this.copyTickTimer = setTimeout(() => { this.copiedTick = false; }, 2000);
-        } catch (e) {
-          this.toast('复制失败，请手动记下连接码', 'error');
+        } catch {
+          if (this.code === code && !this.leaving && this.visible) this.toast('复制失败，请手动记下连接码', 'error');
         }
       },
 
@@ -1496,13 +1577,13 @@
 
     template: `
 <transition name="dialog" @before-enter="opener = $event.ownerDocument.activeElement" @after-enter="focusDialog" @after-leave="opener?.focus()">
-  <div class="modal-mask modal-mask--center ad-mask" v-if="visible" @click.self="dismissPanel">
-    <div ref="dialog" class="modal ad-modal" role="dialog" aria-modal="true" aria-labelledby="ad-title"
-         @click.stop @keydown.esc.stop="dismissPanel">
-      <header class="ad-head" :inert="phase === 'review'">
-        <span class="ad-grip" aria-hidden="true"></span>
+  <div class="modal-mask modal-mask--center ad-mask" v-if="visible" v-ad-viewport="preserveSession" @click.self="dismissPanel">
+    <div ref="dialog" class="modal ad-modal" :data-phase="phase" :data-role="role" role="dialog" aria-modal="true" aria-labelledby="ad-title"
+         @vue:updated="restorePanelFocus" @click.stop @keydown.tab="keepTabInside" @keydown.esc.stop="dismissPanel">
+      <header class="ad-head" :inert="phase === 'review' || cloudOpen">
+        <span class="ad-grip" v-if="!preserveSession" aria-hidden="true"></span>
         <div class="ad-brand">
-          <span class="ad-mark" aria-hidden="true"><i aria-hidden="true" class="fas fa-paper-plane"></i></span>
+          <span class="ad-mark" aria-hidden="true">${art.air}</span>
           <h2 id="ad-title">隔空投送</h2>
         </div>
         <div class="ad-head__tools">
@@ -1511,44 +1592,63 @@
           <button type="button" class="ad-icon-btn" @click="toggleSound"
                   :title="soundOn ? '关闭提示音' : '打开提示音'"
                   aria-label="提示音" :aria-pressed="soundOn">
-            <i class="fas" :class="soundOn ? 'fa-music' : 'fa-ban'" aria-hidden="true"></i>
+            <template v-if="soundOn">${art.sound}</template><template v-else>${art.muted}</template>
           </button>
+          <button v-if="preserveSession && inFlight && code && token" type="button" class="ad-icon-btn"
+                  @click="$emit('minimize')" aria-label="收起隔空投送" title="收起隔空投送"><span aria-hidden="true">−</span></button>
           <button type="button" ref="closeDialog" class="ad-icon-btn" @click="requestClose" aria-label="关闭隔空投送" title="关闭">
-            <i class="fas fa-xmark" aria-hidden="true"></i>
+            ${art.close}
           </button>
         </div>
       </header>
 
-      <div class="ad-body" :inert="phase === 'review'">
+      <div class="ad-body" :inert="phase === 'review' || cloudOpen">
 
-        <div class="ad-stage" v-if="phase === 'choose'">
-          <div class="ad-orbit" aria-hidden="true">
-            <i class="ad-orbit__ripple"></i>
-            <span><i class="fas fa-paper-plane"></i></span>
+        <template v-if="phase === 'choose'">
+          <div class="ad-stage">
+            <div class="ad-orbit" aria-hidden="true">
+              <i class="ad-orbit__ripple"></i>
+              <span>${art.air}</span>
+            </div>
+            <h3 v-if="preserveSession" class="ad-stage__title">{{ statusTitle }}</h3>
+            <p>{{ statusSub }}</p>
           </div>
-          <p>两台设备打开此站点，用二维码或连接码配对。</p>
-        </div>
-
-        <div class="ad-roles" v-if="phase === 'choose'">
-          <button type="button" class="ad-role" @click="chooseSend" :disabled="busy || !maySend">
-            <span class="ad-role__icon"><i class="fas fa-upload" aria-hidden="true"></i></span>
-            <strong>{{ busy ? '正在创建连接…' : '发送' }}</strong>
-            <small>{{ maySend ? '创建连接' : '登录后可发送' }}</small>
-          </button>
-          <button type="button" class="ad-role" @click="chooseRecv" :disabled="busy || !mayReceive">
-            <span class="ad-role__icon ad-role__icon--recv"><i class="fas fa-arrow-down" aria-hidden="true"></i></span>
-            <strong>接收</strong>
-            <small>{{ mayReceive ? '扫码或输入连接码' : '当前不可接收' }}</small>
-          </button>
-        </div>
+          <div class="ad-roles" role="group" aria-label="选择此设备的用途" :aria-busy="busy">
+            <button type="button" class="ad-role ad-role--send" @click="chooseSend" :disabled="busy || !maySend">
+              <span class="ad-role__icon">${art.send}</span>
+              <span class="ad-role__text">
+                <strong>{{ busy ? '正在创建连接…' : '发送文件' }}</strong><br v-if="!preserveSession">
+                <small>{{ maySend ? '创建连接，等待对方加入' : '登录后可发送' }}</small>
+              </span>
+              <span v-if="preserveSession && maySend" class="ad-role__chevron">${art.more}</span>
+            </button>
+            <button type="button" class="ad-role ad-role--recv" @click="chooseRecv" :disabled="busy || !mayReceive">
+              <span class="ad-role__icon ad-role__icon--recv">${art.receive}</span>
+              <span class="ad-role__text">
+                <strong>接收文件</strong><br v-if="!preserveSession">
+                <small>{{ mayReceive ? '扫码或输入连接码' : '当前不可接收' }}</small>
+              </span>
+              <span v-if="preserveSession && mayReceive" class="ad-role__chevron">${art.more}</span>
+            </button>
+          </div>
+        </template>
 
         <div class="ad-flow" v-if="stageVisible && phase !== 'guard'"
              :class="{ 'is-pulse': linkPulse, 'is-paired': paired, 'is-done': phase === 'done',
                        'is-waiting': phase === 'waiting', 'is-transferring': transferring, 'is-receiving': role === 'recv' }">
           <div class="ad-flow__devices" aria-hidden="true">
-            <span class="ad-device"><span class="ad-device__icon"><i aria-hidden="true" class="fas" :class="role === 'send' ? 'fa-upload' : 'fa-arrow-down'"></i></span>此设备</span>
-            <span class="ad-flow__bridge"><span class="ad-flow__signal"></span><i aria-hidden="true" class="fas" :class="phase === 'done' ? 'fa-check' : 'fa-link'"></i></span>
-            <span class="ad-device"><span class="ad-device__icon"><i aria-hidden="true" class="fas" :class="paired ? 'fa-check' : 'fa-paper-plane'"></i></span>对方设备</span>
+            <span class="ad-device">
+              <span class="ad-device__icon"><template v-if="role === 'send'">${art.send}</template><template v-else>${art.receive}</template></span>
+              {{ role === 'send' ? '本机发送' : '本机接收' }}
+            </span>
+            <span class="ad-flow__bridge">
+              <span class="ad-flow__signal"></span>
+              <i><template v-if="phase === 'done'">${art.check}</template><template v-else>${art.link}</template></i>
+            </span>
+            <span class="ad-device">
+              <span class="ad-device__icon"><template v-if="paired">${art.check}</template><template v-else>${art.air}</template></span>
+              {{ role === 'send' ? '对方接收' : '对方发送' }}
+            </span>
           </div>
           <div v-if="transferring" class="ad-progress kv-transfer-card">
             <span class="kv-transfer-card__icon" aria-hidden="true"><i class="fas" :class="role === 'send' ? 'fa-upload' : 'fa-arrow-down'"></i></span>
@@ -1572,15 +1672,15 @@
 
         <!-- 发端：二维码 + 连接码 -->
         <div class="ad-code" v-if="role === 'send' && phase === 'waiting'">
-          <div class="ad-qr-wrap">
+          <div v-if="qrSvg" class="ad-qr-wrap">
             <div class="ad-qr" v-html="qrSvg" role="img" aria-label="投送连接二维码"></div>
           </div>
           <div class="ad-code__details">
             <span>连接码</span>
-            <code class="ad-digits">{{ code }}</code>
+            <code class="ad-digits" dir="ltr">{{ code }}</code>
             <button type="button" class="ad-btn" @click="copyCode">
-              <i class="fas" :class="copiedTick ? 'fa-check' : 'fa-copy'" aria-hidden="true"></i>
-              {{ copiedTick ? '已复制' : '复制连接码' }}
+              ${art.copy}
+              复制连接码
             </button>
           </div>
         </div>
@@ -1589,31 +1689,31 @@
         <div class="ad-join" v-if="role === 'recv' && phase === 'joining'">
           <input class="ad-code-input" :value="joinCode" placeholder="6 位数字连接码"
                  @input="updateJoinCode" @keyup.enter="joinRoom" aria-label="连接码"
-                 autocomplete="off" spellcheck="false" inputmode="numeric" />
+                 autocomplete="off" spellcheck="false" inputmode="numeric" enterkeyhint="go" dir="ltr" />
           <div class="ad-actions">
             <button class="ad-btn ad-btn--primary" @click="joinRoom" :disabled="busy">
-              <i aria-hidden="true" class="fas fa-link"></i><span>{{ busy ? '连接中…' : '连接' }}</span>
+              ${art.link}<span>{{ busy ? '连接中…' : '连接' }}</span>
             </button>
             <button class="ad-btn" @click="startScan" :disabled="scanning">
-              <i aria-hidden="true" class="fas fa-magnifying-glass"></i><span>{{ scanning ? '扫描中…' : '扫码' }}</span>
+              ${art.scan}<span>{{ scanning ? '扫描中…' : '扫码' }}</span>
             </button>
           </div>
           <div class="ad-scanbox" v-show="scanning">
             <video ref="scanVideo" muted playsinline></video>
           </div>
           <button class="ad-back" @click="backToChoose">
-            <i aria-hidden="true" class="fas fa-chevron-left"></i><span>返回重新选择</span>
+            ${art.back}<span>返回重新选择</span>
           </button>
         </div>
 
         <!-- 发端：选择中转节点 -->
         <div class="ad-nodes" v-if="role === 'send' && (phase === 'picking' || (phase === 'linked' && !selectedFiles.length))">
           <div class="ad-nodes__label">中转节点</div>
-          <div class="ad-nodes__row">
+          <div class="ad-nodes__row" role="group" aria-label="中转节点">
             <button class="ad-node-pick" v-for="n in nodeList" :key="n.key"
                     :class="{ 'is-on': selectedNode === n.key }" :aria-pressed="selectedNode === n.key"
                     @click="selectedNode = n.key">
-              <i aria-hidden="true" class="fas" :class="n.key === 'r2' ? 'fa-cloud' : 'fa-paper-plane'"></i>
+              <template v-if="n.key === 'r2'">${art.cloud}</template><template v-else>${art.plane}</template>
               <span>{{ n.label }}</span>
               <small>≤ {{ formatSizeLabel(n.maxBytes) }}</small>
             </button>
@@ -1623,10 +1723,10 @@
         <!-- 发端：选择文件来源 -->
         <div class="ad-actions" v-if="role === 'send' && (phase === 'picking' || (phase === 'linked' && !selectedFiles.length))">
           <button class="ad-btn ad-btn--primary" @click="pickLocal">
-            <i aria-hidden="true" class="fas fa-folder-open"></i><span>从本地选取</span>
+            ${art.folder}<span>从本地选取</span>
           </button>
-          <button class="ad-btn" @click="pickCloud" :disabled="cloudLoading">
-            <i aria-hidden="true" class="fas fa-cloud-arrow-up"></i><span>{{ cloudLoading ? '读取中…' : '从云端选取' }}</span>
+          <button v-if="allowCloudPicker" ref="cloudTrigger" class="ad-btn" @click="pickCloud" :disabled="cloudLoading">
+            ${art.cloud}<span>{{ cloudLoading ? '读取中…' : '从云端选取' }}</span>
           </button>
         </div>
 
@@ -1681,9 +1781,9 @@
 
       </div>
 
-      <div class="ad-foot" :inert="phase === 'review'" v-if="pausedByIdle || inFlight || phase === 'failed' || phase === 'done'">
+      <div class="ad-foot" :inert="phase === 'review' || cloudOpen" v-if="pausedByIdle || inFlight || phase === 'failed' || phase === 'done'">
         <button class="ad-btn ad-btn--primary ad-btn--send" v-if="role === 'send' && phase === 'picking' && selectedFiles.length" @click="sendAll" :disabled="!canSend">
-          <i aria-hidden="true" class="fas fa-paper-plane"></i>
+          ${art.plane}
           <span>{{ oversize ? '有文件超出节点上限' : ('发送 ' + selectedFiles.length + ' 个文件') }}</span>
         </button>
         <span v-if="role === 'send' && phase !== 'failed' && phase !== 'done'">{{ backendLabel }} · 单文件上限 {{ maxLabel }}</span>
@@ -1732,11 +1832,11 @@
         <div class="ad-cloudwin" role="dialog" aria-modal="true" aria-label="从云端选取文件" @click.stop>
           <div class="ad-cloudwin__head">
             <div class="ad-cloudwin__title">
-              <i aria-hidden="true" class="fas fa-cloud-arrow-up"></i>
+              ${art.cloud}
               <span>从云端选取</span>
             </div>
-            <button class="btn btn--ghost btn--icon" @click="closeCloudPicker" title="关闭">
-              <i aria-hidden="true" class="fas fa-xmark"></i>
+            <button class="btn btn--ghost btn--icon" ref="cloudClose" @click="closeCloudPicker" title="关闭" aria-label="关闭云端选取">
+              ${art.close}
             </button>
           </div>
 

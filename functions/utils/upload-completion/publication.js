@@ -1,3 +1,4 @@
+// @ts-check
 import { envValue } from '../env-config.js';
 import { shouldWriteTelegramMetadata, buildTelegramBotApiUrl } from '../telegram.js';
 import { claimR2Publication, isFencedR2Id, pendingR2Publication, unavailableR2Publication } from '../r2-publication.js';
@@ -12,9 +13,16 @@ import { jsonResponse } from './contract.js';
 // 【P0-3】KV metadata 安全上限（Cloudflare 硬限制 1024 字节，留安全余量）
 export const KV_METADATA_SAFE_LIMIT = 1000;
 
+/**
+ * All prepared provider values carry keys/extra metadata. Recovered and
+ * staged providers additionally expose their own publication state.
+ * @typedef {import('./contract.js').PreparedPublication<object> & {
+ *   storedMetadata?:import('../metadata-d1.js').FileMetadata|null,r2Completed?:boolean,staging?:{chunkBackend:string}
+ * }} PublishableCompletion
+ */
 // Register a new record or reuse a recovered one. A publication fence
 // distinguishes an unavailable claim from an already-dispatched KV write.
-export async function publishCompletionMetadata(env, job, prepared, rollback) {
+export async function publishCompletionMetadata(env, job, /** @type {PublishableCompletion} */ prepared, rollback) {
   const { storageType, nativeS3, uploadId, taskData, totalChunks, folderPath, expectedChecksums, completionSha256 } = job;
   const { metadataKey, extraMetadata, r2Completed } = prepared;
   let { storedMetadata } = prepared;
@@ -113,6 +121,7 @@ export async function discardUncommittedObject(env, rollback) {
 /**
  * 安全写入文件元数据。
  *
+ * @param {import('../metadata-d1.js').FileMetadata} fileMetadata
  * Cloudflare KV metadata 上限 1024 字节。
  * - 完整元数据写入 KV value（JSON）
  * - metadata 仅保留列表索引所需的最小字段
@@ -179,6 +188,8 @@ async function writeFileMetadata(env, metadataKey, fileMetadata, shareOptions, b
 }
 
 /**
+ * @param {unknown} metadataObj A serializable minimal index, not the complete stored record.
+ * @returns {number} UTF-8 byte length.
  * 校验 metadata 对象的 UTF-8 序列化大小不超过安全上限。
  * 供本模块与 utils/share-options.js 共用。
  */

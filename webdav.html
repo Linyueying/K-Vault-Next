@@ -41,7 +41,6 @@
         justify-content: space-between;
         gap: var(--sp-4);
         padding: 6px 0;
-        animation: riseInSm 0.44s var(--ease-fluid) backwards;
       }
       .access-brand { display: flex; align-items: center; gap: var(--sp-3); min-width: 0; color: inherit; text-decoration: none; }
       .access-brand__logo {
@@ -85,7 +84,6 @@
         gap: var(--sp-4);
         flex-wrap: wrap;
         padding: 34px 0 18px;
-        animation: riseIn 0.5s var(--ease-fluid) 0.04s backwards;
       }
       .access-head h1 {
         font-size: clamp(2rem, 4vw, 2.5rem);
@@ -99,7 +97,7 @@
       }
       .access-head p { margin-top: 6px; color: var(--ui-secondary); font-size: var(--fs-md); }
       .access-panel { display: none; }
-      .access-panel.is-active { display: block; animation: riseIn 0.36s var(--ease-fluid) backwards; }
+      .access-panel.is-active { display: block; }
       .access-panel .ui-group { margin-top: 4px; }
       .access-panel .ui-actions { margin-top: 12px; }
       .dav-root-row { flex-wrap: wrap; }
@@ -556,34 +554,48 @@ bearer_token_env_var = "KVAULT_API_TOKEN"</code></pre>
           el.textContent = label;
         }
 
-        function openSheet(name) {
+        var sheetOrigin = null;
+        var sheetBackground = [];
+        function openSheet(name, origin) {
           closeSheet();
           var sheet = $("sheet-" + name);
           if (!sheet) return;
+          sheetOrigin = origin;
+          sheetBackground = document.querySelectorAll(".kv-header-wrap:not([inert]), .access-shell:not([inert])");
+          sheetBackground.forEach(function (el) { el.inert = true; });
           $("sheetMask").classList.remove("is-hidden");
           sheet.inert = false;
           sheet.classList.remove("is-hidden");
           document.documentElement.classList.add("ui-sheet-open");
+          sheet.querySelector("[data-close-sheet]").focus({ preventScroll: true });
         }
 
         function closeSheet() {
           document.querySelectorAll(".ui-sheet").forEach(function (el) {
             el.inert = true;
             el.classList.add("is-hidden");
+            el.querySelectorAll(".guide.kv-feedback").forEach(function (panel) { panel.classList.remove("kv-feedback"); });
           });
           var mask = $("sheetMask");
           if (mask) mask.classList.add("is-hidden");
           document.documentElement.classList.remove("ui-sheet-open");
+          sheetBackground.forEach(function (el) { el.inert = false; });
+          sheetBackground = [];
+          if (sheetOrigin && sheetOrigin.isConnected) sheetOrigin.focus({ preventScroll: true });
+          sheetOrigin = null;
         }
 
         document.querySelectorAll("[data-open-sheet]").forEach(function (btn) {
-          btn.addEventListener("click", function () { openSheet(btn.getAttribute("data-open-sheet")); });
+          btn.setAttribute("aria-haspopup", "dialog");
+          btn.addEventListener("click", function () { openSheet(btn.getAttribute("data-open-sheet"), btn); });
         });
         document.querySelectorAll("[data-close-sheet]").forEach(function (btn) {
           btn.addEventListener("click", closeSheet);
         });
         $("sheetMask").addEventListener("click", closeSheet);
-        document.addEventListener("keydown", function (e) { if (e.key === "Escape") closeSheet(); });
+        document.addEventListener("keydown", function (e) {
+          if (sheetOrigin && e.key === "Escape" && !e.defaultPrevented && !e.isComposing) closeSheet();
+        });
 
         /* ---- 复制 ---- */
         document.querySelectorAll("[data-copy]").forEach(function (btn) {
@@ -609,7 +621,14 @@ bearer_token_env_var = "KVAULT_API_TOKEN"</code></pre>
         });
 
         /* ---- 主标签 ---- */
-        function activateTab(name) {
+        // Only a user-initiated change animates the incoming panel. Initial URL and
+        // re-clicks stay still, including the first guide visible inside a sheet.
+        function setPanel(panel, on, interacted) {
+          if (panel.classList.contains("is-active") === on) return;
+          panel.classList.toggle("kv-feedback", on && interacted);
+          panel.classList.toggle("is-active", on);
+        }
+        function activateTab(name, interacted) {
           var target = name === "mcp" ? "mcp" : "webdav";
           document.querySelectorAll(".access-tab").forEach(function (tab) {
             var on = tab.getAttribute("data-tab") === target;
@@ -617,8 +636,8 @@ bearer_token_env_var = "KVAULT_API_TOKEN"</code></pre>
             tab.setAttribute("aria-selected", String(on));
             tab.tabIndex = on ? 0 : -1;
           });
-          $("panel-webdav").classList.toggle("is-active", target === "webdav");
-          $("panel-mcp").classList.toggle("is-active", target === "mcp");
+          setPanel($("panel-webdav"), target === "webdav", !!interacted);
+          setPanel($("panel-mcp"), target === "mcp", !!interacted);
           if (target === "mcp" && !$("mcpBadge").dataset.done) probeMcp();
           try {
             var url = new URL(location.href);
@@ -629,7 +648,7 @@ bearer_token_env_var = "KVAULT_API_TOKEN"</code></pre>
         }
 
         document.querySelectorAll(".access-tab").forEach(function (tab) {
-          tab.addEventListener("click", function () { activateTab(tab.getAttribute("data-tab")); });
+          tab.addEventListener("click", function () { activateTab(tab.getAttribute("data-tab"), true); });
         });
 
         var initial = "";
@@ -648,7 +667,7 @@ bearer_token_env_var = "KVAULT_API_TOKEN"</code></pre>
                 t.classList.toggle("is-active", on);
                 t.setAttribute("aria-selected", String(on));
                 t.tabIndex = on ? 0 : -1;
-                $(t.getAttribute("aria-controls")).classList.toggle("is-active", on);
+                setPanel($(t.getAttribute("aria-controls")), on, true);
               });
             });
           });

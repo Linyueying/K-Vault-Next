@@ -1,10 +1,12 @@
+// @ts-check
+import { serveWorkspacePage } from "./utils/workspace-page.js";
 import { MAX_UPLOAD_FORM_BYTES, readUploadForm, UploadBodyTooLarge } from './utils/upload-body.js';
 import { sendTelegramFileStreaming } from './utils/telegram-transfer.js';
 import { getTelegramCooldownRemainingSec, recordTelegramCooldown, telegramRetryAfter, telegramRateLimitResponse } from './utils/telegram-cooldown.js';
 import { observeUploadRequest } from './utils/upload-metrics.js';
 import { envValue } from './utils/env-config.js';
 import { checkAuthentication, isAuthRequired } from "./utils/auth.js";
-import { checkGuestUpload, incrementGuestCount } from "./utils/guest.js";
+import { checkGuestUpload, checkGuestSize, createGuestAdmission, GuestAdmissionDenied } from "./utils/guest.js";
 import { getClientIp, fixedWindowRateLimit } from "./utils/ratelimit.js";
 import { persistUploadMetadata, uploadRecordWriter, UploadShareError } from "./utils/upload-record.js";
 import { isBufferedUploadBackend, saveBufferedUpload } from './utils/buffered-upload.js';
@@ -15,6 +17,8 @@ import {
   buildTelegramDirectLink,
   buildTelegramBotApiUrl,
   buildTelegramDirectId,
+  canPublishTelegramDirectUpload,
+  TELEGRAM_DIRECT_METADATA_REQUIRED_MESSAGE,
   getTelegramUploadMethodAndField,
   pickTelegramFileId,
   sendTelegramUploadNotice,
@@ -40,40 +44,20 @@ const MB = 1024 * 1024;
 // 128MB isolate 上限 —— 宁可把大文件推去分片通道，也不冒 OOM 风险。
 const DIRECT_UPLOAD_MAX_BYTES = MAX_IN_MEMORY_ASSEMBLY;
 
-async function serveUploadPage(context, headOnly = false) {
-  const { request, env } = context;
+export const onRequestGet = serveWorkspacePage;
+export const onRequestHead = serveWorkspacePage;
 
-  if (env?.ASSETS?.fetch) {
-    const assetUrl = new URL("/upload.html", request.url);
-    const assetRequest = new Request(assetUrl.toString(), {
-      method: headOnly ? "HEAD" : "GET",
-      headers: request.headers,
-    });
-    return env.ASSETS.fetch(assetRequest);
-  }
-
-  if (typeof context.next === "function") {
-    return context.next();
-  }
-
-  return Response.redirect(new URL("/", request.url).toString(), 302);
-}
-
-export async function onRequestGet(context) {
-  return serveUploadPage(context);
-}
-
-export async function onRequestHead(context) {
-  return serveUploadPage(context, true);
-}
-
+/** @type {(context:Parameters<typeof handleDirectUpload>[0], options?:DirectUploadOptions) => Promise<Response>} */
 export const onRequestPost = observeUploadRequest('direct', handleDirectUpload);
 
-async function handleDirectUpload(context, timing, {
+/** @typedef {{parsedForm?:FormData, s3Fingerprint?:{file:File,sha256:string,body?:ArrayBuffer},
+ *   adminOnly?:boolean, writeMetadata?:typeof persistUploadMetadata, beforeStorage?:()=>void}} DirectUploadOptions */
+async function handleDirectUpload(context, timing, /** @type {DirectUploadOptions} */ {
   parsedForm,
   s3Fingerprint,
   adminOnly = false,
   writeMetadata = persistUploadMetadata,
+  beforeStorage,
 } = {}) {
   const { request, env } = context;
 
@@ -106,6 +90,7 @@ async function handleDirectUpload(context, timing, {
       );
     }
 
+    let guestMaxFileSize = Infinity;
     if (!isAdmin) {
       // 访客上传 IP 级节流（防匿名滥用 / 刷存储），发生在解析 multipart 之前，省资源。
       // 已认证用户（isAdmin）不受此限。
@@ -131,19 +116,8 @@ async function handleDirectUpload(context, timing, {
         );
       }
       const guestCheck = await checkGuestUpload(request, env, 0);
-      if (!guestCheck.allowed) {
-        return new Response(
-          JSON.stringify({
-            error: guestCheck.reason,
-            code: guestCheck.code || "GUEST_UPLOAD_FORBIDDEN",
-            requireLogin: true,
-          }),
-          {
-            status: guestCheck.status || 403,
-            headers: { "Content-Type": "application/json" },
-          }
-        );
-      }
+      if (!guestCheck.allowed) return new GuestAdmissionDenied(guestCheck).toResponse();
+      guestMaxFileSize = guestCheck.maxFileSize;
     }
 
     const rawR2 = !parsedForm && request.headers.has('X-R2-File');
@@ -154,6 +128,7 @@ async function handleDirectUpload(context, timing, {
     if (rawR2 && request.headers.has('X-Telegram-File')) return errorResponse('直传文件描述冲突', 400);
     const descriptor = !parsedForm && request.headers.get(rawR2 ? 'X-R2-File' : 'X-Telegram-File');
     let rawFile;
+    /** @type {FormData|URLSearchParams} */
     let formData = parsedForm;
     if (rawR2 || descriptor) {
       if (!request.body || declaredLength <= 0 || !Number.isSafeInteger(declaredLength) ||
@@ -194,20 +169,8 @@ async function handleDirectUpload(context, timing, {
 
     // 访客已被上面的前置门禁放行后，这里只补做与文件大小相关的限制校验。
     if (!isAdmin) {
-      const guestCheck = await checkGuestUpload(request, env, uploadFile.size);
-      if (!guestCheck.allowed) {
-        return new Response(
-          JSON.stringify({
-            error: guestCheck.reason,
-            code: guestCheck.code || "GUEST_UPLOAD_FORBIDDEN",
-            requireLogin: true,
-          }),
-          {
-            status: guestCheck.status || 403,
-            headers: { "Content-Type": "application/json" },
-          }
-        );
-      }
+      const denial = checkGuestSize(uploadFile.size, guestMaxFileSize);
+      if (denial) return new GuestAdmissionDenied(denial).toResponse();
     }
 
     // Optional share settings: expiry / password / download cap / custom short
@@ -246,6 +209,17 @@ async function handleDirectUpload(context, timing, {
       }
     }
 
+    // A new unsigned Telegram file with no metadata would have no managed
+    // record to identify its bytes. Reject the actual Telegram target before
+    // either raw streaming or multipart sends anything to the provider.
+    if (storageMode === "telegram" && !canPublishTelegramDirectUpload(env)) {
+      return Response.json({ error: TELEGRAM_DIRECT_METADATA_REQUIRED_MESSAGE,
+        code: 'TELEGRAM_METADATA_REQUIRED', retryable: false }, {
+        status: 409, headers: { 'Cache-Control': 'no-store' },
+      });
+    }
+
+    const admission = isAdmin ? null : createGuestAdmission(request, env);
     const commit = uploadRecordWriter(shareOptions, writeMetadata);
     let result;
 
@@ -253,7 +227,11 @@ async function handleDirectUpload(context, timing, {
       if (!env.R2_BUCKET) {
         return errorResponse("R2 未配置。");
       }
-      result = await uploadToR2(uploadFile, fileName, fileExtension, env, folderPath, commit, request.signal);
+      if (admission) {
+        await admission.beforeWrite(uploadFile.size);
+        request.signal.throwIfAborted();
+      }
+      result = await uploadToR2(uploadFile, fileName, fileExtension, env, folderPath, commit, request.signal, beforeStorage);
     } else if (isBufferedUploadBackend(storageMode)) {
       if (!isUploadBackendConfigured(storageMode, env)) return errorResponse(`${storageMode} 未配置。`);
       // Native multipart Files are fixed-length, replayable fetch bodies. For WebDAV
@@ -262,7 +240,12 @@ async function handleDirectUpload(context, timing, {
       const hashedBody = fingerprint?.body;
       const body = storageMode === 'webdav' && uploadFile instanceof Blob ? uploadFile
         : hashedBody instanceof ArrayBuffer && hashedBody.byteLength === uploadFile.size ? hashedBody
-        : await uploadFile.arrayBuffer();
+        : await /** @type {File} */ (uploadFile).arrayBuffer(); // Raw descriptors above are forced to R2 or Telegram, never a buffered provider.
+      if (admission) {
+        await admission.beforeWrite(uploadFile.size);
+        request.signal.throwIfAborted();
+      }
+      beforeStorage?.();
       const item = await saveBufferedUpload(env, storageMode, body, {
         fileName, extension: fileExtension, contentType: uploadFile.type, folderPath,
         sha256: fingerprint?.sha256,
@@ -278,13 +261,15 @@ async function handleDirectUpload(context, timing, {
         folderPath,
         commit,
         context,
-        timing
+        timing,
+        beforeStorage,
+        admission
       );
     }
 
-    if (result.ok && !isAdmin) await incrementGuestCount(request, env);
     return result;
   } catch (error) {
+    if (error instanceof GuestAdmissionDenied) return error.toResponse();
     if (error instanceof UploadBodyTooLarge) return errorResponse("上传体积超过直传上限，请改用分片上传。", 413);
     if (error instanceof UploadShareError) return errorResponse(error.message, 409);
     console.error("Upload error:", error);
@@ -401,11 +386,18 @@ async function uploadToTelegramStorage(
   folderPath,
   writeMetadata,
   context,
-  timing
+  timing,
+  beforeStorage,
+  admission
 ) {
   const chat = envValue(env, 'TG_CHAT_ID');
   const cooldown = await getTelegramCooldownRemainingSec(env, chat);
   if (cooldown) return telegramRateLimitResponse(cooldown, true);
+  if (admission) {
+    if (!isUploadBackendConfigured('telegram', env)) return errorResponse('Telegram 未配置。');
+    await admission.beforeWrite(uploadFile.size);
+    context.request.signal.throwIfAborted();
+  }
   const { method, field } = getTelegramUploadMethodAndField(uploadFile.type);
   const ctrl = new AbortController();
   const abort = () => ctrl.abort();
@@ -416,6 +408,7 @@ async function uploadToTelegramStorage(
   let result;
   try {
     timing.phase('storage');
+    beforeStorage?.();
     if (uploadFile.body) {
       result = await sendTelegramFileStreaming(buildTelegramBotApiUrl(env, method), chat, fileName,
         uploadFile.body, uploadFile.size, ctrl, () => timing.phase('telegramReply'), field, uploadFile.type);
@@ -555,7 +548,7 @@ async function putRawR2(bucket, key, file, options, signal) {
   } catch { return false; }
 }
 
-async function uploadToR2(file, fileName, fileExtension, env, folderPath, writeMetadata, signal) {
+async function uploadToR2(file, fileName, fileExtension, env, folderPath, writeMetadata, signal, beforeStorage) {
   let objectKey = null;
   let objectWritten = false;
   try {
@@ -566,6 +559,7 @@ async function uploadToR2(file, fileName, fileExtension, env, folderPath, writeM
       httpMetadata: { contentType: file.type },
       customMetadata: { fileName, uploadTime: Date.now().toString() },
     };
+    beforeStorage?.();
     if (file.body) {
       if (!await putRawR2(env.R2_BUCKET, objectKey, file, options, signal)) {
         return Response.json({ code: 'UPLOAD_RESULT_UNKNOWN', retryable: false,

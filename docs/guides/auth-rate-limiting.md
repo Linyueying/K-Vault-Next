@@ -4,7 +4,7 @@
 
 | 层级 | 能保证什么 | 不能保证什么 |
 | --- | --- | --- |
-| Pages 实例内计数 + KV（现有） | [密码失败计数](../development.md#密码认证失败保护)覆盖受保护的网页登录、管理 Basic 认证和启用的 WebDAV；实例内有界计数先更新，KV 提供跨实例辅助。 | 实例不会共享内存；KV 读写是[最终一致的](https://developers.cloudflare.com/kv/concepts/how-kv-works/)，[同一键的并发写入可能互相覆盖](https://developers.cloudflare.com/kv/api/write-key-value-pairs/)。不是跨实例全局硬上限。 |
+| Pages 实例内计数 + KV（现有） | [密码失败计数](../development.md#密码认证失败保护)覆盖受保护的网页登录、密码二次验证、管理 Basic 认证和启用的 WebDAV；实例内有界计数先更新，KV 提供跨实例辅助。 | 实例不会共享内存；KV 读写是[最终一致的](https://developers.cloudflare.com/kv/concepts/how-kv-works/)，[同一键的并发写入可能互相覆盖](https://developers.cloudflare.com/kv/api/write-key-value-pairs/)。不是跨实例全局硬上限。 |
 | 自定义域 WAF 限流（推荐的外层） | 按路由、来源 IP 等本套餐支持的字段计数，尽早节流，不把所有请求都交给应用处理。按响应计数时，WAF 需要先看到应用的响应才能知道是否计入。 | [计数按数据中心划分](https://developers.cloudflare.com/waf/rate-limiting-rules/request-rate/)，不是全网唯一计数器，也不等同于应用判定的密码失败。 |
 | 共享 D1 计数（可选、未实现） | 多个实例使用同一数据库时，可以用主库写入原子更新窗口计数和冷却状态。 | 精确记录已完成的失败，不等于严格限制并行中的验密次数。每次需要数据库时会增加延迟与写入量；也不能替代 WAF 或现有实例内保护。 |
 

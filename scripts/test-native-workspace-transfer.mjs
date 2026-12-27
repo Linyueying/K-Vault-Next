@@ -1,0 +1,1033 @@
+import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
+import test from 'node:test';
+import vm from 'node:vm';
+import fs from 'node:fs';
+import {setTimeout as delay} from 'node:timers/promises';
+globalThis.window=globalThis;
+const {installWorkspaceTransfers,droppedFiles,TransferPanel,TransferView,taskCard}=await import('../assets/js/native-workspace/transfer.mjs');
+const {uploadRole,publicUploadNodes,receiptURL}=await import('../assets/js/native-workspace/transfer-state.mjs');
+const origin='https://workspace.test',nodes=[{id:'r2',label:'R2',maxBytes:64*1024**2,directThreshold:1024**2,supportsChunkUpload:true}];
+const auth=(role='admin',epoch=1)=>({epoch,status:role,session:role==='admin'?{
+  role:'admin',mode:'workspace',auth:{authenticated:true,authRequired:true}}:
+  ['open','guest'].includes(role)?{role:role==='open'?'public':'guest',mode:role==='open'?'open':'guest-upload',canPublicUpload:true,
+    auth:{authRequired:role==='guest',authenticated:role==='open',uploadBootstrap:{version:1,status:200,storage:{
+      guestUpload:{enabled:true,maxFileSize:1280},...(role==='open'?{telegram:{configured:true}}:{}),
+      uploadLimits:{telegram:{maxBytes:4*1024**2,directThreshold:1280,supportsChunkUpload:false}},
+    }}}}:null});
+async function wait(test,label='predicate') {
+  for(let i=0;i<200;i++){if(test())return;await delay(2);}
+  assert.fail('Timed out: '+label);
+}
+function rig({role='admin',handle,write,existing={},options=nodes,wrapClient}={}) {
+  const calls=[],xhrs=[],receipts=[],prefs=new Map(Object.entries(existing)),reads=[],events=[];
+  const storage={get length(){return prefs.size;},key:i=>[...prefs.keys()][i],getItem:k=>(reads.push(k),prefs.get(k)??null),setItem:(k,v)=>prefs.set(k,v),removeItem:k=>prefs.delete(k)};
+  const ws={auth:auth(role),route:{section:'home',path:''},verifiedFetch:(u,i)=>net(u,i,true),
+    navigate(){},onUploadReceipt:r=>receipts.push(r),verify(){ws.auth=auth('pending',ws.auth.epoch+1);tx.syncSession();}};
+  async function net(u,init,guarded) {
+    const path=new URL(u,origin).pathname,body=init.body?JSON.parse(init.body):{};
+    calls.push({path,guarded,body,init});
+    if(path==='/api/manage/upload/options')return Response.json({options});
+    return handle?handle(path,body,init):Response.json({error:'fixture'}, {status:400});
+  }
+  globalThis.location={origin};
+  globalThis.localStorage=storage;
+  globalThis.XMLHttpRequest=class {
+    upload={};headers=new Headers();
+    open(method,u){this.url=new URL(u,origin);this.method=method;}
+    setRequestHeader(k,v){this.headers.set(k,v);}
+    getResponseHeader(){return null;}
+    send(body){this.body=body;xhrs.push(this);write?.(this);}
+    abort(){this.onabort?.();}
+    reply(data,status=200){this.status=status;this.responseText=JSON.stringify(data);this.onload?.();}
+  };
+  const win={location:{origin},document:{},localStorage:storage,KVaultUploadEngine:globalThis.KVaultUploadEngine,
+    KVaultUploadUrlTransfer:globalThis.KVaultUploadUrlTransfer,dispatchEvent:e=>events.push(e),fetch:(u,i)=>net(u,i,false)};
+  const engine=win.KVaultUploadEngine;
+  const tx=installWorkspaceTransfers(ws,{win,reactive:x=>x,...(wrapClient&&{engine:{
+    ...engine, createAdminFilesUploader:binding=>wrapClient(engine.createAdminFilesUploader(binding))}})});
+  return {tx,ws,calls,xhrs,prefs,reads,receipts,events,win};
+}
+
+test('no side effects on import/install; all pre-auth surfaces fail closed including private history',async()=>{
+  for(const role of ['pending','anonymous','error']){
+    const f=rig({role,existing:{uploadHistory:'[{"url":"/file/private"}]'}});
+    assert.equal(f.tx.open('history'),false);
+    assert.equal(await f.tx.drop([new File(['s'],'x')],'private'),false);
+    assert.equal(await f.tx.addLinks('https://cdn.test/f',''),false);
+    assert.deepEqual(f.calls,[]);assert.deepEqual(f.reads,[]);assert.deepEqual(f.tx.state.tasks,[]);
+  }
+  const fake=auth('admin');fake.session.auth.authRequired=false;assert.equal(uploadRole(fake),null);
+  const guest=auth('guest');guest.session.mode='guest-airdrop';assert.equal(uploadRole(guest),null);
+  assert.throws(()=>receiptURL('/not-a-receipt',origin));
+  assert.throws(()=>receiptURL('/file/..',origin));assert.throws(()=>receiptURL('https://other.test/file/z',origin));
+});
+
+test('Home/picker/files share one queue, original path and actual server receipt; never reload on a tab switch',async()=>{
+  const f=rig();let picked=0;
+  assert.strictEqual(installWorkspaceTransfers(f.ws),f.tx);f.tx.bindPicker(()=>picked++);
+  assert.equal(f.ws.uploadTo('原目录'),true);assert.equal(picked,1);
+  f.ws.route={section:'files',path:'别处'};
+  const file=new File(['abcd'],'任意名.txt');
+  await f.tx.picked([file]);await wait(()=>f.xhrs.length===1);
+  const req=f.xhrs[0],row=f.tx.state.tasks[0];
+  assert.equal(req.url.pathname,'/api/manage/upload/direct');assert.equal(req.body.get('folderPath'),'原目录');
+  req.upload.onload({lengthComputable:true,loaded:4,total:4});assert.notEqual(row.status,'done');
+  assert.deepEqual(f.receipts,[]);
+  f.ws.route={section:'settings',path:''};f.tx.close();f.tx.open('queue','');
+  assert.deepEqual(f.calls.map(c=>[c.path,c.guarded]),[['/api/manage/upload/options',true]]);
+  req.reply([{src:'/file/r2:目录/#?%',fileName:'server.txt',size:4}]);await f.tx.idle();
+  assert.equal(row.status,'done');assert.equal(row.url,origin+'/file/'+encodeURIComponent('r2:目录/#?%'));
+  assert.equal(f.receipts.length,1);assert.equal(f.receipts[0].folderPath,'原目录');assert.equal(f.receipts[0].name,'server.txt');assert.equal(f.receipts[0].deliveryKey,'r2:目录/#?%');assert.equal(f.receipts[0].nameKnown,true);assert.equal(f.events[0].detail,undefined);
+  assert.equal(f.xhrs.length,1);f.tx.open('history','');assert.equal(f.tx.state.history[0].url,row.url);
+  assert.equal(f.prefs.get('uploadHistory').includes('FormData'),false);
+});
+
+test('consuming an expired picker or a late receipt cannot replace a private upload with a public write',async()=>{
+  const f=rig();f.tx.choose('admin-folder');f.ws.auth=auth('guest',2);f.tx.syncSession();
+  assert.equal(await f.tx.picked([new File(['file'],'x')]),false);
+  assert.deepEqual(f.xhrs,[]);assert.equal(f.tx.open('queue','private'),false);
+  f.ws.auth=auth('admin',3);f.tx.syncSession();await f.tx.drop([new File(['z'],'x')],'a');await wait(()=>f.xhrs.length===1);
+  f.ws.auth=auth('guest',4);f.tx.syncSession();
+  f.xhrs[0].reply([{src:'/file/private'}]);await f.tx.idle();
+  assert.deepEqual(f.receipts,[]);assert.deepEqual(f.tx.state.tasks,[]);assert.equal(f.prefs.has('kvault:guest-upload-history:v1'),false);
+});
+
+test('valid public admission uses root, known public limits, isolated history, no management read/write',async()=>{
+  for(const role of ['guest','open']){
+    const f=rig({role,existing:{uploadHistory:JSON.stringify([{name:'private',url:'/file/old'}])}});
+    f.tx.open('history','');await f.tx.drop([new File(['s'],'guest')],'');await wait(()=>f.xhrs.length===1);
+    assert.equal(f.xhrs[0].url.pathname,'/upload');assert.equal(f.xhrs[0].body.get('storageMode'),'telegram');
+    assert.equal(f.xhrs[0].body.get('folderPath'),'');
+    f.xhrs[0].reply([{src:'/file/guest'}]);await f.tx.idle();
+    assert.equal(f.calls.length,0);assert.equal(f.reads.includes('uploadHistory'),false);
+    assert.equal(JSON.parse(f.prefs.get('kvault:guest-upload-history:v1'))[0].name,'guest');
+    await f.tx.drop([new File([new Uint8Array(1281)],'too big')],'');
+    assert.equal(f.tx.state.tasks.at(-1).status,'failed');assert.equal(f.xhrs.length,1);
+    assert.equal(await f.tx.drop([new File(['private'],'x')],'private/path'),false);
+  }
+  const guest=auth('guest');guest.session.auth.uploadBootstrap.storage.r2={configured:true};
+  assert.deepEqual(publicUploadNodes(guest.session,'guest'),[]);
+});
+
+test('lost direct reply, malformed success and cancelling an in-flight direct request cannot replay',async()=>{
+  for(const what of ['network','empty','cancel','bad-src','wrong-size']){
+    const f=rig();await f.tx.drop([new File(['x'],'x')],'');
+    await wait(()=>f.xhrs.length===1);const [req]=f.xhrs,[row]=f.tx.state.tasks;
+    if(what==='network')req.onerror();if(what==='empty')req.reply([]);
+    if(what==='wrong-size')req.reply([{src:'/file/x',size:45}]);
+    if(what==='cancel')await f.tx.cancel(row);if(what==='bad-src')req.reply([{src:'/file/..'}]);
+    await f.tx.idle();
+    assert.equal(row.status,'unknown',what);assert.equal(f.tx.retry(row),false);
+    await f.tx.idle();assert.equal(f.xhrs.length,1);assert.deepEqual(f.receipts,[]);assert.equal(f.prefs.has('uploadHistory'),false);
+  }
+});
+
+test('queued cancellation stops automatic dispatch; explicit retry still uses its original destination',async()=>{
+  const f=rig();
+  await f.tx.drop(['1','2','3'].map(name=>new File(['x'],name)),'here');
+  await wait(()=>f.xhrs.length===2);
+  const third=f.tx.state.tasks[2];assert.equal(third.status,'queued');await f.tx.cancel(third);
+  f.xhrs[0].reply([{src:'/file/a'}]);f.xhrs[1].reply([{src:'/file/b'}]);await f.tx.idle();
+  assert.equal(f.xhrs.length,2);assert.equal(third.status,'cancelled');
+  f.ws.route={section:'files',path:'somewhere-else'};assert.equal(f.tx.retry(third),true);
+  await wait(()=>f.xhrs.length===3);assert.equal(f.xhrs[2].body.get('folderPath'),'here');f.xhrs[2].reply([{src:'/file/c'}]);await f.tx.idle();
+  assert.equal(f.receipts.length,3);
+});
+
+test('only admins get two shared slots for files and URLs regardless of legacy preferences',async()=>{
+  for(const [role,existing,slots] of [['admin',{},2],['admin',{parallelUpload:'0'},2],['admin',{parallelUpload:'1'},2],
+    ['guest',{parallelUpload:'1'},1],['open',{parallelUpload:'1'},1]]){
+    const gate=Promise.withResolvers();
+    const f=rig({role,existing,async handle(path,body){
+      if(body.action==='probe')return Response.json({ok:true,rangeChunked:false});
+      await gate.promise;
+      return new Response(JSON.stringify({type:'result',status:200,data:[{src:'/file/from-url',size:1}]})+'\n',
+        {headers:{'Content-Type':'application/x-ndjson'}});
+    }});
+    await f.tx.drop([new File(['a'],'a')],'');
+    await wait(()=>f.xhrs.length===1);
+    await f.tx.addLinks('https://cdn.test/b','');
+    await f.tx.drop([new File(['c'],'c')],'');
+    const state=()=>f.tx.state.tasks.map(r=>r.status);
+    assert.deepEqual(state(),['running',slots===2?'running':'queued','queued']);
+    f.xhrs[0].reply([{src:'/file/a',size:1}]);
+    await wait(()=>state()[0]==='done' && state()[1]==='running' && f.xhrs.length===slots);
+    assert.deepEqual(state(),['done','running',slots===2?'running':'queued']);
+    gate.resolve();
+    await wait(()=>f.xhrs.length===2);
+    f.xhrs[1].reply([{src:'/file/c',size:1}]);
+    await f.tx.idle();
+    assert.deepEqual(state(),['done','done','done']);
+    assert.equal(f.reads.includes('parallelUpload'),false);
+  }
+});
+
+const telegramNode={id:'telegram',label:'Telegram',maxBytes:2*1024**3,directThreshold:20*1024**2,
+  supportsChunkUpload:true,streamDirect:true};
+
+test('Telegram direct files overlap only the reply, keep independent receipts and never replay a lost response',async t=>{
+  const digest=t.mock.method(crypto.subtle,'digest');
+  const f=rig({options:[telegramNode]});
+  await f.tx.drop(['a','b','c'].map(name=>new File(['x'],name)),'photos');
+  await wait(()=>f.xhrs.length===1);
+  const [first]=f.xhrs;
+  assert.equal(digest.mock.callCount(),0,'direct files need no checkpoint namespace');
+  assert.equal(first.body.name,'a');
+  const sent={lengthComputable:true,loaded:1,total:1};
+  first.upload.onprogress(sent);
+  await Promise.resolve();
+  assert.equal(f.xhrs.length,1,'progress alone must not admit the next body');
+  first.upload.onload(sent);
+  await wait(()=>f.xhrs.length===2,'second file before the first receipt');
+  const second=f.xhrs[1];
+  second.upload.onload(sent);
+  assert.equal(f.xhrs.length,2);
+  assert.equal(f.tx.state.tasks[2].status,'queued');
+  assert.deepEqual(f.receipts,[]);
+  second.reply([{src:'/file/second'}]);
+  await wait(()=>f.xhrs.length===3);
+  first.onerror();
+  f.xhrs[2].reply([{src:'/file/last'}]);
+  await f.tx.idle();
+  assert.equal(f.xhrs.length,3);
+  assert.deepEqual(f.receipts.map(r=>[r.name,r.folderPath]),[[second.body.name,'photos'],['c','photos']]);
+  const unknown=f.tx.state.tasks.find(t=>t.name===first.body.name);
+  assert.equal(unknown.status,'unknown');
+  assert.equal(f.tx.retry(unknown),false);
+});
+
+test('Telegram FloodWait holds unsent direct files and lets the user cancel during the wait',async()=>{
+  const f=rig({options:[telegramNode]});
+  await f.tx.drop(['a','b'].map(name=>new File(['x'],name)),'');
+  await wait(()=>f.xhrs.length===1);
+  f.xhrs[0].reply({code:'TG_RATE_LIMITED',retryAfter:30,retryable:true},429);
+  await wait(()=>f.tx.state.tasks.some(t=>t.status==='failed'));
+  const waiting=f.tx.state.tasks.find(t=>t.status==='running');
+  await wait(()=>waiting.detail.includes('频道') || f.xhrs.length>1);
+  assert.equal(f.xhrs.length,1);
+  assert.equal(await f.tx.cancel(waiting),true);
+  await f.tx.idle();
+  assert.equal(waiting.status,'cancelled');
+  assert.equal(f.xhrs.length,1);
+});
+
+test('Telegram starts the next multipart file after the last part receipt while complete is pending',async()=>{
+  const M=1024**2,gate=Promise.withResolvers(),inits=[];
+  const f=rig({options:[{...telegramNode,directThreshold:M}],async handle(path,body){
+    if(path.endsWith('/init')){
+      inits.push(body.fileName);
+      return Response.json({uploadId:inits.length.toString().repeat(32),storageMode:'telegram',resumed:false,
+        chunkSize:body.chunkSize,totalChunks:1,firstPermit:{chunkIndex:0,ticket:'first-'+inits.length,validForMs:15000}});
+    }
+    assert.ok(path.endsWith('/complete'));
+    if(body.uploadId.startsWith('1'))await gate.promise;
+    return Response.json({src:'/file/'+body.uploadId});
+  }});
+  await f.tx.drop(['a','b'].map(name=>new File([new Uint8Array(M+1)],name)),'');
+  await wait(()=>f.xhrs.length===1);
+  assert.equal(f.tx.state.tasks[1].status,'queued');
+  assert.deepEqual(inits,['a']);
+  const confirm=(xhr,n)=>{
+    assert.equal(xhr.headers.get('X-Upload-Permit'),'first-'+n);
+    xhr.reply({success:true,partNumber:1,etag:'part',sha256:xhr.headers.get('X-Chunk-SHA256')});
+  };
+  confirm(f.xhrs[0],1);
+  await wait(()=>f.xhrs.length===2);
+  assert.deepEqual(inits,['a','b']);
+  assert.deepEqual(f.receipts,[]);
+  confirm(f.xhrs[1],2);
+  gate.resolve();
+  await f.tx.idle();
+  assert.equal(f.receipts.length,2);
+  assert.ok(!f.calls.some(c=>c.path.endsWith('/prepare')));
+});
+
+test('Telegram workspace overlaps one local part with the previous receipt and waits for all three',async()=>{
+  const M=1024**2;
+  const f=rig({options:[{ ...telegramNode, directThreshold:M }],handle(path,body){
+    if(path.endsWith('/init'))return Response.json({uploadId:'a'.repeat(32),storageMode:'telegram',resumed:false,
+      telegramPipeline:true,chunkSize:M,totalChunks:3});
+    if(path.endsWith('/prepare'))return Response.json({state:'send',ticket:'first',validForMs:15000});
+    assert.ok(path.endsWith('/complete'));
+    assert.deepEqual(body.parts.map(p=>p.partNumber),[1,2,3]);
+    return Response.json({src:'/file/local'});
+  }});
+  await f.tx.drop([new File([new Uint8Array(3*M)],'parts.bin')],'');
+  const sent=i=>f.xhrs[i].upload.onload({lengthComputable:true,loaded:M,total:M});
+  const confirm=i=>f.xhrs[i].reply({success:true,partNumber:i+1,etag:'part-'+i,
+    chunkIndex:i,size:M,sha256:f.xhrs[i].headers.get('X-Chunk-SHA256')});
+  await wait(()=>f.xhrs.length===1);
+  sent(0);
+  await wait(()=>f.xhrs.length===2);
+  sent(1);
+  assert.equal(f.xhrs[1].headers.get('X-Telegram-Pipeline'),'1');
+  assert.equal(f.xhrs[1].headers.has('X-Upload-Permit'),false);
+  confirm(0);
+  await wait(()=>f.xhrs.length===3);
+  sent(2);
+  confirm(2);
+  await delay(0);
+  assert.equal(f.calls.some(c=>c.path.endsWith('/complete')),false);
+  assert.deepEqual(f.receipts,[]);
+  confirm(1);
+  await f.tx.idle();
+  assert.equal(f.calls.filter(c=>c.path.endsWith('/prepare')).length,1);
+  assert.equal(f.receipts.length,1);
+});
+
+test('actual range upload reuses server part receipts, completion, and authorized requests only',async()=>{
+  const M=1024**2,size=8*M+3,id='a'.repeat(32), indexes=[];
+  const f=rig({handle(path,body){
+    if(path.endsWith('/init')){assert.equal(body.folderPath,'here');return Response.json({uploadId:id,chunkSize:8*M,totalChunks:2,storageMode:'r2'});}
+    assert.ok(path.endsWith('/complete'));assert.deepEqual(body.parts,[{partNumber:1,etag:'e1'},{partNumber:2,etag:'e2'}]);
+    return Response.json({src:'/file/real-r2',size});
+  },write(xhr){const n=1+Number(xhr.url.searchParams.get('chunkIndex'));indexes.push(n);
+    xhr.reply({success:true,partNumber:n,etag:'e'+n,sha256:xhr.headers.get('X-Chunk-SHA256')});}});
+  await f.tx.drop([new File([new Uint8Array(size)],'big.bin')],'here');await f.tx.idle();
+  assert.deepEqual(indexes.sort(),[1,2]);assert.equal(f.receipts.length,1);assert.equal(f.tx.state.tasks[0].status,'done');
+  assert.deepEqual(f.calls.map(x=>x.path),['/api/manage/upload/options','/api/manage/upload/init','/api/manage/upload/complete']);
+  assert.equal(f.calls.every(x=>x.guarded),true);assert.equal([...f.prefs.keys()].some(x=>x.startsWith('adminChunkResume:')),false);
+});
+
+test('file cards show the current upload rate and stop estimating while waiting for a receipt',async t=>{
+  let now=Date.now();
+  t.mock.method(Date,'now',()=>now);
+  const f=rig(),size=64*1024;
+  await f.tx.drop([new File([new Uint8Array(size)],'file.bin')],'');
+  await wait(()=>f.xhrs.length===1);
+  const request=f.xhrs[0],card=()=>taskCard(f.tx.state.tasks[0]);
+  now+=1000;
+  request.upload.onprogress({lengthComputable:true,loaded:20000,total:80000});
+  assert.equal(card().amount,'已发送 16.0 KiB / 64.0 KiB');
+  assert.equal(card().percent,25);
+  assert.equal(card().rate,'16.0 KiB/s');
+  assert.equal(card().eta,'剩余约 3 秒');
+  request.upload.onload({lengthComputable:true,loaded:80000,total:80000});
+  assert.equal(card().percent,99);
+  assert.equal(card().rate,'');assert.equal(card().eta,'');
+  request.reply([{src:'/file/ok',size}]);await f.tx.idle();
+  assert.equal(card().percent,100);
+});
+
+test('resumed upload sums parallel sends without counting the restored part as new traffic',async t=>{
+  let now=Date.now();
+  t.mock.method(Date,'now',()=>now);
+  const M=1024**2,chunkSize=5*M,size=3*chunkSize;
+  const file=new File([new Uint8Array(size)],'resume.bin');
+  const hash=await globalThis.KVaultUploadEngine.hashFileBlob(file.slice(0,chunkSize));
+  const f=rig({handle(path){
+    if(path.endsWith('/init'))return Response.json({uploadId:'a'.repeat(32),chunkSize,totalChunks:3,storageMode:'r2',
+      uploadedChunks:[0],parts:[{partNumber:1,etag:'first'}],partChecksums:[hash]});
+    return Response.json({src:'/file/resumed',size});
+  }});
+  await f.tx.drop([file],'');await wait(()=>f.xhrs.length===2);
+  const row=f.tx.state.tasks[0];
+  assert.equal(row.bytes,chunkSize);assert.equal(taskCard(row).rate,'');
+  f.xhrs[0].upload.onprogress({lengthComputable:true,loaded:M,total:chunkSize});
+  now+=1000;
+  f.xhrs[1].upload.onprogress({lengthComputable:true,loaded:M,total:chunkSize});
+  assert.equal(taskCard(row).amount,'已发送 7.0 MiB / 15.0 MiB');
+  assert.equal(taskCard(row).rate,'2.0 MiB/s');
+  assert.equal(taskCard(row).eta,'剩余约 4 秒');
+  for(const xhr of f.xhrs){
+    const partNumber=1+Number(xhr.url.searchParams.get('chunkIndex'));
+    xhr.reply({success:true,partNumber,etag:'e'+partNumber,sha256:xhr.headers.get('X-Chunk-SHA256')});
+  }
+  await f.tx.idle();assert.equal(row.status,'done');
+});
+
+test('native multipart pause preserves original session; ambiguous cancel is not retryable',async t=>{
+  let now=Date.now();
+  t.mock.method(Date,'now',()=>now);
+  for(const outcome of ['pause','cancel-unknown','cancel-confirmed']){
+    const id='8'.repeat(32),size=1*1024**2+1;
+    const f=rig({handle(path,body){
+      if(path.endsWith('/init'))return Response.json({uploadId:id,chunkSize:5*1024**2,totalChunks:1,storageMode:'r2'});
+      if(path.endsWith('/abort'))return Response.json(outcome==='cancel-confirmed'?{ok:true}:{ok:true,alreadyCompleted:true});
+      if(path.endsWith('/complete'))return Response.json({src:'/file/resumed',size});assert.fail(path);
+    }});
+    await f.tx.drop([new File([new Uint8Array(size)],'part.bin')],'dest');await wait(()=>f.xhrs.length===1);
+    const row=f.tx.state.tasks[0];
+    if(outcome==='pause'){
+      now+=1000;
+      f.xhrs[0].upload.onprogress({lengthComputable:true,loaded:512*1024,total:size});
+      assert.equal(taskCard(row).rate,'512.0 KiB/s');
+      assert.equal(taskCard(row).eta,'剩余约 2 秒');
+      assert.equal(f.tx.pause(row),true);await f.tx.idle();assert.equal(row.status,'paused');
+      assert.equal(taskCard(row).rate,'');assert.equal(taskCard(row).eta,'');
+      const saved=new Map(f.prefs);
+      assert.deepEqual(f.tx.clearableIds(),[]);assert.equal(f.tx.clearCompleted([row.id],1),0);assert.deepEqual(f.prefs,saved);
+      assert.equal(f.calls.some(c=>c.path.endsWith('/abort')),false);assert.equal(f.tx.retry(row),true);
+      await wait(()=>f.xhrs.length===2);const inits=f.calls.filter(c=>c.path.endsWith('/init'));assert.equal(inits[1].body.uploadId,id);
+      assert.equal(taskCard(row).rate,'');
+      f.xhrs[1].reply({success:true,partNumber:1,etag:'e',sha256:f.xhrs[1].headers.get('X-Chunk-SHA256')});await f.tx.idle();assert.equal(row.status,'done');
+    }else{
+      const cleared=await f.tx.cancel(row);await f.tx.idle();assert.equal(cleared,outcome==='cancel-confirmed');
+      assert.equal(row.status,outcome==='cancel-confirmed'?'cancelled':'unknown');
+      assert.equal(f.calls.at(-1).body.uploadId,id);assert.equal(f.xhrs.length,1);
+      if(outcome!=='cancel-confirmed')assert.equal(f.tx.retry(row),false);
+    }
+  }
+});
+
+test('same-page resume pins the paused multipart, even when its persisted checkpoint is gone or replaced',async t=>{
+  const partSize=5*1024**2, size=partSize+17, original='a'.repeat(32), other='b'.repeat(32);
+  for(const scenario of ['evicted','replaced','original-expired','cancel-retry'])await t.test(scenario,async()=>{
+    let first=true, hash;
+    const sent=[],inits=[];
+    const f=rig({handle(path,body){
+      if(path.endsWith('/init')){
+        inits.push(body);
+        if(first)return Response.json({uploadId:original,chunkSize:partSize,totalChunks:2,storageMode:'r2'});
+        if(scenario==='original-expired'&&body.resumeOnly)return Response.json({code:'UPLOAD_EXPIRED'},{status:404});
+        const same=body.uploadId===original;
+        return Response.json({uploadId:same?original:other,chunkSize:partSize,totalChunks:2,storageMode:'r2',
+          uploadedChunks:same?[0]:[],parts:same?[{partNumber:1,etag:'p0'}]:[],partChecksums:same?{0:hash}:{}});
+      }
+      if(scenario==='cancel-retry'&&path.endsWith('/abort'))return Response.json({ok:true});
+      assert.ok(path.endsWith('/complete'));
+      return Response.json({src:'/file/resumed',size});
+    },write(xhr){
+      const index=Number(xhr.url.searchParams.get('chunkIndex'));
+      sent.push([xhr.url.searchParams.get('uploadId'),index]);
+      if(first&&index===1)return; // Pause while the second part is in flight.
+      const sha256=xhr.headers.get('X-Chunk-SHA256');
+      if(first)hash=sha256;
+      xhr.reply({success:true,partNumber:index+1,etag:'p'+index,sha256});
+    }});
+    await f.tx.drop([new File([new Uint8Array(size)],'resume.bin')],'original-folder');
+    await wait(()=>hash&&sent.some(([,i])=>i===1));
+    const row=f.tx.state.tasks[0];assert.ok(f.tx.pause(row));await f.tx.idle();
+    const key=[...f.prefs.keys()].find(k=>k.startsWith('adminChunkResume:'));
+    assert.ok(key);
+    if(scenario==='replaced'){
+      const foreign=JSON.parse(f.prefs.get(key));foreign.uploadId=other;
+      f.prefs.set(key,JSON.stringify(foreign));
+    }else f.prefs.delete(key);
+    if(scenario==='cancel-retry'){
+      assert.equal(await f.tx.cancel(row),true);assert.equal(row.status,'cancelled');
+    }
+    first=false;
+    assert.equal(f.tx.retry(row),true);await f.tx.idle();
+    const expected=scenario==='cancel-retry'?[undefined,undefined]:[original,true];
+    assert.deepEqual(inits.map(b=>[b.uploadId,b.resumeOnly]),[[undefined,undefined],expected],scenario);
+    assert.equal(inits[1].folderPath,'original-folder');
+    if(scenario==='original-expired'){
+      assert.equal(row.status,'unknown');assert.equal(f.tx.retry(row),false);
+      assert.equal(f.receipts.length,0);assert.equal(sent.length,2);
+    }else{
+      assert.equal(row.status,'done');assert.equal(f.receipts.length,1);
+      const expectedTail=scenario==='cancel-retry'?[[other,0],[other,1]]:[[original,1]];
+      assert.deepEqual(sent.slice(0,2).sort((a,b)=>a[1]-b[1]),[[original,0],[original,1]]);
+      assert.deepEqual(sent.slice(2).sort((a,b)=>a[1]-b[1]),expectedTail);
+      if(scenario==='replaced')assert.equal(JSON.parse(f.prefs.get(key)).uploadId,other);
+    }
+  });
+});
+
+test('ambiguous cancellation and unsuccessful inspection retain the live slot; a verified receipt releases it',async()=>{
+  const id='c'.repeat(32), bytes=Buffer.alloc(1024**2+11,9),file=new File([bytes],'pending.bin');
+  const hash=b=>createHash('sha256').update(b).digest('hex'),digest=hash(hash(bytes));
+  const active={uploadId:id,chunkSize:5*1024**2,totalChunks:1,storageMode:'r2'};
+  let confirmed=false,slot,adapter;
+  const f=rig({wrapClient(client){adapter=client;return {...client,upload(file,opts){
+    if(opts.resumeSlot)slot=opts.resumeSlot;
+    return client.upload(file,opts);
+  }};},handle(path,body){
+    if(path.endsWith('/abort'))return Response.json({ok:true,alreadyCompleted:true});
+    assert.ok(path.endsWith('/init'));
+    if(!body.resumeOnly)return Response.json(active);
+    assert.equal(body.uploadId,id);
+    return Response.json(confirmed?{completed:true,result:{src:'/file/confirmed',size:file.size},
+      completionSha256:digest,chunkSize:active.chunkSize}:active);
+  },write(xhr){if(xhr.url.pathname.endsWith('/direct'))xhr.reply([{src:'/file/next'}]);}});
+  await f.tx.drop([file],'');await wait(()=>f.xhrs.length===1);
+  const row=f.tx.state.tasks[0];
+  assert.equal(await f.tx.cancel(row),false);await f.tx.idle();
+  assert.equal(row.status,'unknown');assert.equal(f.tx.retry(row),false);
+  // A different File in this same opaque slot is inadmissible while the old
+  // outcome is unresolved. A different queue row would have its own slot.
+  const next=()=>adapter.upload(new File(['x'],'next.bin'),{folderPath:'',storage:'r2',resumeSlot:slot});
+  await assert.rejects(next(),{code:'UPLOAD_RESULT_UNKNOWN'});
+  assert.equal(await f.tx.inspect(row),false);await assert.rejects(next(),{code:'UPLOAD_RESULT_UNKNOWN'});
+  assert.equal(f.xhrs.length,1);
+  confirmed=true;assert.equal(await f.tx.inspect(row),true);assert.equal(row.status,'done');
+  assert.equal(f.receipts.length,1);assert.equal(f.xhrs.length,1);
+  assert.equal((await next()).url,origin+'/file/next');assert.equal(f.xhrs.length,2);
+});
+
+test('a new login epoch cannot resume another owner’s in-memory queue session',async()=>{
+  const file=new File([new Uint8Array(1024**2+1)],'accounts.bin'), ids=['d'.repeat(32),'e'.repeat(32)],inits=[];
+  const f=rig({handle(path,body){
+    if(path.endsWith('/init')){
+      inits.push(body);return Response.json({uploadId:ids[inits.length-1],chunkSize:5*1024**2,totalChunks:1,storageMode:'r2'});
+    }
+    assert.ok(path.endsWith('/complete'));assert.equal(body.uploadId,ids[1]);return Response.json({src:'/file/new-owner'});
+  }});
+  await f.tx.drop([file],'');await wait(()=>f.xhrs.length===1);
+  const old=f.tx.state.tasks[0];assert.equal(f.tx.pause(old),true);await f.tx.idle();
+  const key=[...f.prefs.keys()].find(k=>k.startsWith('adminChunkResume:'));assert.ok(key);f.prefs.delete(key);
+  f.ws.auth=auth('admin',2);f.tx.syncSession();
+  assert.equal(f.tx.state.tasks.length,0);assert.equal(f.tx.retry(old),false);
+  await f.tx.drop([file],'');await wait(()=>f.xhrs.length===2);
+  const xhr=f.xhrs[1];assert.equal(xhr.url.searchParams.get('uploadId'),ids[1]);
+  xhr.reply({success:true,partNumber:1,etag:'new',sha256:xhr.headers.get('X-Chunk-SHA256')});await f.tx.idle();
+  assert.deepEqual(inits.map(b=>b.uploadId),[undefined,undefined]);assert.equal(f.receipts.length,1);
+});
+
+test('URL private probes and data stay with authenticated endpoint; only NDJSON result counts',async()=>{
+  for(const which of ['good','truncated','gateway','malicious-receipt','public']){
+    const f=rig({role:which==='public'?'guest':'admin', handle(path,b){
+      if(b.action==='probe')return Response.json({ok:true,rangeChunked:false});
+      if(which==='gateway')return Response.json({error:'upstream unavailable'},{status:502});
+      const rows=[{type:'progress',phase:'transferring',receivedBytes:5,totalBytes:5}];
+      if(which!=='truncated')rows.push({type:'result',status:200,data:[{src:which==='malicious-receipt'?'https://x.test/bad':'/file/saved',size:5,fileName:'saved.bin'}]});
+      return new Response(rows.map(x=>JSON.stringify(x)).join('\n'),{headers:{'Content-Type':'application/x-ndjson'}});
+    }});
+    const link='https://cdn.test/secret?bearer=private';
+    assert.equal(await f.tx.addLinks(link,which==='public'?'':'folder'),true);await f.tx.idle();
+    const row=f.tx.state.tasks[0];const good=which==='good'||which==='public';
+    assert.equal(row.status,good?'done':'unknown',which);assert.equal(f.receipts.length,which==='good'?1:0);
+    assert.equal(f.calls.filter(c=>!c.body.action && !c.path.endsWith('options')).length,1);
+    assert.equal(f.calls.every(c=>which==='public'?!c.guarded && c.path==='/api/upload-from-url':c.guarded),true);
+    assert.equal(f.tx.retry(row),false);
+    assert.ok([...f.prefs.values()].every(v=>!v.includes('bearer')&&!v.includes('cdn.test')));
+  }
+});
+
+test('URL cards follow streamed names, read/write progress and the final receipt',async()=>{
+  let send;
+  const f=rig({handle(path,b){
+    if(b.action==='probe')return Response.json({ok:true,fileName:'预检.mp4',size:4096});
+    return new Response(new ReadableStream({start(controller){
+      send=event=>event?controller.enqueue(new TextEncoder().encode(JSON.stringify(event)+'\n')):controller.close();
+    }}),{headers:{'Content-Type':'application/x-ndjson'}});
+  }});
+  await f.tx.addLinks('https://cdn.test/%E5%8E%9F.mp4?token=private','');
+  await wait(()=>!!send);
+  const row=f.tx.state.tasks[0],card=()=>taskCard(row);
+  assert.equal(card().name,'预检.mp4');
+  assert.equal(card().status,'连接中');
+  send({type:'phase',phase:'transferring',fileName:'实际.mp4',totalBytes:null,receivedBytes:1024});
+  await wait(()=>row.driver.receivedBytes===1024);
+  assert.equal(card().name,'实际.mp4');assert.equal(card().percent,null);
+  assert.match(card().amount,/已读取 1.0 KiB/);
+  send({type:'progress',phase:'transferring',storage:'telegram',chunkIndex:1,totalChunks:4,
+    receivedBytes:2048,uploadedBytes:1024,totalBytes:4096});
+  await wait(()=>row.driver.uploadedBytes===1024);
+  assert.equal(card().status,'上传中');assert.equal(card().percent,50);
+  assert.match(card().detail,/已上传 1.0 KiB.*1\/4/);
+  send({type:'phase',phase:'saving',receivedBytes:4096});
+  await wait(()=>row.driver.phase==='saving');
+  assert.equal(card().status,'写入中');assert.equal(card().percent,99);
+  send({type:'phase',phase:'finalizing'});
+  await wait(()=>row.driver.phase==='finalizing');
+  assert.equal(card().status,'确认中');assert.equal(card().percent,99);
+  send({type:'result',status:200,data:[{src:'/file/ok',fileName:'回执.mp4',size:4096}]});send();
+  await f.tx.idle();
+  assert.equal(card().name,'回执.mp4');assert.equal(card().percent,100);
+});
+
+test('URL card names keep signed sources out of labels and prefer a custom name',()=>{
+  const driver={fileName:'https://cdn.test/secret?key=private',fallbackName:'原文件.mp4'};
+  const row={kind:'url',name:'URL 转存',status:'queued',driver};
+  assert.equal(taskCard(row).name,'原文件.mp4');
+  driver.fallbackName='remote_file';
+  assert.equal(taskCard(row).name,'URL 转存');
+  driver.customFileName='指定.mp4';
+  assert.equal(taskCard(row).name,'指定.mp4');
+});
+
+test('URL range transfer reuses old probe/init/chunk/complete method; no new API',async()=>{
+  const f=rig({handle(path,b){
+    if(b.action==='probe')return Response.json({ok:true,rangeChunked:true,storage:'r2',fileName:'range.bin',size:6,
+      chunkSize:3,totalChunks:2,validator:'etag-a',finalUrl:'https://cdn.test/file',acceptRanges:true});
+    if(path.endsWith('/init')){assert.equal(b.folderPath,'d');assert.equal(b.uploadProtocol,2);return Response.json({uploadId:'7'.repeat(32),chunkSize:3,totalChunks:2,storageMode:'r2',parts:[{partNumber:1,etag:'e1',size:3}]});}
+    if(path.endsWith('/url-chunk')){assert.equal(b.chunkIndex,1);return Response.json({success:true,partNumber:2,etag:'e2',size:3});}
+    if(path.endsWith('/complete')){assert.deepEqual(b.parts.map(p=>p.etag),['e1','e2']);return Response.json({src:'/file/range',fileName:'range.bin',size:6});}
+    assert.fail(path);
+  }});
+  await f.tx.addLinks('https://cdn.test/file','d');await f.tx.idle();
+  const row=f.tx.state.tasks[0];assert.equal(row.status,'done',row.detail);
+  assert.deepEqual(f.calls.map(c=>c.path),['/api/manage/upload/options','/api/manage/upload/url','/api/manage/upload/init','/api/chunked-upload/url-chunk','/api/manage/upload/complete']);
+  assert.equal(f.calls.every(c=>c.guarded),true);assert.equal(f.receipts[0].size,6);
+});
+
+test('drop readers skip OS metadata; transfer component contains no nested app or primary nav',async()=>{
+  const x=new File(['x'],'x'),junk=new File(['x'],'Thumbs.db');
+  const entry=f=>({isFile:true,file:cb=>cb(f)});let i=0;
+  const dir={name:'Photos',isDirectory:true,createReader:()=>({readEntries:cb=>cb(i++?[]:[entry(x),entry(junk)])})};
+  const r=await droppedFiles({items:[{kind:'file',webkitGetAsEntry:()=>dir}],files:[]},()=>true);
+  assert.deepEqual(r.files,[x]);assert.equal(r.folders.get(x),'Photos');assert.equal(r.truncated,false);
+  assert.doesNotMatch(TransferPanel.template,/<iframe|<nav|createApp|workspace\/.*template/i);
+});
+
+
+test('directory drop sends each file to its own path and only creates empty leaves',async()=>{
+  const f=rig({handle:(path,body)=>{assert.equal(path,'/api/manage/folders');return Response.json({success:true,path:body.path});}});
+  const plain=new File(['a'],'plain.txt'),nested=new File(['a'],'nested.txt');
+  const dirs=new Map([[nested,'Photos/2026']]);
+  await f.tx.drop([plain,nested],'here',{folders:dirs,empty:['Photos/Empty','Photos/Empty']});
+  await wait(()=>f.xhrs.length===2);
+  assert.equal(f.xhrs[0].body.get('folderPath'),'here');
+  f.xhrs[0].reply([{src:'/file/plain',fileName:'plain.txt'}]);
+  assert.equal(f.xhrs[1].body.get('folderPath'),'here/Photos/2026');
+  f.xhrs[1].reply([{src:'/file/nested',fileName:'nested.txt'}]);
+  await f.tx.idle();
+  assert.deepEqual(f.calls.filter(c=>c.path==='/api/manage/folders').map(c=>c.body),[{path:'here/Photos/Empty'}]);
+  assert.equal(f.receipts[1].folderPath,'here/Photos/2026');
+});
+
+test('directory drop rejects guest paths and malformed names without uploading to root',async()=>{
+  for(const role of ['admin','guest','open']){
+    const f=rig({role});const a=new File(['a'],'plain.txt');
+    assert.equal(await f.tx.drop([a],'',{folders:new Map([[a,role==='admin'?'Directory/../Oops':'Directory']]),empty:[]}),false);
+    assert.equal(f.xhrs.length,0);assert.equal(f.calls.length,0);
+  }
+});
+
+test('protected or expiring receipt/history never substitutes a raw direct link',async()=>{
+  for(const sharePath of ['/s/r2%3Aabc%2Fq.txt','https://bad.test/leak','/s/../escape','']){
+    const f=rig();
+    await f.tx.drop([new File(['z'],'x')],'a');await wait(()=>f.xhrs.length===1);
+    f.xhrs[0].reply([{src:'/file/opaque',sharePath,sharePasswordProtected:true}]);await f.tx.idle();
+    const expected=sharePath.startsWith('/s/r2%3A') ? sharePath : '';
+    const row=f.tx.state.tasks[0];assert.equal(row.status,'done');assert.equal(row.link,expected);
+    f.tx.open('history','');assert.equal(f.tx.state.history[0].link,expected);
+    assert.equal(f.receipts[0].key,'opaque');assert.equal(f.receipts[0].nameKnown,true);
+  }
+});
+
+test('shared original metadata stays private and signed URL names are never copied to local storage',async()=>{
+  const f=rig({handle(path,b){
+    if(b.action==='probe')return Response.json({ok:true});
+    return Response.json([{src:'/file/result',fileName:'https://outside.test/x?token=source-secret'}]);
+  }});
+  await f.tx.addLinks('https://outside.test/x?token=source-secret','');await f.tx.idle();
+  assert.equal(f.receipts[0].name,'URL 转存');assert.equal(f.receipts[0].nameKnown,false);
+  assert.doesNotMatch(f.prefs.get('uploadHistory'),/source-secret|outside\.test/);
+});
+
+test('URL cooldown limits user-initiated retries, and ambiguous public eligibility cannot start transfers',async()=>{
+  const f=rig({role:'guest',handle(){
+    return Response.json({error:'限流',code:'TG_RATE_LIMITED',retryAfter:60},{status:429,headers:{'Retry-After':'60'}});
+  }});
+  await f.tx.addLinks('https://cdn.test/f','');await f.tx.idle();
+  const row=f.tx.state.tasks[0];assert.equal(row.status,'failed');assert.ok(row.cooldownUntil>Date.now()+50000);
+  assert.deepEqual(f.tx.clearableIds(),[]);assert.deepEqual(f.tx.urlBatch('clear'),[]);
+  assert.equal(await f.tx.applyUrlBatch('clear',[row.id],1),false);
+  assert.equal(f.tx.retry(row),false);assert.equal(f.calls.length,1);
+  f.ws.auth.session.auth.uploadBootstrap.storage.guestUpload.enabled=false;f.tx.syncSession();
+  assert.equal(f.tx.open('queue'),false);assert.equal(f.tx.state.tasks.length,0);
+});
+
+test('unverified or cross-directory views may inspect the panel but cannot drop files to an implicit root',async()=>{
+  const f=rig();f.ws.route={section:'files',path:'',category:'image',q:'',scope:'all'};
+  assert.equal(f.tx.open('history'),true);assert.equal(f.tx.state.path,null);
+  assert.equal(await f.tx.drop([new File(['x'],'x')]),false);assert.equal(f.xhrs.length,0);
+  f.ws.route={section:'files',path:'a',category:'',q:'',scope:'folder'};
+  assert.equal(await f.tx.drop([new File(['x'],'x')]),false);assert.equal(f.xhrs.length,0);
+  f.ws.canUploadHere=()=>true;assert.equal(await f.tx.drop([new File(['x'],'x')]),true);
+  await wait(()=>f.xhrs.length===1);assert.equal(f.xhrs[0].body.get('folderPath'),'a');f.xhrs[0].reply([{src:'/file/x'}]);await f.tx.idle();
+});
+
+test('the shipped Vue compiler compiles the native panel without a legacy template or another application',()=>{
+  const decoder={textContent:'',_html:'',get innerHTML(){return this._html;},set innerHTML(v){this._html=v;this.textContent=v;},
+    get children(){return [{getAttribute:()=>/foo="([\s\S]*?)"/.exec(this._html)?.[1]||''}];}};
+  const sandbox={console,document:{createElement:()=>decoder}};sandbox.window=sandbox;sandbox.globalThis=sandbox;
+  vm.runInNewContext(fs.readFileSync(new URL('../assets/vendor/vue.global.prod.min.js',import.meta.url),'utf8'),sandbox);
+  for(const component of [TransferPanel,TransferView,TransferView.components.TransferHistory]){
+    const issues=[],render=sandbox.Vue.compile(component.template,{onError:e=>issues.push(e),onWarn:e=>issues.push(e)});
+    assert.deepEqual(issues,[]);assert.equal(typeof render,'function');
+  }
+  assert.doesNotMatch(TransferView.template,/<dialog|<iframe|<nav|createApp|workspace\/.*template/i);
+  assert.equal(TransferView.template.match(/type="file"/g).length,1);
+});
+
+
+test('explicit preflight is scoped/read-only and a matching validated probe is reused, never shown after reauth',async()=>{
+  let delayed;
+  const f=rig({handle(path,b){
+    if(b.action==='probe' && b.url.endsWith('delayed'))return new Promise(r=>{delayed=r;});
+    if(b.action==='probe')return Response.json({ok:true,rangeChunked:false,size:24});
+    return Response.json([{src:'/file/ok',size:24}]);
+  }});
+  f.tx.open('url','');f.tx.state.urlText='https://cdn.test/one';assert.equal(await f.tx.probe(),true);
+  assert.match(f.tx.state.probeLabel,/单请求/);
+  assert.equal(f.receipts.length,0);assert.equal(f.tx.state.tasks.length,0);
+  await f.tx.addLinks('https://cdn.test/one','');await f.tx.idle();
+  assert.equal(f.calls.filter(c=>c.body.action==='probe').length,1);
+  assert.equal(f.receipts.length,1);
+  f.tx.state.urlText='https://cdn.test/delayed';const pending=f.tx.probe();await wait(()=>!!delayed);
+  f.ws.auth=auth('guest',2);f.tx.syncSession();delayed(Response.json({ok:true,rangeChunked:false,size:10,finalUrl:'https://secret.test'}));
+  assert.equal(await pending,false);assert.equal(f.tx.state.probeLabel,'');assert.equal(f.tx.state.urlText,'');
+});
+
+test('preflight size refusal does not dispatch or change a matching source into a new upload',async()=>{
+  const f=rig({handle(path,b){assert.equal(b.action,'probe');return Response.json({ok:true,exceedsLimit:true});}});
+  f.tx.state.urlText='https://cdn.test/oversize';assert.equal(await f.tx.probe(),true);
+  assert.equal(await f.tx.addLinks('https://cdn.test/oversize',''),false);
+  assert.equal(f.tx.state.tasks.length,0);assert.equal(f.calls.filter(c=>c.body.url).length,1);
+});
+
+const registrySource=fs.readFileSync(new URL('../assets/js/transfer-center.js',import.meta.url),'utf8');
+function attachCenter(f,storage=f.win.localStorage){
+  const w={crypto:globalThis.crypto,localStorage:storage,addEventListener(){},removeEventListener(){}};
+  vm.runInNewContext(registrySource,{window:w,setTimeout:(fn,ms)=>setTimeout(fn,ms).unref(),clearTimeout});
+  f.win.KVaultTransferCenter=w.KVaultTransferCenter;return w.KVaultTransferCenter;
+}
+test('queue confirmation is scoped to the current user, surface and original verified receipt snapshot',async()=>{
+  const f=rig({handle:(_path,b)=>b.action==='probe'?Response.json({ok:true,rangeChunked:false}):Response.json([{src:'/file/link',size:4}])});
+  await f.tx.drop([new File(['a'],'item')],'folder');await wait(()=>f.xhrs.length===1);
+  f.xhrs[0].reply([{src:'/file/one',sharePasswordProtected:true,sharePath:'/s/secret'}]);await f.tx.idle();
+  const ids=f.tx.clearableIds();assert.equal(ids.length,1);
+  await f.tx.addLinks('https://source.test/link','folder');await f.tx.idle();
+  assert.equal(f.tx.clearableIds().length,2);
+  const saved=new Map(f.prefs),before=f.calls.length,received=[...f.receipts];
+  assert.equal(f.tx.clearCompleted(ids,99),0);
+  f.ws.auth.checking=true;assert.equal(f.tx.clearCompleted(ids,1),0);f.ws.auth.checking=false;
+  f.ws.auth=auth('guest',1);assert.equal(f.tx.clearCompleted(ids,1),0);f.ws.auth=auth();
+  f.tx.close();assert.equal(f.tx.clearCompleted(ids,1),0);
+  f.tx.open('history','');assert.equal(f.tx.clearCompleted(ids,1),0);assert.equal(f.tx.state.history.length,2);
+  f.tx.open('queue','');f.tx.bindSection(true);assert.equal(f.tx.clearCompleted(ids,1),0);
+  f.ws.route={section:'transfers',transferTab:'queue'};
+  f.tx.state.message='preserve';assert.equal(f.tx.clearCompleted([...ids,...ids,'bogus'],1),1);
+  assert.equal(f.tx.state.message,'preserve');assert.equal(f.tx.clearCompleted(ids,1),0);
+  assert.deepEqual(f.tx.state.tasks.map(r=>r.kind),['url']);
+  assert.equal(f.tx.clearCompleted(f.tx.clearableIds(),1),1);assert.equal(f.tx.state.tasks.length,0);
+  assert.deepEqual(f.prefs,saved);assert.deepEqual(f.receipts,received);assert.equal(f.tx.state.history.length,2);
+  assert.equal(f.calls.length,before);assert.equal(f.xhrs.length,1);
+  f.tx.dispose();
+});
+
+test('clearing a mixed queue leaves pending, unknown, paused and retryable cancellations untouched',async()=>{
+  const f=rig();
+  await f.tx.drop(['done','unknown','running','paused','cancelled','running2','queued'].map(name=>new File(['x'],name)),'');
+  await wait(()=>f.xhrs.length===2);
+  const [ok,uncertain,running,paused,cancelled,running2,queued]=f.tx.state.tasks;
+  assert.equal(f.tx.pause(paused),true);assert.equal(await f.tx.cancel(cancelled),true);
+  f.xhrs[0].reply([{src:'/file/one'}]);f.xhrs[1].onerror();await wait(()=>f.xhrs.length===4);
+  const ids=f.tx.clearableIds(),saved=new Map(f.prefs);
+  assert.equal(ids.length,1);assert.equal(f.tx.clearCompleted([...ids,...f.tx.state.tasks.map(r=>r.id)],1),1);
+  assert.deepEqual(f.tx.state.tasks,[uncertain,running,paused,cancelled,running2,queued]);
+  assert.deepEqual(f.tx.state.tasks.map(r=>r.status),['unknown','running','paused','cancelled','running','queued']);
+  assert.equal(cancelled.retryable,true);assert.equal(ok.status,'done');assert.deepEqual(f.prefs,saved);
+  assert.equal(f.xhrs.length,4);f.xhrs[2].reply([{src:'/file/two'}]);f.xhrs[3].reply([{src:'/file/three'}]);
+  await wait(()=>f.xhrs.length===5);f.xhrs[4].reply([{src:'/file/four'}]);await f.tx.idle();
+  assert.equal(f.tx.clearCompleted(ids,1),0);assert.equal(f.tx.clearableIds().length,3);
+  f.tx.dispose();
+});
+
+test('other transfer receipts are dismissed per session and attempt, never deleted or mistaken for a browser save',()=>{
+  const a=rig(),source=attachCenter(a);a.tx.open('queue','');
+  const finished=source.begin({kind:'download'});finished.finish({status:'done'});
+  for(const status of ['cancelled','handed-off','unknown','failed'])source.begin({kind:'download'}).finish({status});
+  source.begin({kind:'move',status:'paused'});
+  const b=rig(),center=attachCenter(b,a.win.localStorage);b.tx.open('queue','');
+  center.begin({kind:'airdrop'}).finish({status:'done'});
+  const snapshot=b.tx.clearableIds(), saved=new Map(a.prefs),previous=center.list();
+  assert.equal(snapshot.length,4);assert.equal(b.tx.clearCompleted(snapshot,1),4);
+  assert.deepEqual(b.tx.state.observed.map(r=>r.status).sort(),['failed','paused','unknown']);
+  assert.deepEqual(a.prefs,saved);assert.deepEqual(center.list(),previous);
+  assert.equal(a.tx.state.observed.length,6);
+  const again=center.begin({id:finished.id,kind:'download'});
+  assert.equal(again.id,finished.id);assert.equal(b.tx.state.observed.find(r=>r.id===again.id).status,'running');
+  again.finish({status:'done'});assert.equal(b.tx.clearCompleted(snapshot,1),0);
+  assert.equal(b.tx.state.observed.length,4);assert.equal(b.tx.clearableIds().length,1);
+  const stale=b.tx.clearableIds();b.ws.auth=auth('guest',2);b.tx.syncSession();
+  assert.equal(b.tx.state.observed.length,0);assert.deepEqual(b.tx.clearableIds(),[]);
+  b.ws.auth=auth('admin',3);b.tx.syncSession();b.tx.open('queue','');
+  assert.equal(b.tx.clearCompleted(stale,3),0);assert.equal(b.tx.clearableIds().length,4);
+  a.tx.dispose();b.tx.dispose();
+});
+
+test('confirmation rereads actual producer controls even before its debounced retry update',async()=>{
+  const f=rig(),center=attachCenter(f);f.tx.open('queue','');
+  const h=center.begin({kind:'download'});h.finish({status:'cancelled'});
+  const ids=f.tx.clearableIds();assert.equal(ids.length,1);
+  let retries=0;
+  h.update({onRetry:()=>{retries++;}});
+  assert.equal(f.tx.clearCompleted(ids,1),0);assert.equal(retries,0);
+  assert.equal(f.tx.state.observed[0].canRetry,true);
+  assert.equal(await f.tx.observedAction(f.tx.state.observed[0],'retry'),true);
+  assert.equal(retries,1);f.tx.dispose();
+});
+
+test('other tabs observe the existing registry but cannot cancel, rehydrate credentials, or duplicate writes',async()=>{
+  const a=rig(), center=attachCenter(a);
+  await a.tx.drop([new File(['x'],'innocent.txt')],'private-dest');await wait(()=>a.xhrs.length===1);
+  const b=rig(), other=attachCenter(b,a.win.localStorage);
+  b.tx.open('history','');await wait(()=>b.tx.state.observed.length>0);
+  const remote=b.tx.state.observed[0];assert.equal(remote.local,false);assert.equal(remote.name,'innocent.txt');
+  assert.equal(await b.tx.observedAction(remote,'cancel'),false);
+  assert.equal(other.list()[0].canCancel,false);
+  const raw=[...a.prefs.entries()].filter(([k])=>k.startsWith('kvault:transfer-center:')).map(([,v])=>v).join('');
+  assert.doesNotMatch(raw,/private-dest|fileName|password|\/(?:file|api)\//);
+  let cancelled=0;center.begin({kind:'download',name:'an export',onCancel:()=>{cancelled++;return true;}});
+  const dl=a.tx.state.observed.find(r=>r.kind==='download');assert.equal(dl.local,true);
+  assert.equal(await a.tx.observedAction(dl,'cancel'),true);assert.equal(cancelled,1);
+  a.xhrs[0].reply([{src:'/file/key'}]);await a.tx.idle();assert.equal(center.list().find(r=>r.kind==='upload').status,'done');
+  assert.equal(b.xhrs.length,0);
+  b.ws.auth=auth('guest',2);b.tx.syncSession();assert.equal(b.tx.state.observed.length,0);assert.equal(other.list().length,0);
+  a.tx.dispose();b.tx.dispose();
+});
+
+test('a guest cannot start shared-history observation or submit registry controls',async()=>{
+  const f=rig({role:'guest'});let n=0;
+  f.win.KVaultTransferCenter={setHistoryEnabled:()=>{n++;},list:()=>{n++;return[];},begin:()=>{n++;}};
+  f.tx.open('history','');await f.tx.drop([new File(['v'],'v')],'');await wait(()=>f.xhrs.length===1);
+  f.xhrs[0].reply([{src:'/file/guest'}]);await f.tx.idle();assert.equal(n,0);
+  assert.equal(await f.tx.observedAction({id:'not-mine'},'resume'),false);
+});
+
+test('advanced history preserves up to 500 scoped receipts and removes only the confirmed local snapshot',async()=>{
+  const legacy=Array.from({length:500},(_,i)=>({id:'old'+i,name:'item'+i,url:'/file/old'+i,time:i+1}));
+  const f=rig({existing:{uploadHistory:JSON.stringify(legacy)}});f.tx.open('history','');assert.equal(f.tx.state.history.length,500);
+  await f.tx.drop([new File(['a'],'native.txt')],'');await wait(()=>f.xhrs.length===1);f.xhrs[0].reply([{src:'/file/native'}]);await f.tx.idle();
+  f.tx.open('history','');const keep=f.tx.state.history.find(r=>r.id==='old498'), remove=f.tx.state.history.find(r=>r.id==='old497');
+  assert.ok(keep);assert.equal(f.tx.state.history.length,500);
+  const fromOtherTab={...legacy[497],time:100000};const storage=JSON.parse(f.prefs.get('uploadHistory'));storage.push(fromOtherTab);f.prefs.set('uploadHistory',JSON.stringify(storage));
+  assert.equal(f.tx.removeLocalHistory([remove.identity],999),false);assert.equal(f.tx.removeLocalHistory([remove.identity],1),true);
+  const stored=JSON.parse(f.prefs.get('uploadHistory'));assert.ok(stored.some(r=>r.id===fromOtherTab.id&&r.time===100000));assert.ok(stored.some(r=>r.id===keep.id));
+  assert.ok(!f.calls.some(c=>c.path.includes('delete')||c.path.includes('trash')));
+  const {receiptLinkText}=await import('../assets/js/native-workspace/transfer-history.mjs');const kv={fileIconFamily:()=>'image'};
+  assert.equal(receiptLinkText({name:'private',link:'',url:'/file/secret'},'markdown',origin,kv),'');
+  assert.match(receiptLinkText({name:'<private>',link:'/s/p',url:'/file/secret'},'html',origin,kv),/^<a href="https:\/\/workspace.test\/s\/p">&lt;private&gt;<\/a>$/);
+  assert.equal(receiptLinkText({link:'https://elsewhere.test/file/x'},'url',origin,kv),'');
+});
+
+function retryRecord(f,r,atLock){
+  const map=new Map([[r.id,{...r}]]),access=[];
+  f.win.navigator={locks:{request(){}}};
+  f.win.KVaultTransferRecords={list:()=>[...map.values()],read:id=>(access.push('read'),map.get(id)),save:v=>(access.push('save'),map.set(v.id,{...v}),true),
+    withLock:async(id,run)=>{access.push('lock');await atLock?.(map);return run(true);}};
+  return {map,access};
+}
+test('recovery lists failed or unknown uploads only; success receipts remain in browser history',()=>{
+  const meta={mode:'r2',name:'file',size:3,status:'failed',lastModified:1,folderPath:''};
+  const success='old-success-ui-123', failed='old-failure-ui-123',unknown='old-unknown-ui-123';
+  const f=rig({existing:{uploadHistory:JSON.stringify([{id:success,name:'saved.txt',url:'/file/saved',uploadTime:1}])}});
+  const {map}=retryRecord(f,{...meta,id:success,status:'success'});map.set(failed,{...meta,id:failed});map.set(unknown,{...meta,id:unknown,outcomeUnknown:true});
+  f.tx.open('queue','');f.tx.refreshRecords();
+  assert.deepEqual(f.tx.state.records.map(r=>[r.id,r.canRecover]),[[failed,true],[unknown,false]]);
+  f.tx.open('history','');assert.deepEqual(f.tx.state.history.map(r=>r.id),[success]);
+  assert.equal(map.size,3);assert.equal(f.xhrs.length,0);
+});
+
+test('old upload folder/retry bookmarks never degrade to new root writes or leak legacy receipts to guests',async()=>{
+  const id='old-retry-file-123',r={id,name:'a.txt',size:3,lastModified:12,folderPath:'original',mode:'r2',status:'failed',updatedAt:1};
+  for(const role of ['guest','open','pending']){
+    const f=rig({role}), records=retryRecord(f,r);assert.equal(await f.tx.openEntry(new URLSearchParams({retry:id})),false);
+    assert.deepEqual(records.access,[]);assert.deepEqual(f.calls,[]);assert.equal(f.xhrs.length,0);
+  }
+  for(const params of ['folder=bad%2F..','folder=real&folder=else','retry=bad&folder=','retry='+id+'&retry='+id]){
+    const f=rig();assert.equal(await f.tx.openEntry(new URLSearchParams(params)),false);
+    assert.equal(await f.tx.drop([new File(['a'],'x')],''),false);assert.equal(f.calls.length,0);assert.equal(f.xhrs.length,0);
+  }
+  const f=rig({handle:()=>Response.json({folders:[]})});assert.equal(await f.tx.openEntry(new URLSearchParams({folder:'gone'})),false);
+  assert.equal(f.tx.destination(),null);assert.equal(f.tx.choose(''),false);assert.equal(f.xhrs.length,0);
+  const g=rig({handle:()=>Response.json({folders:[{path:'real'}]})});assert.equal(await g.tx.openEntry(new URLSearchParams({folder:'real',tab:'url'})),true);
+  assert.equal(g.tx.destination(),'real');assert.equal(g.tx.state.tab,'url');assert.equal(g.tx.choose('other'),false);
+});
+
+test('legacy file retry needs explicit original options, exact file/target, held lock and durable dispatch fence',async()=>{
+  const id='old-retry-file-123',r={id,name:'a.txt',size:3,lastModified:12,folderPath:'original',mode:'r2',status:'failed',updatedAt:1};
+  for(const race of ['none','already-success','outcome-unknown']){
+    const f=rig({handle:path=>{assert.equal(path,'/api/manage/folders');return Response.json({folders:[{path:'original'}]});}});
+    const records=retryRecord(f,r,race==='none'?null:map=>map.set(id,{...r,...(race==='already-success'?{status:'success'}:{outcomeUnknown:true})}));
+    assert.equal(await f.tx.openEntry(new URLSearchParams({retry:id,folder:'do-not-use'})),true);assert.deepEqual(f.xhrs,[]);
+    const choose=file=>{assert.equal(f.tx.beginOriginalPick(),true);return f.tx.pickedOriginal(file);};
+    const file=new File(['abc'],'a.txt',{lastModified:12});
+    assert.equal(await choose(file),false);f.tx.state.entry.shareChoice='plain';
+    assert.equal(await choose(new File(['abc'],'a.txt',{lastModified:13})),false);assert.deepEqual(f.xhrs,[]);
+    assert.equal(await choose(file),true);
+    if(race==='none'){
+      await wait(()=>f.xhrs.length===1);
+      assert.equal(records.map.get(id).outcomeUnknown,true);assert.equal(f.xhrs[0].body.get('folderPath'),'original');assert.equal(f.xhrs[0].body.get('storageMode'),'r2');
+      f.xhrs[0].reply([{src:'/file/uploaded',size:3}]);
+    }
+    await f.tx.idle();assert.equal(records.access.filter(x=>x==='lock').length,1);
+    if(race==='none'){assert.equal(records.map.get(id).status,'success');assert.equal(f.receipts.length,1);}
+    else {assert.equal(f.xhrs.length,0);assert.equal(f.receipts.length,0);}
+  }
+});
+
+test('sampled legacy checkpoint cannot be substituted by another File/session or downgraded to a fresh multipart init',async()=>{
+  const id='legacy-chunked-12345', uploadId='a'.repeat(32),file=new File(['abc'],'chunk.bin',{lastModified:2});
+  const fileId=await globalThis.KVaultUploadEngine.computeFileId(file);
+  const f=rig({handle:(path,b)=>{assert.ok(path.endsWith('/init'));assert.equal(b.uploadId,uploadId);assert.equal(b.fileId,fileId);
+    assert.equal(b.resumeOnly,true);assert.equal(b.folderPath,'');assert.equal(b.storageMode,'r2');
+    return Response.json({completed:true,result:{src:'/file/old',size:3}});}});
+  const store=retryRecord(f,{id,name:file.name,size:3,lastModified:2,mode:'r2',folderPath:'',status:'failed',uploadId,fileId,chunkSize:5*1024**2});
+  const open=await f.tx.openEntry(new URLSearchParams({retry:id}));assert.equal(open,true);
+  f.tx.state.entry.shareChoice='plain';f.tx.beginOriginalPick();
+  assert.equal(await f.tx.pickedOriginal(new File(['xyz'],'chunk.bin',{lastModified:2})),false);assert.deepEqual(f.tx.state.tasks,[]);
+  f.tx.beginOriginalPick();assert.equal(await f.tx.pickedOriginal(file),true);await f.tx.idle();
+  assert.equal(f.xhrs.length,0);assert.equal(store.map.get(id).status,'success');assert.equal(f.receipts.length,1);
+});
+
+test('unknown Range completion needs one explicit lookup of the pinned original and cannot send data/complete again',async()=>{
+  let lookup='active',n=0;const id='a'.repeat(32);
+  const f=rig({handle(path,b){
+    if(b.action==='probe')return Response.json({ok:true,rangeChunked:true,storage:'r2',fileName:'a.bin',size:3,chunkSize:3,totalChunks:1,validator:'v1',finalUrl:'https://source.test/a',acceptRanges:true});
+    if(path.endsWith('/init')){
+      assert.equal(b.folderPath,'original');assert.equal(b.storageMode,'r2');assert.equal(b.rangeSource.validator,'v1');
+      if(n++){assert.equal(b.resumeOnly,true);assert.equal(b.recoverCompleted,true);assert.equal(b.uploadId,id);
+        if(lookup==='receipt')return Response.json({completed:true,result:{src:'/file/actual',size:3}});
+        if(lookup==='wrong')return Response.json({completed:true,uploadId:'f'.repeat(32),result:{src:'/file/wrong',size:3}});}
+      return Response.json({uploadId:id,chunkSize:3,totalChunks:1,storageMode:'r2',parts:[{partNumber:1,etag:'e',size:3}]});
+    }
+    if(path.endsWith('/complete'))return Response.json({unknown:true});
+    assert.fail(path);
+  }});
+  await f.tx.addLinks('https://source.test/a','original');await f.tx.idle();
+  const row=f.tx.state.tasks[0];assert.equal(row.status,'unknown');assert.deepEqual(f.tx.urlBatch('retry'),[]);assert.deepEqual(f.tx.urlBatch('clear'),[]);
+  assert.equal(f.tx.canInspect(row),true);f.ws.route={section:'files',path:'another'};f.tx.state.selected='telegram';
+  assert.equal(await f.tx.inspect(row),false);lookup='wrong';assert.equal(await f.tx.inspect(row),false);
+  assert.equal(row.status,'unknown');assert.equal(f.receipts.length,0);lookup='receipt';assert.equal(await f.tx.inspect(row),true);
+  assert.equal(row.status,'done');assert.equal(f.receipts[0].folderPath,'original');
+  assert.equal(f.calls.filter(c=>c.path.endsWith('/complete')).length,1);assert.equal(f.calls.filter(c=>c.path.endsWith('/url-chunk')).length,0);
+  assert.deepEqual(f.tx.urlBatch('clear'),[row.id]);assert.equal(await f.tx.applyUrlBatch('clear',[row.id],99),false);
+  assert.equal(await f.tx.applyUrlBatch('clear',[row.id],1),true);assert.equal(f.tx.state.tasks.length,0);assert.ok(f.prefs.get('uploadHistory'));
+});
+
+test('five sections share a single click and capture Files path before entering inline transfers; leaving never reinitializes queue',async()=>{
+  const f=rig(),routeCalls=[],pickerCalls=[];f.tx.bindSection(true);
+  f.ws.navigate=(section,patch)=>{routeCalls.push([section,patch]);f.ws.route={section,...patch};};
+  f.ws.route={section:'files',path:'selected',scope:'folder'};f.ws.canUploadHere=()=>true;
+  f.tx.bindPicker(mode=>pickerCalls.push(mode));assert.equal(f.ws.uploadTo(),true);
+  assert.deepEqual(pickerCalls,['file']);assert.deepEqual(routeCalls,[['transfers',{transferTab:'queue'}]]);
+  assert.equal(f.tx.state.path,'selected');
+  await f.tx.picked([new File(['x'],'item')]);await wait(()=>f.xhrs.length===1);
+  assert.equal(f.xhrs[0].body.get('folderPath'),'selected');const row=f.tx.state.tasks[0];
+  f.ws.route={section:'settings'};f.tx.activateSection();assert.equal(f.tx.state.open,false);
+  f.ws.route={section:'transfers',transferTab:'url'};f.tx.activateSection('url');assert.equal(f.tx.state.tab,'url');assert.equal(f.tx.state.path,'selected');
+  f.xhrs[0].reply([{src:'/file/confirmed'}]);await f.tx.idle();
+  assert.strictEqual(f.tx.state.tasks[0],row);assert.equal(row.status,'done');
+});
+
+test('guest advanced URL and history remain manual in-page acts with the public endpoint and a separate receipt key',async()=>{
+  const f=rig({role:'guest',existing:{uploadHistory:'[{"url":"/file/admin-secret"}]'},handle:()=>Response.json([{src:'/file/public'}])});
+  f.tx.bindSection(true);f.ws.route={section:'transfers',transferTab:'url'};
+  f.tx.activateSection('url');assert.equal(f.tx.state.tab,'queue');
+  assert.equal(await f.tx.open('history',''),false);assert.equal(await f.tx.addLinks('https://src.test/no-auto',''),false);
+  assert.equal(f.tx.selectSurfaceTab('history'),true);assert.equal(f.tx.state.tab,'history');assert.deepEqual(f.tx.state.history,[]);
+  assert.ok(!f.reads.includes('uploadHistory'));assert.equal(f.tx.selectSurfaceTab('url'),true);
+  assert.equal(await f.tx.addLinks('https://src.test/manual',''),true);await f.tx.idle();
+  assert.deepEqual(f.calls.map(c=>c.path),['/api/upload-from-url']);assert.ok(f.prefs.has('kvault:guest-upload-history:v1'));
+  assert.equal(f.tx.state.tab,'queue');assert.equal(f.receipts.length,0);assert.equal(f.tx.open('queue','private'),false);
+});
+
+test('history downloads use the existing scheduler and only current ordinary links; mount/epoch loss fences the rest',async()=>{
+  const ordinary={id:'a',name:'good',url:'/file/a',uploadTime:1,storageMode:'telegram'};
+  const protectedRow={id:'b',name:'secret',url:'/file/never',uploadTime:2,sharePath:'/s/only',shareProtected:true};
+  const changed={id:'c',name:'changed',url:'/file/changed',uploadTime:3};const got=[];
+  const f=rig({existing:{uploadHistory:JSON.stringify([ordinary,protectedRow,changed])}});
+  let cancelled=0;f.win.KVault={scheduleDownload:async entries=>{got.push(...entries);entries[0].onJob({cancel:()=>cancelled++});return {kind:'handed-off'};}};
+  f.tx.open('history');const ids=f.tx.state.history.map(r=>r.identity);
+  f.prefs.set('uploadHistory',JSON.stringify([ordinary,protectedRow,{...changed,shareRequested:true}]));
+  assert.equal(await f.tx.downloadHistory(ids,1),true);assert.deepEqual(got.map(x=>x.url),[origin+'/file/a']);
+  assert.equal(got[0].source,'home');assert.equal(got[0].file.storageMode,'telegram');assert.equal(got[0].allowStart(),true);
+  f.tx.close();f.ws.route.section='settings';assert.equal(got[0].allowStart(),true);
+  f.ws.auth=auth('guest',2);f.tx.syncSession();assert.equal(got[0].allowStart(),false);assert.equal(cancelled,1);
+  assert.equal(f.tx.observeDownload(),false);assert.equal(await f.tx.downloadHistory(ids,1),false);
+});
+
+test('upload capsules summarize bursts without private data and retire on cover or account change',async t=>{
+  const f=rig(),messages=[];
+  f.ws.feedback=(...args)=>messages.push(args);
+  const file=()=>new File(['x'],'private.txt');
+  await f.tx.drop([file(),file()],'private');
+  await wait(()=>f.xhrs.length===2);
+  t.mock.timers.enable({apis:['setTimeout']});
+  f.xhrs[0].reply([{src:'/file/secret-a',size:1}]);
+  f.xhrs[1].reply([{src:'/file/secret-b',size:1}]);
+  await f.tx.idle();
+  assert.deepEqual(messages,[]);
+  t.mock.timers.tick(250);
+  assert.deepEqual(messages,[['2 项上传成功','success']]);
+  async function submit(reply){
+    const n=f.xhrs.length;
+    await f.tx.drop([file()],'private');
+    await wait(()=>f.xhrs.length>n);
+    f.xhrs[n].reply(reply);await f.tx.idle();
+  }
+  await submit([]);
+  t.mock.timers.tick(3000);
+  assert.deepEqual(messages.at(-1),['1 项结果待核对，请查看传输队列。','warn']);
+  await submit([{src:'/file/secret-c',size:1}]);
+  f.ws.auth.covered=true;f.tx.syncSession();
+  f.ws.auth.covered=false;f.tx.syncSession();
+  t.mock.timers.tick(3000);
+  await submit([{src:'/file/secret-d',size:1}]);
+  f.ws.auth=auth('guest',2);f.tx.syncSession();
+  t.mock.timers.tick(3000);
+  assert.equal(messages.length,2);
+});
+
+for(const mixed of [true,false])test('ordinary local size refusals are included in the upload capsule: '+(mixed?'mixed results':'all rejected'),async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const messages=[];
+  const options=[{...nodes[0],maxBytes:2,directThreshold:2,supportsChunkUpload:false}];
+  const f=rig({options,write:req=>req.reply([{src:'/file/ordinary-receipt',size:req.body.get('file').size}])});
+  f.ws.feedback=(...args)=>messages.push(args);
+  const files=[new File(['big'],'private-large.txt'),new File([mixed?'x':'more'],'another.txt')];
+  try{
+    await f.tx.drop(files,'ordinary');await f.tx.idle();
+    assert.deepEqual(f.tx.state.tasks.map(r=>r.status),mixed?['failed','done']:['failed','failed']);
+    assert.equal(f.xhrs.length,mixed?1:0);
+    assert.equal(f.receipts.length,mixed?1:0);
+    assert.match(f.tx.state.tasks[0].detail,/超过所选存储节点的上限/);
+    assert.deepEqual(messages,[]);
+    t.mock.timers.tick(250);
+    assert.deepEqual(messages,mixed?[['上传成功，1 项上传失败，请查看传输队列。','error']]:[['2 项上传失败，请查看传输队列。','error']]);
+  }finally{f.tx.dispose();}
+});
+
+test('URL preflight and admission share validation and snapshot the selected overflow destination',async()=>{
+  const f=rig({handle:()=>Response.json({ok:true,rangeChunked:false,size:24})});
+  const {state}=f.tx;
+  for(const [urlText,urlName,referer] of [
+    ['https://user:pass@cdn.test/file.png','',''],
+    ['https://cdn.test/file.png','bad/name',''],
+    ['https://cdn.test/file.png','','https://user:pass@example.test/'],
+    [Array.from({length:21},(_,i)=>'https://cdn.test/'+i).join('\n'),'',''],
+  ]){
+    Object.assign(state,{urlText,urlName,referer});
+    assert.equal(await f.tx.probe(),false);
+    assert.equal(await f.tx.addLinks(urlText,''),false);
+  }
+  assert.deepEqual(f.calls,[]);
+  Object.assign(state,{urlText:'https://CDN.test:443/file.png\nhttps://cdn.test/file.png',urlName:' 可选.png ',referer:' https://source.test '});
+  assert.equal(await f.tx.probe(),true);
+  const probes=()=>f.calls.filter(c=>c.body.action==='probe').map(c=>c.body);
+  assert.deepEqual(probes(),[{action:'probe',url:'https://cdn.test/file.png',fileName:'可选.png',
+    referer:'https://source.test',customFileName:'可选.png',storageMode:'r2',overflowFallback:false,overflowFallbackMode:''}]);
+  state.nodes.push({...nodes[0],id:'telegram',maxBytes:2*nodes[0].maxBytes},{...nodes[0],id:'s3',maxBytes:3*nodes[0].maxBytes});
+  assert.equal(await f.tx.probe(),true);
+  assert.deepEqual(probes()[1],{...probes()[0],overflowFallback:true,overflowFallbackMode:'s3'});
+  state.overflow=false;
+  assert.equal(await f.tx.probe(),true);
+  assert.deepEqual(probes()[2],probes()[0]);
+  assert.deepEqual(state.tasks,[]);
+});
+
+test('local files stay on the chosen node unless overflow is enabled and a larger node fits',async()=>{
+  const options=[{...nodes[0],maxBytes:2},{...nodes[0],id:'telegram',maxBytes:5},{...nodes[0],id:'github',maxBytes:8}];
+  const f=rig({options,write:req=>req.reply([{src:'/file/stored',fileName:'test.txt',size:req.body.get('file').size}])});
+  const {state}=f.tx;
+  const send=async text=>{
+    const file=new File([text],'test.txt');
+    await f.tx.drop([file],'');
+    await f.tx.idle();
+    return state.tasks.at(-1);
+  };
+  const fits=await send('12'),overflow=await send('1234');
+  assert.deepEqual([fits.storage,fits.status],['r2','done']);
+  assert.deepEqual([overflow.storage,overflow.status],['github','done']);
+  assert.equal((await send('123456789')).status,'failed');
+  state.overflow=false;
+  assert.equal((await send('123')).status,'failed');
+  assert.equal(f.xhrs.length,2);
+});

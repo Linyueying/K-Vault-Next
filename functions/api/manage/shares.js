@@ -27,6 +27,7 @@ import { listNormalizedFiles } from '../../utils/file-list.js';
 import { listSharedRecords } from '../../utils/file-record.js';
 import { buildShareRecord, hasActiveShare } from '../../utils/share-options.js';
 import { handleApiPreflight } from '../../utils/cors.js';
+import { d1Unavailable, isD1Required } from '../../utils/d1-authority.js';
 
 /**
  * 分享列表响应的载荷；stats 只在 includeStats 开启时附加。
@@ -75,6 +76,7 @@ export async function onRequest(context) {
     // ========================================================================
     // 路径 B：KV 兜底（原有逻辑）
     // ========================================================================
+    if (await isD1Required(env).catch(() => { throw d1Unavailable(); })) throw d1Unavailable();
     const files = await listNormalizedFiles(env);
 
     // 只保留真正开启分享的条目。
@@ -93,6 +95,9 @@ export async function onRequest(context) {
     if (includeStats) payload.stats = computeShareStats(shares);
     return jsonResponse(payload);
   } catch (error) {
+    if (error?.code === 'D1_UNAVAILABLE') {
+      return jsonResponse({ success: false, code: 'D1_UNAVAILABLE', error: '分享索引暂时不可用，请重新加载。' }, 503);
+    }
     console.error('Failed to list shares:', error);
     return jsonResponse({ success: false, error: error?.message || 'Unknown error' }, 500);
   }

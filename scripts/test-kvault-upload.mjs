@@ -504,6 +504,8 @@ console.log('\n[9] describeFailure');
     ['FILE_TOO_LARGE', '分片上传'],
     ['SLUG_CONFLICT', 'slug'],
     ['UPLOAD_FAILED', '存储后端'],
+    ['TELEGRAM_METADATA_REQUIRED', '签名直链'],
+    ['UPLOAD_RESULT_UNKNOWN', '不要自动重传'],
     ['RATE_LIMITED', '限流'],
   ];
   for (const [code, expectFragment] of cases) {

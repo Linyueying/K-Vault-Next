@@ -1,3 +1,4 @@
+// @ts-check
 import { matchesStagedShare, confirmedStagedChecksums, pendingStagedResponse, createStagedSession, findStagedSession, isStagedSessionId, sessionError, stagedDone, stagedSessionCohort } from '../../utils/staged-upload-session.js';
 import { unresolvedStagedWrite } from '../../utils/staged-upload-commit.js';
 import { normalizeFolderPath } from '../../utils/file-list.js';
@@ -6,9 +7,10 @@ import {
   abortNativeS3, createNativeS3Multipart, eligibleS3NativeTask, isS3NativeTask,
   isS3NativeId, listNativeS3ResumeParts, nativeS3SharePending, s3NativeTaskKey,
 } from '../../utils/s3-native-upload.js';
-import { createTelegramSession, listTelegramReceipts, pendingTelegramSendResponse } from '../../utils/telegram-permit.js';
+import { createTelegramSession, listTelegramReceipts, offerFirstTelegramPermit, pendingTelegramSendResponse } from '../../utils/telegram-permit.js';
 import { isChunkSha256, isSampledUpload } from '../../utils/upload-integrity.js';
-import { readR2Completion } from '../../utils/chunk-state.js';
+import { readR2Completion, getUploadedPart } from '../../utils/chunk-state.js';
+import { r2PartReceiptOptions, r2ReceiptUnavailable } from '../../utils/r2-upload-part.js';
 /**
  * Initialize chunked upload task.
  * POST /api/chunked-upload/init
@@ -403,6 +405,7 @@ async function handleUploadRequest(context) {
       folderPath,
     }).catch((error) => {
       if (error?.code === 'STAGED_COMMIT_UNAVAILABLE') return sessionError(error);
+      if (normalizedStorage === 'r2') return r2ReceiptUnavailable('resume');
       if (normalizedStorage === 's3') {
         return jsonResponse({ error: '暂时无法读取 S3 上传断点，请重试', code: 'S3_RESUME_RETRY', retryable: true }, 503);
       }
@@ -492,6 +495,18 @@ async function handleUploadRequest(context) {
     );
   }
 
+    // Only the new-plan path has reached here. Every virtual Telegram
+    // upload (including one small part and signed-link configurations)
+    // needs a persisted manifest to complete. Keep the existing large-file
+    // early gate and all original-task/unknown-receipt recovery above intact.
+    if (isTelegramChunked && !shouldWriteTelegramMetadata(env)) {
+      return Response.json({
+        error: 'Telegram 虚拟分片必须持久化分片清单，即使只有一片。请恢复元数据写入；已有任务请保留原任务，恢复配置后继续。',
+        code: 'TELEGRAM_METADATA_REQUIRED',
+        retryable: false,
+      }, { status: 409, headers: { 'Cache-Control': 'no-store' } });
+    }
+
     // ============================================
     // 7. 单用户配额检查仍然同步，清理不参与配额或续传判断。
     // 并发/每日为软限制，KV 最终一致性下可能超限。
@@ -518,7 +533,16 @@ async function handleUploadRequest(context) {
     const createdAt = Date.now();
     let mp = null;
     let r2Multipart = null;
+    /** @type {'d1'|undefined} */
+    let r2PartReceiptStore;
     if (normalizedStorage === 'r2' && env.R2_BUCKET) {
+      try {
+        const options = await r2PartReceiptOptions(env, {});
+        if (options.requireD1) {
+          await getUploadedPart(env, uploadId, 0, {...options, allowLegacyKv: false, allowLegacySize: false});
+          r2PartReceiptStore = 'd1';
+        }
+      } catch { return r2ReceiptUnavailable('resume'); }
       const ext = getFileExtension(fileName);
       const r2Id = `r2_${Date.now()}_${Math.random()
         .toString(36)
@@ -613,6 +637,7 @@ async function handleUploadRequest(context) {
       uploadedChunks: [],
       chunkSizes: {},
       r2Multipart,
+      ...(r2PartReceiptStore ? {r2PartReceiptStore} : {}),
       ...(s3Multipart ? { s3Multipart } : {}),
       ...(!r2Multipart && !s3Multipart && !isTelegramChunked && normalizedStorage !== 'telegram'
         ? { commitBackend: env.DB?.prepare ? 'd1' : 'kv' } : {}),
@@ -693,13 +718,19 @@ async function handleUploadRequest(context) {
         })
       );
     }
-    await Promise.allSettled(sideEffects);
+    // A missed offer (including a lost D1 acknowledgement) falls back to prepare.
+    // Only opt in after the task and its cleanup journal are durable.
+    const firstPermitRequest = isTelegramChunked && !remoteSourceId && !normalizedResumeId && body.firstAttemptId && !request.signal?.aborted
+      ? offerFirstTelegramPermit(env.DB, { uploadId, ownerId, telegramChatId: uploadTask.telegramChatId }, body.firstAttemptId).catch(() => undefined)
+      : undefined;
+    const [offer] = await Promise.all([firstPermitRequest, Promise.allSettled(sideEffects)]);
     if (env.R2_BUCKET && typeof context.waitUntil === 'function') {
       context.waitUntil(cleanupStaleMultiparts(env, ownerId).catch((err) => {
         console.warn('Stale multipart cleanup failed:', err?.message || err);
       }));
     }
 
+    const validForMs = offer ? offer.expiresAt - Date.now() : 0;
     return jsonResponse({
       success: true,
       uploadId,
@@ -710,6 +741,8 @@ async function handleUploadRequest(context) {
       r2Multipart: !!r2Multipart,
       ...(r2Multipart && !remoteSourceId && r2AdaptiveUploadEnabled(env) ? { r2AdaptiveMultipart: true } : {}),
       telegramChunked: isTelegramChunked,
+      ...(isTelegramChunked && !remoteSourceId && normalizedTotalChunks > 1 ? { telegramPipeline: true } : {}),
+      ...(validForMs > 0 ? { firstPermit: { chunkIndex: 0, ticket: offer.ticket, validForMs } } : {}),
       resumed: false,
       uploadedChunks: [],
       parts: [],
@@ -769,6 +802,7 @@ export async function onRequestGet(context) {
         try { state = await readR2Completion(env, uploadId); } catch { return unavailableR2Publication(); }
         if (state) {
           if (state.ownerId !== ownerId) return jsonResponse({ error: '无权访问该上传任务' }, 403);
+          /** @type {import('../../utils/r2-publication.js').R2PublicationResult} */
           const result = isR2PublicationClaim(state) ? await reconcileR2Publication(env, uploadId, state) : { receipt: state };
           if (result.response) return result.response;
           return jsonResponse({ completed: true, result: result.receipt.body, completionSha256: result.receipt.completionSha256,
@@ -796,6 +830,7 @@ export async function onRequestGet(context) {
     try {
       if (isPartTracked) parts = await readResumeParts(env, uploadId, taskData);
     } catch (error) {
+      if (taskData.storageMode === 'r2') return r2ReceiptUnavailable('resume');
       if (!isS3NativeId(uploadId)) throw error;
       return jsonResponse({ error: '暂时无法读取 S3 上传断点，请重试', code: 'S3_RESUME_RETRY', retryable: true }, 503);
     }
@@ -868,23 +903,13 @@ async function writeResumeMap(env, ownerId, fileId, uploadId, taskData) {
   await env.img_url.put(resumeMapKey(ownerId, fileId), uploadId, chunkTaskExpiration(taskData));
 }
 
-/**
- * 尝试复用一个尚未过期的上传任务。
- *
- * @returns {Response|null} 命中续传时返回响应，否则返回 null 让主流程新建任务。
- *
- * 判定顺序：
- *   1. 定位候选 uploadId（前端显式传入优先，其次 fileId 映射）
- *   2. 归属校验 —— 绝不允许 A 用户续传 B 用户的任务
- *   3. 参数一致性校验 —— 文件大小/名称/存储/分片数/目录任一不同就放弃复用。
- *      这一步是正确性的底线：旧分片是按旧参数切的，拼进新文件必然损坏。
- *   4. 查询服务端真实进度并返回
- */
+/** @returns {Promise<(import('../../utils/core-contracts.js').PartProof & {etag:string|null,size?:number})[]>} */
 async function readResumeParts(env, uploadId, task) {
   if (isS3NativeTask(task)) return listNativeS3ResumeParts(env, task);
+  const r2Options = task.storageMode === 'r2' ? await r2PartReceiptOptions(env, task) : {};
   const parts = isTelegramUpload(task)
     ? await listTelegramReceipts(env, uploadId)
-    : await listUploadedParts(env, uploadId, { mergeKv: isSampledUpload(task.fileId), totalChunks: task.totalChunks });
+    : await listUploadedParts(env, uploadId, { mergeKv: isSampledUpload(task.fileId), totalChunks: task.totalChunks, ...r2Options });
   return parts.map(({ partNumber, etag, size, sha256 }) => ({ partNumber, etag, size, ...(sha256 ? { sha256 } : {}) }));
 }
 
@@ -915,6 +940,18 @@ function unconfirmedS3Resume() {
     error: '原 S3 会话无法确认，请核对任务，不要重新上传。' }, 409);
 }
 
+/**
+ * 尝试复用一个尚未过期的上传任务。
+ *
+ * @returns {Promise<Response|null>} 命中续传时返回响应，否则返回 null 让主流程新建任务。
+ *
+ * 判定顺序：
+ *   1. 定位候选 uploadId（前端显式传入优先，其次 fileId 映射）
+ *   2. 归属校验 —— 绝不允许 A 用户续传 B 用户的任务
+ *   3. 参数一致性校验 —— 文件大小/名称/存储/分片数/目录任一不同就放弃复用。
+ *      这一步是正确性的底线：旧分片是按旧参数切的，拼进新文件必然损坏。
+ *   4. 查询服务端真实进度并返回
+ */
 async function tryResumeTask(env, ownerId, req) {
   if (!env?.img_url) return null;
 
@@ -952,6 +989,7 @@ async function tryResumeTask(env, ownerId, req) {
         r2State.requestedFileName !== req.fileName || r2State.folderPath !== (req.folderPath || '')) {
       return jsonResponse({ code: 'UPLOAD_RESULT_UNKNOWN', retryable: false, error: '文件与待核对的原任务不一致。' }, 409);
     }
+    /** @type {import('../../utils/r2-publication.js').R2PublicationResult} */
     const result = isR2PublicationClaim(r2State) ? await reconcileR2Publication(env, candidateId, r2State) : { receipt: r2State };
     if (result.response) return result.response;
     return jsonResponse({ success: true, completed: true, result: result.receipt.body,
@@ -1099,6 +1137,7 @@ async function tryResumeTask(env, ownerId, req) {
     r2Multipart: !!taskData.r2Multipart,
     ...(taskData.r2Multipart && !taskData.remoteSourceId && r2AdaptiveUploadEnabled(env) ? { r2AdaptiveMultipart: true } : {}),
     telegramChunked: taskData.chunkBackend === 'telegram',
+    ...(taskData.chunkBackend === 'telegram' && !taskData.remoteSourceId && taskData.totalChunks > 1 ? { telegramPipeline: true } : {}),
     resumed: true,
     uploadedChunks,
     partChecksums,

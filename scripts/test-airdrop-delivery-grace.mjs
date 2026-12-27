@@ -9,6 +9,7 @@
  *
  * 运行：node scripts/test-airdrop-delivery-grace.mjs
  */
+import { mock } from 'node:test';
 import {
   getSession,
   getSessionForDelivery,
@@ -24,6 +25,9 @@ const check = (label, cond, detail = '') => {
 };
 
 const NOW = Date.now();
+// The persisted timestamps and the real grace calculation use the same clock.
+// Slow concurrent migrations must not turn the 4:59 fixture into an expired room.
+mock.timers.enable({ apis: ['Date'], now: NOW });
 const MIN = 60 * 1000;
 
 function makeEnv(rows) {
@@ -164,4 +168,5 @@ console.log('[4] 边界：宽限窗口两侧');
 }
 
 console.log(`\n===== 结果: ${pass} 通过 / ${fail} 失败 =====`);
+mock.timers.reset();
 process.exit(fail === 0 ? 0 : 1);

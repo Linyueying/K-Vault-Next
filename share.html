@@ -130,14 +130,6 @@
      这里只保留分享页特有的裁剪增量，用于裁掉预览区的溢出内容 */
   .card { overflow: hidden; }
 
-  /* ===== 首屏入场编排（与 index / admin / paste / webdav 同一套 riseIn / riseInSm / pop） ===== */
-  .state-box,
-  .password-gate { animation: riseIn 0.52s var(--ease-fluid) 0.04s backwards; }
-  .layout .card:not(.share-primary-card) { animation: riseIn 0.52s var(--ease-fluid) 0.06s backwards; }
-  .layout .side .card { animation-delay: 0.12s; }
-  .hero { animation: riseInSm 0.44s var(--ease-fluid) 0.1s backwards; }
-  .bitem { animation: riseInSm 0.4s var(--ease-fluid) backwards; }
-
   /* ===== 类型配色 =====
      图标不再用 emoji：文件类型一眼可辨，也给页面一点产品感。
      --tone / --tone-soft 是局部令牌，只在挂了 .tone-* 的子树里生效。 */
@@ -264,9 +256,7 @@
   .toolbar .btn--icon { flex: none; }
   .pickline .check .lucide-ico {
     width: 12px; height: 12px; pointer-events: none;
-    transform: scale(.5); transition: transform var(--dur-base) var(--ease-spring);
   }
-  .pickline .check.on .lucide-ico { transform: scale(1); animation: pop .32s var(--ease-spring); }
   .toolbar__stat {
     margin-left: auto;
     font-size: var(--fs-xs);
@@ -318,8 +308,6 @@
     border-radius: var(--r-md);
     background: var(--surface-2);
     border: 1px solid transparent;
-    transition: background var(--dur-base) var(--ease-apple),
-                border-color var(--dur-base) var(--ease-apple);
   }
   /* design-system 给 .check 挂了 44px 隐形热区（居中放大），在行间距只有 5px
      的密集清单里会跨到相邻条目上 —— 点上一行的空白处会误切下一行。
@@ -401,10 +389,8 @@
     background: var(--surface-2);
     border: 1px solid transparent;
     padding-bottom: 6px;
-    transition: border-color var(--dur-base) var(--ease-apple),
-                transform var(--dur-base) var(--ease-apple);
   }
-  .bcell:hover { border-color: var(--glass-border); transform: translateY(-1px); }
+  .bcell:hover { border-color: var(--glass-border); }
   .bcell.is-picked { border-color: rgba(var(--primary-rgb), 0.55); background: rgba(var(--primary-rgb), 0.08); }
   .bcell__pic {
     display: block;
@@ -444,9 +430,9 @@
     display: flex;
     gap: 4px;
     opacity: 0;
-    transition: opacity var(--dur-base) var(--ease-apple);
   }
-  .bcell:hover .bcell__acts, .bcell.is-picked .bcell__acts { opacity: 1; }
+  .bcell:is(:hover,:focus-within,.is-picked) .bcell__acts { opacity: 1; }
+  @media (hover:none) { .bcell__acts { opacity: 1; } }
 
   /* ===== 复制链接 / 二维码 ===== */
   .side__linkrow { display: flex; gap: 6px; }
@@ -486,8 +472,6 @@
     color: var(--text-muted);
     font-size: var(--fs-xs);
     cursor: pointer;
-    transition: background var(--dur-base) var(--ease-apple),
-                color var(--dur-base) var(--ease-apple);
   }
   .viewswitch__btn:hover { color: var(--text-main); }
   /* 选中态要一眼分出：仅靠图标形状区分"列表/网格"在深色下几乎看不出来。 */
@@ -501,6 +485,8 @@
      .overlay / .dialog-panel / .dialog-title / .dialog-message / .dialog-actions /
      .qr-panel 全部取自 design-system.css（13.9b），本页不再手抄一份 ——
      抄来的版本迟早会和 admin 的漂开。 */
+  dialog.overlay { width:100%; height:100%; max-width:none; max-height:none; margin:0; border:0; color:inherit; }
+  dialog.overlay::backdrop { background:transparent; }
   .share-result__url {
     display: flex;
     align-items: center;
@@ -725,7 +711,7 @@
             <span v-text="verifying ? '验证中…' : '解锁'"></span>
           </button>
         </form>
-        <div class="password-gate-error" v-if="passwordError" v-text="passwordError"></div>
+        <div class="password-gate-error kv-feedback" role="alert" v-if="passwordError" v-text="passwordError"></div>
       </div>
     </div>
 
@@ -746,7 +732,7 @@
       <div class="layout">
 
         <!-- ---------- 左：主体 ---------- -->
-        <section class="card share-primary-card">
+        <section class="card">
           <!-- 单文件 -->
           <template v-if="!isBundle">
             <div class="hero" :class="toneClass">
@@ -827,15 +813,16 @@
               <!-- 列表 / 网格切换：图片类合集用网格挑图比读文件名快得多，
                    但文档类合集用列表能看清完整文件名 —— 两种都得有。 -->
               <div class="viewswitch" role="group" aria-label="视图切换">
-                <button type="button" class="viewswitch__btn" :class="{ on: bundleView === 'list' }"
-                        @click="bundleView = 'list'" title="列表视图"><svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M9 6h12M9 12h12M9 18h12M3 6h.01M3 12h.01M3 18h.01"/></svg></button>
-                <button type="button" class="viewswitch__btn" :class="{ on: bundleView === 'grid' }"
-                        @click="bundleView = 'grid'" title="网格视图"><svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="4" y="4" width="6" height="6" rx="1"/><rect x="14" y="4" width="6" height="6" rx="1"/><rect x="4" y="14" width="6" height="6" rx="1"/><rect x="14" y="14" width="6" height="6" rx="1"/></svg></button>
+                <button type="button" class="viewswitch__btn kv-press" :class="{ on: bundleView === 'list' }" :aria-pressed="bundleView === 'list'"
+                        @click="switchBundleView('list')" title="列表视图"><svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M9 6h12M9 12h12M9 18h12M3 6h.01M3 12h.01M3 18h.01"/></svg></button>
+                <button type="button" class="viewswitch__btn kv-press" :class="{ on: bundleView === 'grid' }" :aria-pressed="bundleView === 'grid'"
+                        @click="switchBundleView('grid')" title="网格视图"><svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="4" y="4" width="6" height="6" rx="1"/><rect x="14" y="4" width="6" height="6" rx="1"/><rect x="4" y="14" width="6" height="6" rx="1"/><rect x="14" y="14" width="6" height="6" rx="1"/></svg></button>
               </div>
             </div>
 
             <div class="toolbar toolbar--split">
-              <span class="pickline" @click="toggleSelectAllFiltered" style="cursor: pointer;">
+              <span class="pickline" role="checkbox" tabindex="0" :aria-checked="allFilteredPicked"
+                    @keydown.space.prevent @keyup.space.prevent="toggleSelectAllFiltered" @click="toggleSelectAllFiltered" style="cursor: pointer;">
                 <span class="check" :class="{ on: allFilteredPicked }">
                   <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m5 12 4 4L19 6"/></svg>
                 </span>
@@ -849,13 +836,14 @@
 
             <p v-if="bundleRefreshFailed" class="toolbar__stat" role="status">更新暂时失败，仍显示上次读取的文件。</p>
             <!-- 空态两种视图共用一份文案，只是外层容器不同 -->
-            <ul class="blist" v-if="bundleView === 'list'">
-              <li v-for="f in filteredFiles" :key="f.fileUrl || f.fileName" :data-ql-key="f.fileUrl" class="bitem" :class="{ 'is-picked': f.selected }">
-                <span class="check" :class="{ on: f.selected }" @click.stop="togglePick(f)">
+            <ul class="blist kv-reorder" v-if="bundleView === 'list'" ref="bundleResults">
+              <li v-for="f in filteredFiles" :key="f.fileUrl || f.fileName" :data-ql-key="f.fileUrl" class="bitem kv-state" :class="{ 'is-picked': f.selected }">
+                <span class="check" :class="{ on: f.selected }" role="checkbox" tabindex="0" :aria-label="f.fileName" :aria-checked="f.selected"
+                      @keydown.space.prevent @keyup.space.prevent="togglePick(f)" @click.stop="togglePick(f)">
                   <i class="fas fa-check"></i>
                 </span>
                 <!-- 图片直接上缩略图：读文件名挑图是反人类的 -->
-                <img v-if="f.fileUrl && isImage(f) && !f._thumbUnavailable" class="bitem__thumb" :src="thumbOf(f)" :alt="f.fileName" loading="lazy" @error="onThumbError(f)" />
+                <img v-if="f.fileUrl && isImage(f) && (!f.memberPasswordRequired || f._memberUnlocked) && !f._thumbUnavailable" class="bitem__thumb" :src="thumbOf(f)" :alt="f.fileName" loading="lazy" @error="onThumbError(f)" />
                 <span v-else class="bitem__icon" :class="toneOf(f)" aria-hidden="true"><i :class="iconOf(f)"></i></span>
                 <span class="bitem__main">
                   <span class="bitem__name" :title="f.fileName" v-text="f.fileName"></span>
@@ -883,15 +871,16 @@
               </li>
             </ul>
 
-            <ul class="bgrid" v-else>
+            <ul class="bgrid kv-reorder" v-else ref="bundleResults">
               <li v-for="f in filteredFiles" :key="f.fileUrl || f.fileName" :data-ql-key="f.fileUrl"
-                  class="bcell" :class="[toneOf(f), { 'is-picked': f.selected }]">
-                <img v-if="f.fileUrl && isImage(f) && !f._thumbUnavailable" class="bcell__pic" :src="thumbOf(f)" :alt="f.fileName" loading="lazy" @error="onThumbError(f)" />
+                  class="bcell kv-state" :class="[toneOf(f), { 'is-picked': f.selected }]">
+                <img v-if="f.fileUrl && isImage(f) && (!f.memberPasswordRequired || f._memberUnlocked) && !f._thumbUnavailable" class="bcell__pic" :src="thumbOf(f)" :alt="f.fileName" loading="lazy" @error="onThumbError(f)" />
                 <div v-else class="bcell__ph" aria-hidden="true"><i :class="iconOf(f)"></i></div>
-                <span class="check bcell__check" :class="{ on: f.selected }" @click.stop="togglePick(f)">
+                <span class="check bcell__check" :class="{ on: f.selected }" role="checkbox" tabindex="0" :aria-label="f.fileName" :aria-checked="f.selected"
+                      @keydown.space.prevent @keyup.space.prevent="togglePick(f)" @click.stop="togglePick(f)">
                   <i class="fas fa-check"></i>
                 </span>
-                <span class="bcell__acts">
+                <span class="bcell__acts kv-state">
                   <button class="btn btn--ghost btn--icon btn--sm" type="button"
                           @click.stop="openPreview(f, $event.currentTarget.closest('li'))" title="预览">
                     <i class="fas fa-eye"></i>
@@ -944,7 +933,7 @@
                   <button class="btn btn--sm" type="button" @click="copyShareLink">
                     <i class="fas fa-link"></i> 复制链接
                   </button>
-                  <button class="btn btn--sm" type="button" @click="qrVisible = true">
+                  <button class="btn btn--sm" type="button" @click="openQr" aria-haspopup="dialog">
                     <i class="fas fa-qrcode"></i> 二维码
                   </button>
                 </div>
@@ -967,12 +956,12 @@
                   <button class="btn btn--sm" type="button" @click="copyShareLink">
                     <i class="fas fa-link"></i> 复制链接
                   </button>
-                  <button class="btn btn--sm" type="button" @click="qrVisible = true">
+                  <button class="btn btn--sm" type="button" @click="openQr" aria-haspopup="dialog">
                     <i class="fas fa-qrcode"></i> 二维码
                   </button>
                 </div>
               </template>
-                <div v-if="fastDl.active" class="kv-transfer-card" :class="{ 'share-transfer--paused': fastDl.paused }">
+                <div v-if="fastDl.active" class="kv-transfer-card kv-feedback" :class="{ 'share-transfer--paused': fastDl.paused }">
                   <span class="kv-transfer-card__icon" aria-hidden="true"><i class="fas fa-arrow-down"></i></span>
                   <div class="kv-transfer-card__body">
                     <p class="kv-transfer-card__name">文件下载</p>
@@ -1060,24 +1049,43 @@
       </div>
     </div>
 
+    <!-- 单个成员的独立密码不等于合集密码；不会写入文件 URL。 -->
+    <dialog class="overlay" v-if="memberUnlock" ref="memberDialog" aria-labelledby="member-unlock-title"
+            @cancel.prevent="finishMemberUnlock(false)" @click.self="finishMemberUnlock(false)">
+      <section class="dialog-panel">
+        <h2 class="dialog-title" id="member-unlock-title">这个文件另设了密码</h2>
+        <p class="dialog-message">{{ memberUnlock.file.fileName }}</p>
+        <form @submit.prevent="submitMemberUnlock">
+          <label>文件密码 <input ref="memberPasswordField" type="password" v-model="memberUnlock.password"
+            autocomplete="off" autofocus :disabled="memberUnlock.busy"></label>
+          <p class="password-gate-error" role="alert" v-if="memberUnlock.error">{{ memberUnlock.error }}</p>
+          <div class="dialog-actions">
+            <button type="button" class="btn" @click="finishMemberUnlock(false)">取消</button>
+            <button type="submit" class="btn btn--primary" :disabled="!memberUnlock.password || memberUnlock.busy">解锁文件</button>
+          </div>
+        </form>
+      </section>
+    </dialog>
+
     <!-- ===== 二维码 =====
          手机上"给旁边的人扫一下"比复制一串链接再发过去快得多。
          纯前端生成（vendor/qrcode.js），链接不过任何第三方服务。 -->
-    <transition name="dialog">
-    <div class="overlay" v-if="qrVisible" @click.self="qrVisible = false">
+    <transition name="dialog" @enter="presentQr" @before-leave="$event.inert = true" @after-leave="restoreQrFocus">
+    <dialog class="overlay" v-if="qrVisible" aria-labelledby="share-qr-title" @cancel.prevent="qrVisible = false"
+            @keydown.esc.prevent="qrVisible = false" @click.self="qrVisible = false">
       <div class="dialog-panel qr-panel">
-        <h2 class="dialog-title"><i class="fas fa-qrcode"></i><span>扫码打开</span></h2>
+        <h2 class="dialog-title" id="share-qr-title"><i class="fas fa-qrcode"></i><span>扫码打开</span></h2>
         <div class="dialog-message" style="word-break:break-all">{{ displayTitle }}</div>
         <div class="qr-stage" v-if="shareQr" v-html="shareQr"></div>
         <div class="share-result__url" style="display:flex;align-items:center;gap:7px;margin-top:10px">
           <code style="flex:1;min-width:0;word-break:break-all;font-size:.74rem">{{ shareUrl }}</code>
         </div>
         <div class="dialog-actions">
-          <button class="btn" @click="qrVisible = false">关闭</button>
+          <button type="button" class="btn" @click="qrVisible = false" autofocus>关闭</button>
           <button class="btn btn--primary" @click="copyShareLink"><i class="fas fa-copy"></i> 复制链接</button>
         </div>
       </div>
-    </div>
+    </dialog>
 
     </transition>
 
@@ -1209,6 +1217,7 @@ setTimeout(function () {
         },
 
         // 密码只存内存：刷新页面需重新输入，也不写进 localStorage / URL
+        memberUnlock: null,
         passwordInput: '',
         passwordValue: '',
         passwordError: '',
@@ -1227,6 +1236,7 @@ setTimeout(function () {
            改用 fileUrl 作键，顺序怎么变都不会错位。单文件模式恒为空串。 */
         // 二维码浮层
         qrVisible: false,
+        qrSource: null,
 
         theme: 'light',
         // 有效期倒计时的触发源
@@ -1444,6 +1454,13 @@ setTimeout(function () {
       }
     },
 
+    watch: {
+      // Reorder only for local controls. Silent membership refreshes stay still.
+      bundleQuery: 'moveBundleRows',
+      bundleSort: 'moveBundleRows',
+      bundleSortDir: 'moveBundleRows'
+    },
+
     mounted: function () {
       this.initTheme();
       var target = this.readShareTarget();
@@ -1466,6 +1483,7 @@ setTimeout(function () {
     },
 
     beforeUnmount: function () {
+      if (this.memberUnlock) this.finishMemberUnlock(false);
       if (this.tickTimer) clearInterval(this.tickTimer);
       if (this.bundleRefreshTimer) clearInterval(this.bundleRefreshTimer);
       if (this.fastDl && this.fastDl.controller) {
@@ -1474,6 +1492,28 @@ setTimeout(function () {
     },
 
     methods: {
+      moveBundleRows: function () {
+        KVault.animateListUpdate?.(this.$refs.bundleResults, Vue.nextTick);
+      },
+      switchBundleView: function (next) {
+        if (this.bundleView === next) return;
+        this.bundleView = next;
+        // One new surface, never all rows or a silent 20-second refresh.
+        this.$nextTick(() => this.$refs.bundleResults?.classList.add('kv-feedback'));
+      },
+      openQr: function (event) {
+        this.qrSource = event.currentTarget;
+        this.qrVisible = true;
+      },
+      presentQr: function (panel) {
+        if (panel.showModal) panel.showModal();
+        else { panel.setAttribute('open', ''); panel.querySelector('button').focus(); }
+      },
+      restoreQrFocus: function () {
+        if (this.qrVisible) return;
+        if (this.qrSource?.isConnected) this.qrSource.focus({ preventScroll: true });
+        this.qrSource = null;
+      },
       // ---------- 主题 ----------
       initTheme: function () {
         var saved = '';
@@ -1522,14 +1562,16 @@ setTimeout(function () {
         var self = this;
         var key = this.isBundle ? 'b' : 's';
         var url = '/api/share-info?' + key + '=' + encodeURIComponent(this.shareId);
+        var headers = {};
         if (this.passwordValue) {
-          url += '&password=' + encodeURIComponent(this.passwordValue);
+          if (this.isBundle) headers['X-KVault-Share-Password'] = encodeURIComponent(this.passwordValue);
+          else url += '&password=' + encodeURIComponent(this.passwordValue);
         }
 
         if (!opts.silent) this.state = 'loading';
         this.verifying = true;
 
-        fetch(url, { credentials: 'same-origin', cache: 'no-store' })
+        fetch(url, { credentials: 'same-origin', cache: 'no-store', headers: headers })
           .then(function (res) {
             return res.json().catch(function () { return {}; }).then(function (body) {
               return { status: res.status, body: body };
@@ -1560,6 +1602,14 @@ setTimeout(function () {
       handleInfoResult: function (status, body, opts) {
         var data = body || {};
 
+        if (status === 503 && data.error === 'BUNDLE_VISITOR_KEY_REQUIRED') {
+          this.showError('合集暂不可用', '请联系分享者重新保存合集设置，或配置 FILE_URL_SECRET 后再试。');
+          return;
+        }
+        if (status === 503 && data.error === 'BUNDLE_VISITOR_KEY_UNAVAILABLE') {
+          this.showError('合集暂不可用', '访问签名密钥暂不可用，请联系分享者检查原数据库或密钥配置。');
+          return;
+        }
         if (status === 200) {
           // 合集与单文件共用 info 中的有效期/次数/密码字段，
           // 只在文件清单上分叉。
@@ -1597,10 +1647,10 @@ setTimeout(function () {
           if (data.bundle) {
             /* 静默刷新时按 fileUrl 保留勾选状态 ——
                否则用户勾好的文件在一次刷新后全被清掉。 */
-            var prevPicked = {};
+            var prevPicked = {}, prevUnlocked = {};
             if (opts && opts.silent) {
               this.bundleFiles.forEach(function (f) {
-                if (f.fileUrl) prevPicked[f.fileUrl] = !!f.selected;
+                if (f.fileUrl) { prevPicked[f.fileUrl] = !!f.selected; prevUnlocked[f.fileUrl] = !!f._memberUnlocked; }
               });
             }
             this.isBundle = true;
@@ -1610,7 +1660,9 @@ setTimeout(function () {
                 fileSize: Number(f.fileSize) || 0,
                 fileType: f.fileType || 'document',
                 fileUrl: f.fileUrl || '',
+                memberPasswordRequired: Boolean(f.memberPasswordRequired),
                 telegramChunked: Boolean(f.telegramChunked),
+                _memberUnlocked: prevUnlocked[f.fileUrl] || false,
                 selected: prevPicked[f.fileUrl] || false
               };
             });
@@ -1696,8 +1748,11 @@ setTimeout(function () {
       reload: function () { window.location.reload(); },
 
       // ---------- 预览 ----------
-      openPreview: function (file, source) {
-        const files = this.isBundle ? this.filteredFiles : [this.info];
+      openPreview: function (file, source, authorized = false) {
+        if (file.memberPasswordRequired && !authorized) {
+          return this.ensureMemberAccess(file).then(ok => { if (ok) this.openPreview(file,source,true); });
+        }
+        const files = this.isBundle ? this.filteredFiles.filter(x => !x.memberPasswordRequired || x._memberUnlocked || x.fileUrl === file.fileUrl) : [this.info];
         const index = files.findIndex(item => item.fileUrl === file.fileUrl);
         KVaultQuickLook.open(files, index, source, item => ({
           key: item.fileUrl, url: this.fileStreamUrl(item), name: item.fileName, size: item.fileSize,
@@ -1707,20 +1762,62 @@ setTimeout(function () {
         }));
       },
 
+      // Native images, Range readers and save-as links cannot attach a second file-password header.
+      // After explicit input, POST once for a cookie limited to this exact member URL.
+      ensureMemberAccess: async function (file) {
+        if (this.memberUnlock) return false;
+        var url = new URL(file.fileUrl,window.location.href);
+        if (url.origin !== window.location.origin || !url.pathname.startsWith('/file/__kvault_internal/bundle/')) return false;
+        try {
+          var probe = await fetch(url.pathname + '?preview=1',{method:'HEAD',credentials:'same-origin',cache:'no-store'});
+          if (probe.ok) { file._memberUnlocked = true; return true; }
+          if (probe.status !== 401 || probe.headers.get('X-KVault-Access-Required') !== 'file') {
+            this.toast('当前分享不可访问，请刷新后再试。','error');
+            return false;
+          }
+        } catch { this.toast('未能连接，请稍后重试。','error'); return false; }
+        if (this.memberUnlock) return false;
+        return new Promise(resolve => {
+          this.memberUnlock = {file:file,path:url.pathname,password:'',error:'',busy:false,resolve:resolve};
+          this.$nextTick(() => { this.$refs.memberDialog?.showModal(); this.$refs.memberPasswordField?.focus(); });
+        });
+      },
+
+      submitMemberUnlock: async function () {
+        var current = this.memberUnlock;
+        if (!current || current.busy || !current.password) return;
+        current.busy = true;
+        try {
+          var result = await fetch(current.path + '?unlock=1', {method:'POST',credentials:'same-origin',cache:'no-store',
+            headers:{'X-KVault-File-Password':encodeURIComponent(current.password)}});
+          if (current !== this.memberUnlock) return;
+          if (result.status === 204) { this.finishMemberUnlock(true); return; }
+          current.error = result.status === 403 ? '文件密码不正确。' : result.status === 429 ? '尝试次数过多，请稍后再试。'
+            : result.status === 503 ? '服务暂不可用，请联系分享者。' : '文件或合集已不可访问，请刷新。';
+        } catch { if (current === this.memberUnlock) current.error = '未能连接，请稍后重试。'; }
+        finally { current.busy = false; current.password = ''; }
+      },
+
+      finishMemberUnlock: function (accepted) {
+        var current = this.memberUnlock;
+        if (!current) return;
+        this.$refs.memberDialog?.close();
+        current.password = '';
+        this.memberUnlock = null;
+        if (accepted) current.file._memberUnlocked = true; // presentation only; every URL still checks server-side
+        current.resolve(Boolean(accepted));
+      },
+
       // ---------- 下载 ----------
       /**
        * 拼接文件流地址（不含 dl=1）。
        *
-       * 密码透传的判据是 `info.filePasswordRequired`，它对两种形态都成立：
-       *   · 单文件 —— 密码在文件自己的 metadata 上
-       *   · 合集   —— 密码在合集实体上，成员文件并不各自设密码
-       * 两种情况下 file 路由都要求同样的 `password` 查询参数，
-       * 因此这里可以统一处理。
+       * 只有既有单文件链接使用密码参数。合集走同源 HttpOnly 票据。
        */
       fileStreamUrl: function (file) {
         if (!file || !file.fileUrl) return '';
         var url = file.fileUrl;
-        if (this.info.filePasswordRequired && this.passwordValue) {
+        if (!this.isBundle && this.info.filePasswordRequired && this.passwordValue) {
           url += (url.indexOf('?') === -1 ? '?' : '&') + 'password=' + encodeURIComponent(this.passwordValue);
         }
         return url;
@@ -1733,7 +1830,8 @@ setTimeout(function () {
        */
       thumbOf: function (file) {
         var url = this.fileStreamUrl(file);
-        return file._thumbFallback ? url : KVault.thumbUrl(url);
+        if (file._thumbFallback) return url;
+        return this.isBundle && url.startsWith('/file/__kvault_internal/bundle/') ? url + '?thumbnail=1' : KVault.thumbUrl(url);
       },
 
       /** 缩略图先回退原图流地址（含 password）；都不可用时使用图片图标。 */
@@ -1803,8 +1901,11 @@ setTimeout(function () {
         };
       },
 
-      downloadShareFile: function (file, accelerated = false) {
+      downloadShareFile: function (file, accelerated = false, authorized = false) {
         if (!file || this.blockReason || this.fastDl.active || this.fastDl.preparing || this.fastDlBatch) return;
+        if (file.memberPasswordRequired && !authorized) {
+          return this.ensureMemberAccess(file).then(ok => { if (ok) return this.downloadShareFile(file,accelerated,true); });
+        }
         return KVault.scheduleDownload(this.shareDownloadRequest(file, accelerated));
       },
 
@@ -1834,6 +1935,9 @@ setTimeout(function () {
         if (!files?.length || this.blockReason || this.fastDl.active || this.fastDl.preparing || this.fastDlBatch) return;
         this.fastDlBatch = true;
         try {
+          for (const file of files) {
+            if (file.memberPasswordRequired && !await this.ensureMemberAccess(file)) return;
+          }
           return await KVault.scheduleDownload(files.map(file => this.shareDownloadRequest(file, false)));
         } finally {
           this.fastDlBatch = false;

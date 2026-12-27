@@ -127,6 +127,22 @@ async function observePage(page, slow) {
       const original = prototype.getFileHandle;
       prototype.getFileHandle = function (key, opts) { if (opts?.create) obs.opfsCreates++; return original.call(this, key, opts); };
     }
+    // A dedicated writer closes a sync handle outside the page. Inspect the
+    // actual File after its close acknowledgement, before attachment cleanup.
+    if (window.Worker) {
+      const post = Worker.prototype.postMessage;
+      Worker.prototype.postMessage = function (message, ...args) {
+        if (message?.type === 'open' && message.handle?.getFile) {
+          const handle = message.handle;
+          this.addEventListener('message', async ({ data }) => {
+            if (data?.type !== 'close' || !data.ok) return;
+            obs.dedicatedWriter = true;
+            obs.maxSpoolBytes = Math.max(obs.maxSpoolBytes || 0, (await handle.getFile()).size);
+          }, { capture: true });
+        }
+        return post.call(this, message, ...args);
+      };
+    }
     if (window.FileSystemFileHandle) {
       const original = FileSystemFileHandle.prototype.createWritable;
       FileSystemFileHandle.prototype.createWritable = async function (...args) {
@@ -252,7 +268,8 @@ async function runCase(chromium, vector, mode, t) {
     assert.deepEqual(f.seen.errors, []); assert.deepEqual(errors, []); assert.deepEqual(obs.violations, []); assert.equal(downloads.length, 1);
     const report = { browser, mode, bytes: size, partBytes: part, attachmentMs, appEndMs: endedMs, downloads: downloads.length,
       outcome: obs.outcome.kind, method: obs.outcome.method, opfsBefore: before, opfsAtAttachment: atAttachment, opfsAfter: await opfs(page),
-      rangeRequests: f.seen.requests, firstAttempts: f.seen.attempts.get(0), lastSentAtAttachment, maxSpoolBytes: obs.maxSpoolBytes || 0 };
+      rangeRequests: f.seen.requests, firstAttempts: f.seen.attempts.get(0), lastSentAtAttachment,
+      dedicatedWriter: !!obs.dedicatedWriter, maxSpoolBytes: obs.maxSpoolBytes || 0 };
     if (f.complete) {
       const retry = mode === 'complete' ? 1 : 0;
       assert.equal(obs.outcome.kind, legacy ? 'saved' : 'handed-off');

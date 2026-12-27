@@ -42,7 +42,7 @@ import { resolveSharedFile } from './share-options.js';
 
 /**
  * @typedef {object} S3NativeMultipartHandle
- * @property {any} client - S3 客户端（s3client.js 未标注解）
+ * @property {ReturnType<typeof createS3Client>} client
  * @property {string} key
  * @property {string} remoteId
  */
@@ -69,11 +69,10 @@ export const isS3NativeTask = task => task?.storageMode === 's3' && task.chunkBa
  * @returns {boolean}
  */
 const folderSafe = folder => !folder || safeNativeS3Path(folder, 900);
+/** @typedef {{key: string, versionId: string|null, recovered?: true, response?: never} |
+ * {response: Response, key?: never, versionId?: never, recovered?: never}} S3Finalization */
 /**
- * @param {string} code
- * @param {number} status
- * @param {string} message
- * @returns {Response}
+ * @type {(...args: import('./core-contracts.js').NativeS3Problem) => Response}
  */
 const protocolError = (code, status, message) => Response.json({ code, retryable: status === 503, error: message }, {
   status, ...(status === 503 ? { headers: { 'Retry-After': '1' } } : {}),
@@ -195,9 +194,9 @@ export async function sendNativeS3Part(context, task, index, size, sha256, timin
 
 /**
  * @param {S3NativeTask} task
- * @param {S3PartReceipt[]} parts - 远端已列出的分片
+ * @param {import('./s3client.js').S3PartInfo[]} parts - 远端返回了大小与非空 ETag
  * @param {S3PartReceipt[]} receipts - 本地回执
- * @returns {S3PartReceipt[]}
+ * @returns {(import('./s3client.js').S3PartInfo & {sha256: import('./core-contracts.js').Sha256Hex})[]}
  */
 function matchingReceipts(task, parts, receipts) {
   const local = new Map(receipts.map(part => [part.partNumber, part]));
@@ -216,7 +215,8 @@ function matchingReceipts(task, parts, receipts) {
  */
 export async function listNativeS3ResumeParts(env, task) {
   const { client, key, remoteId } = await openNativeMultipart(env, task);
-  const receipts = await listUploadedParts(env, task.uploadId, { mergeKv: true, totalChunks: task.totalChunks });
+  // An unreadable receipt store is not proof that S3 needs the part again.
+  const receipts = await listUploadedParts(env, task.uploadId, { mergeKv: true, strict: true, totalChunks: task.totalChunks });
   try {
     const parts = await client.listMultipartParts(key, remoteId, task.totalChunks);
     return matchingReceipts(task, parts, receipts);
@@ -267,11 +267,11 @@ async function verifyRecoveredRange(body, size, expected) {
 }
 
 /**
- * @param {any} client - S3 客户端（s3client.js 未标注解）
+ * @param {Pick<ReturnType<typeof createS3Client>, 'headMultipartObject'|'getMultipartRange'>} client
  * @param {string} key
  * @param {S3NativeTask} task
  * @param {string[]} checksums
- * @returns {Promise<{key: string, versionId: string | null, recovered: boolean} | {response: Response} | null>}
+ * @returns {Promise<S3Finalization|null>}
  */
 async function recoverNativeS3Object(client, key, task, checksums) {
   const head = await client.headMultipartObject(key);
@@ -306,10 +306,10 @@ export async function nativeS3SharePending(env, slug, fileKey) {
 }
 
 /**
- * @param {any} env - Pages 运行时绑定
+ * @param {import('./s3-native-plan.js').S3Env & {DB?: unknown, img_url?: unknown}} env
  * @param {S3NativeTask} task
- * @param {string[]} checksums
- * @returns {Promise<{key?: string, versionId?: string | null, response?: Response}>}
+ * @param {string[]|null|undefined} checksums
+ * @returns {Promise<S3Finalization>}
  */
 export async function finalizeNativeS3(env, task, checksums) {
   const retry = () => ({ response: protocolError('S3_COMPLETE_RETRY', 503, 'S3 合并结果待确认，请重试完成') });
@@ -325,7 +325,7 @@ export async function finalizeNativeS3(env, task, checksums) {
       if (error?.code !== 'NoSuchUpload') return retry();
       return await recoverNativeS3Object(client, key, task, checksums) || retry();
     }
-    const receipts = await listUploadedParts(env, task.uploadId, { mergeKv: true, totalChunks: task.totalChunks });
+    const receipts = await listUploadedParts(env, task.uploadId, { mergeKv: true, strict: true, totalChunks: task.totalChunks });
     const matched = new Map(matchingReceipts(task, parts, receipts).map(part => [part.partNumber, part]));
     const missingChunks = checksums.flatMap((hash, i) => matched.get(i + 1)?.sha256 === hash ? [] : [i]);
     if (missingChunks.length) return { response: Response.json({

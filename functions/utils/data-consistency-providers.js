@@ -6,7 +6,7 @@ import { headWebDAVMetadata } from './webdav.js';
 
 /** @typedef {{storage: string, storage_key: string|null, storage_extra?: string|null, file_size?: number}} ConsistencyRow */
 /** @typedef {{head?: (key: string) => Promise<unknown>}} R2MetadataBinding */
-/** @typedef {Record<string, unknown> & {R2_BUCKET?: R2MetadataBinding}} ProbeBindings */
+/** @typedef {Record<string, unknown> & import('./s3-native-plan.js').S3Env & {R2_BUCKET?: R2MetadataBinding}} ProbeBindings */
 /** @typedef {{state: 'present'|'missing'|'unknown', reason?: string}} ProbeResult */
 /** @typedef {{storageNode?: unknown, s3VersionId?: unknown, webdavEtag?: unknown}} StorageExtra */
 /** @typedef {{status: number, headers: Headers}} MetadataReply */

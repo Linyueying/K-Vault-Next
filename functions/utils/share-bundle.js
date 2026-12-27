@@ -1,4 +1,6 @@
+// @ts-check
 import { d1Unavailable, hasD1Binding, isD1Required } from './d1-authority.js';
+import { shareMutationChanged, shareSlugConflict } from './share-mutation.js';
 /**
  * 合集分享（bundle share）—— 把多个文件聚合成**一个**分享链接。
  *
@@ -124,14 +126,13 @@ export function sanitizeBundleSlug(rawValue = '') {
 /**
  * 生成一个随机合集 slug。
  *
- * 与前端 `submitShareDialog()` 里生成单文件短链的算法同形（时间戳后 4 位 +
- * 4 位随机），保持用户观感一致。碰撞概率极低，但**不依赖**这一点：调用方
- * 仍须走 {@link isBundleSlugAvailable} 校验。
+ * 仅自动分配新合集时使用 16 字节密码学安全随机数，编码为 32 位小写
+ * 十六进制标识（在原 64 字符上限内）。不改变历史短链或自定义标识；
+ * 随机性不是访问控制，调用方仍须走 {@link isBundleSlugAvailable} 查重。
  */
 export function buildBundleSlug() {
-  const timestamp = Date.now().toString(36).slice(-4);
-  const random = Math.random().toString(36).substring(2, 6);
-  return sanitizeBundleSlug(timestamp + random);
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  return Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
 }
 
 /**
@@ -142,8 +143,8 @@ export function buildBundleSlug() {
  *
  * @param env - Pages 环境（需要 `img_url` KV 绑定）。
  * @param slug - 候选 slug。
- * @param options.excludeBundleSlug - 更新合集时传入自身 slug，避免自撞。
- * @returns `true` 表示可用。
+ * @param {{excludeBundleSlug?: string}} [options] - 更新合集时传入自身 slug，避免自撞。
+ * @returns {Promise<boolean>} `true` 表示可用。
  */
 export async function isBundleSlugAvailable(env, slug, options = {}) {
   const normalized = sanitizeBundleSlug(slug);
@@ -244,7 +245,7 @@ function timingSafeEqual(a, b) {
  *
  * @param env - Pages 环境。
  * @param slug - 合集 slug（会自动归一化）。
- * @returns 合集对象，或 `null`（不存在 / slug 非法 / KV 未配置）。
+ * @returns {Promise<import('./bundle-store.js').BundleRecord|null>} 合集对象，或 `null`（不存在 / slug 非法 / KV 未配置）。
  */
 export async function readBundle(env, slug) {
   const normalized = sanitizeBundleSlug(slug);
@@ -303,9 +304,11 @@ export async function readBundle(env, slug) {
  * @returns 实际写入的合集对象。
  * @throws 当 `env` 未配置 KV 绑定。
  */
-async function persistBundle(env, metadata) {
+async function persistBundle(env, metadata, mutation) {
   if (hasD1Binding(env) || await isD1Required(env)) {
-    const saved = await writeBundleRecord(env, metadata);
+    const saved = await writeBundleRecord(env, metadata, mutation);
+    if(saved.changed) throw shareMutationChanged();
+    if(saved.conflict) throw shareSlugConflict();
     if (!saved.ok) throw d1Unavailable();
   } else {
     const { slug } = metadata;
@@ -317,7 +320,8 @@ async function persistBundle(env, metadata) {
   return metadata;
 }
 
-export async function writeBundle(env, bundle) {
+/** @param env @param bundle @param {import('./bundle-store.js').BundleMutation} [mutation] */
+export async function writeBundle(env, bundle, mutation) {
   if (!env?.img_url) throw new Error('KV binding img_url is not configured.');
 
   const slug = sanitizeBundleSlug(bundle?.slug);
@@ -343,7 +347,7 @@ export async function writeBundle(env, bundle) {
       description: sanitizeBundleText(bundle.description, TEXT_LIMITS.description),
     };
 
-    return persistBundle(env, metadata);
+    return persistBundle(env, metadata, mutation);
   }
 
   // ---------- 文件快照型合集：fileIds 必填且非空 ----------
@@ -367,7 +371,7 @@ export async function writeBundle(env, bundle) {
     description: sanitizeBundleText(bundle.description, TEXT_LIMITS.description),
   };
 
-  return persistBundle(env, metadata);
+  return persistBundle(env, metadata, mutation);
 }
 
 /**
@@ -377,17 +381,19 @@ export async function writeBundle(env, bundle) {
  *
  * @param env - Pages 环境。
  * @param slug - 合集 slug。
+ * @param {{expectedGeneration:string|null|undefined}} [mutation] Current verified D1 generation.
  */
-export async function deleteBundle(env, slug) {
+export async function deleteBundle(env, slug, mutation) {
   const normalized = sanitizeBundleSlug(slug);
   if (!normalized || !env?.img_url) return;
 
   // D1 优先（disabled 时静默跳过），KV 侧一并清理以兼容存量数据
   const required = await isD1Required(env);
-  if (!required) await env.img_url.delete(BUNDLE_KEY_PREFIX + normalized);
-  const result = await deleteBundleRecord(env, normalized);
+  const result = await deleteBundleRecord(env, normalized, mutation);
+  if(result.changed) throw shareMutationChanged();
   if ((hasD1Binding(env) || required) && !result.ok) throw d1Unavailable();
   if (required) return;
+  await env.img_url.delete(BUNDLE_KEY_PREFIX + normalized);
 
   try {
     await env.img_url.delete(`${BUNDLE_SLUG_KEY_PREFIX}${normalized}`);
@@ -410,10 +416,15 @@ export async function deleteBundle(env, slug) {
  * @param env - Pages 环境。
  * @param folderPath - 目录路径（空串表示根目录）。
  * @param includeSubfolders - 是否包含子目录。
- * @returns 归一化后的文件条目数组（每条含 `name` 与 `metadata`）。
+ * @param {{confirmed?:boolean, memberHints?:boolean}} [options] Confirmed management rows or public scoped member hints.
+ * @returns {Promise<import('./file-list.js').NormalizedFile[]>} 归一化后的文件条目数组（每条含 `name` 与 `metadata`）。
  */
-export async function listFolderMembersLive(env, folderPath, includeSubfolders = false) {
-  if (!env?.img_url) return [];
+export async function listFolderMembersLive(env, folderPath, includeSubfolders = false, options = {}) {
+  const confirmed = Boolean(options.confirmed || (options.memberHints && hasD1Binding(env)));
+  if (!env?.img_url) {
+    if (confirmed) throw d1Unavailable();
+    return [];
+  }
   const normalized = normalizeFolderPath(folderPath || '');
 
   // ---------- 路径 A：D1 ----------
@@ -421,12 +432,13 @@ export async function listFolderMembersLive(env, folderPath, includeSubfolders =
   //   · KV 版靠"不落盘 + 2 秒缓存"，代价是每次全量 list()
   //   · D1 版每次直接查表，天然强一致，且同样不落任何快照
   // 因此 D1 路径反而是更严格的实时（KV 的 2 秒窗口消失了）。
-  const d1 = await listRecordsInFolder(env, normalized, includeSubfolders);
+  const d1 = await listRecordsInFolder(env, normalized, includeSubfolders, { ...options, confirmed });
   if (!d1.disabled) {
     return d1.files.map((entry) => normalizeKey(entry));
   }
 
   // ---------- 路径 B：KV 兜底 ----------
+  if (confirmed) throw d1Unavailable();
   const all = await listAllKeys(env);
   return all
     .filter(shouldIncludeKey)
@@ -614,8 +626,8 @@ export function parseBundleOptions(body = {}) {
  * 去重是必要的：前端多选列表可能因为分页/重渲染出现重复项，同一个文件在
  * 合集里出现两次会让访客看到重复条目，也会让计数统计失去意义。
  *
- * @param body - 请求体对象。
- * @returns 去重后的文件 ID 数组（保持首次出现顺序）。
+ * @param {{fileIds?:unknown}} [body] - 请求体对象。
+ * @returns {string[]} 去重后的文件 ID 数组（保持首次出现顺序）。
  */
 export function readBundleFileIds(body = {}) {
   const raw = Array.isArray(body?.fileIds) ? body.fileIds : [];
@@ -642,7 +654,8 @@ export function readBundleFileIds(body = {}) {
  */
 export async function listAllBundles(env) {
   if (!env?.img_url) return { bundles: [], disabled: true };
-  const result = await listBundleRecords(env);
-  if ((result.disabled || result.error) && await isD1Required(env)) throw d1Unavailable();
+  const required = await isD1Required(env).catch(() => { throw d1Unavailable(); });
+  const result = await listBundleRecords(env, { confirmed: required });
+  if ((result.disabled || result.error) && (required || await isD1Required(env))) throw d1Unavailable();
   return result;
 }

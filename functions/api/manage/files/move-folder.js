@@ -1,4 +1,5 @@
 // @ts-check
+import { changeExactFile } from '../../../utils/organize-exact-file.js';
 import { d1Unavailable, isD1Required } from '../../../utils/d1-authority.js';
 ﻿import {
   getRecordWithKey as findRecordWithKey,
@@ -7,7 +8,7 @@ import { d1Unavailable, isD1Required } from '../../../utils/d1-authority.js';
   deriveIndexId,
   STORAGE_PREFIXES as SHARED_STORAGE_PREFIXES,
 } from '../../../utils/file-record.js';
-import { updateFileMetadataFields, upsertFolderMarker } from '../../../utils/metadata-d1.js';
+import { getFileRecord, updateFileMetadataFields, upsertFolderMarker, ensureConfirmedMoveFolderMarker } from '../../../utils/metadata-d1.js';
 
 /** D1 是否可用（绑定名 DB）。
  * @param {any} env - Pages 运行时绑定
@@ -87,6 +88,73 @@ function collectMoveIdentifiers(body = {}) {
 }
 
 /**
+ * @typedef {{identifier:string, kind:'identity'|'filename'|'legacy'}} MoveTarget
+ */
+
+/** @param {unknown} value @returns {value is Record<string,unknown>} */
+function isMoveDescriptor(value) {
+  return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
+/** @param {unknown} value */
+function moveIdentifierText(value) {
+  return typeof value === 'string' || (typeof value === 'number' && Number.isFinite(value)) ? String(value).trim() : '';
+}
+
+/**
+ * Classic sends both ids and file descriptors. Each descriptor names one
+ * target; accompanying display metadata must never become another file.
+ * A stable identity wins over a bare legacy alias of the same text.
+ * @param {unknown} body
+ * @returns {MoveTarget[]}
+ */
+function collectAuthoritativeMoveTargets(body) {
+  if (!isMoveDescriptor(body)) return [];
+  /** @type {MoveTarget[]} */
+  const targets = [];
+  /** @type {Map<string,Partial<Record<MoveTarget['kind'],number>>>} */
+  const positions = new Map();
+
+  /** @param {unknown} value @param {MoveTarget['kind']} kind */
+  const add = (value, kind) => {
+    const raw = moveIdentifierText(value);
+    const identifier = kind === 'filename' ? raw : normalizeFileIdentifier(raw);
+    if (!identifier) return;
+    if (kind === 'legacy') {
+      let decoded = raw;
+      try { decoded = decodeURIComponent(raw); } catch {}
+      if (STORAGE_PREFIXES.some(prefix => prefix && identifier.startsWith(prefix)) ||
+          /^(?:https?:\/\/[^/]+\/file\/|\/?file\/)/i.test(decoded)) kind = 'identity';
+    }
+    const group = positions.get(identifier) ?? {};
+    if (group[kind] !== undefined || (kind === 'legacy' && (group.identity !== undefined || group.filename !== undefined))) return;
+    if (kind !== 'legacy' && group.legacy !== undefined) {
+      // Upgrade the earlier bare token in place; don't issue a second query.
+      group[kind] = group.legacy;
+      targets[group.legacy] = { identifier, kind };
+      delete group.legacy;
+    } else {
+      group[kind] = targets.length;
+      targets.push({ identifier, kind });
+    }
+    positions.set(identifier, group);
+  };
+  if (Array.isArray(body.ids)) for (const id of body.ids) add(id, 'legacy');
+  if (Array.isArray(body.files)) for (const file of body.files) {
+    if (!isMoveDescriptor(file)) continue;
+    const metadata = isMoveDescriptor(file.metadata) ? file.metadata : {};
+    const identity = [file.id, file.key, file.fileId, metadata.id, metadata.fileId]
+      .map(moveIdentifierText).find(value => normalizeFileIdentifier(value));
+    if (identity) add(identity, 'identity');
+    else if (normalizeFileIdentifier(moveIdentifierText(file.name))) add(file.name, 'legacy');
+    else add(metadata.fileName, 'filename');
+  }
+  // Two explicitly different modes can denote different existing rows even
+  // with the same text. Keep their original order until actual IDs are read.
+  return targets;
+}
+
+/**
  * 按文件 ID 定位记录：先走公共索引加速探测，再按 D1 / KV 兜底。
  * @param {any} env - Pages 运行时绑定
  * @param {string} fileId
@@ -143,6 +211,131 @@ async function getRecordWithKey(env, fileId) {
 }
 
 /**
+ * Resolve an ordinary identifier against the authoritative database alone.
+ * Only bare historical names may fall back to a unique filename; a missing
+ * stable ID/key is not a request to move another file with that name.
+ * @param {Parameters<typeof getFileRecord>[0]} env
+ * @param {MoveTarget} target
+ * @returns {Promise<(import('../../../utils/metadata-d1.js').D1FileLookup & {kind:'found',id:string,filenameAlias?:string,absentAliasId?:string})|{kind:'changed'}|null>}
+ */
+async function resolveAuthoritativeMoveFile(env, { identifier, kind }) {
+  const id = deriveIndexId(identifier);
+  if (kind !== 'filename') {
+    const located = await getFileRecord(env, id, { strict: true });
+    if (located) return { ...located, kind: 'found', id };
+    if (kind === 'identity') return null;
+  }
+  const receipt = await env.DB.prepare(
+    'SELECT id FROM files WHERE is_folder = 0 AND trashed_at IS NULL AND file_name = ? COLLATE BINARY LIMIT 2'
+  ).bind(identifier).all();
+  if (receipt?.success !== true || !Array.isArray(receipt.results) || receipt.results.length > 2 ||
+      receipt.results.some(row => !row || typeof row.id !== 'string' || !row.id) ||
+      new Set(receipt.results.map(row => row.id)).size !== receipt.results.length) throw d1Unavailable();
+  if (receipt.results.length !== 1) return null;
+  const exactId = receipt.results[0].id;
+  const exact = await getFileRecord(env, exactId, { strict: true });
+  if (!exact || exact.trashedAt) return { kind: 'changed' };
+  return { ...exact, kind: 'found', id: exactId, filenameAlias: identifier, ...(kind === 'legacy' ? { absentAliasId: id } : {}) };
+}
+
+/**
+ * @param {number} requested
+ * @param {string} targetFolderPath
+ * @param {number} moved
+ * @param {string[]} notFound
+ * @param {string[]} duplicates
+ * @param {'file'|'marker'} stage
+ * @param {string} [id]
+ * @param {boolean} [changed]
+ */
+function unconfirmedMove(requested, targetFolderPath, moved, notFound, duplicates, stage, id, changed = false) {
+  const detail = stage === 'marker'
+    ? '目标目录标记未确认。'
+    : (changed ? '当前文件状态已变化，后续移动已停止。' : '当前文件移动结果未确认，后续移动已停止。') +
+      (targetFolderPath ? '目标目录标记尚未确认。' : '');
+  return new Response(JSON.stringify({
+    success: false,
+    error: 'D1_UNAVAILABLE',
+    message: `已确认移动 ${moved} 个文件。${detail}请刷新文件列表核对后再操作，不要直接重复移动。`,
+    targetFolderPath,
+    requested,
+    moved,
+    notFound,
+    duplicates,
+    stage,
+    ...(id ? (changed ? { changedId: id } : { unconfirmedId: id }) : {}),
+    folderMarkerConfirmed: targetFolderPath ? false : null,
+  }), { status: 503, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } });
+}
+
+/**
+ * Ordinary D1 moves are ordered single-row changes, not one cross-item
+ * transaction. Count each confirmed actual file once and stop on unknown
+ * results; never undo or replay an earlier successful move.
+ * @param {Parameters<typeof ensureConfirmedMoveFolderMarker>[0]} env
+ * @param {MoveTarget[]} targets
+ * @param {string} targetFolderPath
+ * @returns {Promise<Response>}
+ */
+async function moveAuthoritativeFiles(env, targets, targetFolderPath) {
+  /** @type {Set<string>} */
+  const movedIds = new Set();
+  /** @type {string[]} */
+  const notFound = [];
+  /** @type {string[]} */
+  const duplicates = [];
+  const requested = () => targets.length - duplicates.length;
+  /** @param {'file'|'marker'} stage @param {string} [id] @param {boolean} [changed] */
+  const unconfirmed = (stage, id, changed) => unconfirmedMove(requested(), targetFolderPath,
+    movedIds.size, notFound, duplicates, stage, id, changed);
+  for (const target of targets) {
+    const { identifier } = target;
+    try {
+      const located = await resolveAuthoritativeMoveFile(env, target);
+      if (located?.kind === 'changed') return unconfirmed('file', identifier, true);
+      if (!located?.record?.metadata || located.trashedAt) {
+        notFound.push(identifier);
+        continue;
+      }
+      const time = located.record.metadata.TimeStamp;
+      if (deriveIndexId(located.kvKey) !== located.id || typeof time !== 'number' || !Number.isSafeInteger(time)) {
+        return unconfirmed('file', identifier);
+      }
+      if (movedIds.has(located.id)) {
+        duplicates.push(identifier);
+        continue;
+      }
+      const result = await updateFileMetadataFields(env, located.id, { folderPath: targetFolderPath }, {
+        confirmedFile: { key: located.kvKey, time, filenameAlias: located.filenameAlias, absentAliasId: located.absentAliasId },
+      });
+      if (!result.ok) return unconfirmed('file', identifier);
+      if (result.updated !== 1) return unconfirmed('file', identifier, true);
+      movedIds.add(located.id);
+    } catch {
+      return unconfirmed('file', identifier);
+    }
+  }
+
+  const moved = movedIds.size;
+  if (moved === 0) {
+    return jsonResponse({
+      success: false,
+      error: '没有找到可移动的文件，目录未变更。请刷新文件列表后重试。',
+      targetFolderPath, requested: requested(), moved, notFound, duplicates,
+    }, 404);
+  }
+
+  if (targetFolderPath) {
+    try {
+      if (!(await ensureConfirmedMoveFolderMarker(env, targetFolderPath)).ok) return unconfirmed('marker');
+    } catch {
+      return unconfirmed('marker');
+    }
+  }
+  return jsonResponse({ success: true, targetFolderPath, requested: requested(), moved, notFound, duplicates });
+}
+
+/**
  * POST /api/manage/files/move-folder —— 把一批文件移到目标目录（D1 优先，KV 兜底）。
  * @param {{request: Request, env: any}} context - Pages Function 上下文
  * @returns {Promise<Response>}
@@ -155,14 +348,25 @@ export async function onRequestPost(context) {
   }
 
   const body = await request.json().catch(() => ({}));
-  const ids = collectMoveIdentifiers(body);
-  const targetFolderPath = normalizeFolderPath(body.targetFolderPath || body.folderPath || body.path || '');
-
-  if (ids.length === 0) {
-    return jsonResponse({ success: false, error: '缺少要移动的文件 ID。' }, 400);
+  // Older deployments reject this shape (there are no ids/files); never resolve a native target by its display name.
+  if (body && Object.hasOwn(body,'exactFile')) {
+    if (Object.hasOwn(body,'ids') || Object.hasOwn(body,'files')) return jsonResponse({ success:false, error:'Ambiguous file target.' },400);
+    return changeExactFile(env,new URL(request.url),body.exactFile,{kind:'move',value:body.targetFolderPath});
+  }
+  const targetFolderPath = normalizeFolderPath(body?.targetFolderPath || body?.folderPath || body?.path || '');
+  const targets = collectAuthoritativeMoveTargets(body);
+  let required;
+  try { required = await isD1Required(env); }
+  catch { return unconfirmedMove(targets.length, targetFolderPath, 0, [], [], 'file'); }
+  if (required) {
+    if (!targets.length) return jsonResponse({ success: false, error: '缺少要移动的文件 ID。' }, 400);
+    return moveAuthoritativeFiles(env, targets, targetFolderPath);
   }
 
-  const required = await isD1Required(env);
+  const ids = collectMoveIdentifiers(body || {});
+  if (ids.length === 0) return jsonResponse({ success: false, error: '缺少要移动的文件 ID。' }, 400);
+
+  // The pre-takeover path retains its historical compatibility semantics.
   let moved = 0;
   /** @type {string[]} */
   const notFound = [];

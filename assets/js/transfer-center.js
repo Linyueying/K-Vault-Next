@@ -17,6 +17,8 @@
  * @property {number|null} [bytes]
  * @property {number|null} [total]
  * @property {number|null} [progress] Percent, clamped to 0–100 by the registry.
+ * @property {number|null} [speedBps] Local download sample in whole bytes per second.
+ * @property {number|null} [etaSeconds] Local estimate, never persisted or broadcast.
  * @property {TransferStatus} [status]
  * @property {TransferActionHandler|null} [onCancel]
  * @property {TransferActionHandler|null} [onPause]
@@ -26,16 +28,16 @@
 
 /** @typedef {TransferPatch & {kind: TransferKind, id?: string, isFolder?: boolean, status?: ActiveTransferStatus}} TransferStart */
 /** @typedef {TransferPatch & {status?: TerminalTransferStatus}} TransferFinish */
-/** @typedef {{id: string, update: (patch?: TransferPatch) => void, finish: (patch?: TransferFinish) => void}} TransferOwner */
+/** @typedef {{id: string, attempt: string, update: (patch?: TransferPatch) => void, finish: (patch?: TransferFinish) => void}} TransferOwner */
 
 /**
  * Detached read-only presentation snapshot. Only the originating document may
  * offer action flags or receive the producer's detail. No transport handles.
- * @typedef {Readonly<{
- *   id: string, kind: TransferKind, name: string, status: TransferStatus,
+ * @typedef {Readonly<DownloadSample & {
+ *   id: string, attempt: string, kind: TransferKind, name: string, status: TransferStatus,
  *   createdAt: number, updatedAt: number, bytes: number|null,
  *   total: number|null, progress: number|null, local: boolean, stale: boolean,
- *   detail: string, isFolder?: true, canCancel?: boolean, canPause?: boolean,
+ *   detail: string, isFolder?: true, busy?: true, canCancel?: boolean, canPause?: boolean,
  *   canResume?: boolean, canRetry?: boolean
  * }>} TransferView
  */
@@ -57,7 +59,8 @@
 
 /** @typedef {{id: string, attempt: string, kind: TransferKind, name: string, status: TransferStatus, createdAt: number, updatedAt: number, bytes: number|null, total: number|null, progress: number|null}} TransferRow */
 /** @typedef {TransferRow & {seenAt: number, stale: boolean, isFolder?: true}} SharedTransferRow */
-/** @typedef {TransferRow & {share: boolean, detail: string, isFolder: boolean, busy?: boolean, onCancel?: TransferActionHandler|null, onPause?: TransferActionHandler|null, onResume?: TransferActionHandler|null, onRetry?: TransferActionHandler|null}} LocalTransferRow */
+/** @typedef {Pick<TransferPatch, 'speedBps' | 'etaSeconds'>} DownloadSample */
+/** @typedef {TransferRow & DownloadSample & {share: boolean, detail: string, isFolder: boolean, busy?: boolean, onCancel?: TransferActionHandler|null, onPause?: TransferActionHandler|null, onResume?: TransferActionHandler|null, onRetry?: TransferActionHandler|null}} LocalTransferRow */
 
 (function (win) {
   'use strict';
@@ -105,17 +108,22 @@
     return !row.busy && actionStates[action].includes(row.status) && typeof row['on' + action] === 'function';
   }
   /**
-   * @param {TransferRow & {isFolder?: boolean, detail?: string, seenAt?: number, stale?: boolean, busy?: boolean}} row
+   * @param {TransferRow & DownloadSample & {isFolder?: boolean, detail?: string, seenAt?: number, stale?: boolean, busy?: boolean}} row
    * @param {boolean} own
    * @returns {TransferView}
    */
   function view(row, own, now = Date.now()) {
     const stale = !own && active.has(row.status) && (row.stale === true || now - row.seenAt >= staleAfter);
     /** @type {{-readonly [K in keyof TransferView]: TransferView[K]}} */
-    const value = { id: row.id, kind: row.kind, name: row.name, status: stale ? 'unknown' : row.status,
+    const value = { id: row.id, attempt: row.attempt, kind: row.kind, name: row.name, status: stale ? 'unknown' : row.status,
       createdAt: row.createdAt, updatedAt: row.updatedAt, bytes: row.bytes, total: row.total, progress: row.progress,
       detail: own ? row.detail : '', local: own, stale };
+    if (own && row.kind === 'download' && row.status === 'running' && row.speedBps > 0) {
+      value.speedBps = row.speedBps;
+      if (row.total > 0 && row.etaSeconds > 0) value.etaSeconds = row.etaSeconds;
+    }
     if (row.isFolder === true) value.isFolder = true;
+    if (own && row.busy) value.busy = true;
     for (const action of /** @type {TransferAction[]} */ (Object.keys(actionStates))) value['can' + action] = own && can(row, action);
     return value;
   }
@@ -316,6 +324,8 @@
     if ('detail' in patch) row.detail = text(patch.detail, 240);
     if ('bytes' in patch) row.bytes = count(patch.bytes);
     if ('total' in patch) row.total = count(patch.total);
+    if ('speedBps' in patch) row.speedBps = count(patch.speedBps);
+    if ('etaSeconds' in patch) row.etaSeconds = count(patch.etaSeconds);
     if ('progress' in patch) row.progress = percent(patch.progress);
     else if ('bytes' in patch || 'total' in patch) row.progress = row.bytes !== null && row.total > 0 ? percent(100 * row.bytes / row.total) : null;
     callbacks(row, patch);
@@ -355,7 +365,7 @@
       if (active.has(patch.status)) row.status = patch.status;
       fields(row, patch); row.updatedAt = Date.now(); queueSave(row); notifyUpdate();
     }
-    return { id, update, finish };
+    return { id, attempt: row.attempt, update, finish };
   }
   /** @param {string} id @param {TransferAction} action @returns {Promise<boolean>} */
   async function invoke(id, action) {

@@ -1,0 +1,63 @@
+/* The navigation shell does not depend on a feature view's stylesheet. */
+body.workspace-body { margin: 0; min-height: 100vh; }
+#workspace-entry { min-height: 100vh; }
+.workspace-shell {
+  box-sizing: border-box;
+  color: #1c2c42;
+  background-color: #f4f8fc;
+  min-height: 100vh;
+  font-family: system-ui, sans-serif;
+  color-scheme: light;
+}
+html[data-theme="dark"] .workspace-shell {
+  color: #dce8f8;
+  background-color: #070c15;
+  color-scheme: dark;
+}
+.workspace-shell [hidden] { display: none !important; }
+.workspace-shell__nav {
+  display: flex;
+  justify-content: center;
+  gap: .35rem;
+  padding: .55rem max(.75rem, env(safe-area-inset-right)) .55rem max(.75rem, env(safe-area-inset-left));
+  border-bottom: 1px solid currentColor;
+  flex-wrap: wrap;
+}
+.workspace-shell__nav a, .workspace-shell__link, .workspace-shell__retry {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  border-radius: .6rem;
+  padding: .45rem .75rem;
+  color: inherit;
+}
+.workspace-shell__nav a[aria-current="page"] {
+  background-color: #e1f0fe;
+  color: #064776;
+  text-decoration: none;
+  font-weight: 650;
+}
+html[data-theme="dark"] .workspace-shell__nav a[aria-current="page"] {
+  background-color: #1d3854;
+  color: #c2e8ff;
+}
+.workspace-shell__view { min-width: 0; }
+.workspace-shell__message { margin-inline: auto; max-width: 40rem; padding: 1.25rem; }
+.workspace-shell__message h1 { margin: .6em 0; }
+.workspace-shell__message p { margin: .6em 0; }
+.workspace-shell__transfers {
+  position: fixed;
+  z-index: 30;
+  inset: auto max(.75rem, env(safe-area-inset-right)) max(.75rem, env(safe-area-inset-bottom)) auto;
+  padding: .5rem .75rem;
+  border-radius: .6rem;
+  color: #fff;
+  background-color: #174a77;
+  pointer-events: none;
+}
+.workspace-shell__view[data-workspace-view="home"]:not([hidden]) {
+  display: flex;
+  flex-direction: column;
+  min-height: calc(100dvh - 3.9rem);
+}

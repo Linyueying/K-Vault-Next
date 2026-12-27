@@ -1,0 +1,5 @@
+Generated with emscripten/emsdk:6.0.6.
+Emscripten source: https://github.com/emscripten-core/emscripten.git
+Ref: 6.0.6
+Commit: ce75e06884093bcefb86a6b8fd56a5d62a4cc245
+zlib 1.3.2 and bzip2 1.0.6 are provided by Emscripten ports tied to this exact toolchain pin.

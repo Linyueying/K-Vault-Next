@@ -50,4 +50,88 @@
  * @typedef {{success: false, error: {code: Code, message: string} & Record<string, unknown>}} ApiErrorBody
  */
 
+/** A lowercase 64-hex string, after validation; raw stored strings are not proofs.
+ * @typedef {string & {readonly __kvSha256: unique symbol}} Sha256Hex
+ */
+
+/**
+ * A stored checksum concerns one one-based part. D1 can return SQL NULL; an
+ * older KV receipt can omit the checksum. Neither proves a successful send.
+ * @template {string|null} [Digest=string|null]
+ * @typedef {{partNumber: number, sha256?: Digest}} PartProof
+ */
+
+/**
+ * Telegram parts use the same one-based receipt coordinates, but etag is an
+ * encoded message locator, not an R2/S3 ETag. D1 size is NOT NULL (old rows
+ * can be zero); the SQL checksum column is nullable.
+ * @typedef {PartProof & {etag: string, size: number, sha256: string|null}} TelegramPartReceipt
+ */
+
+/**
+ * Normalized size, file locator and zero-based position written to a virtual
+ * file. The legacy locator decoder only validates fileId, not message IDs.
+ * @typedef {{i: number, fileId: string, size: number, msgId?: unknown}} TelegramManifestPart
+ */
+
+/** @typedef {{r2Key: string}} R2FileLocator */
+/** @typedef {{s3Key: string, s3VersionId?: string}} S3FileLocator */
+/**
+ * @typedef {{telegramChunked: true, telegramChunkSize: number, telegramChunks: TelegramManifestPart[],
+ *   telegramFileId: string, telegramMessageId?: unknown, signedLink: false}} TelegramManifestMetadata
+ */
+
+/**
+ * Fields read from the heterogeneous persistent file record. Missing or
+ * legacy metadata is not itself evidence of a verified part, or a locator.
+ * @typedef {Partial<R2FileLocator & S3FileLocator> & {
+ *   completionSha256?: string|null, telegramFileId?: string, telegramChunked?: boolean,
+ *   telegramChunkSize?: number, telegramChunks?: unknown, telegramMessageId?: unknown
+ * }} TransferFileFields
+ */
+
+/** @typedef {'S3_PART_INVALID'|'S3_PART_RETRY'|'CHUNK_BYTES_MISMATCH'|'S3_COMPLETE_CONFLICT'|
+ * 'S3_SHARE_PUBLISH_PENDING'|'CHUNK_SHA256_REQUIRED'|Extract<UploadRecoveryErrorCode,'S3_COMPLETE_RETRY'>} NativeS3ErrorCode */
+
+/**
+ * The wire status and public code form one inseparable pair. A consumed S3
+ * UploadId can mean Complete already succeeded: it has no R2 "expired" case.
+ * @typedef {[status: 400, code: 'CHUNK_BYTES_MISMATCH'|'R2_PART_INVALID', message: string] |
+ * [status: 404, code: 'R2_UPLOAD_EXPIRED', message: string] |
+ * [status: 409, code: 'UPLOAD_RESULT_UNKNOWN', message: string] |
+ * [status: 502, code: 'RANGE_TRUNCATED', message: string] |
+ * [status: 503, code: 'R2_PART_RETRY', message: string]} R2PartProblem
+ */
+/** @typedef {[code: 'CHUNK_BYTES_MISMATCH'|'S3_PART_INVALID'|'CHUNK_SHA256_REQUIRED', status: 400, message: string] |
+ * [code: 'S3_COMPLETE_CONFLICT'|'S3_SHARE_PUBLISH_PENDING', status: 409, message: string] |
+ * [code: 'S3_PART_RETRY'|'S3_COMPLETE_RETRY', status: 503, message: string]} NativeS3Problem
+ */
+/**
+ * Telegram reports an acknowledged flood wait in seconds. A pending send
+ * fence allows a recheck, not a new send; an unknown send forbids retry.
+ * @typedef {{code: 'TG_RATE_LIMITED', retryable: true, retryAfter: number, error: string, cooldownSource?: 'shared'} |
+ * {code: 'TG_TASK_BUSY', retryable: true, uploadId: string, chunkIndex: number, error: string} |
+ * {code: 'TG_RESULT_UNKNOWN', retryable: false, uploadId: string, chunkIndex: number, error: string, causeCode?: string}} TelegramSendProblem
+ */
+
+/** @typedef {{code: Extract<UploadRecoveryErrorCode, 'CHUNKS_INCOMPLETE'>, error: string, missingChunks: number[], retryable: true}} MissingPartError */
+
+/**
+ * Record supplied by the route's file lookup. Physical readers do not locate
+ * another metadata record themselves; an absent record is not a storage key.
+ * @template {object} Metadata
+ * @typedef {{metadata: Metadata|null}|null} LocatedFileRecord
+ */
+
+/**
+ * Provider readers return the actual HTTP Response (including a 4xx/5xx,
+ * partial stream or bodyless HEAD), not a "successful bytes" envelope.
+ * The R2 argument is an object key; S3 and Telegram receive the file ID.
+ * @template {object} Env
+ * @template {object} Metadata
+ * @typedef {(context: {request: Request, env: Env, waitUntil?: (job: Promise<unknown>) => void,
+ *     __kvEntityTag?: string|null, __kvLastModifiedMs?: number},
+ *   key: string, record?: LocatedFileRecord<Metadata>) => Promise<Response>} FileDeliveryAdapter
+ */
+
 export {};

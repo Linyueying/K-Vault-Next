@@ -414,6 +414,27 @@ test('admin file and collection actions reuse the scheduler; native handoffs sta
   assert.equal(anchors.length, 2);
 });
 
+test('ordinary native handoffs keep a listed empty file distinct from an unknown size', async () => {
+  const center = downloadHistory();
+  const page = testPage({ path: '/admin/files', center });
+  for (const [name, metadata, expected] of [
+    ['empty.bin', { storageType: 'r2', fileSize: 0 }, 0],
+    ['empty-text.bin', { storageType: 's3', fileSize: '0' }, 0],
+    ['known.bin', { storageType: 'r2', fileSize: 42 }, 42],
+    ['unknown.bin', { storageType: 'r2' }, null],
+    ['unset.bin', { storageType: 'r2', fileSize: null }, null],
+  ]) {
+    // Some callers supply size: 0 to mean that no length has been established.
+    const result = await page.run({ url: '/file/' + name, fileName: name, size: 0, file: { metadata } });
+    assert.equal(result.kind, 'handed-off');
+    const row = center.rows.at(-1);
+    assert.deepEqual([row.name, row.total, row.status, row.progress], [name, expected, 'handed-off', null]);
+    assert.match(row.detail, /浏览器下载记录/);
+  }
+  assert.deepEqual(page.anchors.map(a => a.download), ['empty.bin', 'empty-text.bin', 'known.bin', 'unknown.bin', 'unset.bin']);
+  assert.equal(page.calls.length, 0, 'no extra network request or completion claim for a native handoff');
+});
+
 test('the admin card cannot finish until the file writer closes; switching sections sends no requests', async () => {
   const center = downloadHistory();
   let picked = 0, closing, release;
@@ -473,6 +494,84 @@ test('the admin card pauses, resumes and cancels the same Range job without fall
   assert.equal(page.calls.filter(r => r.method === 'HEAD').length, 1);
 });
 
+test('ordinary browser fallback shows the confirmed size instead of stale listing metadata', async () => {
+  const center = downloadHistory();
+  const page = testPage({ path: '/admin/files', center, respond: req => {
+    assert.equal(req.method, 'HEAD');
+    return new Response(null, { headers: { 'Content-Length': String(largeFile), 'X-KVault-Storage': 'r2' } });
+  } });
+  const result = await page.run({ url: '/file/ordinary-large.bin', fileName: 'ordinary-large.bin',
+    accelerated: true, size: 42, file: { metadata: { storageType: 'r2', fileSize: 42 } } });
+  assert.deepEqual([result.kind, result.method, result.reason], ['handed-off', 'native', 'exceeds-blob-budget']);
+  assert.equal(Object.hasOwn(result, 'size'), false, 'presentation does not change the native handoff outcome');
+  assert.deepEqual(page.calls.map(call => call.method), ['HEAD']);
+  assert.equal(page.anchors.length, 1);
+  assert.equal(page.anchors[0].download, 'ordinary-large.bin');
+  assert.equal(center.rows.length, 1);
+  const row = center.rows[0];
+  assert.deepEqual([row.total, row.status, row.progress], [largeFile, 'handed-off', null]);
+  assert.equal(row.bytes, undefined, 'no managed bytes were received');
+  assert.match(row.detail, /浏览器下载记录/);
+});
+
+test('ordinary local writer failure preserves the known save error in transfer feedback', async () => {
+  for (const [fault, detail] of [
+    [new DOMException('local fixture pressure', 'QuotaExceededError'), /可用存储不足.*保存位置/],
+    [new Error('private-fixture-path'), /本地文件写入失败.*保存位置/],
+  ]) {
+    const center = downloadHistory();
+    let writes = 0, aborts = 0, closes = 0, picks = 0;
+    const bytes = Uint8Array.of(1, 2, 3, 4);
+    const headers = { ETag: '"ordinary-file"', 'Content-Length': String(bytes.length) };
+    const page = testPage({ path: '/admin/files', center, picker: () => {
+      picks++;
+      return { createWritable: () => ({ write() { writes++; throw fault; }, abort() { aborts++; }, close() { closes++; } }) };
+    }, respond: req => {
+      assert.ok(req.method === 'HEAD' || req.method === 'GET');
+      return new Response(req.method === 'HEAD' ? null : bytes, { headers });
+    } });
+    const result = await page.run({ url: '/file/ordinary.bin', fileName: 'ordinary.bin',
+      accelerated: true, size: largeFile, file: { metadata: { storageType: 'r2' } } });
+    assert.equal(result.kind, 'failed');
+    assert.equal(result.error.kind, 'disk');
+    assert.deepEqual([picks, writes, aborts, closes, page.anchors.length], [1, 1, 1, 0, 0]);
+    assert.deepEqual(page.calls.map(call => call.method), ['HEAD', 'GET']);
+    assert.equal(center.rows.length, 1);
+    const row = center.rows[0];
+    assert.equal(row.status, 'failed');
+    assert.notEqual(row.progress, 100);
+    assert.equal(typeof row.onRetry, 'function', 'retry is still an explicit user action');
+    assert.match(row.detail, detail);
+    assert.doesNotMatch(row.detail, /private-fixture-path|local fixture pressure|网络/);
+  }
+});
+
+test('ordinary download reports a confirmed version change instead of an unrelated network failure', async () => {
+  const center = downloadHistory();
+  let version = 1;
+  const page = testPage({ path: '/admin/files', center, respond: req => {
+    // The same ordinary file is replaced between each HEAD and GET. Each reply
+    // is a complete valid representation with its own stable version.
+    if (req.method === 'GET') version++;
+    const bytes = Uint8Array.of(1, 2, 3, version);
+    const headers = { ETag: '"ordinary-v' + version + '"', 'Content-Length': String(bytes.length) };
+    return new Response(req.method === 'HEAD' ? null : bytes, { headers });
+  } });
+  const result = await page.run({ url: '/file/changing.bin', fileName: 'changing.bin',
+    accelerated: true, size: 4, file: { metadata: { storageType: 'r2', fileSize: 4 } } });
+  assert.equal(result.kind, 'failed');
+  assert.equal(result.error.kind, 'version');
+  assert.equal(result.error.message, '下载期间文件版本已改变');
+  assert.deepEqual(page.calls.map(call => call.method), ['HEAD', 'GET', 'HEAD', 'GET']);
+  assert.equal(page.anchors.length, 0);
+  assert.equal(page.objects.size, 0);
+  assert.equal(center.rows.length, 1);
+  assert.equal(center.rows[0].status, 'failed');
+  assert.notEqual(center.rows[0].progress, 100);
+  assert.equal(typeof center.rows[0].onRetry, 'function');
+  assert.match(center.rows[0].detail, /文件版本已改变.*刷新.*下载/);
+});
+
 test('an unknown length shows received bytes but never an invented total or completed progress', async () => {
   const center = downloadHistory();
   let accept;
@@ -510,6 +609,169 @@ test('bulk selections show queued downloads; removing one queued file never requ
   assert.deepEqual(center.rows.map(r => r.status), ['done', 'cancelled', 'done']);
   assert.ok(page.calls.every(r => r.url.pathname !== '/file/second'));
   assert.deepEqual(center.events.filter(e => e.type === 'begin').map(e => e.name), ['first', 'second', 'third']);
+});
+
+test('Telegram batches reuse one authenticated HEAD in a free lane without starting the next body', async () => {
+  const center = downloadHistory();
+  const gates = Array.from({ length: 3 }, () => Promise.withResolvers());
+  const page = testPage({ path: '/admin/files', center, respond: async req => {
+    if (req.method === 'GET' && req.url.pathname === '/file/first') {
+      const index = ['bytes=0-1', 'bytes=2-5', 'bytes=6-8'].indexOf(req.headers.Range);
+      await gates[index].promise;
+    }
+    return telegramResponse(req);
+  } });
+  const names = ['first', 'sample.bin', 'last'];
+  const transfer = page.run(names.map(name => ({
+    url: name === 'sample.bin' ? fileUrl() : '/file/' + name,
+    fileName: name, file: { metadata: { storageType: 'telegram', telegramChunked: true } }, source: 'admin',
+  })));
+  await new Promise(setImmediate);
+  assert.deepEqual(page.calls.map(c => c.method), ['HEAD', 'GET', 'GET', 'GET'], 'all three lanes in use');
+  gates[2].resolve();
+  await new Promise(setImmediate);
+  try {
+    assert.equal(page.calls.length, 5, 'one free lane prepares only the adjacent file');
+    const head = page.calls.at(-1);
+    assert.equal(head.method, 'HEAD');
+    assert.equal(head.headers['X-KVault-Download-Start'], '1');
+    assert.equal(head.credentials, 'include');
+    assert.equal(head.cache, 'no-store');
+    assert.equal(assertAuth(head.url).searchParams.get('downloadSource'), 'admin');
+    assert.deepEqual(center.rows.map(r => r.status), ['running', 'queued', 'queued']);
+    assert.equal(page.anchors.length, 0);
+  } finally {
+    gates.forEach(g => g.resolve());
+  }
+  const result = await transfer;
+  assert.deepEqual(Array.from(result.outcomes, r => r.kind), ['saved', 'saved', 'saved']);
+  assert.deepEqual(page.anchors.map(a => a.download), names);
+  for (const name of names) {
+    const calls = page.calls.filter(c => c.url.pathname === '/file/' + name);
+    assert.deepEqual(calls.map(c => c.method), ['HEAD', 'GET', 'GET', 'GET']);
+    assert.ok(calls.every(c => c.url.href === calls[0].url.href));
+  }
+});
+
+test('a queued removal or active cancellation aborts an in-flight Telegram batch HEAD, never a later GET', async () => {
+  for (const removeQueued of [true, false]) {
+    const center = downloadHistory(), gate = Promise.withResolvers();
+    const page = testPage({ path: '/admin/files', center, respond: async req => {
+      if (req.url.pathname === '/file/next') {
+        await new Promise((_, reject) => req.signal.addEventListener('abort', () => reject(req.signal.reason)));
+      }
+      if (req.method === 'GET' && req.headers.Range !== 'bytes=6-8') await gate.promise;
+      return telegramResponse(req);
+    } });
+    const transfer = page.run(['first', 'next'].map(name => ({ url: '/file/' + name, telegram: true, fileName: name })));
+    await new Promise(setImmediate);
+    const head = page.calls.find(c => c.url.pathname === '/file/next');
+    assert.equal(head?.method, 'HEAD');
+    center.rows[removeQueued ? 1 : 0].onCancel();
+    gate.resolve();
+    assert.equal(head.signal.aborted, true);
+    const result = await transfer;
+    assert.deepEqual(Array.from(result.outcomes, r => r.kind), removeQueued ? ['saved', 'cancelled'] : ['cancelled']);
+    assert.equal(result.notStarted, removeQueued ? 0 : 1);
+    assert.equal(page.calls.filter(c => c.url.pathname === '/file/next').length, 1);
+    assert.equal(page.anchors.length, removeQueued ? 1 : 0);
+  }
+});
+
+test('ordinary Telegram batch probes respect start guards and propagate early permission failures only to their file', async () => {
+  for (const mode of ['denied', 'guarded', 'revoked', 'single-lane', 'other-backend']) {
+    let allowed = mode !== 'guarded';
+    const gate = Promise.withResolvers();
+    const page = testPage({ respond: async req => {
+      if (req.url.pathname === '/file/next') return new Response(null, { status: 403 });
+      const body = req.method === 'HEAD' ? null : new ReadableStream({
+        async start(controller) {
+          await gate.promise;
+          controller.enqueue(Uint8Array.of(1, 2));
+          controller.close();
+        },
+      });
+      return new Response(body, { headers: { ETag: etag, 'Content-Length': '2' } });
+    } });
+    const file = { storageMode: 'telegram', size: 2 };
+    const transfer = page.run([
+      { url: '/file/first', file, maxConcurrency: mode === 'single-lane' ? 1 : 3 },
+      { url: '/file/next', file: mode === 'other-backend' ? { storageType: 'r2' } : file,
+        allowStart: () => allowed },
+    ]);
+    await new Promise(setImmediate);
+    const early = page.calls.map(c => c.method);
+    if (mode === 'revoked') allowed = false;
+    gate.resolve();
+    const result = await transfer;
+    assert.deepEqual(early, ['denied', 'revoked'].includes(mode) ? ['HEAD', 'GET', 'HEAD'] : ['HEAD', 'GET'], mode);
+    assert.equal(result.outcomes[0].kind, 'saved');
+    const next = result.outcomes[1];
+    if (!allowed) assert.equal(next.kind, 'cancelled');
+    else if (mode === 'other-backend') assert.equal(next.kind, 'handed-off');
+    else {
+      assert.equal(next.kind, 'failed');
+      assert.equal(next.error.status, 403);
+      assert.equal(page.calls.length, 3);
+      assert.equal(page.anchors.length, 1);
+    }
+  }
+});
+
+// Leave a third lane available from the outset, even for instant mock bodies.
+function twoPartTelegramResponse(req) {
+  const response = telegramResponse(req);
+  if (req.method === 'HEAD') response.headers.set('X-KVault-Chunk-Lengths', '6,3');
+  return response;
+}
+
+test('a Telegram batch rechecks a storage move before handoff and can pause during an inherited HEAD', async () => {
+  for (const mode of ['moved', 'paused']) {
+    const center = downloadHistory();
+    let early;
+    const page = testPage({ path: '/admin/files', center, respond: req => {
+      if (req.url.pathname === '/file/next' && !early) {
+        early = req;
+        if (mode === 'paused') return new Promise((_, reject) =>
+          req.signal.addEventListener('abort', () => reject(req.signal.reason)));
+        return new Response(null, { headers: { ETag: etag, 'X-KVault-Storage': 'r2', 'Content-Length': '9' } });
+      }
+      return twoPartTelegramResponse(req);
+    } });
+    const transfer = page.run(['first', 'next'].map(name => ({ url: '/file/' + name, telegram: true })));
+    if (mode === 'paused') {
+      await new Promise(setImmediate);
+      assert.deepEqual(center.rows.map(r => r.status), ['done', 'running']);
+      center.rows[1].onPause();
+      assert.equal(early.signal.aborted, true);
+      center.rows[1].onResume();
+    }
+    const result = await transfer;
+    assert.deepEqual(Array.from(result.outcomes, r => r.kind), ['saved', 'saved']);
+    assert.deepEqual(page.calls.filter(c => c.url.pathname === '/file/next').map(c => c.method),
+      ['HEAD', 'HEAD', 'GET', 'GET']);
+    assert.ok(page.anchors.every(a => page.objects.has(a.href)), 'no direct handoff from a queued probe');
+  }
+});
+
+test('an early 429 installs the shared cooldown without retrying in the queue', async () => {
+  const center = downloadHistory();
+  let statusAtLimit;
+  const page = testPage({ path: '/admin/files', center, respond: req => {
+    if (req.url.pathname !== '/file/next') return twoPartTelegramResponse(req);
+    statusAtLimit = center.rows[1].status;
+    return new Response(null, { status: 429, headers: { 'Retry-After': '60' } });
+  } });
+  const transfer = page.run(['first', 'next', 'last'].map(name => ({ url: '/file/' + name, telegram: true })));
+  await new Promise(setImmediate);
+  assert.deepEqual(center.rows.map(r => r.status), ['done', 'running', 'queued']);
+  assert.match(center.rows[1].detail, /限流等待/);
+  assert.equal(statusAtLimit, 'queued');
+  center.rows[1].onCancel();
+  const result = await transfer;
+  assert.equal(result.notStarted, 1);
+  assert.deepEqual(page.calls.filter(c => c.url.pathname !== '/file/first').map(c => c.method), ['HEAD']);
+  assert.equal(page.anchors.length, 1);
 });
 
 test('when a batch stops for a save location, untouched rows do not stay queued or claim completion', async () => {
@@ -561,4 +823,18 @@ test('only admin or explicitly authenticated workbench clicks enter transfer his
   const broken = testPage({ path: '/admin', center: { begin() { throw Error('storage unavailable'); } } });
   assert.equal((await broken.run(base)).kind, 'handed-off');
   assert.equal(broken.anchors.length, 1);
+});
+
+test('primary native download history is explicit administrator opt-in, never pathname or a guest/public share',async()=>{
+  for(const [path,role,optIn,started,expected] of [
+    ['/','admin',true,true,1],['/','admin',false,true,0],['/admin/files','guest',true,true,0],
+    ['/upload','open',true,true,0],['/','admin',true,false,0],['/share.html','admin',true,true,0],
+  ]){
+    const center=downloadHistory(),p=testPage({path,center});
+    p.window.document={getElementById:()=>({dataset:{authState:role},hasAttribute:k=>k==='data-workspace-ready'})};
+    await p.run({url:fileUrl(),fileName:'native.bin',file:{storage:'r2'},source:'admin',trackTransfer:true,
+      allowStart:()=>started,...(optIn&&{observeNativeAdmin:()=>true})});
+    assert.equal(center.rows.length,expected,path+':'+role+':'+optIn+':'+started);
+    assert.doesNotMatch(JSON.stringify(center.events),/synthetic-bundle|password|https?:/i);
+  }
 });

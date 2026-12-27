@@ -48,12 +48,14 @@ First install? **Cloudflare Pages + R2 is the simplest setup.** You don't need a
 
    | Create | Binding name | What it does |
    | :--- | :--- | :--- |
-   | D1 database | `DB` | Keeps track of files, folders, and share links |
-   | KV namespace | `img_url` | Holds site settings and temporary state |
-   | R2 bucket | `R2_BUCKET` | Stores your files; recommended for new installs |
+   | D1 database (required) | `DB` | Keeps track of files, folders, and share links |
+   | KV namespace (required) | `img_url` | Holds site settings and temporary state |
+   | R2 bucket (recommended, replaceable with another file backend) | `R2_BUCKET` | Stores your files |
 
-   Under **Settings → Variables and Secrets**, add `BASIC_USER` (your admin username), `BASIC_PASS` (a strong password, stored as a secret), and `KVAULT_REQUIRE_D1=1`. You can use Telegram instead of R2 by setting `TG_BOT_TOKEN` and `TG_CHAT_ID`. For other storage options, see [the configuration examples](.env.example). Then go to **Deployments → Retry deployment** to apply the settings.
-4. **Sign in and try a file.** Open `/admin/files` on your site and sign in with your new credentials. Under **Settings → Database status**, click **Start one-time migration**. New sites need this step too; there is no SQL to run. Once the dashboard confirms D1 has taken over, upload a file on the home page and check that its download link works.
+   **Both D1 and KV are mandatory.** Bind real resources, not text variables with the same names, separately in production and any previews you use. A missing or invalid binding returns HTTP 503 with setup instructions; sign-in, uploads, downloads and management APIs are unavailable. Redeploy after fixing the binding. Do not delete or replace existing resources. Both bindings alone do not establish D1 cutover. Ordinary business requests return `D1_UNAVAILABLE` until verified, including paused or unresolved migrations; sign-in and authenticated database maintenance remain available when binding identity and credentials are valid. If configuring native R2 with Wrangler, use the [local configuration checker](docs/guides/storage-backends.md#r2-绑定排障) for read-only validation without replacing existing settings.
+
+   Under **Settings → Variables and Secrets**, add `BASIC_USER` (your admin username) and `BASIC_PASS` (a strong password, stored as a secret). The ordinary business gate is independent of `KVAULT_REQUIRE_D1`. Only opting in to new advanced staged-upload sessions requires both `KVAULT_REQUIRE_D1=1` and `UPLOAD_STAGED_SESSIONS_D1=1`. After turning both flags off, existing in-progress sessions on a verified D1 deployment remain discoverable; keep the original DB, img_url and cutover markers while draining them. You can use Telegram instead of R2 by setting `TG_BOT_TOKEN` and `TG_CHAT_ID`. For other storage options, see [the configuration examples](.env.example). Then go to **Deployments → Retry deployment** to apply the settings.
+4. **Sign in, complete D1 cutover, and try a file.** Sign in with your new credentials and open **Settings → System maintenance → Database maintenance** (or go directly to `/?view=settings&group=maintenance`). Confirm starting or restarting the migration, then continue one batch at a time or separately confirm continuous progress until verified. New sites need this step too; there is no SQL to run. Database maintenance remains independently accessible if ordinary settings are unavailable before cutover. Follow the diagnostics; if status is unverified, check the original bindings and reload. Once the dashboard confirms D1 has taken over, upload a file on the home page and check its download link. Keep both original bindings; old KV index cleanup is optional.
 
 ## Stable release and upgrades
 
@@ -65,13 +67,13 @@ Before upgrading, back up the data and record the current deployment and binding
 
 ### Devices and sessions
 
-After D1 (`DB`) takes over, open **Settings → Devices and sessions** in the admin dashboard to see browser sessions, their sign-in and last activity times, and the current session. You can sign out one session or all other sessions. The session table is created automatically. Sessions expire after 24 hours and last activity updates at most once every five minutes.
+After D1 (`DB`) takes over, open **Settings → Access & security → Signed-in devices** in the admin dashboard to see your current and other browser sessions. You can sign out a specific other session or all other sessions. The session table is created automatically. Remembered sessions last for 24 hours by default; you can adjust the duration under **Login sessions**. Session verification does not continuously update the last activity time, so it is not an online-status indicator.
 
-After changing `BASIC_PASS` in Cloudflare Pages and redeploying, old sessions fail authentication on the new deployment. The first successful sign-in with the new password removes the account's old session records. Sessions created before this upgrade require a fresh sign-in. KV-only installations still support sign-in. The device list and cross-device revocation require D1.
+After changing `BASIC_PASS` in Cloudflare Pages and redeploying, old sessions fail authentication on the new deployment. The first successful sign-in with the new password removes the account's old session records. Only legacy sessions stored solely in KV require a fresh sign-in after upgrading; existing, unexpired and unrevoked D1 sessions can continue if the original D1 binding and login credentials are retained. This version requires both D1 and KV bindings. The device list and cross-device revocation use D1.
 
 ### Administrator Passkeys
 
-On your usual HTTPS hostname, open **Settings → Passkey** in the admin dashboard. Confirm with the site password or an existing passkey before adding a credential. Each hostname supports up to 20 credentials. Revoking one signs out the sessions it created. Password login remains available for recovery. This uses the existing `DB` binding with automatic schema setup. Local testing works on `http://localhost`.
+On your usual HTTPS hostname, open **Settings → Access & security → Passkeys** in the admin dashboard. Confirm with the site password or an existing passkey before adding a credential. Each hostname supports up to 20 credentials. Revoking one signs out the sessions it created. Password login remains available for recovery. This uses the existing `DB` binding with automatic schema setup. Local testing works on `http://localhost`.
 
 Credential changes, signing out other sessions, D1-backed API token changes, and deleting or recreating the cloud Vault require step-up authentication in the browser. A passkey or the site password can authorize the operation. The grant is specific to the session and operation, expires after two minutes, and works once. The Vault master password and encryption format remain independent.
 
@@ -114,9 +116,15 @@ In the admin file list, open a Telegram file’s action menu and choose **Move t
 
 Telegram chunk downloads read one chunk per request and pass the upstream body straight through; the download page continues with per-chunk Range requests. For self-hosted Telegram proxies with Range support, set `TG_FILE_RANGE=1` to reduce upstream traffic on cold reads.
 
-**Try live streaming:** In the admin panel, open **Settings → Downloads → Telegram chunked streaming download (experimental)**. It is off by default. Enabling it offers a single-file download option that avoids staging a second full copy; it does not change the default, batch downloads, or other backends. Keep the download page open and check the browser’s download list for the final save result. Turning it off withdraws the option for new downloads without interrupting attachments already started. This uses the existing KV binding; changes can take time to reach every edge location. No migration or redeploy is needed to change the setting.
+Browser downloads can receive the next batch while writing to disk. On supported desktops a dedicated worker writes to the origin private file system (OPFS). Optional path prefetch for subsequent parts (`TG_DOWNLOAD_PATH_PREFETCH=1`) is off by default. Compare transfer times and rate limits in a preview before enabling it. See [download verification and rollback](docs/telegram-download-verification.md).
+
+**Try live streaming:** In the admin panel, open **Settings → Storage and transfers (存储与传输) → Experimental downloads (实验下载)**. The **Enable live download option (开放实时下载选项)** is off by default. Turn it on, review the change, and confirm saving. In supported browsers, choose **Live streaming (experimental)** (流式下载（实验）) on a chunked Telegram file’s single-file download page to avoid staging a second full copy; it does not change the default, batch downloads, or other backends. Keep the download page open and check the browser’s download list for the final save result. Turning it off withdraws the option for new downloads without interrupting attachments already started. This uses the existing KV binding; changes can take time to reach every edge location. No migration or redeploy is needed to change the setting.
 
 ---
+
+## View transfers in the admin panel
+
+Open **Transfers** (传输, `/?view=transfers`; old `/admin/transfers` bookmarks still work) in the top navigation on desktop or the bottom navigation on narrow screens. Use **Queue** (队列) to follow uploads. When there are download or move records, expand **Downloads and other transfers** (下载与其他传输) to see their status. URL import has its own tab; **Local history** (本机历史) lets you search upload records by filename or link, filter by file type, and sort them. Switching workspace sections does not interrupt tasks on the current page; closing or reloading the page does not guarantee that tasks continue. A download handed to the browser is not marked as completed: check the browser’s download list for the final result. Tasks from other browser tabs are read-only.
 
 ## Integrations
 

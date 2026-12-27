@@ -1,3 +1,5 @@
+// @ts-check
+/// <reference path="../../types/workspace-classic.d.ts" />
 /* Shared browser upload engine.
  *
  * Layered structure (zero runtime dependencies, no build step):
@@ -45,6 +47,7 @@
  * @property {number} bytes
  * @property {number} totalBytes
  * @property {number} percent - At most 99 until a validated publication receipt.
+ * @property {number} speedBps - File bytes per second, zero before sampling or during processing.
  * @property {boolean} bodySent
  * @property {"uploading" | "processing" | "success"} phase
  * @property {string} text
@@ -52,8 +55,17 @@
 
 /** @typedef {{ name: string, url: string, size: number }} KVaultAdminUploadResult */
 
-(function (scope) {
+/** @typedef {Error & {code?:unknown, status?:number, networkError?:boolean, isTimeout?:boolean, requireLogin?:boolean,
+ * retryable?:boolean, upstreamStatus?:number, retryAfterMs?:number, longCooldown?:boolean}} UploadFault */
+/** @typedef {typeof globalThis & {KVault?:Partial<KVaultClassicApi>, KVaultUploadMetrics?:Window['KVaultUploadMetrics']}} UploadGlobal */
+
+(function (/** @type {UploadGlobal} */ scope) {
   "use strict";
+
+  /** @typedef {{env?:Partial<UploadGlobal>, crypto?:Crypto, FormData?:typeof FormData, Blob?:typeof Blob, DOMException?:typeof DOMException,
+   * fetch?:typeof fetch, document?:Document, kvault?:Partial<KVaultClassicApi>, getMetrics?:()=>Window['KVaultUploadMetrics']|null,
+   * perfNow?:()=>number,dateNow?:()=>number,r2UploadWindow?:ReturnType<typeof createR2UploadWindow>|null,
+   * withR2RequestSlot?:ReturnType<typeof createRequestSemaphore>, withTelegramSlot?:ReturnType<typeof createTelegramUploadWindow>}} UploaderOptions */
 
   const MB = 1024 * 1024;
   const MAX_TOTAL_CHUNKS = 256;
@@ -75,7 +87,20 @@
   // Layer 1: Transport & Stream Primitives
   // =========================================================================
 
+  /** @param {unknown} value @returns {value is Record<string, unknown>} */
+  function hasFields(value) {
+    return value !== null && (typeof value === "object" || typeof value === "function");
+  }
+  /** Read only; non-object JSON has none of the named protocol fields. @param {unknown} value */
+  function responseFields(value) {
+    return hasFields(value) ? value : {};
+  }
+  /** JS spread also keeps enumerable string/array indices in malformed 503 bodies.
+   * @template T @param {T} value @param {string} code */
+  function withResponseCode(value, code) { return { ...value, code }; }
+
   function transportError(kind) {
+    /** @type {UploadFault} */
     const error = new Error(kind === "abort" ? "__ABORTED__" : kind === "timeout" ? "网络请求超时" : "网络连接失败，上传中断");
     if (kind === "timeout") error.isTimeout = true;
     if (kind === "network") error.networkError = true;
@@ -92,6 +117,7 @@
    */
   function xhrJson(url, options = {}) {
     let xhr = null, settled = false, abort = null;
+    /** @type {Promise<KVaultUploadXhrResult>} */
     const promise = new Promise((resolve, reject) => {
       const signal = options.signal;
       const finish = (error, result) => {
@@ -143,12 +169,12 @@
         xhr.send(options.body);
       } catch (error) { finish(error); }
     });
-    promise._xhr = xhr;
+    const pending = Object.assign(promise, { _xhr: xhr });
     if (options.onSettled) {
       const done = () => options.onSettled(xhr);
       promise.then(done, done).catch(() => {});
     }
-    return promise;
+    return pending;
   }
 
   async function readJson(response) {
@@ -338,33 +364,85 @@
 
   function createRequestSemaphore(limit) {
     if (!Number.isInteger(limit) || limit < 1) throw new RangeError("并发上限无效");
-    let available = limit;
-    const waiting = [];
+    const gate = createRequestGate(active => active.size < limit);
+    return (signal, request) => gate(signal, () => request());
+  }
 
-    return async function withSlot(signal, request) {
+  // FIFO, including when a waiting request needs exclusive access. Reserve
+  // synchronously before waking a waiter so another caller cannot jump ahead.
+  function createRequestGate(canStart) {
+    const active = new Set();
+    const waiting = [];
+    function pump() {
+      while (waiting.length && canStart(active, waiting[0].entry)) waiting.shift().grant();
+    }
+
+    return async function withSlot(signal, request, entry = {}) {
       signal?.throwIfAborted();
-      if (available > 0) available--;
+      if (!waiting.length && canStart(active, entry)) active.add(entry);
       else await new Promise((resolve, reject) => {
-        const grant = () => {
+        const waiter = { entry, grant() {
           signal?.removeEventListener("abort", cancel);
+          active.add(entry);
           resolve();
-        };
+        } };
         const cancel = () => {
-          const index = waiting.indexOf(grant);
+          const index = waiting.indexOf(waiter);
           if (index >= 0) waiting.splice(index, 1);
           reject(signal.reason || transportError("abort"));
+          pump();
         };
-        waiting.push(grant);
+        waiting.push(waiter);
         signal?.addEventListener("abort", cancel, { once: true });
       });
       try {
         signal?.throwIfAborted();
-        return await request();
+        return await request(entry, pump);
       } finally {
-        const next = waiting.shift();
-        if (next) next();
-        else available++;
+        active.delete(entry);
+        pump();
       }
+    };
+  }
+
+  // Overlap only two direct requests or two adjacent parts in one local
+  // upload. A waiting URL, another file or a retry retains FIFO exclusivity.
+  function createTelegramUploadWindow(dateNow) {
+    let cooldownUntil = 0, serialUntil = 0;
+    const gate = createRequestGate((active, next) => {
+      if (!active.size) return true;
+      const [previous] = active;
+      if (active.size !== 1 || dateNow() < serialUntil) return false;
+      if (next.pipeline?.enabled) return next.pipeline === previous.pipeline;
+      return next.overlap && previous.sent;
+    });
+    /**
+     * @template T
+     * @param {AbortSignal} signal
+     * @param {(bodySent?: () => void) => Promise<T>} request Notify only on XHR upload.load.
+     * @param {{direct?: boolean, overlap?: boolean, pipeline?: {enabled: boolean}, onWait?: (seconds: number) => void}} [options]
+     * @returns {Promise<T>}
+     */
+    return function withTelegramSlot(signal, request, { direct = false, overlap = false, pipeline, onWait } = {}) {
+      return gate(signal, async (entry, pump) => {
+        const wait = cooldownUntil - dateNow();
+        if (direct && wait > 0) {
+          if (wait > 300000) throw uploadResponseError(429, { code: "TG_RATE_LIMITED", retryable: true }, "Telegram 长时间频控", wait);
+          await sleepWithSignal(wait, signal, onWait, dateNow);
+          signal?.throwIfAborted();
+        }
+        try {
+          return await request(entry.overlap ? () => { entry.sent = true; pump(); } : undefined);
+        } catch (error) {
+          // Record the refusal before releasing the slot. A second in-flight
+          // reply must never shorten a FloodWait or immediately open two slots.
+          if (isRateLimitError(error)) {
+            cooldownUntil = Math.max(cooldownUntil, dateNow() + (error.retryAfterMs || 5000));
+            serialUntil = cooldownUntil + 60000;
+          }
+          throw error;
+        }
+      }, { overlap: direct && overlap, pipeline });
     };
   }
 
@@ -592,6 +670,7 @@
     async function worker() {
       while (!failed && cursor < pending.length && active()) {
         const part = plan.range(pending[cursor++]);
+        const turn = options.pipeline?.next();
         let writing = true;
         const report = (rawBytes) => {
           if (!writing || !active() || done.has(part.index)) return;
@@ -601,8 +680,10 @@
           notify(part);
         };
         try {
-          const result = await options.send(part, { report, reset: () => report(0), snapshot, canRetry: () => !failed && active() });
+          if (turn?.previous && !await turn.previous.ready) return;
+          const result = await options.send(part, { report, reset: () => report(0), snapshot, canRetry: () => !failed && active(), turn });
           if (result === SKIP_PART) continue;
+          if (turn?.previous && !await turn.previous.confirmed) return;
           options.assertActive?.();
           if (done.has(part.index)) continue;
           done.add(part.index);
@@ -612,6 +693,7 @@
         } catch (err) {
           if (!failed) { failed = true; error = err; }
         } finally {
+          turn?.finish(done.has(part.index));
           const changed = transmitting.delete(part.index);
           writing = false;
           if (changed || done.has(part.index)) notify(part);
@@ -630,24 +712,32 @@
   // Layer 3: Shared File Upload Protocol Helpers & Unified Executor
   // =========================================================================
 
+  /** @param {unknown} data @param {string} fallback
+   * @param {Pick<Partial<KVaultClassicApi>, 'errorMessage'>} [kvault] */
   function formatErrorMessage(data, fallback, kvault) {
     const helper = kvault?.errorMessage || scope.KVault?.errorMessage;
     if (typeof helper === "function") return helper(data, fallback);
-    if (typeof data?.error === "string" && data.error) return data.error;
-    if (typeof data?.error?.message === "string" && data.error.message) return data.error.message;
-    if (typeof data?.message === "string" && data.message) return data.message;
+    const fields = responseFields(data);
+    const nested = responseFields(fields.error);
+    if (typeof fields.error === "string" && fields.error) return fields.error;
+    if (typeof nested.message === "string" && nested.message) return nested.message;
+    if (typeof fields.message === "string" && fields.message) return fields.message;
     return fallback;
   }
 
+  /** @param {number} status @param {unknown} data @param {string} fallback
+   * @param {number} [retryAfterMs] @param {Pick<Partial<KVaultClassicApi>, 'errorMessage'>} [kvault] */
   function uploadResponseError(status, data, fallback, retryAfterMs = 0, kvault) {
+    /** @type {UploadFault} */
     const error = new Error(formatErrorMessage(data, fallback, kvault));
+    const fields = responseFields(data);
     error.status = status;
-    error.code = data?.code || data?.error?.code;
-    error.requireLogin = data?.requireLogin === true;
-    error.retryable = data?.retryable === true;
-    error.isTimeout = data?.timedOut === true;
-    if (Number.isInteger(data?.upstreamStatus)) error.upstreamStatus = data.upstreamStatus;
-    const bodyRetrySec = Number(data?.retryAfter);
+    error.code = fields.code || responseFields(fields.error).code;
+    error.requireLogin = fields.requireLogin === true;
+    error.retryable = fields.retryable === true;
+    error.isTimeout = fields.timedOut === true;
+    if (typeof fields.upstreamStatus === "number" && Number.isInteger(fields.upstreamStatus)) error.upstreamStatus = fields.upstreamStatus;
+    const bodyRetrySec = Number(fields.retryAfter);
     const bodyRetryMs = Number.isFinite(bodyRetrySec) && bodyRetrySec > 0
       ? Math.min(3600000, Math.round(bodyRetrySec * 1000))
       : 0;
@@ -756,6 +846,19 @@
     return { ...base, ...(remote || {}) };
   }
 
+  /**
+   * Keep queue admission, checkpoint setup and the actual transport in sync.
+   * An existing session still takes precedence if the threshold has changed.
+   * @param {number} size File size in bytes
+   * @param {{supportsChunkUpload: boolean, directThreshold: number}} limit
+   * @param {string | null} [uploadId] Pinned session, if any
+   * @param {number} [directThreshold] Optional per-task threshold in bytes
+   * @returns {boolean}
+   */
+  function usesChunkedUpload(size, limit, uploadId, directThreshold) {
+    return Boolean(uploadId || (limit.supportsChunkUpload && size > (directThreshold || limit.directThreshold || 20 * MB)));
+  }
+
   async function hashFileBlob(blob, cryptoApi = scope.crypto) {
     const hash = await cryptoApi.subtle.digest("SHA-256", await blob.arrayBuffer());
     return Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, "0")).join("");
@@ -776,6 +879,7 @@
   }
 
   function createPartHasher() {
+    /** @type {Promise<unknown>} */
     let tail = Promise.resolve();
     return function queueHash(blob, assertActive, hashBlob = hashFileBlob) {
       const result = tail.then(() => {
@@ -808,7 +912,8 @@
       },
       write(fileId, state) {
         if (!fileId) return;
-        const storage = getStorage();
+        let storage;
+        try { storage = getStorage(); } catch { return; }
         if (!storage) return;
         const payload = JSON.stringify(Object.assign({ ts: nowFn() }, state));
         try { storage.setItem(keyOf(fileId), payload); }
@@ -918,6 +1023,35 @@
     return Object.freeze({ sample, resolveChunkSizeForMode });
   }
 
+  // Two workers share one upload stream. upload.load releases the next
+  // request, but the earlier checkpoint must commit first, even if HTTP
+  // replies arrive out of order. A missing event falls back to confirmation.
+  function createTelegramPipeline() {
+    let tail;
+    const pipeline = {
+      enabled: true,
+      next() {
+        const previous = tail;
+        let release, confirm;
+        const current = tail = {
+          ready: new Promise(resolve => { release = resolve; }),
+          confirmed: new Promise(resolve => { confirm = resolve; }),
+          settled: false,
+        };
+        return {
+          previous,
+          sent() { if (pipeline.enabled) release(true); },
+          finish(ok) {
+            current.settled = true;
+            release(ok);
+            confirm(ok);
+          },
+        };
+      },
+    };
+    return pipeline;
+  }
+
   function startTelegramPart(task, pacing, metrics, perfNow = () => scope.performance.now()) {
     if (pacing && pacing.confirmedAt != null) {
       metrics?.add?.(task, "interPartMs", perfNow() - pacing.confirmedAt);
@@ -928,10 +1062,15 @@
   function noteTelegramReceipt(pacing, receipt, perfNow = () => scope.performance.now()) {
     if (!pacing) return;
     pacing.confirmedAt = perfNow();
-    const next = receipt?.nextPermit;
-    if (next?.ticket && Number.isInteger(next.chunkIndex) && Number.isFinite(next.validForMs) &&
-        next.validForMs > 1000 && next.validForMs <= 15000) {
-      pacing.permit = { ...next, expiresAt: perfNow() + next.validForMs - 1000 };
+    rememberTelegramPermit(pacing, receipt?.nextPermit, pacing.confirmedAt);
+  }
+
+  function rememberTelegramPermit(pacing, next, issuedAt) {
+    const waitMs = next?.waitMs === undefined ? 0 : next.waitMs;
+    if (typeof next?.ticket === "string" && next.ticket && Number.isInteger(next.chunkIndex) && Number.isFinite(next.validForMs) &&
+        Number.isSafeInteger(waitMs) && waitMs >= 0 && waitMs <= 3200 &&
+        next.validForMs > waitMs + 1000 && next.validForMs <= 15000) {
+      pacing.permit = { ...next, readyAt: issuedAt + waitMs, expiresAt: issuedAt + next.validForMs - 1000 };
     }
   }
 
@@ -943,15 +1082,21 @@
     metrics = null,
     measure = (_field, run) => run(),
     sleep = (ms, sig, tick) => sleepWithSignal(ms, sig, tick, dateNow),
-    kvault = scope.KVault,
+    kvault = /** @type {Pick<Partial<KVaultClassicApi>, 'errorMessage'>} */ (scope.KVault),
   }) {
     signal.throwIfAborted();
     const offered = pacing?.permit;
     if (offered) {
       delete pacing.permit;
       if (offered.chunkIndex === part.chunkIndex && !doc?.hidden && perfNow() < offered.expiresAt) {
-        metrics?.add?.(task, "carriedPermitCount");
-        return { state: "send", ticket: offered.ticket };
+        const delay = Math.ceil(offered.readyAt - perfNow());
+        if (delay > 0) await measure("permitWaitMs", () => sleep(delay, signal, onWait));
+        signal.throwIfAborted();
+        const now = perfNow();
+        if (!doc?.hidden && now >= offered.readyAt && now < offered.expiresAt) {
+          metrics?.add?.(task, "carriedPermitCount");
+          return { state: "send", ticket: offered.ticket };
+        }
       }
     }
     // Only the prepare response reflects the channel's remaining wait now.
@@ -978,7 +1123,7 @@
       } catch (error) {
         signal.throwIfAborted();
         if (error.isTimeout) throw Object.assign(new Error("申请发送超时"), { isTimeout: true });
-        if (error instanceof Error && !error.retryable) error.networkError = true;
+        if (error instanceof Error && hasFields(error) && !error.retryable) error.networkError = true;
         throw error;
       }
       signal.throwIfAborted();
@@ -1009,6 +1154,7 @@
   // Unified browser file uploader used by both /upload.html and /admin.html.
   // Owns one shared page-level R2 window, Telegram semaphore, part hash queue,
   // and Telegram link rate tracker — never touches Vue or DOM globals directly.
+  /** @param {UploaderOptions} [options] */
   function createFileUploader(options = {}) {
     const getEnv = () => options.env || scope;
     const perfNow = () => (options.perfNow ? options.perfNow() : (getEnv().performance || scope.performance).now());
@@ -1026,7 +1172,7 @@
       ? options.r2UploadWindow
       : createR2UploadWindow(perfNow);
     const withR2RequestSlot = options.withR2RequestSlot || r2UploadWindow?.withSlot || createRequestSemaphore(2);
-    const withTelegramSlot = options.withTelegramSlot || createRequestSemaphore(1);
+    const withTelegramSlot = options.withTelegramSlot || createTelegramUploadWindow(dateNow);
     const telegramLink = createTelegramLinkTracker(dateNow);
     const queuePartHash = createPartHasher();
 
@@ -1083,14 +1229,16 @@
         }
       }
 
-      let transferStarted, rawR2Dispatched = false;
+      // Every resolved retry operation set this timestamp before dispatch.
+      /** @type {number} */
+      let transferStarted;
+      let rawR2Dispatched = false;
       const maxAttempts = 3;
       const data = await retry(() => {
-        let lastTime = dateNow();
-        let lastLoaded = 0;
         ctx.onStatus?.("上传中", "");
         return ctx.withSlot(mode, () => {
           transferStarted = dateNow();
+          let lastTime = transferStarted, lastLoaded = 0;
           rawR2Dispatched = mode === "r2" && !!descriptor;
           return ctx.sendXhr(
             ctx.endpoint("direct"),
@@ -1116,33 +1264,34 @@
             undefined,
             descriptor ? { [mode === "r2" ? "X-R2-File" : "X-Telegram-File"]: descriptor } : undefined,
           );
-        }, item.size, false);
+        }, item.size, false, "direct");
       }, {
         maxAttempts,
         assertActive: ctx.assertActive,
         onFailure: async (err, { attempt, remaining }) => {
+          if (!hasFields(err)) return;
           if (descriptor && err.code === "USE_MULTIPART" && (mode !== "r2" || err.status === 415)) {
             descriptor = undefined;
             return "again";
           }
           // A missing XHR progress event is not proof the origin missed the PUT.
-          if (rawR2Dispatched && (err.networkError || err.isTimeout || err.status >= 500)) {
+          if (rawR2Dispatched && (err.networkError || err.isTimeout || Number(err.status) >= 500)) {
             err.code = "UPLOAD_RESULT_UNKNOWN";
             err.message = "未能确认 R2 是否已保存文件，请先检查上传记录再决定是否重传。";
             return;
           }
           if (mode === "telegram") {
-            if (err.code === "TG_RESULT_UNKNOWN" || (err.bodySent && (err.networkError || err.isTimeout || err.status >= 500))) {
+            if (err.code === "TG_RESULT_UNKNOWN" || (err.bodySent && (err.networkError || err.isTimeout || Number(err.status) >= 500))) {
               err.code = "TG_RESULT_UNKNOWN";
               err.message = "未能确认 Telegram 是否已保存文件，请先检查频道再决定是否重传。";
               return;
             }
-            if (err.code === "TG_RATE_LIMITED" && err.retryAfterMs > 300000) {
+            if (err.code === "TG_RATE_LIMITED" && Number(err.retryAfterMs) > 300000) {
               err.longCooldown = true;
               return;
             }
           }
-          if (err.bodySent && (err.networkError || err.isTimeout || err.status >= 500)) {
+          if (err.bodySent && (err.networkError || err.isTimeout || Number(err.status) >= 500)) {
             err.code = "UPLOAD_RESULT_UNKNOWN";
             err.message = "未能确认存储是否已保存文件，请先检查上传记录再决定是否重传。";
             return;
@@ -1227,7 +1376,7 @@
     }
 
     function requestChunkSession(ctx, initStatusText, createPayload, measure, computeDelay) {
-      const maxInitAttempts = 3;
+      const maxInitAttempts = ctx.receiptOnly ? 1 : 3;
       return retry(async () => {
         ctx.onStatus?.(initStatusText, "info");
         const { response: initRes, data } = await measure("initMs", () => ctx.fetchControl(ctx.endpoint("init"), {
@@ -1242,6 +1391,7 @@
         maxAttempts: maxInitAttempts,
         assertActive: ctx.assertActive,
         onFailure: async (err, { attempt, remaining }) => {
+          if (!hasFields(err)) return;
           if (isRateLimitError(err)) getMetrics()?.add?.(ctx.item, "rateLimitCount");
           if (err?.message === "__ABORTED__" || !isTransientUploadError(err)) return;
           if (await ctx.waitForOnline?.(err)) return "again";
@@ -1277,7 +1427,8 @@
       const integrity = item.fileId.startsWith("sha256-sample-v1-");
       const checksumsBySize = new Map();
       let forceFreshSession = false;
-      const protectOriginal = () => Boolean(item.pendingComplete || item.reconcileOnly);
+      const protectOriginal = () => Boolean(ctx.pinSession || item.pendingComplete || item.reconcileOnly);
+      /** @type {number[]|null} */
       let repairMissingChunks = null;
 
       for (let sessionAttempt = 1; sessionAttempt <= MAX_SESSION_ATTEMPTS; sessionAttempt++) {
@@ -1297,28 +1448,57 @@
           : isResume ? "恢复上传..." : "初始化任务...";
         ctx.onStatus?.(initStatusText, "info", "");
 
+        const freshTelegram = mode === "telegram" && integrity && !isResume && !repairMissingChunks && !protectOriginal();
+        const firstAttemptId = freshTelegram && !getDoc()?.hidden ? getCrypto().randomUUID() : undefined;
+        const initStarted = firstAttemptId ? perfNow() : 0;
         const initRequest = requestChunkSession(ctx, initStatusText, () => ({
           uploadProtocol: 2, fileName: file.name, fileSize: file.size, fileType: file.type,
           totalChunks: plannedTotalChunks, chunkSize: plannedChunkSize, storageMode: mode,
           folderPath: folderPath ?? "",
           shareOptions: shareOptions ?? null,
           fileId: item.fileId,
+          ...(firstAttemptId ? { firstAttemptId } : {}),
           resume: !forceFreshSession,
           ...(protectOriginal() ? { resumeOnly: true } : {}),
           uploadId: forceFreshSession ? undefined : (item.uploadId || undefined),
           recoverCompleted: Boolean(!forceFreshSession && item.uploadId),
         }), measure, computeDelay);
 
-        // Only a fresh Telegram upload can pre-read part zero before init.
-        // The existing digest queue bounds reads; init still owns the contract.
-        const earlyDigest = mode === "telegram" && integrity && !isResume && !repairMissingChunks &&
-          !checksumsBySize.get(plannedChunkSize)?.has(0)
-          ? hashPart(file.slice(0, plannedChunkSize), ctx.assertActive, hashBlob, item).catch(() => null)
-          : null;
+        const lookahead = new Map();
+        const prehash = (index, width) => {
+          const entry = {};
+          const previous = lookahead.get(index - 1);
+          // Capture before yielding: the foreground may cache a join on this digest.
+          const cached = checksumsBySize.get(width)?.get(index);
+          entry.digest = (async () => {
+            if (previous) await previous.digest;
+            entry.hash = await (cached ??
+              hashPart(file.slice(index * width, (index + 1) * width), ctx.assertActive, hashBlob, item));
+            return entry.hash;
+          })().catch(() => null);
+          lookahead.set(index, entry);
+          return entry.digest;
+        };
+        // A first permit can remove the prepare RTT that normally overlaps
+        // digest 1. Use spare init time without ever waiting for it to send 0.
+        let initializing = true;
+        if (freshTelegram && !checksumsBySize.get(plannedChunkSize)?.has(0)) {
+          prehash(0, plannedChunkSize).then(hash => {
+            if (hash && initializing && firstAttemptId && plannedTotalChunks > 1 && !getDoc()?.hidden) {
+              prehash(1, plannedChunkSize);
+            }
+          });
+        }
         const initData = await initRequest.catch(error => {
           if (protectOriginal() && (isUploadExpiredError(error) || isTransientUploadError(error))) throw unknownCompletion();
           throw error;
-        });
+        }).finally(() => { initializing = false; });
+        // Lookup-only admission never falls through to fresh work, chunk writes
+        // or completion. A sampled original must verify the completed manifest.
+        if(ctx.receiptOnly && (initData.completed!==true || !/^[a-f0-9]{64}$/i.test(initData.completionSha256 || "")))throw unknownCompletion();
+        if((ctx.receiptOnly||ctx.pinStorage) && initData.completionSha256 &&
+          (!Number.isSafeInteger(initData.chunkSize)||initData.chunkSize<1||initData.chunkSize>50*MB||Math.ceil(file.size/initData.chunkSize)>MAX_TOTAL_CHUNKS))throw unknownCompletion();
+        if (ctx.pinStorage && initData.storageMode && initData.storageMode !== mode) throw unknownCompletion();
         if (protectOriginal() && !initData.completed && (!item.uploadId || initData.uploadId !== item.uploadId)) {
           throw unknownCompletion();
         }
@@ -1382,10 +1562,7 @@
           hashes = new Map();
           checksumsBySize.set(chunkSize, hashes);
         }
-        const lookahead = new Map();
-        if (earlyDigest && isTelegramChunked && chunkSize === plannedChunkSize) {
-          lookahead.set(0, { digest: earlyDigest });
-        }
+        if (!isTelegramChunked || chunkSize !== plannedChunkSize) lookahead.clear();
         const readPartHash = (index, blob) =>
           hashPart(blob ?? file.slice(index * chunkSize, (index + 1) * chunkSize), ctx.assertActive, hashBlob, item);
         const getPartHash = (index, blob) => {
@@ -1436,20 +1613,20 @@
         const doneSet = plan.done;
         const adaptiveR2 = Boolean(r2UploadWindow) && isR2Streaming && initData.r2Multipart === true &&
           initData.r2AdaptiveMultipart === true && totalChunks - doneSet.size >= 8;
-        const telegramPacing = { attemptId: getCrypto().randomUUID() };
+        const telegramPacing = { attemptId: firstAttemptId || getCrypto().randomUUID() };
+        const pipeline = effectiveMode === "telegram" && integrity && initData.telegramPipeline === true &&
+          totalChunks - doneSet.size > 1 ? createTelegramPipeline() : null;
+        let lastStarted = -1;
+        // Budget the whole init round trip against the offer. Digest work and
+        // waiting for the shared channel slot also age it before first use.
+        if (firstAttemptId && isTelegramChunked && initData.resumed === false && initData.firstPermit?.chunkIndex === 0 &&
+            chunkSize === plannedChunkSize && !doneSet.size) {
+          rememberTelegramPermit(telegramPacing, initData.firstPermit, initStarted);
+        }
         const prehashNext = index => {
           if (!isTelegramChunked || !integrity || index >= totalChunks || doneSet.has(index) ||
               lookahead.has(index)) return;
-          const entry = {};
-          // Wait for the nearer read to finish. Each part recovers its own digest on demand.
-          const previous = lookahead.get(index - 1);
-          const cached = hashes.get(index);
-          entry.digest = (async () => {
-            if (previous) await previous.digest;
-            entry.hash = await (cached ?? readPartHash(index));
-            return entry.hash;
-          })().catch(() => null);
-          lookahead.set(index, entry);
+          prehash(index, chunkSize);
         };
         const collectedParts = (pending?.parts || initData.parts || []).filter(p => doneSet.has(p.partNumber - 1));
         repairMissingChunks = null;
@@ -1464,11 +1641,11 @@
           delete item._abortedTelegramAttempt;
         }
 
-        const checkpoint = () => {
+        const checkpoint = (displayBytes = uploadedBase) => {
           item.chunkDone = [...doneSet];
           item.parts = collectedParts.slice();
           ctx.writeResume?.(item.fileId, chunkCheckpoint(file, mode, uploadId, chunkSize, pendingAbortedAttempt, item));
-          ctx.onCheckpoint?.(uploadedBase);
+          ctx.onCheckpoint?.(displayBytes);
         };
         ctx.onBeforeParts?.();
         checkpoint();
@@ -1477,7 +1654,8 @@
         // The core marks a part confirmed only after this adapter validates its receipt.
         try {
           await runParts(plan, {
-            concurrency: adaptiveR2 ? 4 : isR2Streaming ? 2 : 1,
+            concurrency: adaptiveR2 ? 4 : (isR2Streaming || pipeline) ? 2 : 1,
+            pipeline,
             assertActive: ctx.assertActive,
             onProgress: progress => {
               if (!ctx.isActive()) return;
@@ -1488,13 +1666,14 @@
                 pendingAbortedAttempt = null;
                 delete item._abortedTelegramAttempt;
               }
-              if (isTelegramChunked) noteTelegramReceipt(telegramPacing, receipt, perfNow);
+              if (isTelegramChunked && part.index >= lastStarted) noteTelegramReceipt(telegramPacing, receipt, perfNow);
               if (receipt.etag) collectedParts.push({ partNumber: receipt.partNumber, etag: receipt.etag });
               uploadedBase = progress.confirmedBytes;
               if (!receipt.reused) getMetrics()?.confirmed(item, part.size);
-              checkpoint();
+              checkpoint(pipeline ? progress.displayBytes : uploadedBase);
             },
             send: async ({ index, number, start, end, size }, lane) => {
+              const { turn } = lane;
               const blob = file.slice(start, end);
               const sha256 = integrity ? await getPartHash(index, blob) : undefined;
               prehashNext(index + 1);
@@ -1502,15 +1681,23 @@
               const validReceipt = receipt => receipt?.success && (!sha256 || receipt.sha256 === sha256) &&
                 (receipt.chunkIndex == null || receipt.chunkIndex === index) && (receipt.size == null || receipt.size === size) &&
                 (!(isTelegramChunked || isR2Streaming || initData.chunkBackend === "s3-native") || (receipt.partNumber === number && receipt.etag));
+              let early = false;
               return retry(async () => {
                 if (!lane.canRetry()) return SKIP_PART;
                 const receipt = await ctx.withSlot(effectiveMode, async (signal, acknowledge) => {
+                  // A predecessor can fail while this turn waits behind
+                  // another task in the shared page queue.
+                  if (turn && !lane.canRetry()) return SKIP_PART;
                   let ticket;
                   let sendingStarted = false;
                   let bodySent = false;
                   const attemptId = telegramPacing.attemptId;
                   ctx.onStatus?.(undefined, "");
-                  if (isTelegramChunked) {
+                  early = Boolean(turn?.previous && !turn.previous.settled);
+                  if (early && (!pipeline.enabled || getDoc()?.hidden)) {
+                    throw uploadResponseError(409, { code: "PREPARE_REQUIRED", retryable: true }, "等待上一片确认");
+                  }
+                  if (isTelegramChunked && !early) {
                     const abortedAttempt = pendingAbortedAttempt &&
                       pendingAbortedAttempt.uploadId === uploadId &&
                       pendingAbortedAttempt.chunkIndex === index
@@ -1552,7 +1739,10 @@
                   ctx.assertActive();
                   ctx.onStatus?.("正在发送第 " + number + "/" + totalChunks + " 片");
                   const startedAt = dateNow();
-                  if (isTelegramChunked) startTelegramPart(item, telegramPacing, getMetrics(), perfNow);
+                  if (isTelegramChunked) {
+                    lastStarted = Math.max(lastStarted, index);
+                    startTelegramPart(item, telegramPacing, getMetrics(), perfNow);
+                  }
                   sendingStarted = true;
                   const sending = ctx.sendXhr(
                     url,
@@ -1574,6 +1764,12 @@
                     isTelegramChunked ? {
                       "X-Telegram-Upload-Attempt": attemptId,
                       "X-Telegram-Next-Part": lookahead.get(index + 1)?.hash,
+                      "X-Telegram-Paced-Permit": (lookahead.get(index + 1)?.hash || pipeline?.enabled) ? "1" : undefined,
+                      "X-Telegram-Pipeline": pipeline?.enabled ? "1" : undefined,
+                    } : undefined,
+                    turn ? () => {
+                      bodySent = true;
+                      if (ctx.isActive() && !getDoc()?.hidden) turn.sent();
                     } : undefined,
                   );
                   prehashNext(index + 2);
@@ -1611,7 +1807,8 @@
                     }
                     throw error;
                   }
-                }, size, adaptiveR2);
+                }, size, adaptiveR2, "chunk", pipeline);
+                if (receipt === SKIP_PART) return SKIP_PART;
                 ctx.assertActive();
                 if (!validReceipt(receipt)) {
                   if (isTelegramChunked) throw Object.assign(new Error("Telegram 分片回执无法核对，已保留原任务。"), {
@@ -1624,19 +1821,28 @@
                 maxAttempts: 5,
                 assertActive: ctx.assertActive,
                 onFailure: async (err, { attempt, remaining }) => {
+                  if (!hasFields(err)) return;
                   err.chunkIndex = index;
+                  // Never prepare a successor while its predecessor needs the
+                  // channel for recovery. Fall back to serial sends on error.
+                  if (pipeline) pipeline.enabled = false;
+                  if (turn?.previous) await turn.previous.confirmed;
                   if (isRateLimitError(err)) getMetrics()?.add?.(item, "rateLimitCount");
                   lane.reset();
                   ctx.onClearSpeed?.();
-                  if (err.code === "TG_RATE_LIMITED" && err.retryAfterMs > 300000) err.longCooldown = true;
+                  if (err.code === "TG_RATE_LIMITED" && Number(err.retryAfterMs) > 300000) err.longCooldown = true;
                   if (err.longCooldown || isUploadExpiredError(err) || !isTransientUploadError(err)) {
                     err.chunkRetryExhausted = !isUploadExpiredError(err);
                     return;
                   }
                   if (!lane.canRetry()) return;
+                  if (early && err.code === "PREPARE_REQUIRED" && remaining) {
+                    delete telegramPacing.permit;
+                    return "retry";
+                  }
                   if (await ctx.waitForOnline?.(err)) return "again";
                   if (!remaining) { err.chunkRetryExhausted = true; return; }
-                  const delay = Math.max(err.retryAfterMs || 0, computeDelay(attempt, 2000, 30000));
+                  const delay = Math.max(Number(err.retryAfterMs || 0), computeDelay(attempt, 2000, 30000));
                   await ctx.measureRetry(err.code === "TG_RATE_LIMITED", () => ctx.sleepCountdown(delay, sec => {
                     ctx.onStatus?.("第 " + number + " 片 · " + formatRetryReason(err) + "，" + sec + "s 后重试");
                   }));
@@ -1710,18 +1916,19 @@
             maxAttempts: maxCompleteAttempts,
             assertActive: ctx.assertActive,
             onFailure: async (err, { attempt, remaining }) => {
+              if (!hasFields(err)) return;
               if (err?.message === "__ABORTED__") return;
               if (isUnknownResult(err)) return;
               if (isRateLimitError(err)) getMetrics()?.add?.(item, "rateLimitCount");
               if (isTransientUploadError(err) && err.status !== 429) ambiguousComplete = true;
-              if ((ambiguousComplete || item.reconcileOnly) &&
+              if ((ambiguousComplete || item.reconcileOnly || ctx.pinSession) &&
                   (isUploadExpiredError(err) || err.code === "UPLOAD_CONTENT_CHANGED")) {
                 Object.assign(err, { code: "UPLOAD_RESULT_UNKNOWN", retryable: false, message: unknownCompletion().message });
                 return;
               }
               const staged = !isR2Streaming && !isTelegramChunked && initData.chunkBackend !== "s3-native";
               const canRetryStaged = err.code === "CHUNK_READ_RETRY" ||
-                (err.retryable && ["METADATA_WRITE_FAILED", "STAGED_COMMIT_UNAVAILABLE"].includes(err.code));
+                (err.retryable && (err.code === "METADATA_WRITE_FAILED" || err.code === "STAGED_COMMIT_UNAVAILABLE"));
               if (staged && !canRetryStaged && isTransientUploadError(err) && err.status !== 429) {
                 err.code = "UPLOAD_RESULT_UNKNOWN";
                 err.message = "存储端的合并结果尚未确认，请先核对文件列表";
@@ -1781,8 +1988,7 @@
 
     async function uploadFile(ctx) {
       const limit = ctx.limit || getUploadLimit(ctx.mode);
-      const threshold = ctx.directThreshold || limit.directThreshold || 20 * MB;
-      if (ctx.item.uploadId || (ctx.item.file.size > threshold && limit.supportsChunkUpload)) {
+      if (usesChunkedUpload(ctx.item.file.size, limit, ctx.item.uploadId, ctx.directThreshold)) {
         return chunkedUpload(ctx);
       }
       return directUpload(ctx);
@@ -1810,26 +2016,45 @@
   /**
    * Adapter for the admin file dialog. Keeps its own storage capabilities
    * and resume state; callers supply a File and the already selected target.
+   * @param {{protocol?: ReturnType<typeof createFileUploader>, fetcher?: typeof fetch, assertAllowed?: () => void,
+   *   publicNodes?: () => KVaultAdminUploadNode[]}} [binding] - Explicit scoped workbench binding.
    */
-  function createAdminFilesUploader() {
-    const uploader = createFileUploader({ env: scope });
+  function createAdminFilesUploader(binding = {}) {
+    // With no binding this is the unchanged legacy Files dialog. The native
+    // workbench supplies one verified-session transport and a shared R2/TG
+    // request window; guest bindings cannot inherit admin URLs/checkpoints.
+    const fetcher = binding.fetcher || scope.fetch;
+    const uploader = binding.protocol || createFileUploader({ env: scope, fetch: fetcher });
     let configured = null;
     let pendingOptions = null;
+    // An open workbench row owns its checkpoint, not just a fingerprint in
+    // localStorage shared by other tabs. Never serialize the row or the File.
+    /** @type {WeakMap<object, {file:File, folderPath:string, fileId:string, uploadId:string, chunkSize:number,
+     * state:NonNullable<ReturnType<typeof uploader.pausedChunkCheckpoint>>}>} */
+    const liveResumes = new WeakMap();
 
     function fetchOptionsOnce(signal) {
       return (async () => {
-        const { response, data } = await fetchJson(ADMIN_UPLOAD_PATH + "options", {
+        binding.assertAllowed?.();
+        const { response, data: payload } = binding.publicNodes
+          ? { response: { ok: true, status: 200 }, data: { options: binding.publicNodes() } }
+          : await fetchJson(ADMIN_UPLOAD_PATH + "options", {
+          fetcher,
           timeoutMs: 12000,
           request: { credentials: "same-origin", signal, cache: "no-store" },
         });
         signal?.throwIfAborted();
-        if (!response.ok || !Array.isArray(data?.options)) {
+        const data = responseFields(payload);
+        if (!response.ok || !Array.isArray(data.options)) {
           const error = response.status === 401 ? "登录已失效，请重新登录"
-            : data?.error?.message || (typeof data?.error === "string" && data.error) || "暂时无法获取可用存储";
-          throw Object.assign(new Error(error), { status: response.status });
+            : responseFields(data.error).message || (typeof data.error === "string" && data.error) || "暂时无法获取可用存储";
+          throw Object.assign(new Error(String(error)), { status: response.status });
         }
         const nodes = new Map();
         for (const node of data.options) {
+          // Even an overly broad public bootstrap must not grant admin multipart
+          // endpoints or non-public providers in the native workbench.
+          if (binding.publicNodes && (!["telegram", "r2"].includes(node?.id) || node.supportsChunkUpload !== false)) continue;
           if (!ADMIN_UPLOAD_MODES.has(node?.id) || typeof node.label !== "string" || !node.label ||
               !Number.isSafeInteger(node.maxBytes) || node.maxBytes <= 0 ||
               !Number.isSafeInteger(node.directThreshold) || node.directThreshold <= 0) continue;
@@ -1891,7 +2116,7 @@
 
     async function adminResumeStore(storage, folderPath) {
       const hash = await hashFileBlob(new (scope.Blob)([JSON.stringify([storage, folderPath])]), scope.crypto);
-      return createResumeStore("adminChunkResume:" + hash + ":");
+      return createResumeStore((binding.publicNodes ? "publicChunkResume:" : "adminChunkResume:") + hash + ":");
     }
     /**
      * Looks up a matching original S3 session, not permission for a fresh
@@ -1907,15 +2132,19 @@
       return matchesNativeS3Resume(saved, file, fileId) ? { ...saved, fileId } : null;
     }
 
+    /** @typedef {{ folderPath: string, storage: KVaultAdminUploadStorage, signal?: AbortSignal, onProgress?: (update: KVaultAdminUploadProgress) => void, metricsQueuedAt?: number, resumeSlot?: object, shareOptions?: Record<string, unknown>, onDispatch?: (kind:string) => void, onSession?: (uploadId:string, clear:()=>void, checkpoint?:{fileId:string,chunkSize:number}) => void, receiptOnly?:boolean, retryOriginal?: {name:string,size:number,lastModified:number,mode:string,folderPath:string,fileId?:string,uploadId?:string,chunkSize?:number}, onReceipt?: (result:Record<string,unknown>) => void }} AdminFilesUploadOptions */
+    /** @overload @param {File} file @param {AdminFilesUploadOptions} options @returns {Promise<KVaultAdminUploadResult>} */
     /**
      * Resolves only once the storage receipt has been verified. Cancellation
      * rejects; an uncertain result also rejects (with outcomeUnknown) and
-     * must not be blindly replayed.
+     * must not be blindly replayed. Supply a stable, private resumeSlot per queue
+     * row to preserve its same-page multipart checkpoint across pause/retry.
      * @param {File} file
-     * @param {{ folderPath: string, storage: KVaultAdminUploadStorage, signal?: AbortSignal, onProgress?: (update: KVaultAdminUploadProgress) => void, metricsQueuedAt?: number }} options
+     * @param {Partial<AdminFilesUploadOptions>} [options]
      * @returns {Promise<KVaultAdminUploadResult>}
      */
-    async function upload(file, { folderPath, storage, signal, onProgress, metricsQueuedAt } = {}) {
+    async function upload(file, { folderPath, storage, signal, onProgress, metricsQueuedAt, resumeSlot, shareOptions, onDispatch, onSession, onReceipt,retryOriginal,receiptOnly } = {}) {
+      binding.assertAllowed?.();
       signal?.throwIfAborted();
       if (!configured) await getOptions({ signal });
       const node = configured.get(storage);
@@ -1930,12 +2159,49 @@
       }
 
       const origin = scope.location.origin;
-      const endpoint = action => origin + ADMIN_UPLOAD_PATH + action;
-      const resumeStore = await adminResumeStore(node.id, folderPath);
+      const endpoint = action => binding.publicNodes
+        ? origin + (action === "direct" ? "/upload" : "/api/chunked-upload/" + action)
+        : origin + ADMIN_UPLOAD_PATH + action;
       const oversize = file.size > node.maxBytes;
-      const known = oversize ? await findNativeResume(file, folderPath) : null;
-      signal?.throwIfAborted();
+      // Optional native handoff. A bookmark never overrides the named File,
+      // owner, provider, path or SHA. Never discover a *different* checkpoint.
+      let original=null;
+      if(retryOriginal){
+        const r=retryOriginal;
+        if(binding.publicNodes || r.name!==file.name || r.size!==file.size || r.lastModified!==file.lastModified ||
+           r.mode!==storage || r.folderPath!==folderPath)throw new Error("所选文件或目标与原记录不一致");
+        if(r.uploadId){
+          if(!/^[0-9a-f]{16,64}$/i.test(r.uploadId) || !/^sha256-sample-v1-[a-f0-9]{64}$/.test(r.fileId || "") ||
+             await computeFileId(file)!==r.fileId)throw new Error("文件指纹与原分片记录不匹配");
+          signal?.throwIfAborted();binding.assertAllowed?.();
+          original={fileId:r.fileId,uploadId:r.uploadId,chunkSize:r.chunkSize};
+        }
+      }
+      if(receiptOnly&&!original)throw unknownCompletion();
+      // A persisted bookmark still has its own admission rules. A live row
+      // can only use a checkpoint issued by this client for the same File.
+      const slot = !binding.publicNodes && !retryOriginal ? resumeSlot : null;
+      const live = slot && liveResumes.get(slot);
+      if (live && (live.file !== file || live.folderPath !== folderPath || live.state.mode !== storage)) throw unknownCompletion();
+      const known = retryOriginal ? original : live || (oversize ? await findNativeResume(file, folderPath) : null);
+      if(oversize && (retryOriginal || live) && !matchesNativeS3Resume({mode:storage,fileName:file.name,size:file.size,uploadId:known?.uploadId},file,known?.fileId))throw new Error("原记录不满足原生 S3 核对条件");
       if (oversize && !known) throw new Error("文件大小超出此存储节点的允许范围");
+      // Direct uploads never touch a checkpoint. Hashing a folder for each
+      // file would needlessly delay and potentially reorder queued sends.
+      const resumeStore = usesChunkedUpload(file.size, node, known?.uploadId)
+        ? await adminResumeStore(node.id, folderPath) : null;
+      signal?.throwIfAborted();
+      // The legacy document stored checkpoints in a different namespace. Only
+      // consult it for the explicitly pinned original sampled session; a same-
+      // name/file collision in another folder is never admission to that upload.
+      const legacyStore=original ? createResumeStore("chunkResume:") : null;
+      const readCheckpoint=id=>{
+        if (live && live.fileId === id) return live.state;
+        const own=resumeStore.read(id);
+        if(!original || !legacyStore || id!==original.fileId || own?.uploadId===original.uploadId)return own;
+        const saved=legacyStore.read(id);
+        return saved?.uploadId===original.uploadId && saved.mode===node.id && saved.fileName===file.name && saved.size===file.size ? saved : null;
+      };
 
       const activeXhrs = new Set();
       const abortControllers = new Set();
@@ -1958,7 +2224,7 @@
         directStarted: false,
         directBodySent: false,
         completionUncertain: false,
-        ...(known ? { fileId: known.fileId, uploadId: known.uploadId, reconcileOnly: true, chunkSize: known.chunkSize } : {}),
+        ...(known ? { fileId: known.fileId, uploadId: known.uploadId, reconcileOnly: !live, chunkSize: known.chunkSize } : {}),
       };
 
       const metrics = scope.KVaultUploadMetrics;
@@ -1969,20 +2235,27 @@
       const isActive = () => !aborted && !signal?.aborted;
       const assertActive = () => {
         if (!isActive()) throw new Error("__ABORTED__");
+        binding.assertAllowed?.();
       };
 
+      let speedBps = 0, sampleAt = null, sampleBytes = 0;
+      const resetSpeed = () => {
+        speedBps = sampleBytes = 0;
+        sampleAt = null;
+      };
       const notify = (done = false) => {
         if (!done && !isActive()) return;
         const bytes = Math.min(file.size, Math.max(0, Number(task.uploadedBytes) || 0));
+        const processing = task.directBodySent || task.status === "processing" || (file.size > 0 && bytes === file.size);
         // A progress listener is not part of the upload's commit path.
         try {
           onProgress?.({
             bytes: done ? file.size : bytes,
             totalBytes: file.size,
             percent: done ? 100 : computeProgressPercent(bytes, file.size),
+            speedBps: done || processing ? 0 : speedBps,
             bodySent: task.directBodySent === true,
-            phase: done ? "success"
-              : (task.directBodySent || task.status === "processing" || (file.size > 0 && bytes === file.size) ? "processing" : "uploading"),
+            phase: done ? "success" : processing ? "processing" : "uploading",
             text: done ? "已上传" : task.statusText,
           });
         } catch {}
@@ -2001,16 +2274,33 @@
       };
       signal?.addEventListener("abort", stop, { once: true });
 
-      const withSlot = async (mode, send, bytes = file.size, adaptiveR2 = false) => {
+      let telegramBodySent;
+      const withSlot = async (mode, send, bytes = file.size, adaptiveR2 = false, kind = "chunk", pipeline) => {
         const slot = mode === "telegram" ? uploader.withTelegramSlot : mode === "r2" ? uploader.withR2RequestSlot : null;
         if (!slot) return send();
         const ctrl = new AbortController();
         abortControllers.add(ctrl);
         try {
-          return await slot(ctrl.signal, acknowledge => {
+          const dispatch = acknowledge => {
             assertActive();
             return send(ctrl.signal, acknowledge);
-          }, bytes, adaptiveR2);
+          };
+          if (mode === "telegram") {
+            if (kind !== "direct" || binding.publicNodes) return await slot(ctrl.signal, dispatch, { pipeline });
+            return await slot(ctrl.signal, bodySent => {
+              telegramBodySent = bodySent;
+              return dispatch();
+            }, {
+              direct: true,
+              // A second custom slug must see the first file's publication.
+              overlap: !shareOptions?.slug && !shareOptions?.shareSlug,
+              onWait(seconds) {
+                task.statusText = seconds ? "等待频道可用 (" + seconds + "s)" : "上传中";
+                notify();
+              },
+            });
+          }
+          return await slot(ctrl.signal, dispatch, bytes, adaptiveR2);
         } catch (error) {
           if (ctrl.signal.aborted) throw new Error("__ABORTED__");
           throw error;
@@ -2019,10 +2309,17 @@
         }
       };
 
-      const sendXhr = (url, body, onXhrProgress, timeoutMs, contentType, sha256, ticket, headers) => {
+      const sendXhr = (url, body, onXhrProgress, timeoutMs, contentType, sha256, ticket, headers, onBodySent) => {
         let bodySent = false;
+        // Sum actual sends across parallel parts. Checkpoints can include earlier
+        // sessions and must never contribute to the current speed sample.
+        const direct = url === endpoint("direct");
+        let lastLoaded = 0;
+        if (!direct) sampleAt ??= Date.now();
         const sample = metrics?.request(task, url, body?.size ?? file.size);
+        assertActive();
         const request = xhrJson(url, {
+          signal,
           onBytes: bytes => sample?.progress(bytes),
           body,
           timeoutMs,
@@ -2030,18 +2327,32 @@
           headers: { ...headers, "Content-Type": contentType, "X-Upload-Permit": ticket, "X-Chunk-SHA256": sha256 },
           onProgress: (loaded, total) => {
             if (total > 0 && loaded >= total) bodySent = true;
+            if (!direct && loaded > lastLoaded) {
+              const now = Date.now();
+              sampleAt ??= now;
+              sampleBytes += loaded - lastLoaded;
+              lastLoaded = loaded;
+              if (now - sampleAt >= 400) {
+                speedBps = sampleBytes * 1000 / (now - sampleAt);
+                sampleAt = now;
+                sampleBytes = 0;
+              }
+            }
             onXhrProgress?.(loaded, total);
           },
           onSent: () => {
             sample?.sent();
             bodySent = true;
+            if (direct) telegramBodySent?.();
+            else onBodySent?.();
             if (task.directStarted && !task.directBodySent) {
               task.directBodySent = true;
               notify();
             }
           },
           onOpen: xhr => {
-            if (url === endpoint("direct")) task.directStarted = true;
+            assertActive();
+            if (direct) { task.directStarted = true; onDispatch?.("direct"); }
             activeXhrs.add(xhr);
           },
           onSettled: xhr => {
@@ -2051,9 +2362,9 @@
         });
         return request.then(({ ok, status, data, text, retryAfter }) => {
           if (ok) return data || {};
-          if (status === 503 && !data?.code && !data?.error?.code) {
+          if (status === 503 && !responseFields(data).code && !responseFields(responseFields(data).error).code) {
             const edgeCode = /\b(?:1102|1019)\b/.exec(text)?.[0];
-            data = { ...data, code: edgeCode ? "EDGE_" + edgeCode : "HTTP_503_NO_CODE" };
+            data = withResponseCode(data, edgeCode ? "EDGE_" + edgeCode : "HTTP_503_NO_CODE");
           }
           throw uploadResponseError(status, data, "HTTP " + status, parseRetryAfterMs(retryAfter));
         }).catch(error => {
@@ -2066,12 +2377,15 @@
         const ctrl = new AbortController();
         abortControllers.add(ctrl);
         try {
-          const req = Object.assign({ credentials: "include" }, fetchOptions);
+          /** @type {RequestInit} */
+          const req = Object.assign({ credentials: /** @type {const} */ ("include") }, fetchOptions);
           if (!req.signal) req.signal = ctrl.signal;
-          const result = await fetchJson(url, { request: req, fetcher: scope.fetch, timeoutMs });
+          assertActive();
+          if (url === endpoint("complete")) onDispatch?.("complete");
+          const result = await fetchJson(url, { request: req, fetcher, timeoutMs });
           if (url === endpoint("complete") &&
               (result.response.ok || result.response.status === 408 || result.response.status >= 500) &&
-              result.data?.code !== "CHUNKS_INCOMPLETE") {
+              responseFields(result.data).code !== "CHUNKS_INCOMPLETE") {
             task.completionUncertain = true;
           }
           return result;
@@ -2079,11 +2393,12 @@
           if (url === endpoint("complete")) task.completionUncertain = true;
           if (err && err.name === "AbortError") {
             if (!isActive()) throw new Error("__ABORTED__");
+            /** @type {UploadFault} */
             const tErr = new Error("网络请求超时");
             tErr.isTimeout = true;
             throw tErr;
           }
-          if (err instanceof Error && !err.retryable) err.networkError = true;
+          if (err instanceof Error && hasFields(err) && !err.retryable) err.networkError = true;
           throw err;
         } finally {
           abortControllers.delete(ctrl);
@@ -2134,7 +2449,8 @@
         return true;
       };
 
-      let finalResult = null;
+      /** @type {{value: (Record<string, unknown> & {src?:unknown})|null}} */
+      const finalReceipt = { value: null };
       try {
         signal?.throwIfAborted();
         notify();
@@ -2142,18 +2458,32 @@
           item: task,
           mode: node.id,
           folderPath,
-          shareOptions: null,
+          shareOptions: shareOptions || null,
           limit: node,
           directThreshold: node.directThreshold,
           strictNoReplay: true,
+          disableResumeLookup: Boolean(retryOriginal),
+          pinStorage: Boolean(retryOriginal || live),
+          pinSession: Boolean(live),
+          receiptOnly: receiptOnly===true,
           endpoint,
           isActive,
           assertActive,
           withSlot,
           sendXhr,
           fetchControl,
-          readResume: id => resumeStore.read(id),
-          writeResume: (id, state) => resumeStore.write(id, state),
+          readResume: readCheckpoint,
+          writeResume: (id, state) => {
+            const pinnedId = (slot && liveResumes.get(slot)?.uploadId) || original?.uploadId;
+            const durable = pinnedId && resumeStore.read(id);
+            if (!durable || durable.uploadId === pinnedId) resumeStore.write(id, state);
+            if (slot) liveResumes.set(slot, { file, folderPath, fileId:id, uploadId:state.uploadId, chunkSize:state.chunkSize, state });
+            if (state?.uploadId) onSession?.(state.uploadId, () => {
+              if (slot && liveResumes.get(slot)?.uploadId === state.uploadId) liveResumes.delete(slot);
+              // A different tab or a later session may own a newer checkpoint.
+              if (resumeStore.read(id)?.uploadId === state.uploadId) resumeStore.clear(id);
+            }, {fileId:id,chunkSize:state.chunkSize});
+          },
           clearResume: id => resumeStore.clear(id),
           waitForOnline,
           sleep: ms => sleepForTask(ms),
@@ -2166,7 +2496,8 @@
               notify();
             }
           },
-          onProgress: bytes => {
+          onProgress: (bytes, speed) => {
+            if (speed !== undefined) speedBps = speed;
             if (bytes !== task.uploadedBytes) {
               task.uploadedBytes = bytes;
               notify();
@@ -2178,7 +2509,13 @@
               notify();
             }
           },
+          onBeforeParts: resetSpeed,
+          onClearSpeed: () => {
+            resetSpeed();
+            notify();
+          },
           onResetProgress: () => {
+            resetSpeed();
             if (task.uploadedBytes !== 0) {
               task.uploadedBytes = 0;
               notify();
@@ -2199,24 +2536,30 @@
           },
           onComplete: result => {
             if (!result?.src) throw new Error("存储回执无效");
-            resumeStore.clear(task.fileId);
+            if (slot) liveResumes.delete(slot);
+            if (resumeStore && resumeStore.read(task.fileId)?.uploadId === task.uploadId) {
+              resumeStore.clear(task.fileId);
+            }
+            if(legacyStore && legacyStore.read(task.fileId)?.uploadId===original.uploadId)legacyStore.clear(task.fileId);
             task.uploadId = null;
             task.chunkSize = 0;
             task.chunkDone = [];
             task.parts = null;
             task.uploadedBytes = file.size;
-            finalResult = result;
+            finalReceipt.value = result;
           },
         });
 
         const filePrefix = "/file/";
+        const finalResult = finalReceipt.value;
         const rawSrc = finalResult?.src || "";
-        const key = rawSrc.startsWith(filePrefix) ? rawSrc.slice(filePrefix.length) : "";
+        const key = typeof rawSrc === "string" && rawSrc.startsWith(filePrefix) ? rawSrc.slice(filePrefix.length) : "";
         if (!key) throw new Error("存储回执无效");
         // Upload responses return raw object keys, including literal #, ?, and
         // slashes. Encode that key as one segment just like the admin file list.
         const url = origin + filePrefix + encodeURIComponent(key);
         outcome = "complete";
+        onReceipt?.(finalResult);
         notify(true);
         return { name: file.name, url, size: file.size };
       } catch (error) {
@@ -2279,6 +2622,7 @@
     computeRetryDelay,
     estimateTimeout,
     getUploadLimit,
+    usesChunkedUpload,
     hashFileBlob,
     computeFileId,
     createPartHasher,

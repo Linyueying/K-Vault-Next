@@ -331,7 +331,8 @@ test('a directory link with expired auth preserves its same-site login return an
   assert.equal(app.guardUploadAllowed(), false);
   assert.equal(app.authChecking, false);
   const login = new URL(options.computed.loginUrl.call(app), 'https://vault.example');
-  const source = await readSource('login.html');
+  assert.match(await readSource('login.html'), /src="\/assets\/js\/login-page\.js"/);
+  const source = await readSource('assets/js/login-page.js');
   let returned;
   const logic = source.slice(source.indexOf('    function safeRedirectPath'), source.indexOf('    function togglePassword'));
   runInNewContext(logic + '\nredirectToTarget();', { URL, URLSearchParams, window: {

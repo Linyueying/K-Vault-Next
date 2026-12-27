@@ -1,3 +1,4 @@
+// @ts-check
 ﻿import { base64RequestBody } from './upload-byte-stream.js';
 import { GITHUB_CONTENTS_UPLOAD_LIMIT } from './chunk-limits.js';
 
@@ -100,6 +101,10 @@ async function getContentsMetadata(config, pathInRepo) {
   return response.json();
 }
 
+/**
+ * @param {ReturnType<typeof getGitHubConfig>} config
+ * @param {{arrayBuffer:ArrayBuffer,storageKey:string,fileName:string,contentType?:string}} file Contents API does not send contentType.
+ */
 async function uploadViaContents(config, { arrayBuffer, storageKey, fileName }) {
   if (arrayBuffer.byteLength > GITHUB_CONTENTS_UPLOAD_LIMIT) {
     throw new Error('GitHub Contents mode is limited to 20MB.');
@@ -295,7 +300,17 @@ async function resolveReleaseAsset(config, storageKey, metadata = {}) {
     }
   }
 
-  const releaseId = metadata.githubReleaseId || (await ensureRelease(config)).id;
+  let releaseId = metadata.githubReleaseId;
+  // A download (including HEAD) may resolve an existing release for legacy
+  // records, but only upload can create a missing release.
+  if (!releaseId) {
+    const release = config.releaseTag
+      ? await getReleaseByTag(config, config.releaseTag, false)
+      : await getLatestRelease(config, false);
+    if (release === null) return null;
+    if (!release?.id) throw new Error('GitHub release lookup did not return an id.');
+    releaseId = release.id;
+  }
   const assetName = metadata.githubAssetName || releaseAssetName(config, storageKey);
   return findReleaseAsset(config, releaseId, assetName);
 }

@@ -55,11 +55,13 @@ function makeR2(bytes, overrides = {}) {
       let rangeInfo;
       if (opts?.range) {
         if (typeof opts.range.suffix === 'number') {
+          if (!data.byteLength) throw new Error('get: The requested range is not satisfiable (10039)');
           const start = Math.max(0, data.byteLength - opts.range.suffix);
           slice = data.subarray(start);
           rangeInfo = { offset: start, length: slice.byteLength };
         } else {
           const offset = Number(opts.range.offset || 0);
+          if (offset > data.byteLength) throw new Error('get: The requested range is not satisfiable (10039)');
           const length = opts.range.length != null ? Number(opts.range.length) : data.byteLength - offset;
           slice = data.subarray(offset, offset + length);
           rangeInfo = { offset, length: slice.byteLength };
@@ -171,6 +173,60 @@ test('Single-RTT R2 Range (bounded, open-ended, suffix), 416, and ranged HEAD', 
   assert.equal(r2.calls.get, getsBeforeHead);
   assert.equal(r2.calls.head, headsBeforeHead + 1);
   assert.equal(resHead.headers.get('Content-Length'), String(payload.length));
+});
+
+// The index can lag a replaced object. Exercise the public route and count
+// native binding reads, not elapsed time.
+function readWithStoredSize(r2, storedSize, requested) {
+  clearRecordCacheMemory();
+  const name = 'stale.txt';
+  const key = 'r2:' + name;
+  const metadata = { fileName: name, fileSize: storedSize, storageType: 'r2', r2Key: name };
+  return fileDownload({
+    params: { path: key },
+    env: { img_url: makeKv({ [key]: { value: '', metadata } }), R2_BUCKET: r2 },
+    request: new Request('https://example.test/file/' + key, { headers: { Range: requested } }),
+  });
+}
+
+for (const [label, storedSize, requested, expectedStart, expectedEnd] of [
+  ['shrank; suffix', 64, 'bytes=-4', 12, 15],
+  ['grew; suffix', 8, 'bytes=-4', 12, 15],
+  ['grew; open-ended', 8, 'bytes=2-', 2, 15],
+  ['grew; bounded past stored end', 8, 'bytes=2-13', 2, 13],
+  ['suffix longer than object', 64, 'bytes=-100', 0, 15],
+]) {
+  test('R2 serves correct bytes in one GET with stale length: ' + label, async () => {
+    const payload = '0123456789ABCDEF';
+    const r2 = makeR2(payload);
+    const response = await readWithStoredSize(r2, storedSize, requested);
+    assert.equal(response.status, 206);
+    assert.equal(response.headers.get('Content-Range'), `bytes ${expectedStart}-${expectedEnd}/${payload.length}`);
+    assert.equal(response.headers.get('Content-Length'), String(expectedEnd - expectedStart + 1));
+    assert.equal(await response.text(), payload.slice(expectedStart, expectedEnd + 1));
+    assert.deepEqual([r2.calls.get, r2.calls.head], [1, 0]);
+  });
+}
+
+test('a native R2 range rejection is not retried and 416 uses the checked object length', async () => {
+  for (const [bytes, range] of [['0123456789ABCDEF', 'bytes=40-'], ['', 'bytes=-4']]) {
+    const r2 = makeR2(bytes);
+    const response = await readWithStoredSize(r2, 64, range);
+    assert.equal(response.status, 416);
+    assert.equal(response.headers.get('Content-Range'), 'bytes */' + bytes.length);
+    assert.deepEqual([r2.calls.get, r2.calls.head], [1, 1]);
+  }
+});
+
+test('if R2 rejects the range but HEAD now covers it, return a retryable response, not an impossible 416', async () => {
+  const r2 = makeR2('now-long-enough', {
+    get() { throw new Error('get: The requested range is not satisfiable (10039)'); },
+  });
+  const response = await readWithStoredSize(r2, 64, 'bytes=3-');
+  assert.equal(response.status, 503);
+  assert.equal(response.headers.get('Retry-After'), '1');
+  assert.equal(response.headers.get('Content-Range'), null);
+  assert.deepEqual([r2.calls.get, r2.calls.head], [1, 1]);
 });
 
 test('RFC 9110 If-Range, If-Modified-Since, and CORS headers', async () => {

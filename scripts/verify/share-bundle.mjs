@@ -16,7 +16,7 @@
 // 用法：
 //   1) 起本地全栈（见 docs/development.md）：
 //        npx wrangler pages dev ./ \
-//          --kv "img_url" --r2=R2_BUCKET \
+//          --kv "img_url" --d1 DB --r2=R2_BUCKET \
 //          --compatibility-date=2026-05-03 \
 //          --port 8099 --persist-to /tmp/kvdata \
 //          --binding BASIC_USER=admin --binding BASIC_PASS=123

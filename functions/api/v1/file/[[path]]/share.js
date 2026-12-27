@@ -1,3 +1,4 @@
+// @ts-check
 /**
  * `PATCH /api/v1/file/:id/share` —— 为「已存在的文件」创建 / 修改 / 取消分享。
  *
@@ -52,6 +53,7 @@ import {
   clearShareOptions,
   hasActiveShare,
   patchShareOptions,
+  refreshShareMutationResponse,
   sanitizeShareSlug,
   sanitizeShareText,
 } from '../../../../utils/share-options.js';
@@ -178,18 +180,21 @@ export async function onRequest(context) {
   }
 
   // ---- 以下为写路径 ----
-  let body = {};
+  /** @type {unknown} */
+  let payload = {};
   try {
     const text = await request.text();
     if (text && text.trim()) {
-      body = JSON.parse(text);
+      payload = JSON.parse(text);
     }
   } catch {
     return apiError('BAD_REQUEST', '请求体必须是合法 JSON。', 400);
   }
-  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
     return apiError('BAD_REQUEST', '请求体必须是 JSON 对象。', 400);
   }
+
+  const body = /** @type {Record<string, unknown>} */ (payload);
 
   // GET 查询自带 action，写路径的默认动作是 create（与 manage 版一致）。
   const action = String(body.action || 'create').trim().toLowerCase();
@@ -294,11 +299,12 @@ export async function onRequest(context) {
     }
 
     // ---------- 5. 写入（slug 冲突由 patchShareOptions 内部兜底判并抛错） ----------
-    const storedMetadata = await patchShareOptions(env, kvKey, metadata, patch);
+    const writtenMetadata = await patchShareOptions(env, kvKey, metadata, patch);
 
     // 与 /api/manage/share/:id 同一理由：字节缓存命中时不查元数据，
     // 新增的密码 / 有效期 / 配额只能靠这里主动清边缘副本才生效。
     await purgeByteCache(new URL(request.url).origin, [fileId, kvKey]);
+    const storedMetadata = await refreshShareMutationResponse(env, kvKey, metadata, writtenMetadata);
 
     return apiSuccess({
       action,
@@ -307,6 +313,11 @@ export async function onRequest(context) {
       ...describeShare(env, storedMetadata, kvKey, fileId, request),
     });
   } catch (error) {
+    if(error?.code==='SHARE_CHANGED')return apiError(error.code,error.message,409);
+    if (error?.code === 'SHARE_RESPONSE_UNCONFIRMED') {
+      return apiError(error.code,error.message,503,{writeConfirmed:error.writeConfirmed,stateConfirmed:false});
+    }
+    if(error?.code==='D1_UNAVAILABLE')return apiError(error.code,'分享设置未确认，请刷新后核对。',503);
     console.error('v1 share config error:', error);
     const message = error?.message || 'Unknown error';
     // patchShareOptions 在并发抢同一 slug 时抛出的兜底错误

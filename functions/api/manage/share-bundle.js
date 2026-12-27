@@ -1,3 +1,4 @@
+// @ts-check
 /**
  * 合集分享写入接口 —— `POST /api/manage/share-bundle`
  *
@@ -50,6 +51,9 @@ import {
 } from '../../utils/share-bundle.js';
 import { listAllKeys, shouldIncludeKey, normalizeKey, normalizeFolderPath } from '../../utils/file-list.js';
 import { handleApiPreflight } from '../../utils/cors.js';
+import { listAuthoritativeFolderSnapshotKeys } from '../../utils/file-record.js';
+import { hasD1Binding } from '../../utils/d1-authority.js';
+import { ensureBundleVisitorKey } from '../../utils/bundle-visitor-key.js';
 
 const VALID_ACTIONS = new Set(['create', 'update', 'revoke']);
 
@@ -59,10 +63,9 @@ const SLUG_ATTEMPTS = 5;
 /**
  * 取一个尚未被占用的合集短链。
  *
- * `buildBundleSlug()` 只有 4 位时间戳 + 4 位随机，单次碰撞概率虽低但
- * 不能忽略（合集与文件短链共用一个命名空间）。这里重试有限次，
- * 而不是无限循环 —— 真的连续撞上说明命名空间接近饱和，
- * 此时应快速失败让调用方稍后重试，而不是把请求挂住。
+ * `buildBundleSlug()` 使用 128 位安全随机数，但合集与文件短链共用
+ * 命名空间，不能以低碰撞概率代替查重。这里重试有限次，而不是无限
+ * 循环；连续失败仍让调用方稍后重试，而不是把请求挂住。
  *
  * @param env - Pages 环境。
  * @returns 可用短链；连续 {@link SLUG_ATTEMPTS} 次都撞则返回空串。
@@ -109,6 +112,11 @@ export async function onRequest(context) {
     if (action === 'revoke') return await handleRevoke(env, body);
     return await handleWrite(env, body, action);
   } catch (error) {
+    if(error?.code==='SHARE_CHANGED'||error?.code==='SLUG_CONFLICT') {
+      return jsonResponse({success:false,error:error.code,message:error.message},409);
+    }
+    if(error?.code==='D1_UNAVAILABLE') return jsonResponse({success:false,error:error.code,message:'合集操作未确认，请刷新分享列表核对后再操作。'},503);
+    if(error?.code==='BUNDLE_VISITOR_KEY_UNAVAILABLE') return jsonResponse({success:false,error:error.code,message:error.message},503);
     console.error('Share bundle error:', error);
     return jsonResponse({ success: false, error: error?.message || 'Unknown error' }, 500);
   }
@@ -118,6 +126,10 @@ export async function onRequest(context) {
  * revoke
  * ============================================================ */
 
+/**
+ * @param env
+ * @param {Record<string,unknown>} body - Field values remain untrusted until parsed by the handler.
+ */
 async function handleRevoke(env, body) {
   const slug = String(body.slug || '').trim().toLowerCase();
   if (!slug) {
@@ -129,7 +141,7 @@ async function handleRevoke(env, body) {
     return jsonResponse({ success: false, error: `Bundle not found: ${slug}` }, 404);
   }
 
-  await deleteBundle(env, slug);
+  await deleteBundle(env, slug, {expectedGeneration:existing.mutationGeneration});
 
   return jsonResponse({
     success: true,
@@ -144,6 +156,11 @@ async function handleRevoke(env, body) {
  * create / update
  * ============================================================ */
 
+/**
+ * @param env
+ * @param {Record<string,unknown>} body
+ * @param {string} action - Validated by the dispatcher before choosing create/update.
+ */
 async function handleWrite(env, body, action) {
   const isUpdate = action === 'update';
 
@@ -171,7 +188,7 @@ async function handleWrite(env, body, action) {
   //   c) folderPath（且无 fileIds）→ 分享整个目录：服务端按 folderPath 批量解析成员（新增）。
   //
   // 来源 (c) 的意义：目录下的文件可能远多于前端已加载的列表，让前端先拉全再回传
-  // fileIds 既不可靠（分页/截断）也无必要 —— 服务端直接扫 KV 解析是最权威的来源。
+  // fileIds 既不可靠（分页/截断）也无必要 —— 由服务端按当前权威数据源解析。
   const rawFileIds = readBundleFileIds(body);
   const folderSource = Object.prototype.hasOwnProperty.call(body, 'folderPath')
     ? normalizeFolderPath(String(body.folderPath ?? ''))
@@ -223,25 +240,40 @@ async function handleWrite(env, body, action) {
         scanned = 0;
         capped = false;
       } else {
-        // 快照模式（旧行为）：扫 KV 把命中文件写死进 fileIds。
+        // 普通已入场请求以实际 DB 绑定选择固定成员，不随兼容标记读取变化。
+        // 未绑定且尚未接管的历史直接工具保留旧 KV 视图。
         bundleType = BUNDLE_TYPE_FILES;
         folderPathValue = '';
-        const all = await listAllKeys(env);
-        const matched = all
-          .filter(shouldIncludeKey)
-          .map(normalizeKey)
-          .filter((entry) => {
-            const fp = entry.metadata.folderPath || '';
-            if (folderSource === '') {
-              // 根目录：folderPath 为空的文件；勾选「包含子目录」时涵盖全部文件。
-              // 注意不能写成 fp.startsWith('') —— 空串 startsWith 恒为真，会误吞所有文件。
-              return includeSubfoldersValue ? true : fp === '';
-            }
-            return includeSubfoldersValue
-              ? fp === folderSource || fp.startsWith(`${folderSource}/`)
-              : fp === folderSource;
-          });
-        scanned = matched.length;
+        let snapshot;
+        try {
+          snapshot = await listAuthoritativeFolderSnapshotKeys(
+            env, folderSource, includeSubfoldersValue, MAX_BUNDLE_FILES,
+            { requireD1: hasD1Binding(env) }
+          );
+        } catch (error) {
+          if (error?.code !== 'D1_UNAVAILABLE') throw error;
+          return jsonResponse({ success: false, error: error.code, message: error.message }, 503);
+        }
+        if (snapshot) {
+          scanned = snapshot.total;
+          fileIds = snapshot.fileIds;
+        } else {
+          const all = await listAllKeys(env);
+          const matched = all
+            .filter(shouldIncludeKey)
+            .map(normalizeKey)
+            .filter((entry) => {
+              const fp = entry.metadata.folderPath || '';
+              if (folderSource === '') {
+                return includeSubfoldersValue ? true : fp === '';
+              }
+              return includeSubfoldersValue
+                ? fp === folderSource || fp.startsWith(`${folderSource}/`)
+                : fp === folderSource;
+            });
+          scanned = matched.length;
+          fileIds = matched.map((entry) => String(entry.name));
+        }
         if (scanned === 0) {
           return jsonResponse(
             {
@@ -262,7 +294,6 @@ async function handleWrite(env, body, action) {
             400
           );
         }
-        fileIds = matched.map((entry) => String(entry.name));
         missing = [];
       }
     } else {
@@ -385,7 +416,27 @@ async function handleWrite(env, body, action) {
     }
   }
 
-  const saved = await writeBundle(env, nextBundle);
+  // Only this authorized, fully validated create/update can initialize the
+  // dedicated key. Public requests and revocation remain read-only for it.
+  await ensureBundleVisitorKey(env);
+  let saved;
+  try {
+    // The old documented newSlug behavior is an alias copy, not an atomic
+    // rename. It must still refer to the current source generation.
+    /** @type {import('../../utils/bundle-store.js').BundleMutation} */
+    const plan=isUpdate ? {mode:slug===current.slug ? 'update' : 'copy',sourceSlug:current.slug,expectedGeneration:current.mutationGeneration} : {mode:'create'};
+    saved = await writeBundle(env, nextBundle, plan);
+  } catch (error) {
+    if (error?.code !== 'D1_UNAVAILABLE') throw error;
+    // The transaction may have committed even if its receipt was lost.
+    // Do not generate another slug, replay the write or compensate by deletion.
+    return jsonResponse({
+      success: false,
+      error: 'D1_UNAVAILABLE',
+      message: '合集写入结果未确认，请刷新分享列表核对短链后再操作。',
+      slug,
+    }, 503);
+  }
 
   // 实时文件夹分享的成员数按目录实时统计（而非写死在 fileIds 里）。
   const liveFileCount =
@@ -425,6 +476,7 @@ async function handleWrite(env, body, action) {
  * 响应辅助
  * ============================================================ */
 
+/** @param {unknown} body @param {number} [status] */
 function jsonResponse(body, status = 200) {
   return new Response(JSON.stringify(body), {
     status,

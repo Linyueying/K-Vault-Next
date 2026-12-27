@@ -1,27 +1,28 @@
 // @ts-check
+/**
+ * 数据视图的选项（preview-page.js 的 textDataOptions 传入；createPage 返回一个元素，fields 为 [标签, 值] 对）。
+ * @typedef {{
+ *   truncated: boolean,
+ *   sizeLabel: string,
+ *   createPage: (title: string, detail: string, fields: Array<[string, string]>) => HTMLElement
+ * }} DataViewOptions
+ */
+
+/**
+ * 对外暴露的文本预览接口（preview-page.js 按名取用）。
+ * @typedef {{
+ *   createCueView: (text: string, extension: string) => HTMLDivElement|null,
+ *   createPlainView: (text: string) => HTMLPreElement,
+ *   createMarkdownView: (text: string) => HTMLDivElement,
+ *   createJsonView: (text: string, options: DataViewOptions) => HTMLElement,
+ *   createTableView: (text: string, extension: string, options: DataViewOptions) => HTMLElement|null,
+ *   tryFormatJson: (text: string) => string
+ * }} PreviewTextApi
+ */
+
 // Build detached, read-only views from text. The page owns requests, access, budgets and the viewer lifecycle.
 (function (global) {
   "use strict";
-
-  /**
-   * 数据视图的选项（preview-page.js 的 textDataOptions 传入；createPage 返回一个元素，fields 为 [标签, 值] 对）。
-   * @typedef {{
-   *   truncated: boolean,
-   *   sizeLabel: string,
-   *   createPage: (title: string, detail: string, fields: Array<[string, string]>) => HTMLElement
-   * }} DataViewOptions
-   */
-
-  /**
-   * 对外暴露的文本预览接口（preview-page.js 按名取用）。
-   * @typedef {{
-   *   createPlainView: (text: string) => HTMLPreElement,
-   *   createMarkdownView: (text: string) => HTMLDivElement,
-   *   createJsonView: (text: string, options: DataViewOptions) => HTMLElement,
-   *   createTableView: (text: string, extension: string, options: DataViewOptions) => HTMLElement|null,
-   *   tryFormatJson: (text: string) => string
-   * }} PreviewTextApi
-   */
 
   /**
    * 纯文本视图（pre 包裹原文）。
@@ -33,6 +34,37 @@
     pre.className = "text-view";
     pre.textContent = text;
     return pre;
+  }
+
+  /**
+   * SRT、WebVTT 与 LRC 的只读时间轴。字幕标签不解释为 HTML；复杂或超量时保留原文。
+   * @param {string} text - 已按预览预算截取的文本
+   * @param {string} extension - 小写扩展名
+   * @returns {HTMLDivElement|null}
+   */
+  function createCueView(text, extension) {
+    if (!["srt", "vtt", "lrc"].includes(extension)) return null;
+    const list = document.createElement("div");
+    list.className = "ql-cues";
+    list.tabIndex = 0;
+    const lyrics = extension === "lrc";
+    const lines = text.replace(/\r\n?/g, "\n").split("\n");
+    for (let i = 0; i < lines.length; i++) {
+      const match = lyrics ? /^\[(\d{1,3}:\d\d(?:[.:,]\d{1,3})?)\](.*)/.exec(lines[i]) :
+        /^((?:\d{1,3}:)?\d\d:\d\d[.,]\d{3})\s+-->\s+\d/.exec(lines[i]);
+      if (!match) continue;
+      const start = i + 1;
+      if (!lyrics) while (lines[i + 1]?.trim()) i++;
+      const body = lyrics ? match[2] : lines.slice(start, i + 1).join("\n");
+      if (!body) continue;
+      if (list.childElementCount >= 800) return null;
+      const cue = document.createElement("p");
+      const stamp = document.createElement("span");
+      stamp.textContent = match[1];
+      cue.append(stamp, body);
+      list.appendChild(cue);
+    }
+    return list.childElementCount ? list : null;
   }
 
   /**
@@ -356,5 +388,5 @@
     return rows;
   }
 
-  (/** @type {typeof globalThis & {KVaultPreviewText?: PreviewTextApi}} */ (global)).KVaultPreviewText = { createPlainView, createMarkdownView, createJsonView, createTableView, tryFormatJson };
+  (/** @type {typeof globalThis & {KVaultPreviewText?: PreviewTextApi}} */ (global)).KVaultPreviewText = { createPlainView, createCueView, createMarkdownView, createJsonView, createTableView, tryFormatJson };
 })(globalThis);

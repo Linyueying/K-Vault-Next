@@ -1,5 +1,7 @@
 // Admin-only view tests. Browser cases use the real admin page, registry and scheduler;
 // all requests are intercepted, and no storage provider or real file is involved.
+import { historicWorkspaceFixtureFile as workspaceFixtureFile, historicDocumentBytes } from './browser-workspace-fixture.mjs';
+import { readPageSource } from './source-pages.mjs';
 import { readAdminAppSource } from './test-utils.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -9,9 +11,9 @@ import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 
 const root = new URL('../', import.meta.url);
-const html = readFileSync(new URL('admin.html', root), 'utf8');
-const src = readAdminAppSource(html);
-const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+const html = await readPageSource('admin.html');
+const src = readAdminAppSource();
+
 
 function harness(options = {}) {
   const events = [], requests = [];
@@ -80,27 +82,28 @@ test('live and legacy rows dedupe by upload ID; active/uncertain results never s
   assert.equal(app.transferActiveCount,1);
 });
 
-test('only local lifecycle changes announce; sync, read-only history and progress ticks are silent', async () => {
-  const {app,emit,events}=harness();
-  app.subscribeTransfers();
+test('only local lifecycle changes announce; sync, read-only history and progress ticks are silent', t => {
+  const {app,emit,events,flushBatch}=notificationHarness(t);
   const r = row('mock.txt','running');
   emit([r],{type:'sync',local:false,row:r}); emit([r],{type:'update',local:true,row:r});
   assert.equal(app._transferNoteDelay,undefined);
   emit([r],{type:'begin',local:true,row:r});
-  await wait(150);
+  flushBatch();
   assert.match(app.transferNotice,/下载已开始：mock.txt/);
   emit([r],{type:'finish',local:true,row:{...r,status:'handed-off'}});
-  await wait(150);
+  flushBatch();
   assert.equal(app.transferNotice,'下载已交给浏览器：mock.txt');
   assert.equal(app.transferUnseen,true);
   assert.equal(app.activeSection,'files');
   app.activeSection='transfers';
   app.onSectionEnter('transfers');
+  assert.equal(app.transferNotice,'下载已交给浏览器：mock.txt', 'before admission the transfer view is not initialized');
+  app.fileWorkspaceAuth='ready';
+  app.onSectionEnter('transfers');
   assert.equal(app.transferNotice,'');
   assert.equal(app.transferUnseen,false);
   app.runTransferAction('cancel','id');
   assert.ok(events.some(([action,id])=>action==='cancel' && id==='id'));
-  app._unsubscribeTransfers();
 });
 
 function notificationHarness(t) {
@@ -176,7 +179,10 @@ for (const [width, dark] of [[320, true], [1440, false]]) {
     await page.route('**/*', async route => {
       const url = new URL(route.request().url()), path = url.pathname;
       if (url.origin !== origin) return route.abort();
-      if (path === '/admin/transfers') return route.fulfill({contentType:'text/html', body:html});
+      const doc = workspaceFixtureFile(path);
+      if (['/index.html','/admin.html','/upload.html'].includes(doc)) return route.fulfill({
+        contentType:'text/html', body:historicDocumentBytes(doc) ?? readFileSync(new URL('.'+doc,root),'utf8'),
+      });
       if (path === '/api/auth/check') return route.fulfill({json:{authenticated:true, authRequired:true}});
       if (path.startsWith('/api/')) return route.fulfill({json:{success:true, keys:[], folders:[]}});
       if (path.startsWith('/assets/')) {
@@ -254,7 +260,7 @@ test('file/folder moves report provider-confirmed results: partial counts, no ph
   assert.equal(events.filter(e=>e[0]==='finish').length,3);
 });
 
-for (const [width, mode] of [[380, 'list'], [1180, 'grid']]) {
+for (const [width, mode] of [[320, 'list'], [380, 'list'], [1180, 'grid']]) {
   test(`browser: admin ${mode}, trash, upload queue and transfer rows distinguish file formats at ${width}px`, {
     skip: !process.env.KVAULT_FIRST_PAINT_BROWSER, timeout:60_000,
   }, async t => {
@@ -264,7 +270,13 @@ for (const [width, mode] of [[380, 'list'], [1180, 'grid']]) {
     t.after(() => browser.close());
     const page = await browser.newPage({viewport:{width,height:820}, hasTouch:width<400,
       colorScheme:width<400?'dark':'light'});
-    const origin = 'http://127.0.0.1:49224', errors = [];
+    const origin = 'http://127.0.0.1:49224', errors = [], trashWrites = [];
+    const trashRows = [
+      {kind:'folder',id:'d1',name:'已删除目录.pdf'},
+      {kind:'file',id:'f1',name:'归档.tar.gz',size:8,storage:'telegram',folderPath:'资料/原目录',trashedAt:1734083910000},
+      {kind:'folder',id:'d2',name:'处理中目录',processing:true,operation:'trash'},
+      {kind:'file',id:'f2',name:'待继续删除.txt',purging:true},
+    ];
     const fixtures = [['资料.ZIP','archive'], ['报告.pdf','pdf'], ['README','file']];
     const files = fixtures.map(([name], i) => ({name:'r2:format-' + i,
       metadata:{fileName:name,fileSize:8,storageType:'r2',TimeStamp:i + 1}}));
@@ -276,14 +288,24 @@ for (const [width, mode] of [[380, 'list'], [1180, 'grid']]) {
     await page.route('**/*', async route => {
       const {origin:where,pathname:path} = new URL(route.request().url());
       if (where !== origin) return route.abort();
-      if (/^\/admin\/(files|trash|transfers)$/.test(path)) return route.fulfill({contentType:'text/html',body:html});
+      const doc = workspaceFixtureFile(path);
+      if (['/index.html','/admin.html','/upload.html'].includes(doc)) return route.fulfill({
+        contentType:'text/html', body:historicDocumentBytes(doc) ?? readFileSync(new URL('.'+doc,root),'utf8'),
+      });
       if (path === '/api/auth/check') return route.fulfill({json:{authenticated:true,authRequired:true}});
       if (path === '/api/admin/d1-upgrade') return route.fulfill({json:{phase:'ready'}});
       if (path === '/api/manage/list') return route.fulfill({json:{keys:files,after:null}});
       if (path === '/api/manage/folders') return route.fulfill({json:{folders:[{path:'目录.pdf'}]}});
-      if (path === '/api/manage/trash') return route.fulfill({json:{success:true, entries:[
-        {kind:'folder',id:'d1',name:'已删除目录.pdf'}, {kind:'file',id:'f1',name:'归档.tar.gz',size:8},
-      ]}});
+      if (path === '/api/manage/trash') {
+        if (route.request().method() === 'POST') {
+          const body = route.request().postDataJSON();
+          trashWrites.push(body);
+          const matching = trashRows.findIndex(item => item.id === body.id);
+          if (matching >= 0 && body.action === 'restore') trashRows.splice(matching, 1);
+          return route.fulfill({json:{success:true}});
+        }
+        return route.fulfill({json:{success:true, entries:trashRows}});
+      }
       if (path === '/api/manage/upload/options') return route.fulfill({json:{options:[
         {id:'r2',label:'R2',maxBytes:1024,directThreshold:1024},
       ]}});
@@ -326,6 +348,64 @@ for (const [width, mode] of [[380, 'list'], [1180, 'grid']]) {
     const trash = page.getByRole('list',{name:'已删除项目'});
     await mask(trash.getByRole('listitem').filter({hasText:'已删除目录.pdf'}),'folder');
     await mask(trash.getByRole('listitem').filter({hasText:'归档.tar.gz'}),'archive');
+    const archive = trash.getByRole('listitem').filter({hasText:'归档.tar.gz'});
+    const styled = await trash.evaluate(el => {
+      const [first, second] = el.children;
+      const style = getComputedStyle(second), surface = getComputedStyle(el.parentElement);
+      return { shared: el.classList.contains('vault-list') && first.classList.contains('vault-row'),
+        divider: style.borderTopWidth, surface: surface.backgroundColor, row: style.backgroundColor,
+        height: second.getBoundingClientRect().height };
+    });
+    assert.equal(styled.shared, true, 'reuse the file list shell and rows');
+    assert.equal(styled.divider, '1px');
+    assert.equal(styled.row, 'rgba(0, 0, 0, 0)');
+    assert.notEqual(styled.surface, styled.row);
+    assert.ok(styled.height <= 104);
+    const leading = await archive.evaluate(el => {
+      const row = el.getBoundingClientRect(), title = el.querySelector('.row-name').getBoundingClientRect();
+      const check = el.querySelector('.trash-row-check').getBoundingClientRect();
+      const icon = el.querySelector('.row-thumb').getBoundingClientRect();
+      return { titleStart: title.left - row.left, nameWidth: title.width,
+        target: [check.width, check.height], inRow: check.left >= row.left, clearOfIcon: check.right <= icon.left + 1 };
+    });
+    assert.ok(leading.titleStart <= 80, 'the checkbox and icon should not take a third of a narrow row');
+    assert.ok(leading.nameWidth >= 140);
+    assert.ok(leading.target.every(size => size >= 44) && leading.inRow && leading.clearOfIcon);
+
+    assert.match(await archive.textContent(), /资料\/原目录.*Telegram/s);
+    await archive.getByRole('checkbox', {name:'选择 归档.tar.gz'}).check();
+    assert.match(await archive.getAttribute('class'), /\bselected\b/);
+    const batch = page.getByRole('group', {name:'批量操作'});
+    await batch.getByRole('button', {name:'恢复', exact:true}).waitFor();
+    await archive.getByRole('checkbox', {name:'选择 归档.tar.gz'}).uncheck();
+
+    const archiveAction = archive.getByRole('button', {name:'归档.tar.gz的更多操作'});
+    const box = await archiveAction.boundingBox();
+    assert.ok(box.width >= 44 && box.height >= 44 && box.x + box.width <= width);
+    await archiveAction.click();
+    const actions = page.getByRole('dialog', {name:'归档.tar.gz的操作'});
+    await actions.getByRole('menuitem', {name:'彻底删除', exact:true}).click();
+    const confirm = page.locator('.dialog-overlay').filter({hasText:'删除后无法从回收站恢复'});
+    assert.match(await confirm.textContent(), /Telegram 文件会先尝试删除频道消息/);
+    await confirm.getByRole('button', {name:'取消', exact:true}).click();
+    assert.deepEqual(trashWrites, [], 'opening and cancelling do not change storage');
+
+    await trash.getByRole('button', {name:'处理中目录的更多操作'}).click();
+    await page.getByRole('dialog', {name:'处理中目录的操作'}).getByRole('menuitem', {name:'继续回收'}).waitFor();
+    await page.keyboard.press('Escape');
+    await page.getByRole('dialog', {name:'处理中目录的操作'}).waitFor({state:'hidden'});
+    await trash.getByRole('button', {name:'待继续删除.txt的更多操作'}).click();
+    const pending = page.getByRole('dialog', {name:'待继续删除.txt的操作'});
+    assert.equal(await pending.getByRole('menuitem', {name:'恢复',exact:true}).isDisabled(), true);
+    await pending.getByRole('menuitem', {name:'继续删除'}).waitFor();
+    await page.keyboard.press('Escape');
+    await pending.waitFor({state:'hidden'});
+
+    await archiveAction.click();
+    await actions.getByRole('menuitem', {name:'恢复', exact:true}).click();
+    await archive.waitFor({state:'hidden'});
+    assert.deepEqual(trashWrites, [{action:'restore', kind:'file', id:'f1', trashedAt:1734083910000}]);
+
     await page.locator('[data-dock-slot="3"]').click();
     await page.evaluate(() => {
       const c=window.KVaultTransferCenter;
@@ -379,7 +459,7 @@ function hasRenderedIcon(row) {
   });
 }
 
-const mime={'.js':'text/javascript','.css':'text/css','.woff2':'font/woff2','.svg':'image/svg+xml','.png':'image/png','.ico':'image/x-icon'};
+const mime={'.js':'text/javascript','.mjs':'text/javascript','.css':'text/css','.woff2':'font/woff2','.svg':'image/svg+xml','.png':'image/png','.ico':'image/x-icon'};
 for (const [name,width,height,dark] of [['narrow',360,740,true],['desktop',1100,700,false]]) {
   test(`browser: admin ${name} download feedback, Transfers navigation and upload task icons`, {
     skip: !process.env.KVAULT_FIRST_PAINT_BROWSER, timeout:60_000,
@@ -399,7 +479,10 @@ for (const [name,width,height,dark] of [['narrow',360,740,true],['desktop',1100,
     await page.route('**/*', async route=>{
       const u=new URL(route.request().url()), path=u.pathname;
       if (u.origin!==origin) return route.abort();
-      if (/^\/admin\/(files|transfers)$/.test(path)) return route.fulfill({contentType:'text/html',body:html});
+      const doc = workspaceFixtureFile(path);
+      if (['/index.html','/admin.html','/upload.html'].includes(doc)) return route.fulfill({
+        contentType:'text/html', body:historicDocumentBytes(doc) ?? readFileSync(new URL('.'+doc,root),'utf8'),
+      });
       if (path==='/api/auth/check') return route.fulfill({json:{authenticated:true,authRequired:true}});
       if (path==='/api/manage/list') return route.fulfill({json:{keys:files,after:null}});
       if (path==='/api/manage/folders') return route.fulfill({json:{folders:[]}});

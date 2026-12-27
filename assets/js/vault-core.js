@@ -1,3 +1,5 @@
+// @ts-check
+/// <reference path="../../types/vault-browser.d.ts" />
 /*!
  * vault-core.js —— 密码库（vault.html）的纯逻辑层
  *
@@ -14,7 +16,7 @@
  *     调用方应先 isWebCryptoAvailable() 判断，不可用时给出阻断提示。
  *   - 不使用任何外部依赖（CSP 只允许 'self'，且项目坚持零运行时依赖）。
  */
-(function (global) {
+(function (/** @type {typeof globalThis & {VaultEnvelope?: VaultBrowserEnvelopeVerifier, VaultWordlist?: {words: string[] | string}}} */ global) {
   "use strict";
 
   /* ================================================================== *
@@ -29,7 +31,7 @@
     return !!(global.crypto && global.crypto.subtle && typeof global.crypto.subtle.importKey === "function");
   }
 
-  /** 加密安全随机字节 */
+  /** 加密安全随机字节 @param {number} length @returns {Uint8Array<ArrayBuffer>} */
   function randomBytes(length) {
     var n = Math.max(0, Number(length) || 0);
     var bytes = new Uint8Array(n);
@@ -69,6 +71,7 @@
    * 字节 -> base64。
    * **必须分块**：String.fromCharCode.apply 一次传超大数组会超出调用栈上限
    * （密码库整库序列化后可能上百 KB），因此按 32KB 切片喂入。
+   * @param {Uint8Array | ArrayBuffer} bytes @returns {string}
    */
   function b64encode(bytes) {
     var arr = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
@@ -80,7 +83,7 @@
     return global.btoa(parts);
   }
 
-  /** base64 -> 字节 */
+  /** base64 -> 字节 @param {string} str @returns {Uint8Array<ArrayBuffer>} */
   function b64decode(str) {
     var bin = global.atob(String(str || ""));
     var len = bin.length;
@@ -101,6 +104,7 @@
 
   var enc = new TextEncoder();
 
+  /** @param {string} password @param {Uint8Array<ArrayBuffer>} saltBytes @param {number} [iterations] @returns {Promise<CryptoKey>} */
   function deriveKey(password, saltBytes, iterations) {
     if (!isWebCryptoAvailable()) return Promise.reject(new Error("当前环境不支持 Web Crypto，无法加密。"));
     var iters = Math.max(1, Math.floor(Number(iterations) || KDF_ITERATIONS));
@@ -121,18 +125,22 @@
 
   /**
    * 用已有密钥加密整个 vault 文档，产出信封。
-   * @param {object} doc     明文 VaultDoc
+   * @param {VaultPlainInput} doc     明文 VaultDoc
    * @param {CryptoKey} key  派生密钥
-   * @param {{iterations:number, salt:Uint8Array}} kdf  KDF 参数（写进信封，非敏感）
+   * @param {VaultMemoryKdf} kdf  KDF 参数（写进信封，非敏感）
+   * @param {VaultEnvelopeContext} [context]
+   * @returns {Promise<VaultWrittenEnvelope>}
    */
   async function encryptVault(doc, key, kdf, context) {
     var iv = randomBytes(IV_BYTES);
     var plaintext = enc.encode(JSON.stringify(doc));
+    /** @type {Omit<VaultEnvelopeData, "ct"> & {ct?: string}} */
     var envelope = {
       v: context ? 2 : 1,
       kdf: { name: "PBKDF2", hash: "SHA-256", iterations: kdf.iterations, salt: b64encode(kdf.salt) },
       enc: { name: "AES-GCM", iv: b64encode(iv), tagLength: 128 },
     };
+    /** @type {AesGcmParams} */
     var params = { name: "AES-GCM", iv: iv, tagLength: 128 };
     if (context) {
       envelope.context = context;
@@ -146,19 +154,24 @@
     try {
       envelope.ct = b64encode(new Uint8Array(await global.crypto.subtle.encrypt(params, key, plaintext)));
       if (context && !global.VaultEnvelope.validate(envelope)) throw new Error("密码库超过信封容量或参数无效。");
-      return envelope;
+      // The ciphertext was assigned immediately above; aad deliberately runs before that assignment.
+      return /** @type {VaultWrittenEnvelope} */ (envelope);
     } finally {
       plaintext.fill(0);
     }
   }
 
-  /** 解密信封 -> 明文 VaultDoc。密码错误与密文损坏同会抛 OperationError。 */
+  /** 解密信封 -> 明文 VaultDoc。密码错误与密文损坏同会抛 OperationError。
+   * @param {unknown} envelope @param {CryptoKey} key
+   * @returns {Promise<VaultDecodedDocument>} 仅验证三个集合为数组，不验证每一条内容。
+   */
   function decryptVault(envelope, key) {
     if (!global.VaultEnvelope.validate(envelope)) {
       return Promise.reject(new Error("密码库格式不受支持或已损坏。"));
     }
     var iv = b64decode(envelope.enc.iv);
     var ct = b64decode(envelope.ct);
+    /** @type {AesGcmParams} */
     var params = { name: "AES-GCM", iv: iv, tagLength: 128 };
     if (envelope.v === 2) params.additionalData = global.VaultEnvelope.aad(envelope);
     return global.crypto.subtle.decrypt(params, key, ct).then(function (plainBuf) {
@@ -176,6 +189,8 @@
   /**
    * 解锁：主密码 + 信封 -> { key, kdf, doc }。
    * 抛错即「主密码错误或数据已损坏」（AES-GCM 无法区分二者）。
+   * @param {string} password @param {unknown} envelope
+   * @returns {Promise<VaultUnlockedKey & {doc: VaultDecodedDocument}>}
    */
   async function openVault(password, envelope) {
     if (!global.VaultEnvelope.validate(envelope)) throw new Error("密码库信封无效。");
@@ -190,7 +205,11 @@
 
   /**
    * 首次封库：生成新盐、派生新密钥并加密。
-   * @returns {Promise<{key, kdf, envelope}>}
+   * @param {VaultPlainInput} doc
+   * @param {string} password
+   * @param {number} [iterations]
+   * @param {VaultEnvelopeContext} [context]
+   * @returns {Promise<VaultSeal>}
    */
   function sealVault(doc, password, iterations, context) {
     var iters = Math.max(1, Math.floor(Number(iterations) || KDF_ITERATIONS));
@@ -283,9 +302,9 @@
   /**
    * 计算当前 TOTP 验证码。
    * @param {string} secretInput  base32 密钥或 otpauth URI
-   * @param {object} [opts]       { digits, period, algorithm }
+   * @param {Partial<VaultTotpConfig>} [opts]  显式配置覆盖。
    * @param {number} [timeMs]     指定时间（毫秒），默认 Date.now()
-   * @returns {Promise<{code, secondsLeft, period, config}>}
+   * @returns {Promise<VaultTotpResult>}
    */
   function calcTotpNow(secretInput, opts, timeMs) {
     var base = parseTotpConfig(secretInput);
@@ -536,7 +555,8 @@
   /**
    * 扫描登录类条目：标记弱密码与重复使用。
    * 用 SHA-1 摘要分组做重复检测，避免在结果里以明文参与比较。
-   * @returns {Promise<{checked, weak, reused, results}>}
+   * @param {VaultPasswordEntry[]} items
+   * @returns {Promise<VaultPasswordReport>}
    */
   function analyzePasswords(items) {
     var logins = (items || []).filter(function (it) {

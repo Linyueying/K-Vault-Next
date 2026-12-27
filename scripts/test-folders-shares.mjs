@@ -40,6 +40,8 @@ import {
   listAllRecords,
 } from '../functions/utils/file-record.js';
 import { makeMigratedEnv } from './test-utils.mjs';
+import { onRequest as shareList } from '../functions/api/manage/shares.js';
+import { invalidateFileList } from '../functions/utils/file-list.js';
 
 let pass = 0;
 let fail = 0;
@@ -211,6 +213,92 @@ async function main() {
     check('文件夹标记不在列', !ids.includes('folder:x'));
     const s4 = res.files.find((f) => f.name === 'r2:s4.png');
     check('历史计数不再返回', !('shareDownloadCount' in s4.metadata));
+  }
+
+  // ==========================================================================
+  console.log('[F2] 权威 D1 分享列表的读取回执');
+  {
+    const env = makeEnv();
+    env.KVAULT_REQUIRE_D1 = '1';
+    let scans = 0, fault = '';
+    env.img_url = {
+      async get(){return null},
+      async list(){
+        scans++;
+        return {list_complete:true,keys:[{name:'r2:stale-share',metadata:{
+          fileName:'stale.txt',TimeStamp:1,storageType:'r2',shareSlug:'stale-share',
+        }}]};
+      },
+    };
+    const now = Date.now();
+    for (const row of [
+      {id:'slug',kv_key:'r2:slug.txt',file_name:'slug.txt',uploaded_at:40,share_slug:'fixture-slug'},
+      {id:'password',kv_key:'r2:password.txt',file_name:'password.txt',uploaded_at:30,share_password_hash:'synthetic-hash'},
+      {id:'expiry',kv_key:'r2:expiry.txt',file_name:'expiry.txt',uploaded_at:20,share_expires_at:now-86400000},
+      {id:'quota',kv_key:null,file_name:'quota.txt',uploaded_at:10,share_max_downloads:7},
+      {id:'not-shared',kv_key:'r2:plain.txt',share_download_count:9},
+      {id:'trashed-share',kv_key:'r2:trashed.txt',share_slug:'trashed-fixture'},
+      {id:'folder:marked',kv_key:'folder:marked',is_folder:1,storage:'folder',folder_path:'marked',share_slug:'folder-fixture'},
+    ]) rawInsert(env,row);
+    env._db.prepare("UPDATE files SET trashed_at=88 WHERE id='trashed-share'").run();
+    const prepare=env.DB.prepare;
+    env.DB.prepare=sql=>{
+      if (!/SELECT \* FROM files/i.test(sql) || !/share_slug IS NOT NULL/.test(sql)) return prepare(sql);
+      if(fault==='throw') throw Error('fixture D1 shares read unavailable');
+      const stmt=prepare(sql);
+      return {...stmt,async all(){
+        const actual=await stmt.all();
+        if(fault==='false') return {success:false,results:[]};
+        if(fault==='missing') return {results:actual.results};
+        if(fault==='wrongSuccess') return {...actual,success:'true'};
+        if(fault==='badResults') return {success:true,results:null};
+        if(fault==='badRow') return {success:true,results:[{...actual.results[0],id:null,file_size:'garbage'}]};
+        if(fault==='duplicateRow') return {success:true,results:[actual.results[0],actual.results[0]]};
+        if(fault==='outOfScope') return {success:true,results:[{...actual.results[0],trashed_at:1}]};
+        if(fault==='notShared') return {success:true,results:[{...actual.results[0],share_slug:null,share_password_hash:null,share_expires_at:null,share_max_downloads:0}]};
+        return actual;
+      }};
+    };
+    const request=(e=env,query='')=>shareList({env:e,request:new Request('https://fixture.invalid/api/manage/shares'+query)});
+    const good=await request(), body=await good.json();
+    check('真实D1分享列表保留 slug/密码/过期/历史配额及原排序，排除回收普通文件标记',
+      good.status===200&&body.success&&body.source==='d1'&&body.count===4&&
+      body.shares.map(s=>s.kvKey).join(',')==='r2:slug.txt,r2:password.txt,r2:expiry.txt,quota'&&
+      body.stats.total===4&&body.stats.active===3&&body.stats.expired===1&&body.stats.passwordProtected===1);
+    check('分享 URL、密码/有效期及 includeStats 参数不变且不暴露哈希',
+      body.shares[0].sharePath==='/s/fixture-slug'&&body.shares[1].passwordProtected===true&&
+      !Object.hasOwn(body.shares[1],'sharePasswordHash')&&body.shares[2].expired===true&&
+      !Object.hasOwn(await (await request(env,'?includeStats=0')).json(),'stats'));
+    for(fault of ['throw','false','missing','wrongSuccess','badResults','badRow','duplicateRow','outOfScope','notShared']){
+      invalidateFileList();
+      const response=await request(), failure=await response.json();
+      check('D1 '+fault+'：权威查询失败503且不返回假成功、列表或统计',
+        response.status===503&&response.headers.get('Cache-Control')?.includes('no-store')&&
+        failure.success===false&&failure.code==='D1_UNAVAILABLE'&&
+        !Object.hasOwn(failure,'shares')&&!Object.hasOwn(failure,'stats'));
+    }
+    fault='';
+    const missing=await request({img_url:env.img_url,KVAULT_REQUIRE_D1:'1'});
+    check('已要求D1但绑定缺失：503无KV回落',missing.status===503);
+    const unhealthy=await request({...env,KVAULT_REQUIRE_D1:undefined,img_url:{...env.img_url,async get(){throw Error('fixture authority unavailable')}}});
+    check('权威标记不可读：503无KV回落',unhealthy.status===503);
+    const markerEnv={...env,KVAULT_REQUIRE_D1:undefined,img_url:{...env.img_url,async get(key){
+      return key==='config:d1-authority'?{databaseId:'fixture-authority',activatedAt:1}:null;
+    }}};
+    const markerGood=await request(markerEnv);
+    fault='false';
+    const markerBad=await request(markerEnv);
+    fault='';
+    check('仅由正式权威标记激活的D1同样区分真实4条与失败伪空',
+      markerGood.status===200&&(await markerGood.json()).count===4&&markerBad.status===503);
+    check('权威路径或权威故障始终零KV扫描',scans===0,String(scans));
+    const emptyEnv={...makeEnv(),KVAULT_REQUIRE_D1:'1',img_url:env.img_url};
+    const empty=await request(emptyEnv), emptyBody=await empty.json();
+    check('明确成功的空D1分享列表才返回真实0',empty.status===200&&emptyBody.count===0&&emptyBody.stats.total===0);
+    invalidateFileList();
+    const legacy=await request({img_url:env.img_url}), legacyBody=await legacy.json();
+    check('未接管迁移兼容期仍可读取旧分享',legacy.status===200&&legacyBody.count===1&&
+      legacyBody.shares[0].shareSlug==='stale-share'&&scans===1);
   }
 
   // ==========================================================================

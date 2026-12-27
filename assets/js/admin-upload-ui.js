@@ -1,3 +1,4 @@
+// @ts-check
 /* The in-place admin queue owns only UI state. The upload engine owns
    node discovery, authorization, transfer retries and storage receipts. */
 (function (scope) {
@@ -48,12 +49,19 @@
     return { files, skipped };
   }
 
-  scope.KVaultAdminUpload = {
+  const fragment = {
     data() {
       return { adminUpload: blankUpload() };
     },
 
     computed: {
+      // Reopening an existing live queue never changes its original destination.
+      adminUploadWaitsForLocation() { return !this.adminUpload.busy && !!this.fileUploadRouteState; },
+      adminUploadLocationHint() {
+        if (!this.adminUploadWaitsForLocation) return '上传到当前目录';
+        if (this.fileUploadRouteState === 'missing') return '未找到上传目标，请选择目录或刷新';
+        return this.fileUploadRouteState === 'failed' ? '暂时无法定位上传目录，请刷新文件列表' : '正在定位上传目录';
+      },
       adminUploadTarget() {
         return this.adminUpload.targets.find(node => node.id === this.adminUpload.storage);
       },
@@ -79,7 +87,7 @@
 
     methods: {
       adminUploadBlocked() {
-        return this.activeSection !== 'files' || !!this.drag?.ids?.length || !!this.drag?.folderPath ||
+        return this.activeSection !== 'files' || this.adminUploadWaitsForLocation || !!this.drag?.ids?.length || !!this.drag?.folderPath ||
           !!this.dialog?.visible || this.moveVisible || this.bundleVisible || this.qrVisible ||
           !!document.querySelector('dialog[open]');
       },
@@ -189,7 +197,7 @@
         const controller = new AbortController();
         this._adminUploadOptionsController = controller;
         try {
-          if (!this._adminUploader) this._adminUploader = scope.KVaultUploadEngine.createAdminFilesUploader();
+          if (!this._adminUploader) this._adminUploader = /** @type {Window & ClassicAdminExtensions} */ (scope).KVaultUploadEngine.createAdminFilesUploader();
           const targets = await this._adminUploader.getOptions({ signal: controller.signal });
           if (controller.signal.aborted || this.adminUpload !== upload) return;
           if (!Array.isArray(targets)) throw new Error('无效的存储节点列表');
@@ -447,7 +455,16 @@
           if (upload.pageDrag) upload.pageDrag = event.relatedTarget ? Math.max(0, upload.pageDrag - 1) : 0;
           return;
         }
-        if (this.adminUploadBlocked() || !isFileDrag(event.dataTransfer)) return;
+        if (!isFileDrag(event.dataTransfer)) return;
+        if (this.activeSection === 'files' && this.adminUploadWaitsForLocation) {
+          // Don't let a blocked drop navigate the browser to the local file either.
+          event.preventDefault();
+          event.stopPropagation();
+          event.dataTransfer.dropEffect = 'none';
+          upload.pageDrag = 0;
+          return;
+        }
+        if (this.adminUploadBlocked()) return;
         event.preventDefault();
         event.stopPropagation();
         if (this.fileOperationDialogClosing(this.$refs.adminUploadDialog)) return;
@@ -523,4 +540,7 @@
       scope.removeEventListener('dragend', this.resetAdminUploadDrag);
     },
   };
+scope.KVaultAdminUpload = fragment;
+// TypeScript imports the real fragment through the Node test entry; the browser uses its existing binding.
+if (typeof module === "object" && module?.exports) module.exports = fragment;
 })(window);

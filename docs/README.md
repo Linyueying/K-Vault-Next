@@ -13,13 +13,14 @@ K-Vault-Next 的完整文档索引，按使用场景快速定位：
 | 核对存储后端分片、Range、上传流、续传与清理能力 | [七种存储后端的能力契约](reference/storage-capabilities.md) |
 | 迁移或上线 Cloudflare D1 数据库 | [`guides/d1-migration-checklist.md`](guides/d1-migration-checklist.md) |
 | 了解系统整体架构与目录说明 | [`reference/architecture.md`](reference/architecture.md) |
-| 确认模块边界、开发约束和验收标准 | [架构设计规范](../架构设计规范.md) |
+| 确认模块边界、开发约束和验收标准 | [架构设计规范](../architecture-design-spec.md) |
 | 定位架构检查失败或缩减遗留基线 | [架构守卫](reference/architecture-guard.md) |
 | 接入 REST API v1 / MCP Agent / CLI | [`reference/agent-integration.md`](reference/agent-integration.md) + [`reference/openapi.yaml`](reference/openapi.yaml) |
 | 验收上传、核对未知回执或演练版本回退 | [上传验收与回退手册](guides/upload-acceptance.md) |
 | 运行存储后端集成探针，区分本地替身和真实验收 | [存储后端集成验证](guides/provider-integration.md) |
 | 了解大文件分片、配额与缓存机制 | [`reference/upload-download-optimization.md`](reference/upload-download-optimization.md) |
 | 同条件复测列表、首字节、后台 LCP 与传输内存 | [本地性能基线与资源预算](reference/performance-budget.md) |
+| 查找在线预览支持的文件类型和限制 | [文件在线预览](guides/file-preview.md) |
 | 修改界面、查找现有组件与验收交互 | [前端设计规范](../design.md) |
 | 本地开发、运行校验与参与贡献 | [`development.md`](development.md) + [`scripts/verify/README.md`](../scripts/verify/README.md) |
 

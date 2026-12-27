@@ -177,8 +177,7 @@ export async function onRequestPut(context) {
       if (body.confirm !== 'recreate') throw requestError(400, 'VAULT_CONFIRM', '请明确确认重建。');
       await requireVaultStepUp(context, 'recreate', body.expectedRevision);
     }
-    // vault-store.js 尚未注解：tsc 从解构推断 putVaultRecord 的参数类型时
-    // 会丢掉无默认值的 envelope 字段。先抽成带真实形状的变量再传（调用点不变）。
+    // envelope 仍是未经验证的请求数据；存储层先校验共享协议，再执行 CAS。
     /** @type {{vaultKey: string, envelope: unknown, expectedRevision: number, deviceId: string, recreate: boolean}} */
     const putOptions = {
       vaultKey: DEFAULT_VAULT_KEY,

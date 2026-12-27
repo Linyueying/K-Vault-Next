@@ -1,0 +1,185 @@
+{
+  "_type": "https://in-toto.io/Statement/v1",
+  "subject": [
+    {
+      "name": "bsdcat-core.js",
+      "digest": {
+        "sha256": "39800ba4e9f35079db2d3c32564b6740ba0d77212821096766a60ec9d91ddf3e"
+      }
+    },
+    {
+      "name": "bsdcat-core.js.gz",
+      "digest": {
+        "sha256": "09f79ffe1c28a3a867f2daa529805bda1535299033a972bae51a14a592f76481"
+      }
+    },
+    {
+      "name": "bsdcat-core.wasm",
+      "digest": {
+        "sha256": "8e5b3b91d393970bc97a13d073416322c2f4c344f7d16ab438ad5e82fc9a67fa"
+      }
+    },
+    {
+      "name": "bsdcat-core.wasm.gz",
+      "digest": {
+        "sha256": "0549e1298d65ef34e746f6b4ff8cb30f62ddcaff973ebdd3ab63916e1c1d7a9c"
+      }
+    },
+    {
+      "name": "bsdcpio-core.js",
+      "digest": {
+        "sha256": "585dba59e8158683260db1bf1cfa14f581bee5e98e1a01309a20bfa1295c9ccc"
+      }
+    },
+    {
+      "name": "bsdcpio-core.js.gz",
+      "digest": {
+        "sha256": "8e821cbb29fb74e57463cd94a20e5d6c1b1e686ed57708aa45c81f0dd971915f"
+      }
+    },
+    {
+      "name": "bsdcpio-core.wasm",
+      "digest": {
+        "sha256": "96cf8c99cee61e25c391f2e31f0b77b1239b7140cffd2b8153d849804a6dd6e6"
+      }
+    },
+    {
+      "name": "bsdcpio-core.wasm.gz",
+      "digest": {
+        "sha256": "865490074cd2ed9a38ee10c7ed6a52c7d8638f4d524b6ae0a229bc539be8f7b1"
+      }
+    },
+    {
+      "name": "bsdtar-core.js",
+      "digest": {
+        "sha256": "b861f78fba222d268b46b1ff4eb02bc7295e80fc1bd8fc8ba05d525371481481"
+      }
+    },
+    {
+      "name": "bsdtar-core.js.gz",
+      "digest": {
+        "sha256": "240937a28b35af06eed30cd08d55d22ece5f6475f9eacc74fa49234ddf915f40"
+      }
+    },
+    {
+      "name": "bsdtar-core.wasm",
+      "digest": {
+        "sha256": "99d06128a194654ae21bd87762c634bb36ef99ab37fa84e0abbbb635a55a899c"
+      }
+    },
+    {
+      "name": "bsdtar-core.wasm.gz",
+      "digest": {
+        "sha256": "22d27c7e067032ba0a0f04ed9d6689a67e2dab6303312ecd14dd1e1f360ddfc0"
+      }
+    },
+    {
+      "name": "bsdunzip-core.js",
+      "digest": {
+        "sha256": "d718d1c6f0dd76eaf4fb60db5824996fb097ff63b15cdd73c5e57aed93213677"
+      }
+    },
+    {
+      "name": "bsdunzip-core.js.gz",
+      "digest": {
+        "sha256": "e46eb1bd130d7cd90e8f9e8df34c1f17340194e9bd017f0af271a151a6b4b139"
+      }
+    },
+    {
+      "name": "bsdunzip-core.wasm",
+      "digest": {
+        "sha256": "a4658fb12d2897954c553072282147960ca1e60865f40744bafcf6a8e79575ca"
+      }
+    },
+    {
+      "name": "bsdunzip-core.wasm.gz",
+      "digest": {
+        "sha256": "4cf240d0e3e1f0fd035476c8fba5ffe8c862bdf3751380423e2dcd1e0900bf0d"
+      }
+    }
+  ],
+  "predicateType": "https://slsa.dev/provenance/v1",
+  "predicate": {
+    "buildDefinition": {
+      "buildType": "https://github.com/ttomohisa/wasm-zoo/tree/a996300f8330118dcfc5118e71b348df352311be/builders/libarchive",
+      "externalParameters": {
+        "package": "libarchive",
+        "upstreamVersion": "3.8.11",
+        "upstreamRef": "v3.8.11",
+        "profile": "browser-full",
+        "builderVersion": "0.3.3",
+        "target": "browser",
+        "threads": false,
+        "simd": false
+      },
+      "internalParameters": {
+        "zooVersion": "0.19.0",
+        "metadataGenerator": "scripts/generate-build-metadata.mjs",
+        "browserSmokeTest": true
+      },
+      "resolvedDependencies": [
+        {
+          "uri": "https://github.com/emscripten-core/emscripten@6.0.6",
+          "digest": {
+            "sha1": "ce75e06884093bcefb86a6b8fd56a5d62a4cc245"
+          },
+          "annotations": {
+            "ref": "6.0.6",
+            "gitCommit": "ce75e06884093bcefb86a6b8fd56a5d62a4cc245"
+          }
+        },
+        {
+          "uri": "https://github.com/libarchive/libarchive@v3.8.11",
+          "digest": {
+            "sha1": "03036ffa409a2aa1c5bbad35be2202641a040fda"
+          },
+          "annotations": {
+            "ref": "v3.8.11",
+            "gitCommit": "03036ffa409a2aa1c5bbad35be2202641a040fda"
+          }
+        },
+        {
+          "uri": "pkg:docker/emscripten/emsdk@6.0.6",
+          "digest": {
+            "sha256": "be96eff5810e42c632f3f8b795388a6b596e4fb21ec28b9e1fb1bc49bb3b1eef"
+          },
+          "annotations": {
+            "image": "docker.io/emscripten/emsdk:6.0.6",
+            "digestResolution": "resolved"
+          }
+        }
+      ]
+    },
+    "runDetails": {
+      "builder": {
+        "id": "https://github.com/ttomohisa/wasm-zoo/actions"
+      },
+      "metadata": {
+        "invocationId": "https://github.com/ttomohisa/wasm-zoo/actions/runs/42488027914#attempt-1",
+        "finishedOn": "2026-11-08T14:12:55.507Z",
+        "completeness": {
+          "parameters": true,
+          "environment": true,
+          "materials": true
+        },
+        "reproducible": true
+      },
+      "byproducts": [
+        {
+          "name": "browser-smoke-test",
+          "content": {
+            "status": "passed",
+            "package": "libarchive",
+            "profile": "browser-full"
+          }
+        },
+        {
+          "name": "manifest.json",
+          "content": {
+            "schemaVersion": 1
+          }
+        }
+      ]
+    }
+  }
+}

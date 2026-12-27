@@ -11,15 +11,17 @@
  *   [7] 迁移后的库能正常读写（端到端）
  *   [8] schema_migrations 记录了全部版本
  *   [9] 每个数据层导出函数都接入了 ensureSchema（防漏改）
+ *   [15] 手动恢复用的 SQL 与运行时迁移逐份一致
  *
  * 运行：node scripts/test-schema.mjs
  */
 
 import { DatabaseSync } from 'node:sqlite';
-import { wrapAsD1 } from './test-utils.mjs';
+import { migrationFiles, wrapAsD1 } from './test-utils.mjs';
+import { isDeepStrictEqual } from 'node:util';
 import { readFileSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 
 import {
   MIGRATIONS,
@@ -47,6 +49,19 @@ let fail = 0;
 function check(label, cond, detail = '') {
   if (cond) { pass += 1; console.log(`  ✅ ${label}`); }
   else { fail += 1; console.log(`  ❌ ${label}${detail ? ` — ${detail}` : ''}`); }
+}
+
+// Compare SQL tokens, not lines: ignore generated headers, comments and layout,
+// but preserve quoted data, identifier boundaries, operators and statement order.
+const migrationSqlToken = new RegExp([
+  /--[^\n]*|\/\*[\s\S]*?(?:\*\/|$)/,
+  /[xX]?'(?:''|[^'])*'|"(?:""|[^"])*"|`(?:``|[^`])*`|\[[^\]]*\]/,
+  /0[xX][\da-fA-F_]+|(?:\d[\d_]*(?:\.[\d_]*)?|\.\d[\d_]*)(?:[eE][+-]?[\d_]+)?/,
+  /[\w$\u0080-\uFFFF]+|->>|->|<>|[!<>=]=|<<|>>|\|\||[^ \t\r\n\f]/,
+].map(part => part.source).join('|'), 'g');
+
+function migrationSqlTokens(sql) {
+  return (sql.match(migrationSqlToken) ?? []).filter(token => !token.startsWith('--') && !token.startsWith('/*'));
 }
 
 /** 全新空库。 */
@@ -251,6 +266,25 @@ async function main() {
     }
   }
 
+  console.log('[9b] D1 目录清理首次调用先完成迁移，之后使用真实事务');
+  {
+    resetSchemaCache();
+    const env = emptyEnv();
+    const { clearFolderTreeConfirmed, upsertFolderMarker } = await import('../functions/utils/metadata-d1.js');
+    const missing = await clearFolderTreeConfirmed(env, 'cold-folder', true);
+    check('目录清理冷启动先建出 files 表，不存在的目录返回404',
+      missing.status === 404 && tables(env).includes('files'));
+    const marker = await upsertFolderMarker(env, 'cold-folder');
+    check('显式目录标记写入成功', marker.ok === true);
+    env._db.prepare("INSERT INTO files(id, storage, storage_key, file_name, folder_path, uploaded_at) VALUES ('cold-file','r2','fixture-object','data.bin','cold-folder/sub',1)").run();
+    const result = await clearFolderTreeConfirmed(env, 'cold-folder', true);
+    const rows = env._db.prepare('SELECT id, folder_path, storage_key FROM files ORDER BY id').all();
+    check('实际 D1 批处理返回已确认两个变更，不影响文件载荷定位',
+      result.status === 200 && result.clearedFiles === 1 && result.deletedMarkers === 1 &&
+      rows.length === 1 && rows[0].id === 'cold-file' && rows[0].folder_path === null &&
+      rows[0].storage_key === 'fixture-object');
+  }
+
   console.log('[10] schemaStatus 只读体检');
   {
     // 10a 空库：表都不存在、迁移全缺、healthy=false
@@ -340,7 +374,7 @@ async function main() {
 
     // 11c 旧的 GET 仍不写入，只有显式、同源 JSON POST 才建表
     resetSchemaCache();
-    const fresh = emptyEnv();
+    const fresh = { ...emptyEnv(), img_url: blank.img_url };
     const oldGet = await call(fresh, '?apply=1', 'GET');
     check('[11c] 旧 GET apply 返回 405 且不写入', oldGet.status === 405 && tables(fresh).length === 0);
     const crossed = await call(fresh, '?apply=1', 'POST', {
@@ -357,6 +391,20 @@ async function main() {
       Array.isArray(c.body.migrations?.appliedNow) && c.body.migrations.appliedNow.length === MIGRATIONS.length,
       JSON.stringify(c.body.migrations));
     check('[11c] verdict 为已就绪', c.body.verdict.includes('已就绪'), c.body.verdict);
+
+    // A readable empty table is zero. A failed count/PRAGMA is unknown,
+    // not zero or a proven absent column; exercise the read-only HTTP path.
+    const partialRead = { DB: { prepare(sql) {
+      if (sql === 'PRAGMA table_info(files)' || sql === 'SELECT COUNT(*) AS n FROM files') {
+        throw new Error('fixture read unavailable');
+      }
+      return fresh.DB.prepare(sql);
+    } } };
+    const sampled = (await call(partialRead)).body.d1;
+    check('[11c] 列探测失败是 null，不是确认缺列的 false',
+      sampled.healthy === false && sampled.tables.files === true && sampled.columns['files.is_folder'] === null);
+    check('[11c] 计数不可读是 null；实际空表仍是 0',
+      sampled.counts.files === null && sampled.counts.upload_parts === 0);
 
     // 11d 方法限制
     const d = await call({}, '', 'POST');
@@ -473,7 +521,7 @@ async function main() {
     const env = { ...prior, BASIC_USER: 'schema-test', BASIC_PASS: 'synthetic-only', img_url: {
       async get() { return null; }, list() {}, put() { throw new Error('unexpected KV write'); },
     } };
-    const full = { ...emptyEnv(), BASIC_USER: env.BASIC_USER, BASIC_PASS: env.BASIC_PASS };
+    const full = { ...emptyEnv(), BASIC_USER: env.BASIC_USER, BASIC_PASS: env.BASIC_PASS, img_url: env.img_url };
     const token = await createSession(full.BASIC_USER, full, new Request('https://example.test'), { durationMs: 60_000 });
     const row = full._db.prepare('SELECT * FROM auth_sessions').get();
     const fields = Object.keys(row);
@@ -504,6 +552,62 @@ async function main() {
     check('[13] Basic 恢复入口只修表，不自动接管', apply.status === 200 && applied.d1?.healthy === true &&
       applied.upgrade?.phase === 'idle' && !old._db.prepare('SELECT 1 FROM deployment_d1_upgrade').get());
     for (const database of [full, prior, old]) database._db.close();
+  }
+
+  console.log('[14] 旧影像展来源迁移、失败重试与保留');
+  {
+    const {onRequestGet: publicShow} = await import('../functions/api/show.js');
+    const {onRequestGet: managedShow} = await import('../functions/api/manage/show.js');
+    const old = partialEnv('0038_staged_upload_sessions');
+    old._db.exec(`
+      INSERT INTO files(id,kv_key,storage,file_name,file_size,uploaded_at) VALUES('art.jpg','r2:art.jpg','r2','当前图片.jpg',128,123);
+      INSERT INTO show_entries(file_key,published_at,title,caption,tag) VALUES('r2:art.jpg',123,'名称','说明','标签');
+      INSERT INTO show_entries(file_key,published_at,title) VALUES('r2:old.jpg',122,'旧展品');
+    `);
+    let legacyReads = 0;
+    const env = {...old,img_url:{getWithMetadata:async () => {legacyReads++;return {metadata:{fileName:'旧图片.jpg'}};}}};
+    const get = () => publicShow({env,request:new Request('https://example.test/api/show')});
+    const {batch,prepare} = env.DB;
+    env.DB.prepare = sql => Object.assign(prepare(sql),{sql});
+    env.DB.batch = async list => list.some(s => s.sql?.includes('show_source_deleted')) ?
+      list.map(() => ({success:false})) : batch(list);
+    check('[14a] 生命周期规则未齐时停止展示', (await get()).status === 503 &&
+      !old._db.prepare("SELECT 1 FROM schema_migrations WHERE version='0040_show_source_lifecycle'").get());
+    env.DB.batch = batch;
+    const response = await get();
+    check('[14b] 重试可恢复，不按同键或同时间自动公开', response.status === 200 && !(await response.json()).items.length && !legacyReads);
+    const managed = await managedShow({env,request:new Request('https://example.test/api/manage/show')});
+    const {items} = await managed.json();
+    check('[14c] 管理端保留旧文案，仅提供合格 D1 候选',items.length === 2 && items.every(i => i.sourcePending && !i.src) &&
+      !items[0].candidate && items[1].candidate?.fileName === '当前图片.jpg' && items[1].title === '名称' &&
+      items[1].caption === '说明' && items[1].tag === '标签' && !legacyReads);
+    const forced = await ensureSchema(env,{force:true});
+    check('[14d] 重复迁移不重绑、不删除',forced.ok && !forced.applied.length &&
+      old._db.prepare('SELECT COUNT(*) AS n FROM show_entries WHERE source_ref IS NULL').get().n === 2 &&
+      old._db.prepare('SELECT COUNT(*) AS n FROM files').get().n === 1);
+    old._db.exec('DROP TRIGGER show_source_deleted');
+    const status = await schemaStatus(env, {counts:false});
+    check('[14e] 只恢复版本号而缺少来源触发器时停止展示', !status.healthy &&
+      status.objects.show_source_deleted === false && (await get()).status === 503 && !legacyReads);
+    old._db.close();
+  }
+
+  console.log('[15] 手动恢复 SQL 与运行时迁移清单一致');
+  {
+    const files = migrationFiles();
+    const ids = files.map(file => basename(file, '.sql'));
+    const expectedIds = MIGRATIONS.map(m => m.id);
+    check('[15a] 迁移文件和顺序与运行时一致', isDeepStrictEqual(ids, expectedIds),
+      `缺少：${expectedIds.filter(id => !ids.includes(id)).join(', ') || '无'}；` +
+      `多余：${ids.filter(id => !expectedIds.includes(id)).join(', ') || '无'}。也请核对清单顺序。`);
+    const runtime = new Map(MIGRATIONS.map(m => [m.id, m.statements]));
+    const stale = files.filter(file => {
+      const statements = runtime.get(basename(file, '.sql'));
+      return statements && !isDeepStrictEqual(migrationSqlTokens(readFileSync(file, 'utf8')),
+        migrationSqlTokens(statements.map(sql => sql + ';').join('\n')));
+    });
+    check('[15b] 每份 SQL 的语句及顺序与运行时一致', !stale.length,
+      `请运行 npm run d1:migrations 并核对：${stale.map(file => basename(file)).join(', ')}`);
   }
 
   console.log(`\n===== 结果: ${pass} 通过 / ${fail} 失败 =====`);

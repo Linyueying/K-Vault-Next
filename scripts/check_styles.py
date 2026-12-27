@@ -44,7 +44,9 @@
 import os
 import re
 import sys
+from html.parser import HTMLParser
 from check_style import with_page_styles
+from page_sources import read_page
 
 PAGES = ['index.html', 'promo.html', 'upload.html', 'admin.html', 'gallery.html', 'show.html', 'paste.html',
          'vault.html', 'share.html', 'preview.html', 'webdav.html', 'login.html']
@@ -286,6 +288,20 @@ def allowed(name, prefixes):
     return False
 
 
+class AdminInlineLayout(HTMLParser):
+    """The share URL strip is laid out inline in the admin view, independently of upload CSS."""
+    def __init__(self):
+        super().__init__()
+        self.share_url_layout = []
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        if 'share-result__url' in (attrs.get('class') or '').split():
+            self.share_url_layout.append(bool(re.search(
+                r'(?:^|;)\s*display\s*:\s*flex\s*(?:;|$)', attrs.get('style') or '')))
+
+
+
 def main():
     # 路径写错必须炸，不能静默跳过。
     #
@@ -307,12 +323,19 @@ def main():
 
     problems = {}
     for page in PAGES:
-        html = read(page)
-        if not html:
-            continue
+        html = read_page(page)
         inline = '\n'.join(STYLE_BLOCK.findall(with_page_styles(page, html)))
-        defined = set(stylesheet_classes(css_files)) | set(
+        visible_css = css_files
+        if page in ('index.html', 'admin.html', 'upload.html'):
+            visible_css = re.findall(r'<link[^>]+href="(?:/|\./)(assets/[\w./-]+\.css)(?:\?[^"]*)?"', html)
+        defined = set(stylesheet_classes(visible_css)) | set(
             STATIC_CLASS_NAME.findall(re.sub(r'/\*.*?\*/', '', inline, flags=re.S)))
+
+        if page == 'admin.html':
+            layout = AdminInlineLayout()
+            layout.feed(html)
+            if layout.share_url_layout and all(layout.share_url_layout):
+                defined.add('share-result__url')
 
         # Give opt-in product components credit only when the page actually loads their stylesheet.
         if 'href="/assets/css/product-controls.css"' in html:
@@ -322,7 +345,7 @@ def main():
         js_texts = [html]
         # 注意：字符类必须含 `/`——早年只写 [\w.-]+ 匹配不到带目录的路径
         #（如 /assets/js/index.js），会让外部脚本内容静默缺席。
-        for src in re.findall(r'<script[^>]+src="/([\w./-]+\.js)"', html):
+        for src in re.findall(r'<script[^>]+src="(?:/|\./)([\w./-]+\.js)(?:\?[^"]*)?"', html):
             js_texts.append(read(src))
         prefixes = dynamic_prefixes(*js_texts) | dynamic_prefixes(
             *[read(p) for p in SHARED_JS])
@@ -351,7 +374,7 @@ def main():
         return 1
 
     print('  [OK] %d 页模板中的类名均有样式来源（共享层 %d 个定义）'
-          % (len([p for p in PAGES if os.path.exists(p)]), len(shared)))
+          % (len(PAGES), len(shared)))
     print('\n样式完整性：全部通过')
     return 0
 

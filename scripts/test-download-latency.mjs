@@ -517,5 +517,84 @@ console.log('\n[H] 缓存写入失败/超限都不能影响下载本身');
   }
 }
 
+// ============================================================================
+console.log('\n[I] A malformed full body cannot become a successful byte-cache hit');
+{
+  const originalCaches = globalThis.caches;
+  const originalFetch = globalThis.fetch;
+  const entries = new Map();
+  let writes = 0;
+  const complete = '0123456789';
+  let body, declared, reads = 0;
+  globalThis.caches = {
+    default: {
+      async match(key) {
+        const entry = entries.get(key.url);
+        return entry && new Response(entry.body, { headers: entry.headers });
+      },
+      async put(key, response) {
+        entries.set(key.url, { body: await response.text(), headers: response.headers });
+        writes++;
+      },
+    },
+  };
+  globalThis.fetch = async (url) => {
+    if (!String(url).includes('/file/bot')) {
+      return Response.json({ ok: true, result: { file_path: 'fixture-completion.bin' } });
+    }
+    reads++;
+    // Node permits a body to finish cleanly with a conflicting declared length.
+    // Workers' downstream FixedLengthStream additionally protects the first client,
+    // but the cache tap is upstream of it and may already have published a Blob.
+    return new Response(body, { headers: declared === null ? {} : { 'Content-Length': String(declared) } });
+  };
+  try {
+    for (const [scenario, incompleteBody] of [['short', '0123'], ['long', complete + 'X'], ['unknown', null]]) {
+      const key = 'byte-cache-completion-' + scenario + '.bin';
+      const metadata = { storageType: 'telegram', telegramFileId: key, fileSize: complete.length, fileName: key };
+      const env = { TG_BOT_TOKEN: 'fixture', img_url: {
+        async get() { return null; },
+        async getWithMetadata(id) { return id === key ? { value: '', metadata } : { value: null, metadata: null }; },
+        async put() {},
+      } };
+      // Previously persisted malformed successes must not be replayed by the new writer.
+      entries.set('https://vault.test/__kvault-bytecache/v2/' + encodeURIComponent(key), {
+        body: 'BAD', headers: { 'Content-Length': '3' },
+      });
+      async function get() {
+        const jobs = [];
+        const response = await onRequest({
+          request: new Request('https://vault.test/file/' + key), params: { path: key }, env,
+          waitUntil: task => jobs.push(task),
+        });
+        const data = await response.text();
+        await Promise.all(jobs);
+        return { data, cached: response.headers.get('X-KVault-Byte-Cache') };
+      }
+      const previous = { reads, writes };
+      if (incompleteBody !== null) {
+        body = incompleteBody;
+        declared = complete.length;
+        await get();
+        check(scenario + ' upstream body is not cached', writes === previous.writes, 'cache writes=' + (writes - previous.writes));
+      }
+      body = complete;
+      declared = scenario === 'unknown' ? null : complete.length;
+      const fresh = await get();
+      check(scenario + ' recovery returns complete bytes', fresh.data === complete && fresh.cached === 'MISS',
+        fresh.cached + ': ' + fresh.data);
+      const hit = await get();
+      check(scenario + ' healthy bytes remain cacheable', hit.data === complete && hit.cached === 'HIT');
+      check(scenario + ' healthy cache writes once without extra origin GETs',
+        writes - previous.writes === 1 && reads - previous.reads === (incompleteBody === null ? 1 : 2),
+        'writes=' + (writes - previous.writes) + ', origin GETs=' + (reads - previous.reads));
+    }
+  } finally {
+    if (originalCaches === undefined) delete globalThis.caches;
+    else globalThis.caches = originalCaches;
+    globalThis.fetch = originalFetch;
+  }
+}
+
 console.log(`\n===== 结果: ${pass} 通过 / ${fail} 失败 =====`);
 if (fail > 0) process.exit(1);

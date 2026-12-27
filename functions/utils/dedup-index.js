@@ -9,8 +9,8 @@
  * **写一次 + 读一次** KV。而 KV 的免费写额度是 **1000 次/天** —— 全站最窄的
  * 一份额度。去重索引本质上是个缓存，却占着最贵的资源。
  *
- * D1 侧已经有现成的索引：`files.content_sha` 上建了唯一索引
- * （`idx_files_content_sha`），文件记录本来就要写 D1，去重信息随之落库，
+ * D1 侧使用 `files.content_sha` 的活跃文件查询索引；
+ * 同一指纹允许多个独立文件记录，查重信息随登记落库，
  * **不需要额外任何一次写**。
  *
  * ## TTL 语义怎么保住
@@ -31,6 +31,7 @@
 import { findByContentSha, isD1Enabled } from './metadata-d1.js';
 import { getRecordWithKey } from './file-record.js';
 import { normalizeFolderPath } from './file-list.js';
+import { isD1Required, requireOperationalD1 } from './d1-authority.js';
 
 /** KV 去重索引键前缀（D1 可用时不再写入，仅为兜底保留）。 */
 export const DEDUP_KEY_PREFIX = 'sha_dup:';
@@ -38,11 +39,11 @@ export const DEDUP_KEY_PREFIX = 'sha_dup:';
 /**
  * 按内容 SHA 查重。
  *
- * D1 优先，未命中回落 KV。两条路统一成同一形状返回，调用方无需分支。
+ * 显式上传查重仅接受当前已接管 D1 的确认结果；非 strict 的历史兼容查询才可回落 KV。
  *
  * @param {any} env
  * @param {string} sha - 内容 SHA-256 十六进制
- * @param {{ttlSeconds?: number, folderPath?: string}} options - 去重窗口及可选的目标目录
+ * @param {{ttlSeconds?: number, folderPath?: string, strictD1?: boolean}} options - 去重窗口及可选的目标目录；显式上传预检要求当前已接管 D1，不使用旧 KV 索引
  * @returns {Promise<null|{
  *   source: 'd1'|'kv',
  *   kvKey: string,
@@ -58,10 +59,15 @@ export async function findDuplicate(env, sha, options = {}) {
   if (!sha) return null;
 
   const ttlSeconds = Number(options.ttlSeconds) || 0;
-  const { folderPath } = options;
+  const { folderPath, strictD1 = false } = options;
 
   // ---------- 路径 A：D1 ----------
-  const hit = await findByContentSha(env, sha, { ttlSeconds });
+  // The ordinary root admission may precede a long source read/digest.
+  // Confirm fresh deployment markers and the identity of the actual bound
+  // database at the explicit preflight; never use the old authority cache
+  // or a legacy KV index to authorize a hit or a new provider write.
+  if (strictD1) await requireOperationalD1(env);
+  const hit = await findByContentSha(env, sha, { ttlSeconds, folderPath, strict: strictD1 });
   if (hit?.record?.metadata &&
       (folderPath === undefined || normalizeFolderPath(hit.record.metadata.folderPath) === folderPath)) {
     const m = hit.record.metadata;
@@ -78,10 +84,19 @@ export async function findDuplicate(env, sha, options = {}) {
     };
   }
 
-  // ---------- 路径 B：KV 兜底 ----------
-  // 两个用途：D1 未绑定（回滚态），以及迁移前写入的存量 `sha_dup:` 键。
+  if (strictD1) {
+    if (hit) throw new Error('Invalid content index candidate');
+    // An actual D1 null is the only miss accepted by the strict reader. It
+    // must not be filled by an obsolete witness even if a marker later moves.
+    return null;
+  }
+
+  // ---------- 路径 B：历史兼容查询 ----------
+  // 仅供非 strict 的旧兼容/迁移调用；不用于普通 v1 显式查重。
   if (!env?.img_url) return null;
   try {
+    // An authoritative D1 miss must not be replaced by a stale legacy receipt.
+    if (await isD1Required(env)) return null;
     const raw = await env.img_url.get(`${DEDUP_KEY_PREFIX}${sha}`, { type: 'json' });
     if (!raw || typeof raw !== 'object') return null;
     const kvKey = String(raw.publicId || raw.directId || '');

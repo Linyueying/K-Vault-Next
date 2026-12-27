@@ -1,3 +1,4 @@
+// @ts-check
 ﻿import { envValue } from './env-config.js';
 
 function normalizeBaseUrl(raw) {
@@ -79,6 +80,7 @@ export function hasWebDAVConfig(env = {}) {
 }
 
 function buildAuthHeaders(config, extra = {}) {
+  /** @type {Record<string,string>} */
   const headers = { ...extra };
   const mode = authMode(config);
   if (mode === 'bearer') {
@@ -119,6 +121,7 @@ async function fetchDav(config, method, storagePath = '', { headers = {}, body =
 }
 
 function buildAuthOverrideHeaders(config, mode, extraHeaders = {}) {
+  /** @type {Record<string,string>} */
   const headers = { ...extraHeaders };
   if (mode === 'bearer' && hasBearerAuth(config)) {
     headers.Authorization = `Bearer ${config.bearerToken}`;
@@ -338,6 +341,7 @@ export async function getWebDAVFile(storagePath, env = {}, options = {}) {
   throw new Error('WebDAV download failed: Unknown error');
 }
 
+/** @param {string} storagePath @param {object} [env] @param {{etag?:string}} [options] */
 export async function deleteWebDAVFile(storagePath, env = {}, { etag } = {}) {
   const config = getWebDAVConfig(env);
   if (!config.baseUrl || authMode(config) === 'none' || !storagePath || normalizePath(storagePath) !== storagePath) return false;

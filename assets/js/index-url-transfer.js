@@ -1,8 +1,10 @@
+// @ts-check
 ;(function () {
   "use strict";
 
   // URL 转存与本地文件共用入口创建的请求窗口及进度记录；不要在这里另建一套。
-  window.KVaultUploadUrlTransfer = ({
+  /** @param {BrowserUrlTransferDeps} deps Auxiliary progress observers never own a server receipt. */
+  const fragment = ({
     UploadEngine, r2UploadWindow, withR2RequestSlot, withTelegramSlot,
     workbenchSnapshot, settledUpload, trackWorkbenchUpload, finishWorkbenchUpload,
   }) => ({
@@ -11,6 +13,7 @@
         const active = new Set(["queued", "connecting", "transferring", "resuming", "saving", "finalizing"]);
         return this.urlTasks.filter((t) => active.has(t.phase)).length;
       },
+      /** @this {{urlActiveCount:number}} */
       urlUploading() {
         return this.urlActiveCount > 0;
       },
@@ -46,6 +49,13 @@
       },
     },
     methods: {
+      workspaceUrlFetch(url, { signal, ...options }) {
+        if (this.workspaceRole) this.requireWorkspaceOwner();
+        return fetch(url, { ...options, signal });
+      },
+      workspaceUrlEndpoint() {
+        return this.baseURL + (this.workspaceRole === "admin" ? "/api/manage/upload/url" : "/api/upload-from-url");
+      },
       safeDecodeFileName(str) {
         if (!str) return "";
         try {
@@ -126,7 +136,7 @@
       },
       async probeUrl() {
         const raw = this.urlToUpload.trim();
-        if (!raw || !this.guardUploadAllowed()) return;
+        if (!raw || !(this.workspaceRole ? this.guardNewUpload() : this.guardUploadAllowed())) return;
         const urls = this.extractValidUrls(raw, 1);
         if (!urls.length) {
           this.urlProbeError = "请输入有效的 HTTP/HTTPS 文件直链";
@@ -141,7 +151,7 @@
         this.urlProbeError = "";
         this.urlProbeResult = null;
         try {
-          const res = await fetch(`${this.baseURL}/api/upload-from-url`, {
+          const res = await this.workspaceUrlFetch(this.workspaceUrlEndpoint(), {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             credentials: "include",
@@ -174,7 +184,7 @@
       },
       async uploadFromUrl() {
         const raw = this.urlToUpload.trim();
-        if (!raw || !this.guardUploadAllowed()) return;
+        if (!raw || !(this.workspaceRole ? this.guardNewUpload() : this.guardUploadAllowed())) return;
         const urls = this.extractValidUrls(raw, 20);
         if (!urls.length) {
           this.showToast("请输入有效的 HTTP/HTTPS 文件直链", "error");
@@ -196,7 +206,7 @@
         this.urlProbeError = "";
       },
       uploadBatchUrls() {
-        if (!this.guardUploadAllowed()) return;
+        if (!(this.workspaceRole ? this.guardNewUpload() : this.guardUploadAllowed())) return;
         const urls = this.urlBatchParsed;
         if (!urls.length) {
           this.showToast("请粘贴至少一条有效的 HTTP/HTTPS 链接", "warning");
@@ -208,6 +218,7 @@
         this.showToast(`已将 ${urls.length} 个链接加入转存队列`, "success");
       },
       enqueueUrlItems(items) {
+        if (this.workspaceRole && !this.guardNewUpload()) return;
         const { folderPath, storageMode } = this;
         const overflowFallback = this.overflowFallbackActive;
         const overflowFallbackMode = this.overflowFallbackMode;
@@ -228,6 +239,7 @@
             customFileName: item.customFileName || "",
             referer: item.referer || "",
             folderPath,
+            ownerHistory: this.historyScope,
             requestedStorage: storageMode,
             overflowFallback,
             overflowFallbackMode,
@@ -276,7 +288,7 @@
       pumpUrlQueue() {
         if (!this._pumpUrlTasks) {
           this._pumpUrlTasks = UploadEngine.createTaskScheduler(active => {
-            if (this.schedulerDisposed || active.size >= this.urlMaxConcurrency) return null;
+            if (this.schedulerDisposed || this.workspaceSessionExpired || active.size >= this.urlMaxConcurrency) return null;
             // New rows appear at the top. Dispatch the oldest eligible row first.
             for (let i = this.urlTasks.length - 1; i >= 0; i--) {
               const task = this.urlTasks[i];
@@ -312,12 +324,13 @@
           if (wait) await this.sleepUrlWait(wait);
           try {
             const {response, data} = await UploadEngine.fetchJson(this.baseURL + "/api/chunked-upload/abort", {
-              fetcher: fetch, timeoutMs: UploadEngine.controlTimeoutMs("abort"), request: {
+              fetcher: (...args) => this.workspaceUrlFetch(...args), timeoutMs: UploadEngine.controlTimeoutMs("abort"), request: {
                 method: "POST", headers: { "Content-Type": "application/json" }, credentials: "include",
                 body: JSON.stringify({ uploadId }),
               },
             });
-            if (response.ok && data?.ok === true) return data.alreadyCompleted ? "published" : "canceled";
+            if (response.ok && data && typeof data === "object" && "ok" in data && data.ok === true)
+              return "alreadyCompleted" in data && data.alreadyCompleted ? "published" : "canceled";
             if (response.status < 500) break;
           } catch { /* A lost abort response does not prove the operation was canceled. */ }
         }
@@ -331,8 +344,12 @@
         const fileUrl = `${this.baseURL}${item.src}`;
         const file = { name, fileName: name, url: fileUrl, size, selected: false };
         this.applyShareResult(file, item);
-        this.uploadedFiles.unshift(file);
-        this.addToHistory(file, target, task.folderPath);
+        if (!this.workspaceSessionExpired) {
+          this.uploadedFiles.unshift(file);
+          this.addToHistory(file, target, task.folderPath, task.ownerHistory);
+        }
+        if (this.workspaceSessionExpired) this.rememberExpiredUrlReceipt?.(task, size, target);
+        this.notifyUploadReceipt?.();
 
         task.phase = "done";
         task.storage = target;
@@ -378,7 +395,7 @@
         const locked = Boolean(pending || task.reconcileOnly);
         if (locked && (!oldId || (pending && (pending.uploadId !== oldId || pending.fileId !== fileId)))) throw UploadEngine.unknownCompletion();
         if (oldId) window.KVaultUploadMetrics?.markResumed?.(task);
-        const {response: initRes, data: initData} = await this.measureUpload(task, "initMs", () => UploadEngine.fetchJson(`${this.baseURL}/api/chunked-upload/init`, {fetcher: fetch, timeoutMs: UploadEngine.controlTimeoutMs(oldId ? "resume" : "init"), request: {
+        const {response: initRes, data: initData} = await this.measureUpload(task, "initMs", () => UploadEngine.fetchJson(`${this.baseURL}/api/chunked-upload/init`, {fetcher: (...args) => this.workspaceUrlFetch(...args), timeoutMs: UploadEngine.controlTimeoutMs(oldId ? "resume" : "init"), request: {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           credentials: "include",
@@ -420,6 +437,8 @@
         task.totalChunks = totalChunks;
         task.storage = initData.storageMode || probe.storage;
         task.telegramChunked = Boolean(initData.telegramChunked || task.storage === "telegram");
+        // Optional owner bridge after the real session is known. Older consoles do not install it.
+        this.onUrlOriginalSession?.(uploadId, fileId, task.storage);
 
         const partsMap = new Map();
         const uploadedSet = new Set();
@@ -485,7 +504,7 @@
               return await UploadEngine.retry(async () => {
                 if (!active()) return UploadEngine.SKIP_PART;
                 const send = ticket => this.measureUpload(task, "transferMs", () => UploadEngine.fetchJson(this.baseURL + "/api/chunked-upload/url-chunk", {
-                  fetcher: fetch, request: {
+                  fetcher: (...args) => this.workspaceUrlFetch(...args), request: {
                     method: "POST",
                     headers: {"Content-Type": "application/json", ...(ticket ? {"X-Upload-Permit": ticket, "X-Telegram-Next-Part": "range"} : {})},
                     credentials: "include", signal,
@@ -553,13 +572,17 @@
                 throw error;
               }, {
                 maxAttempts,
-                onFailure: async (error, {attempt, remaining}) => {
+                onFailure: async (cause, {attempt, remaining}) => {
+                  // JS promises can reject with primitives or provider-specific errors.
+                  // Read optional hints only; they never certify publication or a receipt.
+                  /** @type {Partial<Record<"name"|"code"|"status"|"retryable"|"rangeCooldown"|"rangeResponse"|"longCooldown"|"retryAfterMs",unknown>>} */
+                  const error = Object(cause);
                   if (!active() || error?.name === "AbortError") return;
-                  if (error.rangeCooldown || UploadEngine.isRateLimitError(error)) window.KVaultUploadMetrics?.add?.(task, "rateLimitCount");
-                  if (UploadEngine.isUnknownResult(error)) { task.reconcileOnly = true; return; }
+                  if (error.rangeCooldown || UploadEngine.isRateLimitError(cause)) window.KVaultUploadMetrics?.add?.(task, "rateLimitCount");
+                  if (UploadEngine.isUnknownResult(cause)) { task.reconcileOnly = true; return; }
                   if (task.telegramChunked && !error.status && !error.rangeCooldown) task.reconcileOnly = true;
                   if (error.longCooldown) {
-                    holdForCooldown(Math.ceil(error.retryAfterMs / 1000), "Telegram 长时间频控，已保存进度");
+                    holdForCooldown(Math.ceil(Number(error.retryAfterMs) / 1000), "Telegram 长时间频控，已保存进度");
                     return;
                   }
                   if (!remaining) return;
@@ -567,21 +590,21 @@
                     task.phase = "resuming";
                     task.resumeAttempt = attempt;
                     task.resumeMax = maxAttempts;
-                    await this.measureUploadRetry(task, true, () => this.sleepUrlWait(error.rangeCooldown * 1000, signal, sec => {
+                    await this.measureUploadRetry(task, true, () => this.sleepUrlWait(Number(error.rangeCooldown) * 1000, signal, sec => {
                       task.cooldownSeconds = sec;
                     }));
                     task.phase = "transferring";
-                    return "retry";
+                    return /** @type {const} */ ("retry");
                   }
                   const transient = error.code !== "SOURCE_CHANGED" && (!error.status ||
-                    [408, 429, 500, 502, 503, 504].includes(error.status) || error.retryable);
+                    (typeof error.status === "number" && [408, 429, 500, 502, 503, 504].includes(error.status)) || error.retryable);
                   if (!transient) return;
                   const backoff = error.rangeResponse ? Math.min(30000, 2000 * 2 ** (attempt - 1))
                     : Math.min(12000, 1000 * 2 ** (attempt - 1));
-                  if (error.rangeResponse) task.message = this.formatRetryReason(error);
-                  await this.measureUpload(task, "retryWaitMs", () => this.sleepUrlWait(Math.max(error.retryAfterMs || 0, backoff), signal));
+                  if (error.rangeResponse) task.message = this.formatRetryReason(cause);
+                  await this.measureUpload(task, "retryWaitMs", () => this.sleepUrlWait(Math.max(Number(error.retryAfterMs || 0), backoff), signal));
                   task.message = "";
-                  return "retry";
+                  return /** @type {const} */ ("retry");
                 },
               });
             } catch (error) {
@@ -613,7 +636,7 @@
         const maxCompleteAttempts = task.storage === "telegram" ? 3 : 2;
         const completeData = await UploadEngine.retry(async () => {
           const {response, data} = await this.measureUpload(task, "completeMs", () => UploadEngine.fetchJson(this.baseURL + "/api/chunked-upload/complete", {
-            fetcher: fetch, timeoutMs: UploadEngine.controlTimeoutMs("complete", task.storage), request: {
+            fetcher: (...args) => this.workspaceUrlFetch(...args), timeoutMs: UploadEngine.controlTimeoutMs("complete", task.storage), request: {
               method: "POST", headers: {"Content-Type": "application/json"}, credentials: "include", signal,
               body: JSON.stringify({uploadId, parts: sortedParts, shareOptions: task.shareOptions}),
             },
@@ -630,7 +653,7 @@
             if (ambiguousComplete && (!remaining || !transient)) throw UploadEngine.unknownCompletion();
             if (!remaining || !transient) return;
             await this.measureUpload(task, "retryWaitMs", () => this.sleepUrlWait(1000 * attempt, signal));
-            return "retry";
+            return /** @type {const} */ ("retry");
           },
         });
         signal.throwIfAborted();
@@ -686,7 +709,7 @@
           if ((task.pendingUrlComplete || task.reconcileOnly) && (!canTryRange || !probe?.rangeChunked)) throw UploadEngine.unknownCompletion();
           if (canTryRange && !probe) {
             try {
-              const probeRes = await this.measureUpload(task, "probeMs", () => fetch(`${this.baseURL}/api/upload-from-url`, {
+              const probeRes = await this.measureUpload(task, "probeMs", () => this.workspaceUrlFetch(this.workspaceUrlEndpoint(), {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 credentials: "include",
@@ -727,7 +750,7 @@
 
           const singleTransfer = () => this.measureUpload(task, "transferMs", async () => {
             task.singleDispatched = true;
-            const {data} = await UploadEngine.fetchJson(`${this.baseURL}/api/upload-from-url`, {fetcher: fetch, request: {
+            const {data} = await UploadEngine.fetchJson(this.workspaceUrlEndpoint(), {fetcher: (...args) => this.workspaceUrlFetch(...args), request: {
               method: "POST",
               headers: { "Content-Type": "application/json", Accept: "application/x-ndjson" },
               signal: controller.signal,
@@ -813,7 +836,7 @@
               const prevBytes = target._lastSampleBytes || 0;
               const prevAt = target._lastSampleAt || target.startedAt || now;
               const dt = (now - prevAt) / 1000;
-              const dBytes = event.receivedBytes - prevBytes;
+              const dBytes = Number(event.receivedBytes) - prevBytes;
               if (dt >= 0.25 && dBytes > 0) {
                 const instSpeed = dBytes / dt;
                 target.speedBps = target.speedBps > 0
@@ -822,7 +845,7 @@
                 target._lastSampleBytes = event.receivedBytes;
                 target._lastSampleAt = now;
                 if (target.totalBytes && target.totalBytes > event.receivedBytes && target.speedBps > 0) {
-                  target.etaSeconds = Math.max(1, Math.ceil((target.totalBytes - event.receivedBytes) / target.speedBps));
+                  target.etaSeconds = Math.max(1, Math.ceil((target.totalBytes - Number(event.receivedBytes)) / target.speedBps));
                 }
               }
               target.receivedBytes = event.receivedBytes;
@@ -1082,4 +1105,6 @@
       },
     },
   });
+  window.KVaultUploadUrlTransfer = fragment;
+  if (typeof module === "object" && module.exports) module.exports = fragment;
 })();

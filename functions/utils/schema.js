@@ -1,3 +1,4 @@
+// @ts-check
 import { emitOperationalEvent } from './operational-events.js';
 /**
  * D1 schema 定义与运行时自动迁移（**SQL 的唯一来源**）。
@@ -46,7 +47,43 @@ import { emitOperationalEvent } from './operational-events.js';
  * @module schema
  */
 
-/** D1 是否可用（绑定名 DB）。 */
+/**
+ * D1's read-only probes. Rows are typed at their SQL projection, not by
+ * guessing from the contents of a historical KV record.
+ * @template {Record<string, unknown>} Row
+ * @typedef {{success?: boolean, results?: Row[]}} SchemaRows
+ */
+/** @typedef {{all: <Row extends Record<string, unknown> = Record<string, unknown>>() => Promise<SchemaRows<Row>>}} ReadProbe */
+/** @typedef {{prepare: (sql: string) => ReadProbe}} SchemaReader */
+/** D1 write results may carry more fields; only an explicit false is rejected by requireWrite.
+ * @typedef {{success?: boolean, meta?: unknown, results?: unknown}} MigrationReceipt
+ */
+/** @typedef {ReadProbe & {bind: (...values: (string|number|null)[]) => MigrationStatement,
+ * first: () => Promise<Record<string, unknown>|null>, run: () => Promise<MigrationReceipt>}} MigrationStatement
+ */
+/** @typedef {{DB: {prepare: (sql: string) => MigrationStatement,
+ * batch: (statements: MigrationStatement[]) => Promise<MigrationReceipt[]>}}} BoundMigrationEnv
+ */
+/** @typedef {{DB: SchemaReader}} BoundReadEnv */
+/** @typedef {{name: string, type: string, pk: number, notnull: number, dflt_value: string|null}} TableColumn */
+/** @typedef {{version: string, applied_at: number|null}} AppliedMigration */
+/** @typedef {Partial<Record<string, boolean>>} PresenceMap */
+/**
+ * Missing key = not reported; a null column probe failed (false means it
+ * returned and the column was absent). Skipped counts omit the whole map;
+ * null in a requested map isn't a zero-row table.
+ * @typedef {{enabled: true, healthy: boolean, applied: AppliedMigration[], missing: string[],
+ * tables: PresenceMap, columns: Partial<Record<string, boolean|null>>, objects: PresenceMap,
+ * constraints: PresenceMap, counts: Partial<Record<string, number|null>>|null, error: string|null}} BoundSchemaStatus
+ */
+/** @typedef {BoundSchemaStatus | {enabled: false, healthy: false, reason: string}} SchemaStatus */
+
+/**
+ * D1 是否可用（绑定名 DB）。Preserve the caller's declared binding type.
+ * @template {{DB?: {prepare?: unknown}|null}} E
+ * @param {E|null|undefined} env
+ * @returns {env is E & {DB: NonNullable<E['DB']>}}
+ */
 function isD1Enabled(env) {
   return Boolean(env && env.DB && typeof env.DB.prepare === 'function');
 }
@@ -899,6 +936,106 @@ const M0038_STAGED_UPLOAD_SESSIONS = [
   `CREATE INDEX IF NOT EXISTS idx_staged_session_expiry ON staged_upload_sessions(expires_at)`,
 ];
 
+// Existing exhibits have no proof of origin. NULL deliberately means hidden,
+// not "look in KV". A compatible old writer will also leave this column NULL.
+const M0039_SHOW_SOURCE = [
+  `ALTER TABLE show_entries ADD COLUMN source_ref TEXT`,
+];
+
+// Keep the indexed source on ordinary edits, moves within a folder tree,
+// permission changes and trash/restore. Deletion, replacement or changing
+// the backing object retires it, even if a later insert reuses the same ID.
+// Rotate the tombstone to invalidate an in-progress administrator review.
+const M0040_SHOW_SOURCE_LIFECYCLE = [
+  `CREATE INDEX IF NOT EXISTS idx_show_source ON show_entries(source_ref)`,
+  `CREATE TRIGGER IF NOT EXISTS show_source_deleted AFTER DELETE ON files BEGIN
+    UPDATE show_entries SET source_ref='retired:' || hex(randomblob(16))
+    WHERE source_ref='d1:' || OLD.id OR file_key=OLD.kv_key;
+  END`,
+  `CREATE TRIGGER IF NOT EXISTS show_source_inserted AFTER INSERT ON files BEGIN
+    UPDATE show_entries SET source_ref='retired:' || hex(randomblob(16))
+    WHERE source_ref='d1:' || NEW.id OR file_key=NEW.kv_key;
+  END`,
+  `CREATE TRIGGER IF NOT EXISTS show_source_changed AFTER UPDATE OF
+    id, kv_key, is_folder, storage, storage_key, storage_extra, content_sha, file_size, uploaded_at, created_at ON files
+    WHEN OLD.id IS NOT NEW.id OR OLD.kv_key IS NOT NEW.kv_key OR OLD.is_folder IS NOT NEW.is_folder
+      OR OLD.storage IS NOT NEW.storage OR OLD.storage_key IS NOT NEW.storage_key OR OLD.storage_extra IS NOT NEW.storage_extra
+      OR OLD.content_sha IS NOT NEW.content_sha OR OLD.file_size IS NOT NEW.file_size
+      OR OLD.uploaded_at IS NOT NEW.uploaded_at OR OLD.created_at IS NOT NEW.created_at
+    BEGIN
+      UPDATE show_entries SET source_ref='retired:' || hex(randomblob(16))
+      WHERE source_ref IN ('d1:' || OLD.id, 'd1:' || NEW.id) OR file_key IN (OLD.kv_key, NEW.kv_key);
+    END`,
+];
+
+// Content is a lookup hint, not a file identity or an upload reservation.
+// Same-content logical files are valid; continue to enforce id and share slug uniqueness.
+const M0041_FILE_CONTENT_LOOKUP = [
+  `CREATE INDEX IF NOT EXISTS idx_files_content_lookup ON files(content_sha, uploaded_at DESC, id)
+    WHERE content_sha IS NOT NULL AND trashed_at IS NULL AND is_folder = 0`,
+  `DROP INDEX IF EXISTS idx_files_active_content_sha`,
+  `DROP INDEX IF EXISTS idx_files_content_sha`,
+];
+
+// Only anonymous destination admissions: separate from files, uploads and provider IDs.
+// The composite primary key serves the old-day cleanup as well as subject lookups.
+const M0042_GUEST_UPLOAD_QUOTA = [
+  `CREATE TABLE IF NOT EXISTS guest_upload_daily (
+    quota_day TEXT NOT NULL,
+    subject TEXT NOT NULL,
+    legacy_floor INTEGER NOT NULL CHECK (legacy_floor >= 0),
+    admitted INTEGER NOT NULL CHECK (admitted >= 0),
+    PRIMARY KEY (quota_day, subject)
+  )`,
+  `CREATE TRIGGER IF NOT EXISTS prune_guest_upload_daily AFTER INSERT ON guest_upload_daily BEGIN
+    DELETE FROM guest_upload_daily WHERE rowid IN (
+      SELECT rowid FROM guest_upload_daily WHERE quota_day < date(NEW.quota_day, '-1 day')
+      ORDER BY quota_day, subject LIMIT 32
+    );
+  END`,
+];
+
+// Existing imported bundles leave the generation NULL until their first
+// authorized mutation. Unlike a timestamp it cannot repeat on a recreation.
+const M0043_BUNDLE_MUTATION_GENERATION = [
+  `ALTER TABLE bundles ADD COLUMN mutation_generation TEXT CHECK(
+    mutation_generation IS NULL OR
+    (length(mutation_generation)=32 AND mutation_generation NOT GLOB '*[^0-9a-f]*'))`,
+];
+
+// A room debit and room creation are one transaction; no raw source IP is stored.
+const M0044_AIRDROP_ROOM_QUOTA = [
+  `CREATE TABLE IF NOT EXISTS airdrop_room_daily (
+    quota_day TEXT NOT NULL,
+    subject TEXT NOT NULL,
+    legacy_floor INTEGER NOT NULL CHECK (legacy_floor >= 0),
+    created INTEGER NOT NULL CHECK (created >= 0),
+    PRIMARY KEY (quota_day, subject)
+  )`,
+  `CREATE TRIGGER IF NOT EXISTS prune_airdrop_room_daily AFTER INSERT ON airdrop_room_daily BEGIN
+    DELETE FROM airdrop_room_daily WHERE rowid IN (
+      SELECT rowid FROM airdrop_room_daily WHERE quota_day < date(NEW.quota_day, '-1 day')
+      ORDER BY quota_day, subject LIMIT 32
+    );
+  END`,
+];
+
+// This pending sentinel is created exactly once. A missing row on an
+// existing table is missing key state, not permission to generate again.
+// Do not replay this DDL as an idempotent table repair.
+const M0045_BUNDLE_VISITOR_KEY = [
+  `CREATE TABLE bundle_visitor_key (
+    singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+    state INTEGER NOT NULL CHECK(state IN (0,1)),
+    database_id TEXT,
+    signing_key TEXT,
+    CHECK((state=0 AND database_id IS NULL AND signing_key IS NULL) OR
+          (state=1 AND database_id IS NOT NULL AND length(database_id)>0 AND
+           signing_key IS NOT NULL AND length(signing_key)=64 AND signing_key NOT GLOB '*[^0-9a-f]*'))
+  )`,
+  `INSERT INTO bundle_visitor_key(singleton,state) VALUES(1,0)`,
+];
+
 export const MIGRATIONS = [
   { id: '0001_files', statements: M0001_FILES },
   {
@@ -935,16 +1072,10 @@ export const MIGRATIONS = [
   },
   // 全 CREATE TABLE / INDEX IF NOT EXISTS，天然幂等，不需要 guard
   { id: '0010_airdrop', statements: M0010_AIRDROP },
-  {
-    id: '0011_airdrop_files',
-    guard: { type: 'column', table: 'airdrop_sessions', column: 'files_json' },
-    statements: M0011_AIRDROP_FILES,
-  },
-  {
-    id: '0012_airdrop_stats_detail',
-    guard: { type: 'column', table: 'airdrop_stats', column: 'sender_ip' },
-    statements: M0012_AIRDROP_STATS_DETAIL,
-  },
+  // Reconciled below on every cold/forced migration, including an old
+  // partial ALTER sequence which was already marked as applied.
+  { id: '0011_airdrop_files', statements: M0011_AIRDROP_FILES },
+  { id: '0012_airdrop_stats_detail', statements: M0012_AIRDROP_STATS_DETAIL },
 // 纯 CREATE TABLE IF NOT EXISTS，天然幂等，不需要 guard
   { id: '0013_file_thumbs', statements: M0013_FILE_THUMBS },
   // 纯 CREATE TABLE IF NOT EXISTS，天然幂等，不需要 guard
@@ -994,7 +1125,53 @@ export const MIGRATIONS = [
   { id: '0036_file_request_multipart', atomic: true, statements: M0036_FILE_REQUEST_MULTIPART },
   { id: '0037_file_request_telegram', atomic: true, statements: M0037_FILE_REQUEST_TELEGRAM },
   { id: '0038_staged_upload_sessions', atomic: true, statements: M0038_STAGED_UPLOAD_SESSIONS },
+  {
+    id: '0039_show_source',
+    guard: { type: 'column', table: 'show_entries', column: 'source_ref' },
+    statements: M0039_SHOW_SOURCE,
+  },
+  { id: '0040_show_source_lifecycle', atomic: true, statements: M0040_SHOW_SOURCE_LIFECYCLE },
+  { id: '0041_file_content_lookup', atomic: true, statements: M0041_FILE_CONTENT_LOOKUP },
+  { id: '0042_guest_upload_quota', atomic: true, statements: M0042_GUEST_UPLOAD_QUOTA },
+  { id: '0043_bundle_mutation_generation',
+    guard: { type: 'column', table: 'bundles', column: 'mutation_generation' },
+    atomic: true, statements: M0043_BUNDLE_MUTATION_GENERATION },
+  { id: '0044_airdrop_room_quota', atomic: true, statements: M0044_AIRDROP_ROOM_QUOTA },
+  { id: '0045_bundle_visitor_key', atomic: true, statements: M0045_BUNDLE_VISITOR_KEY },
 ];
+
+/**
+ * Read only the simple, fixed column definitions of the original migration
+ * DDL. Do not maintain a second set of default values, or generate arbitrary
+ * ALTER statements from the current database schema.
+ * @param {string} declaration
+ * @returns {{name:string,type:string,notnull:number,pk:number,defaultValue:string|null}}
+ */
+function airdropColumnDefinition(declaration) {
+  const match = /^\s*(\w+)\s+(TEXT|INTEGER)(?:\s+(PRIMARY KEY(?: AUTOINCREMENT)?|NOT NULL(?: DEFAULT (\d+|'[^']*'))?))?\s*,?\s*$/.exec(declaration);
+  if (!match) throw new Error('Unsupported historical Airdrop column definition');
+  const [, name, type, clause = '', defaultValue = null] = match;
+  return { name, type, notnull: clause.startsWith('NOT NULL') ? 1 : 0,
+    pk: clause.startsWith('PRIMARY KEY') ? 1 : 0, defaultValue };
+}
+
+const AIRDROP_COLUMN_REPAIRS = [
+  { id: '0011_airdrop_files', table: 'airdrop_sessions', baseSql: M0010_AIRDROP[0], statements: M0011_AIRDROP_FILES },
+  { id: '0012_airdrop_stats_detail', table: 'airdrop_stats', baseSql: M0010_AIRDROP[3], statements: M0012_AIRDROP_STATS_DETAIL },
+].map(({id, table, baseSql, statements}) => {
+  if (!baseSql.startsWith(`CREATE TABLE IF NOT EXISTS ${table} (\n`) || !baseSql.endsWith('\n)')) {
+    throw new Error('Unexpected historical Airdrop table definition');
+  }
+  const base = baseSql.split('\n').slice(1, -1).map(airdropColumnDefinition);
+  const additions = statements.map(sql => {
+    const prefix = `ALTER TABLE ${table} ADD COLUMN `;
+    if (!sql.startsWith(prefix)) throw new Error('Unexpected historical Airdrop ALTER');
+    return { ...airdropColumnDefinition(sql.slice(prefix.length)), sql };
+  });
+  return { id, table, base, additions };
+});
+
+/** @typedef {typeof AIRDROP_COLUMN_REPAIRS[number]} AirdropRepair */
 
 // ============================================================================
 // 运行时自动迁移
@@ -1004,21 +1181,67 @@ export const MIGRATIONS = [
 // probe does not poison the next request or another database in this isolate.
 let schemaCache = new WeakMap();
 
+/** @param {object} db */
+function migrationState(db) {
+  let cached = schemaCache.get(db);
+  if (!cached) schemaCache.set(db, cached = {
+    ready: false, authReady: false, inFlight: null, repairing: false, authEpoch: 0,
+  });
+  return cached;
+}
+
+/**
+ * Auth has its own complete migration chain. On an already initialized
+ * site, a cold deployment need not run unrelated schema writes just to
+ * validate or issue a session. Fresh/incomplete databases still use the
+ * normal migration runner; this does not relax file authority checks.
+ * @param {import('./auth-sessions.js').AuthEnv} env
+ * @returns {Promise<boolean>}
+ */
+export async function ensureAuthSchema(env) {
+  const db = env.DB;
+  if (!db?.prepare) return false;
+  const cached = migrationState(db);
+  // Explicit repair keeps its barrier. An ordinary migration must not delay a
+  // complete auth schema, even if a file or settings request started it first.
+  if (cached.repairing && cached.inFlight) return (await cached.inFlight).ok;
+  if (cached.ready || cached.authReady) return true;
+  // A repair or a failed health check invalidates any older in-flight read.
+  const authEpoch = cached.authEpoch;
+  try {
+    const row = /** @type {{present?: number}|null} */ (await db.prepare(
+      `SELECT COUNT(*) AS present FROM ${META_TABLE} WHERE version IN (?, ?, ?)`
+    ).bind('0025_auth_sessions', '0026_session_passkey', '0027_passkeys').first());
+    if (row?.present === 3 && authEpoch === cached.authEpoch) {
+      cached.authReady = true;
+      return true;
+    }
+  } catch {
+    // An older or unavailable database is handled by the existing runner.
+  }
+  return (await ensureSchema(env)).ok;
+}
+
+
 export async function ensureSchema(env, { force = false } = {}) {
   if (!isD1Enabled(env)) return { ok: false, disabled: true };
   const db = env.DB;
-  let cache = schemaCache.get(db);
-  if (!cache) schemaCache.set(db, cache = { ready: false, inFlight: null });
+  const cache = migrationState(db);
   if (cache.inFlight) return cache.inFlight;
   if (cache.ready && !force) return { ok: true, skipped: true };
 
   cache.ready = false;
+  if (force) {
+    cache.repairing = true;
+    cache.authReady = false;
+    cache.authEpoch++;
+  }
   cache.inFlight = runMigrations(env)
     .then((result) => {
       cache.ready = result.ok;
       return result;
     })
-    .finally(() => { cache.inFlight = null; });
+    .finally(() => { cache.inFlight = null; cache.repairing = false; });
   return cache.inFlight;
 }
 
@@ -1030,7 +1253,7 @@ export async function ensureSchema(env, { force = false } = {}) {
  *   · 新部署带来的新迁移会被自动应用
  *   · 即使 meta 表丢失（极罕见）也有 guard / IF NOT EXISTS 兜底
  *
- * @param {any} env
+ * @param {BoundMigrationEnv} env
  * @returns {Promise<{ok: boolean, applied?: string[], error?: string}>}
  */
 async function runMigrations(env) {
@@ -1053,7 +1276,29 @@ async function runMigrations(env) {
         if (await reconcileCollectTelegram(env, doneSet.has(migration.id))) applied.push(migration.id);
         continue;
       }
+      const airdrop = AIRDROP_COLUMN_REPAIRS.find(repair => repair.id === migration.id);
+      if (airdrop) {
+        if (await reconcileAirdropColumns(env, airdrop, doneSet.has(migration.id))) applied.push(migration.id);
+        continue;
+      }
       if (doneSet.has(migration.id)) continue;
+      if (migration.id === '0010_airdrop' && AIRDROP_COLUMN_REPAIRS.some(repair => doneSet.has(repair.id))) {
+        // A later recorded version means 0010 was previously applied. A
+        // missing 0010 marker cannot authorize rebuilding lost base tables.
+        for (const repair of AIRDROP_COLUMN_REPAIRS) {
+          const shape = await inspectAirdropColumns(env, repair);
+          if (!shape.constraints[repair.table]) throw new Error(`D1 Airdrop base table incomplete: ${repair.table}`);
+        }
+      }
+
+      // Manual schema setup/ledger restoration can leave the table present
+      // without this migration marker. Preserve its existing row (or absence)
+      // instead of recreating the pending sentinel and silently resetting a key.
+      if (migration.id === '0045_bundle_visitor_key' &&
+          (await tableInfo(env, 'bundle_visitor_key')).size) {
+        await markApplied(env, migration.id);
+        continue;
+      }
 
       // guard：不幂等的语句需先确认前置条件
       if (migration.guard && !(await guardAllows(env, migration.guard))) {
@@ -1082,11 +1327,14 @@ async function runMigrations(env) {
   }
 }
 
+/** @param {MigrationReceipt|null|undefined} result @param {string} step */
 function requireWrite(result, step) {
   if (result?.success === false) throw new Error(`D1 schema write failed: ${step}`);
 }
 
-async function applyMigrationBatch(env, version, statements) {
+/** @param {BoundMigrationEnv} env @param {string} version @param {string[]} statements
+ * @param {{confirmed?:boolean}} [options] */
+async function applyMigrationBatch(env, version, statements, { confirmed = false } = {}) {
   const results = await env.DB.batch([
     ...statements.map(sql => env.DB.prepare(sql)),
     appliedStatement(env, version),
@@ -1094,9 +1342,18 @@ async function applyMigrationBatch(env, version, statements) {
   if (!Array.isArray(results) || results.length !== statements.length + 1) {
     throw new Error(`D1 schema batch result invalid: ${version}`);
   }
-  for (const result of results) requireWrite(result, version);
+  for (const result of results) {
+    if (confirmed && result?.success !== true) throw new Error(`D1 schema batch receipt unconfirmed: ${version}`);
+    requireWrite(result, version);
+  }
 }
 
+/**
+ * @template {Record<string, unknown>} Row
+ * @param {SchemaRows<Row>|null|undefined} response
+ * @param {string} probe
+ * @returns {Row[]}
+ */
 function requireRows(response, probe) {
   if (response?.success === false || !Array.isArray(response?.results)) {
     throw new Error(`D1 schema probe failed: ${probe}`);
@@ -1104,15 +1361,96 @@ function requireRows(response, probe) {
   return response.results;
 }
 
+/** @param {BoundReadEnv} env @param {string} table @returns {Promise<Map<string, TableColumn>>} */
 async function tableInfo(env, table) {
+  /** @type {SchemaRows<TableColumn>} */
   const result = await env.DB.prepare(`PRAGMA table_info(${table})`).all();
   return new Map(requireRows(result, table).map((row) => [String(row.name), row]));
 }
 
+/** @param {BoundReadEnv} env @param {{table: string, column: string}} guard */
 async function guardAllows(env, guard) {
   const columns = await tableInfo(env, guard.table);
   if (!columns.size) throw new Error(`D1 migration guard table missing: ${guard.table}`);
   return !columns.has(guard.column);
+}
+
+/**
+ * Airdrop's original multi-column ALTER guards only examined the first
+ * column. Verify every original base and added column, even if the old
+ * marker exists. Existing values/definitions are never rewritten.
+ * @param {BoundReadEnv} env
+ * @param {AirdropRepair} repair
+ */
+async function inspectAirdropColumns(env, repair) {
+  /** @type {SchemaRows<TableColumn>} */
+  const result = await env.DB.prepare(`PRAGMA table_info(${repair.table})`).all();
+  if (result?.success !== true || !Array.isArray(result.results) ||
+      result.results.some(row => !row || typeof row.name !== 'string' || !row.name ||
+        typeof row.type !== 'string' || !Number.isSafeInteger(row.pk) ||
+        (row.notnull !== 0 && row.notnull !== 1) || (row.dflt_value !== null && typeof row.dflt_value !== 'string')) ||
+      new Set(result.results.map(row => row.name)).size !== result.results.length) {
+    throw new Error(`D1 Airdrop schema probe unconfirmed: ${repair.table}`);
+  }
+  const actual = new Map(result.results.map(row => [row.name, row]));
+  /** @param {ReturnType<typeof airdropColumnDefinition>} expected */
+  const matches = expected => {
+    const row = actual.get(expected.name);
+    return Boolean(row && row.type.toUpperCase() === expected.type &&
+      row.pk === expected.pk && row.notnull === expected.notnull &&
+      (row.dflt_value === expected.defaultValue ||
+        (expected.defaultValue !== null && row.dflt_value === '(' + expected.defaultValue + ')')));
+  };
+  /** @type {PresenceMap} */
+  const columns = {};
+  /** @type {PresenceMap} */
+  const constraints = { [repair.table]: repair.base.every(matches) };
+  for (const column of repair.additions) {
+    const label = `${repair.table}.${column.name}`;
+    columns[label] = actual.has(column.name);
+    constraints[label] = matches(column);
+  }
+  return { columns, constraints };
+}
+
+/** @param {AirdropRepair} repair @param {Awaited<ReturnType<typeof inspectAirdropColumns>>} shape */
+function airdropRepairPlan(repair, shape) {
+  if (!shape.constraints[repair.table]) {
+    // A missing/damaged original table is not an additive migration. Do not
+    // recreate it or infer lost historical sessions/statistics.
+    throw new Error(`D1 Airdrop base table incomplete: ${repair.table}`);
+  }
+  const statements = [];
+  for (const column of repair.additions) {
+    const label = `${repair.table}.${column.name}`;
+    if (!shape.columns[label]) statements.push(column.sql);
+    else if (!shape.constraints[label]) throw new Error(`D1 Airdrop column definition mismatch: ${label}`);
+  }
+  return statements;
+}
+
+/** @param {BoundMigrationEnv} env @param {AirdropRepair} repair @param {boolean} recorded */
+async function reconcileAirdropColumns(env, repair, recorded) {
+  let statements = airdropRepairPlan(repair, await inspectAirdropColumns(env, repair));
+  if (!statements.length && recorded) return false;
+  // Reuse only the missing original ALTERs and persist the old version marker
+  // in the same D1 transaction. A concurrent isolate may add a column first.
+  try {
+    await applyMigrationBatch(env, repair.id, statements, { confirmed: true });
+  } catch (error) {
+    const message = error && typeof error === 'object' && 'message' in error ? String(error.message) : String(error);
+    if (!/duplicate column name/i.test(message)) throw error;
+    statements = airdropRepairPlan(repair, await inspectAirdropColumns(env, repair));
+    await applyMigrationBatch(env, repair.id, statements, { confirmed: true });
+  }
+  const [shape, marker] = await Promise.all([
+    inspectAirdropColumns(env, repair),
+    env.DB.prepare(`SELECT version FROM ${META_TABLE} WHERE version = ?`).bind(repair.id).first(),
+  ]);
+  if (airdropRepairPlan(repair, shape).length || marker?.version !== repair.id) {
+    throw new Error(`D1 migration ${repair.id} missing schema or marker after apply`);
+  }
+  return statements.length > 0;
 }
 
 // The baseline collect tables must not be synthesized from scratch when their
@@ -1143,8 +1481,24 @@ const COLLECT_CONSTRAINTS = {
     "backend TEXT NOT NULL CHECK(backend IN ('telegram','r2'))"],
 };
 
+/** @param {unknown} sql */
 function normalizedDdl(sql) {
   return String(sql || '').replace(/\bIF\s+NOT\s+EXISTS\b/gi, '').replace(/\s+/g, '').replace(/;$/, '').toLowerCase();
+}
+
+// Some restore tools copy rows and schema_migrations but omit triggers. A
+// marker alone must not enable Show, nor should a damaged gallery stop uploads.
+/** @param {BoundReadEnv} env @returns {Promise<PresenceMap>} */
+export async function inspectShowSource(env) {
+  /** @type {SchemaRows<{name: string, sql: string|null}>} */
+  const result = await env.DB.prepare(
+    "SELECT name, sql FROM sqlite_master WHERE name LIKE 'show_source_%' OR name='idx_show_source'"
+  ).all();
+  const actual = new Map(requireRows(result, 'show sqlite_master').map(row => [row.name, normalizedDdl(row.sql)]));
+  return Object.fromEntries(M0040_SHOW_SOURCE_LIFECYCLE.map(sql => {
+    const name = /^CREATE (?:INDEX|TRIGGER) IF NOT EXISTS (\w+)/.exec(sql)[1];
+    return [name, actual.get(name) === normalizedDdl(sql)];
+  }));
 }
 
 const COLLECT_OBJECTS = [...M0035_FILE_REQUESTS, ...M0036_FILE_REQUEST_MULTIPART].flatMap(sql => {
@@ -1157,6 +1511,7 @@ const COLLECT_TELEGRAM_COLUMNS = M0037_FILE_REQUEST_TELEGRAM.slice(1).map(sql =>
   return { table, column, type, defaultValue, sql };
 });
 
+/** @param {TableColumn|undefined} row @param {string} type @param {string|undefined} defaultValue */
 function correctTelegramColumn(row, type, defaultValue) {
   if (!row || row.type?.toUpperCase() !== type || Number(row.pk) !== 0) return false;
   if (defaultValue === undefined) return Number(row.notnull) === 0 && row.dflt_value === null;
@@ -1166,6 +1521,7 @@ function correctTelegramColumn(row, type, defaultValue) {
 }
 
 const COLLECT_TABLES = [...Object.keys(COLLECT_BASE_COLUMNS), 'collect_preferences'];
+/** @param {BoundReadEnv} env */
 async function inspectCollect(env) {
   const [master, ...tableRows] = await Promise.all([
     env.DB.prepare("SELECT name, type, sql FROM sqlite_master WHERE name LIKE 'collect_%' OR name LIKE 'idx_collect_%'").all(),
@@ -1173,8 +1529,11 @@ async function inspectCollect(env) {
   ]);
   const byName = new Map(requireRows(master, 'collect sqlite_master').map(row => [row.name, row]));
   const tables = new Map(COLLECT_TABLES.map((table, i) => [table, tableRows[i]]));
+  /** @type {PresenceMap} */
   const columns = {};
+  /** @type {PresenceMap} */
   const objects = {};
+  /** @type {PresenceMap} */
   const constraints = {};
   for (const [table, names] of Object.entries(COLLECT_BASE_COLUMNS)) {
     for (const column of names) columns[`${table}.${column}`] = tables.get(table).has(column);
@@ -1199,6 +1558,7 @@ async function inspectCollect(env) {
   return { columns, objects, constraints, preferencesPresent: byName.has('collect_preferences') };
 }
 
+/** @param {Awaited<ReturnType<typeof inspectCollect>>} shape */
 function collectRepairPlan(shape) {
   const preferences = 'collect_preferences';
   const errors = [
@@ -1226,6 +1586,7 @@ function collectRepairPlan(shape) {
   return statements;
 }
 
+/** @param {BoundMigrationEnv} env @param {boolean} recorded */
 async function reconcileCollectTelegram(env, recorded) {
   const id = COLLECT_TELEGRAM_MIGRATION;
   let statements = collectRepairPlan(await inspectCollect(env));
@@ -1250,7 +1611,7 @@ async function reconcileCollectTelegram(env, recorded) {
   return statements.length > 0;
 }
 
-/** 记录某个迁移版本已应用。 */
+/** 记录某个迁移版本已应用。 @param {BoundMigrationEnv} env @param {string} version */
 function appliedStatement(env, version) {
   return env.DB.prepare(
     `INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)
@@ -1258,6 +1619,7 @@ function appliedStatement(env, version) {
   ).bind(version, now());
 }
 
+/** @param {BoundMigrationEnv} env @param {string} version */
 async function markApplied(env, version) {
   requireWrite(await appliedStatement(env, version).run(), version);
 }
@@ -1300,8 +1662,10 @@ const REQUIRED_COLUMNS = [
   { table: 'files', column: 'share_description' },
   { table: 'bundles', column: 'title' },
   { table: 'bundles', column: 'description' },
+  { table: 'show_entries', column: 'source_ref' },
 ];
 
+/** @param {BoundReadEnv} env @param {string} table @param {string} column @returns {Promise<boolean|null>} */
 async function columnExists(env, table, column) {
   try {
     return (await tableInfo(env, table)).has(column);
@@ -1315,8 +1679,9 @@ async function columnExists(env, table, column) {
  *
  * **不触发迁移**（不写任何东西）——主动修复使用 `ensureSchema(env, { force: true })`。
  *
- * @param {any} env
+ * @param {{DB?: SchemaReader|null}|null|undefined} env
  * @param {{counts?: boolean}} [options] counts=false 时跳过行数统计（大表更快）
+ * @returns {Promise<SchemaStatus>}
  */
 export async function schemaStatus(env, options = {}) {
   const withCounts = options.counts !== false;
@@ -1329,6 +1694,7 @@ export async function schemaStatus(env, options = {}) {
     };
   }
 
+  /** @type {BoundSchemaStatus} */
   const result = {
     enabled: true,
     healthy: false,
@@ -1344,6 +1710,7 @@ export async function schemaStatus(env, options = {}) {
 
   // 1) 已应用的迁移版本
   try {
+    /** @type {SchemaRows<AppliedMigration>} */
     const res = await env.DB.prepare(
       `SELECT version, applied_at FROM ${META_TABLE} ORDER BY version`
     ).all();
@@ -1387,6 +1754,23 @@ export async function schemaStatus(env, options = {}) {
   } catch (error) {
     result.error ||= `无法读取收件结构: ${error?.message || String(error)}`;
   }
+  try {
+    Object.assign(result.objects, await inspectShowSource(env));
+  } catch (error) {
+    result.error ||= `无法读取影像展来源结构: ${error?.message || String(error)}`;
+  }
+
+  // The old Airdrop migration markers alone cannot confirm all columns.
+  for (const repair of AIRDROP_COLUMN_REPAIRS) {
+    try {
+      const shape = await inspectAirdropColumns(env, repair);
+      Object.assign(result.columns, shape.columns);
+      Object.assign(result.constraints, shape.constraints);
+    } catch (error) {
+      const message = error && typeof error === 'object' && 'message' in error ? String(error.message) : String(error);
+      result.error ||= `无法读取隔空投送结构: ${message}`;
+    }
+  }
 
   // 5) 行数（可选）
   if (withCounts) {
@@ -1397,6 +1781,7 @@ export async function schemaStatus(env, options = {}) {
         continue;
       }
       try {
+        /** @type {SchemaRows<{n: number}>} */
         const res = await env.DB.prepare(`SELECT COUNT(*) AS n FROM ${table}`).all();
         result.counts[table] = res?.results?.[0]?.n ?? null;
       } catch (error) {
@@ -1411,7 +1796,11 @@ export async function schemaStatus(env, options = {}) {
 
   result.healthy = !result.error && result.missing.length === 0 && allTablesExist && shapeOk;
   const cached = schemaCache.get(env.DB);
-  if (!result.healthy && cached) cached.ready = false;
+  if (!result.healthy && cached) {
+    cached.ready = false;
+    cached.authReady = false;
+    cached.authEpoch++;
+  }
 
   return result;
 }

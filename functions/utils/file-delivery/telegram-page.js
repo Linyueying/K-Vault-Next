@@ -1,7 +1,9 @@
+// @ts-check
 // Negotiate and render the Telegram browser landing page. Never fetches file bytes.
 import { getRuntimeConfig } from '../runtime-config.js';
 import { getMimeType, preventDownloadPageCaching } from './responses.js';
 
+/** @param {Request} request @returns {boolean} */
 export function isBrowserFileNavigation(request) {
   const { headers } = request;
   const mode = headers.get('Sec-Fetch-Mode')?.toLowerCase();

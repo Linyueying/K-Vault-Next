@@ -1,3 +1,4 @@
+// @ts-check
 import { chunkDataKey, chunkObjectKey, resolveChunkBackend } from '../chunk-state.js';
 import { MAX_IN_MEMORY_ASSEMBLY } from '../chunk-limits.js';
 import { getGitHubConfig } from '../github.js';
@@ -16,6 +17,11 @@ import { formatBytes, integrityRepairResponse, jsonResponse } from './contract.j
 
 // Validate all staged bytes before the first provider write. A recovered
 // receipt takes the publication path without resending the provider body.
+/**
+ * @returns {Promise<Response | (import('./publication.js').PublishableCompletion & {
+ *   staging:{chunkBackend:string}, telegramNoticePayload?:Parameters<typeof import('../telegram.js').sendTelegramUploadNotice>[0]
+ * })>} A terminal failure/replay or an object ready for metadata publication.
+ */
 export async function prepareStagedPublication(context, job) {
   const {
     uploadId, taskData, storageType, totalChunks, fileSizeNum, expectedChecksums, completionSha256, fileExtension, folderPath,
@@ -139,6 +145,7 @@ export async function prepareStagedPublication(context, job) {
   return { responseFileKey, metadataKey, extraMetadata, storedMetadata, telegramNoticePayload, staging: { chunkBackend } };
 }
 
+/** @param {Uint8Array<ArrayBuffer>[]} parts @param {number} length */
 function verifiedPartStream(parts, length) {
   function* consume() {
     for (let i = 0; i < parts.length; i++) {
@@ -223,6 +230,12 @@ function nativePartReader(stream) {
   return null;
 }
 
+/**
+ * @param {ReadableStreamBYOBReader} reader
+ * @param {Uint8Array<ArrayBuffer>} target
+ * @param {number} offset
+ * @returns {Promise<{target:Uint8Array<ArrayBuffer>,length:number,overflow:boolean}>}
+ */
 async function readPartInto(reader, target, offset) {
   let ended = false;
   try {

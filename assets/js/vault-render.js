@@ -6,7 +6,7 @@ const { createVNode: _createVNode, createElementVNode: _createElementVNode, crea
 
 const _hoisted_1 = { class: "kv-header-wrap kv-header-wrap--static" }
 const _hoisted_2 = {
-  class: "kv-header",
+  class: "kv-header vault-header",
   "data-kv-header": ""
 }
 const _hoisted_3 = { class: "kv-actions" }
@@ -694,41 +694,31 @@ const _hoisted_400 = ["onClick"]
 
 return function render(_ctx, _cache) {
   with (_ctx) {
-    const { createElementVNode: _createElementVNode, openBlock: _openBlock, createElementBlock: _createElementBlock, createCommentVNode: _createCommentVNode, toDisplayString: _toDisplayString, createTextVNode: _createTextVNode, resolveComponent: _resolveComponent, createVNode: _createVNode, vModelText: _vModelText, withDirectives: _withDirectives, normalizeClass: _normalizeClass, withModifiers: _withModifiers, withKeys: _withKeys, renderList: _renderList, Fragment: _Fragment, vModelSelect: _vModelSelect, normalizeStyle: _normalizeStyle, vModelDynamic: _vModelDynamic, vModelCheckbox: _vModelCheckbox, resolveDirective: _resolveDirective } = _Vue
+    const { createElementVNode: _createElementVNode, openBlock: _openBlock, createElementBlock: _createElementBlock, createTextVNode: _createTextVNode, createCommentVNode: _createCommentVNode, toDisplayString: _toDisplayString, resolveComponent: _resolveComponent, createVNode: _createVNode, vModelText: _vModelText, withDirectives: _withDirectives, normalizeClass: _normalizeClass, withModifiers: _withModifiers, withKeys: _withKeys, renderList: _renderList, Fragment: _Fragment, vModelSelect: _vModelSelect, normalizeStyle: _normalizeStyle, vModelDynamic: _vModelDynamic, vModelCheckbox: _vModelCheckbox, resolveDirective: _resolveDirective } = _Vue
 
     const _component_vault_seal = _resolveComponent("vault-seal")
     const _directive_vault_dialog = _resolveDirective("vault-dialog")
     const _directive_product_choice = _resolveDirective("product-choice")
 
     return (_openBlock(), _createElementBlock(_Fragment, null, [
-      _createElementVNode("div", _hoisted_1, [_createElementVNode("header", _hoisted_2, [_cache[4] || (_cache[4] = _createElementVNode("a", {
-        class: "kv-brand",
-        href: "/"
-      }, [_createElementVNode("span", { class: "kv-brand__mark" }, [_createElementVNode("img", {
-        src: "/assets/img/logo-64.png",
-        alt: "K-Vault-Next"
-      })]), _createElementVNode("span", {
-        class: "kv-brand__name",
-        "data-brand-name": ""
-      }, "K-Vault-Next"), _createElementVNode("span", { class: "kv-brand__tag" }, "密码库")], -1)), _cache[5] || (_cache[5] = _createElementVNode("nav", {
-        class: "kv-nav",
-        "aria-label": "主导航"
-      }, [
-        _createElementVNode("span", {
-          class: "kv-nav__pill",
-          "aria-hidden": "true"
-        }),
-        _createElementVNode("a", { href: "/" }, "首页"),
-        _createElementVNode("a", { href: "/upload.html" }, "上传"),
-        _createElementVNode("a", { href: "/show" }, "Show"),
-        _createElementVNode("a", {
-          href: "/vault.html",
-          "aria-current": "page"
-        }, "密码库"),
-        _createElementVNode("a", { href: "/webdav.html" }, "接入"),
-        _createElementVNode("a", { href: "/admin/files" }, "后台")
-      ], -1)), _createElementVNode("div", _hoisted_3, [
-        (phase==='unlocked')
+      _createElementVNode("div", _hoisted_1, [_createElementVNode("header", _hoisted_2, [
+        _cache[3] || (_cache[3] = _createElementVNode("a", {
+          class: "kv-icon-btn vault-back",
+          href: "/",
+          "aria-label": "返回工作台",
+          title: "返回工作台"
+        }, [_createElementVNode("svg", {
+          class: "lucide-ico",
+          viewBox: "0 0 24 24",
+          "aria-hidden": "true",
+          focusable: "false"
+        }, [_createElementVNode("path", { d: "m15 5-7 7 7 7" })]), _createTextVNode(" 返回 ")], -1)),
+        _cache[4] || (_cache[4] = _createElementVNode("span", { class: "kv-brand__name" }, "密码库", -1)),
+        _cache[5] || (_cache[5] = _createElementVNode("span", {
+          class: "kv-brand__tag",
+          "data-brand-name": ""
+        }, "K-Vault-Next", -1)),
+        _createElementVNode("div", _hoisted_3, [(phase==='unlocked')
           ? (_openBlock(), _createElementBlock("button", {
               key: 0,
               type: "button",
@@ -746,8 +736,7 @@ return function render(_ctx, _cache) {
               rx: "2",
               ry: "2"
             }), _createElementVNode("path", { d: "M7 11V7a5 5 0 0 1 10 0v4" })], -1), _createElementVNode("span", null, "锁定", -1)]), 8, _hoisted_4))
-          : _createCommentVNode("", true),
-        authenticated
+          : _createCommentVNode("", true), authenticated
           ? (_openBlock(), _createElementBlock("button", {
               key: 1,
               type: "button",
@@ -765,8 +754,7 @@ return function render(_ctx, _cache) {
               y1: "12",
               y2: "12"
             })], -1)]), 8, _hoisted_5))
-          : _createCommentVNode("", true),
-        _cache[2] || (_cache[2] = _createElementVNode("button", {
+          : _createCommentVNode("", true), _cache[2] || (_cache[2] = _createElementVNode("button", {
           class: "kv-theme",
           type: "button",
           "data-theme-toggle": "",
@@ -793,19 +781,8 @@ return function render(_ctx, _cache) {
           cx: "12",
           cy: "12",
           r: "4"
-        }), _createElementVNode("path", { d: "M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" })])], -1)),
-        _cache[3] || (_cache[3] = _createElementVNode("button", {
-          class: "kv-nav-toggle",
-          type: "button",
-          "data-kv-nav-toggle": "",
-          "aria-label": "展开导航菜单",
-          "aria-expanded": "false"
-        }, [_createElementVNode("svg", {
-          class: "lucide-ico",
-          viewBox: "0 0 24 24",
-          "aria-hidden": "true"
-        }, [_createElementVNode("path", { d: "M4 7h16" }), _createElementVNode("path", { d: "M4 12h16" }), _createElementVNode("path", { d: "M4 17h16" })])], -1))
-      ])])]),
+        }), _createElementVNode("path", { d: "M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" })])], -1))])
+      ])]),
       _createElementVNode("div", _hoisted_6, [_createElementVNode("main", _hoisted_7, [(syncAlert && phase !== 'unlocked')
         ? (_openBlock(), _createElementBlock("div", _hoisted_8, [_cache[6] || (_cache[6] = _createElementVNode("i", {
             "aria-hidden": "true",

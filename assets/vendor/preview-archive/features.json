@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "package": "libarchive",
+  "profile": "browser-full",
+  "tools": ["bsdtar", "bsdcpio", "bsdcat", "bsdunzip"],
+  "compressionBackends": {
+    "zlib": "enabled via Emscripten port",
+    "bzip2": "enabled via Emscripten port",
+    "lzma_xz": false,
+    "zstd": false,
+    "lz4": false,
+    "lzo": false
+  },
+  "cryptoBackends": [],
+  "xmlBackends": [],
+  "filesystem": "Emscripten MEMFS",
+  "runtimeTested": ["ZIP/Deflate list", "ZIP/Deflate extraction"],
+  "notes": [
+    "Upstream bsdtar/bsdcpio enable libarchive formats compiled into the static executable.",
+    "External xz/LZMA, Zstandard, LZ4, LZO, XML and crypto backends are intentionally not linked in the browser-full profile."
+  ]
+}

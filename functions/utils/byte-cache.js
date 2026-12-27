@@ -63,7 +63,7 @@ export function getByteCachePolicy() {
  * 所以每次改动缓存内容的生成方式，就把这里 +1：新键与旧键不重叠，
  * 旧条目自然过期，不需要也不可能逐个清理（键在边缘、数量未知）。
  */
-const BYTE_CACHE_VERSION = 'v2';
+const BYTE_CACHE_VERSION = 'v3';
 
 /**
  * 构造字节缓存键。

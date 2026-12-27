@@ -1,6 +1,6 @@
 // @ts-check
-import { safeStringEqual } from './auth.js';
-import { authFailureGuard } from './auth-failure-guard.js';
+import { matchBasicCredentials } from './auth.js';
+import { authFailureGuard, hasBasicAuthorization } from './auth-failure-guard.js';
 import { getWebdavServerConfig, normalizeWebdavBackend } from './runtime-config.js';
 
 /**
@@ -26,37 +26,15 @@ export async function authenticateIncomingWebdav(request, env) {
     return { ok: false, disabled: true };
   }
 
-  const header = request.headers.get('Authorization') || '';
-  const [scheme, encoded] = header.split(' ');
   // The initial uncredentialed DAV challenge is not a failed password check.
-  if (String(scheme).toLowerCase() !== 'basic') return { ok: false, unauthorized: true };
+  if (!hasBasicAuthorization(request)) return { ok: false, unauthorized: true };
   const guard = authFailureGuard(request, env);
   const delay = guard.retryAfterMs();
   if (delay) return { ok: false, unauthorized: true, retryAfterMs: delay };
 
-  /** @returns {Promise<{ok: false, unauthorized: true, retryAfterMs: number}>} */
-  async function wrongCredentials() {
+  if (!matchBasicCredentials(request, config.username, config.password)) {
     return { ok: false, unauthorized: true, retryAfterMs: await guard.recordFailure() };
   }
-
-  if (!encoded) return wrongCredentials();
-  let user = '';
-  let pass = '';
-  try {
-    const bytes = Uint8Array.from(atob(encoded), (c) => c.charCodeAt(0));
-    const decoded = new TextDecoder().decode(bytes).normalize();
-    const idx = decoded.indexOf(':');
-    if (idx === -1) return wrongCredentials();
-    user = decoded.slice(0, idx);
-    pass = decoded.slice(idx + 1);
-  } catch {
-    return wrongCredentials();
-  }
-
-  // 恒定时间比较；两次都比较，避免短路泄露「用户名是否存在」
-  const userOk = safeStringEqual(user, config.username);
-  const passOk = safeStringEqual(pass, config.password);
-  if (!(userOk && passOk)) return wrongCredentials();
 
   return {
     ok: true,

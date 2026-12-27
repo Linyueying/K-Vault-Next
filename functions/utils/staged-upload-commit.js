@@ -213,7 +213,7 @@ export async function unresolvedStagedWrite(env, id, ownerId) {
  * @param {any} env - Pages 运行时绑定
  * @param {StagedCommitTask} task
  * @param {string | undefined} digest - 完成校验和；缺省时用 uploadId 作哈希
- * @param {() => Promise<StagedPreparedWrite>} prepare
+ * @param {() => StagedPreparedWrite | Promise<StagedPreparedWrite>} prepare
  * @param {(buffer: any) => Promise<StagedWriteReceipt>} write
  * @returns {Promise<{receipt?: StagedWriteReceipt, recovered?: boolean, response?: Response}>}
  */

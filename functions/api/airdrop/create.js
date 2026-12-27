@@ -15,8 +15,6 @@
 import {
   checkAirdropAccess,
   createSession,
-  incrementDailyCount,
-  releaseDailySlot,
   resolveBackend,
   jsonResponse
 } from '../../utils/airdrop.js';
@@ -29,12 +27,8 @@ import { getClientIp, fixedWindowRateLimit } from '../../utils/ratelimit.js';
 export async function onRequestPost(context) {
   const { request, env } = context;
 
-  // 硬限流：每日额度走 KV 计数，而 KV 的"读-判定-写"不是原子的 ——
-  // 并发请求会同时读到旧值、一起放行（实测：限额 3 时并发 12 个全部成功）。
-  // KV 没有原子自增，靠它做硬约束不现实；这里补一层**IP 级固定窗口**：
-  // 它是每窗口一次的确定性判定，不受读-改-写竞态影响，能把并发刷量按住。
-  // 阈值按"正常用户不可能触发"设置（建房间是低频操作），
-  // 真正的精细策略仍交给 Cloudflare Rate Limiting / WAF。
+  // Keep the independent, short-window IP flood limit. The daily room
+  // count is an authoritative D1 transaction below, not this process limit.
   const ip = getClientIp(request);
   const rl = await fixedWindowRateLimit({
     env,
@@ -52,19 +46,14 @@ export async function onRequestPost(context) {
   }
 
   const gate = await checkAirdropAccess(request, env);
-  if (!gate.allowed) {
+  if (gate.allowed === false) {
     return jsonResponse({ error: gate.reason, code: gate.code, requireLogin: gate.status === 401 }, gate.status);
   }
 
-  const created = await createSession(env, request);
-  if (!created.ok) {
-    // 建房间没成功就把本地占的坑还回去：额度只该为**成功**的投送计数
-    releaseDailySlot(gate.ip);
-    return jsonResponse({ error: created.error, code: 'CREATE_FAILED' }, 500);
+  const created = await createSession(env, request, gate);
+  if (created.ok === false) {
+    return jsonResponse({ error: created.error, code: created.code || 'CREATE_FAILED' }, created.status || 500);
   }
-
-  // 只有真正建成功才消耗当日额度：失败的请求不该扣用户的次数
-  await incrementDailyCount(env, gate.ip);
 
   const backend = resolveBackend(env);
   return jsonResponse({

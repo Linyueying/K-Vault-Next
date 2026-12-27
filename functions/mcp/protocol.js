@@ -1,3 +1,4 @@
+// @ts-check
 /**
  * MCP (Model Context Protocol) 协议层 —— 常量与纯函数。
  *
@@ -121,7 +122,7 @@ export function negotiateProtocolVersion(clientVersion) {
 /**
  * 构造 JSON-RPC 成功响应。
  * @param {string|number|null} id
- * @param {object} result
+ * @param {unknown} result
  */
 export function rpcResult(id, result) {
   return { jsonrpc: JSONRPC_VERSION, id: id ?? null, result };
@@ -136,7 +137,7 @@ export function rpcResult(id, result) {
  * @param {string|number|null} id
  * @param {number} code
  * @param {string} message
- * @param {object} [data]
+ * @param {Record<string, unknown>} [data]
  */
 export function rpcError(id, code, message, data) {
   const error = { code, message: redactSecrets(String(message ?? 'Unknown error')) };
@@ -164,7 +165,7 @@ export function invalidParams(id, message) {
  * 二进制（kvault_get_file）**不**内联字节：base64 会放大 33% 且受 body 限制，
  * 而图床场景下 Agent 真正需要的是可分发链接，不是像素。
  *
- * @param {object} payload 已序列化好的对象
+ * @param {unknown} payload 已序列化好的对象
  * @param {boolean} [isError]
  */
 export function toolResult(payload, isError = false) {
@@ -207,6 +208,23 @@ export function parseRpcBody(raw) {
   }
 }
 
+/** @param {unknown} value @returns {value is Record<string, unknown>} */
+function isRpcObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+/** Missing/null mean no parameters; arrays are not named JSON-RPC parameters.
+ * @param {unknown} value @returns {value is Record<string, unknown>|null|undefined}
+ */
+export function isOptionalRpcObject(value) {
+  return value === undefined || value === null || isRpcObject(value);
+}
+
+/** @param {unknown} id @returns {id is string|number|null|undefined} */
+function isRpcId(id) {
+  return id === undefined || id === null || typeof id === 'string' || typeof id === 'number';
+}
+
 /**
  * 校验单条 JSON-RPC 请求的信封合法性。
  *
@@ -214,11 +232,11 @@ export function parseRpcBody(raw) {
  * params 的形状由各方法自己负责，混在一起会让错误码归属变得含糊。
  *
  * @param {unknown} message
- * @returns {{ok: true, id: string|number|null, method: string, params: object, isNotification: boolean}
+ * @returns {{ok: true, id: string|number|null, method: string, params: Record<string, unknown>, isNotification: boolean}
  *          | {ok: false, id: string|number|null, code: number, message: string}}
  */
 export function validateRpcEnvelope(message) {
-  if (!message || typeof message !== 'object' || Array.isArray(message)) {
+  if (!isRpcObject(message)) {
     return {
       ok: false,
       id: null,
@@ -230,12 +248,7 @@ export function validateRpcEnvelope(message) {
   const rawId = message.id;
   // id 允许 string / number / null(notification) / 缺失(notification)。
   // 其它类型（对象、数组、布尔）无法回显，按规范判为 Invalid Request。
-  const idValid =
-    rawId === undefined ||
-    rawId === null ||
-    typeof rawId === 'string' ||
-    typeof rawId === 'number';
-  if (!idValid) {
+  if (!isRpcId(rawId)) {
     return {
       ok: false,
       id: null,
@@ -263,7 +276,7 @@ export function validateRpcEnvelope(message) {
   }
 
   const params = message.params;
-  if (params !== undefined && params !== null && (typeof params !== 'object' || Array.isArray(params))) {
+  if (!isOptionalRpcObject(params)) {
     return {
       ok: false,
       id: rawId ?? null,

@@ -1,3 +1,4 @@
+// @ts-check
 import { ensureSchema } from './schema.js';
 import { envValue } from './env-config.js';
 import { isTelegramSessionId } from './upload-task.js';
@@ -5,6 +6,9 @@ import { isChunkSha256 } from './upload-integrity.js';
 
 export const TELEGRAM_SEND_SPACING_MS = 3200;
 const RESERVATION_MS = 15000;
+// Distinct from a local SHA-256 and the empty string used by URL transfers.
+const DIGEST_PENDING = 'init';
+const PIPELINE_PREFIX = 'next:';
 // Local chunk XHRs time out after five minutes, including any buffered ingress.
 const LOCAL_INGRESS_DEADLINE_MS = 300000;
 const SENDING_LEASE_MS = 270000;
@@ -21,6 +25,9 @@ export async function createTelegramSession(env, task) {
 // The same predicate fences both admission and receipt insertion against cancellation.
 const openSession = `s.expires_at > unixepoch() AND NOT EXISTS (
   SELECT 1 FROM telegram_upload_guards g WHERE g.guard_key=s.upload_id AND g.outcome IS NOT NULL)`;
+const noOtherActiveUpload = `NOT EXISTS (SELECT 1 FROM telegram_upload_sessions s
+  WHERE s.chat_id=? AND s.upload_id<>? AND s.next_index<s.total_chunks AND ${openSession})`;
+const isAttemptId = value => typeof value === 'string' && /^[a-f0-9-]{36}$/i.test(value);
 
 // A channel lease is deliberately reusable across tasks. This separate fence is
 // per upload (only next_index may send), not per channel, and never expires as a
@@ -29,11 +36,41 @@ const openSession = `s.expires_at > unixepoch() AND NOT EXISTS (
 const sendKey = id => 'tg-send:' + id;
 const SEND_RECOVERY_GRACE_SECONDS = 2 * 24 * 60 * 60;
 
+/**
+ * Offer a fresh local upload the idle channel while init finishes its KV writes.
+ * @param {any} db D1 binding
+ * @param {{ uploadId: string, ownerId: string, telegramChatId: string }} task Newly persisted session
+ * @param {unknown} attemptId Client opt-in for part zero
+ * @returns {Promise<{ticket: string, expiresAt: number} | undefined>}
+ */
+export async function offerFirstTelegramPermit(db, task, attemptId) {
+  if (!isAttemptId(attemptId)) return;
+  const now = Date.now();
+  const ticket = crypto.randomUUID();
+  const expires = now + RESERVATION_MS;
+  // As with receipt handoff, don't get ahead of a different queued upload.
+  // No readback is needed: only this conditional write can install our ticket.
+  const result = await db.prepare(`INSERT INTO telegram_channel_permits
+    (chat_id,upload_id,chunk_index,attempt,ticket,sha256,sending,until_ms,next_start_ms)
+    SELECT s.chat_id,s.upload_id,0,?,?,?,0,?,0 FROM telegram_upload_sessions s
+    WHERE s.upload_id=? AND s.owner_id=? AND s.chat_id=? AND s.next_index=0 AND s.remote=0 AND ${openSession}
+      AND NOT EXISTS (SELECT 1 FROM telegram_upload_guards WHERE guard_key=?)
+      AND ${noOtherActiveUpload}
+      AND NOT EXISTS (SELECT 1 FROM telegram_upload_cooldowns c WHERE c.chat_id=s.chat_id AND c.until_ms>?)
+    ON CONFLICT(chat_id) DO UPDATE SET upload_id=excluded.upload_id,chunk_index=0,
+      attempt=excluded.attempt,ticket=excluded.ticket,sha256=excluded.sha256,sending=0,until_ms=excluded.until_ms
+    WHERE telegram_channel_permits.next_start_ms<=? AND telegram_channel_permits.until_ms<=?`)
+    .bind(attemptId, ticket, DIGEST_PENDING, expires, task.uploadId, task.ownerId, task.telegramChatId,
+      sendKey(task.uploadId), task.telegramChatId, task.uploadId, now, now, now).run();
+  if (result.success !== false && result.meta?.changes === 1) return { ticket, expiresAt: expires };
+}
+
+/** @param {string} uploadId @param {number} chunkIndex @param {string} [causeCode] @returns {Response} */
 export function telegramResultUnknown(uploadId, chunkIndex, causeCode) {
-  return Response.json({
+  return Response.json(/** @satisfies {import('./core-contracts.js').TelegramSendProblem} */ ({
     code: 'TG_RESULT_UNKNOWN', retryable: false, uploadId, chunkIndex, ...(causeCode ? { causeCode } : {}),
     error: `Telegram 分片结果待核对，请检查目标频道中的 ${uploadId}.part${chunkIndex}，不要自动重发。`,
-  }, { status: 409 });
+  }), { status: 409 });
 }
 
 // Owner-bound witness survives an expired/missing task so a resume by its old
@@ -55,16 +92,16 @@ export async function pendingTelegramSendResponse(db, uploadId, ownerId) {
   const pending = await readPendingTelegramSend(db, uploadId, ownerId);
   if (!pending) return null;
   if (pending.activeUntil > Date.now()) {
-    return Response.json({ code: 'TG_TASK_BUSY', retryable: true, uploadId, chunkIndex: pending.chunkIndex,
-      error: 'Telegram 仍在确认该分片，请稍后重查原任务。' }, { status: 503, headers: { 'Retry-After': '3' } });
+    return Response.json(/** @satisfies {import('./core-contracts.js').TelegramSendProblem} */ ({ code: 'TG_TASK_BUSY', retryable: true, uploadId, chunkIndex: pending.chunkIndex,
+      error: 'Telegram 仍在确认该分片，请稍后重查原任务。' }), { status: 503, headers: { 'Retry-After': '3' } });
   }
   return telegramResultUnknown(uploadId, pending.chunkIndex);
 }
 
 // Reserve immediately before dispatch. Both this INSERT and the terminal task
 // guard use the same D1 primary. A lost acknowledgement cannot start a POST.
-export async function armTelegramSend(db, task, index, ticket) {
-  const result = await db.prepare(`INSERT INTO telegram_upload_guards(guard_key,lease_token,outcome,retain_until)
+function telegramSendGuard(db, task, index, ticket) {
+  return db.prepare(`INSERT INTO telegram_upload_guards(guard_key,lease_token,outcome,retain_until)
     SELECT ?,?,?,MAX(s.expires_at,unixepoch())+? FROM telegram_upload_sessions s
     JOIN telegram_channel_permits p ON p.chat_id=s.chat_id AND p.upload_id=s.upload_id
     WHERE s.upload_id=? AND s.owner_id=? AND s.next_index=? AND ${openSession}
@@ -73,7 +110,11 @@ export async function armTelegramSend(db, task, index, ticket) {
     ON CONFLICT(guard_key) DO NOTHING`)
     .bind(sendKey(task.uploadId), ticket, JSON.stringify({ ownerId: task.ownerId, chatId: task.telegramChatId, chunkIndex: index }),
       SEND_RECOVERY_GRACE_SECONDS,
-      task.uploadId, task.ownerId, index, ticket, index, Date.now()).run();
+      task.uploadId, task.ownerId, index, ticket, index, Date.now());
+}
+
+export async function armTelegramSend(db, task, index, ticket) {
+  const result = await telegramSendGuard(db, task, index, ticket).run();
   return result.meta.changes === 1;
 }
 export function clearTelegramSend(db, id, ticket) {
@@ -83,8 +124,7 @@ export function clearTelegramSend(db, id, ticket) {
 
 export async function prepareTelegramPart(env, owner, input) {
   const { uploadId, chunkIndex, attemptId, size, sha256 = '' } = input;
-  if (!Number.isInteger(chunkIndex) || chunkIndex < 0 || typeof uploadId !== 'string' ||
-      typeof attemptId !== 'string' || !/^[a-f0-9-]{36}$/i.test(attemptId)) {
+  if (!Number.isInteger(chunkIndex) || chunkIndex < 0 || typeof uploadId !== 'string' || !isAttemptId(attemptId)) {
     return Response.json({ error: '无效的发送申请' }, { status: 400 });
   }
   const db = env.DB;
@@ -126,8 +166,7 @@ export async function prepareTelegramPart(env, owner, input) {
     return telegramResultUnknown(uploadId, chunkIndex);
   }
   const rawAborted = input?.abortedAttempt;
-  const abortedAttemptId = rawAborted && typeof rawAborted.attemptId === 'string' &&
-    /^[a-f0-9-]{36}$/i.test(rawAborted.attemptId) && rawAborted.attemptId !== attemptId
+  const abortedAttemptId = isAttemptId(rawAborted?.attemptId) && rawAborted.attemptId !== attemptId
     ? rawAborted.attemptId
     : '';
   const abortedChunkIndex = abortedAttemptId && Number.isInteger(rawAborted.chunkIndex) && rawAborted.chunkIndex >= 0
@@ -154,7 +193,8 @@ export async function prepareTelegramPart(env, owner, input) {
         OR (
           telegram_channel_permits.upload_id=excluded.upload_id
           AND telegram_channel_permits.sending=0
-          AND (telegram_channel_permits.attempt<>excluded.attempt OR telegram_channel_permits.chunk_index<>excluded.chunk_index)
+          AND (telegram_channel_permits.attempt<>excluded.attempt OR telegram_channel_permits.chunk_index<>excluded.chunk_index
+            OR telegram_channel_permits.sha256=?)
         )
         OR (
           ?=1
@@ -165,7 +205,7 @@ export async function prepareTelegramPart(env, owner, input) {
         )
       )`).bind(chunkIndex, attemptId, crypto.randomUUID(), sha256,
         now + RESERVATION_MS, uploadId, chunkIndex, sendKey(uploadId), now, now, now,
-        Number(allowReleaseSending), abortedChunkIndex, abortedAttemptId),
+        DIGEST_PENDING, Number(allowReleaseSending), abortedChunkIndex, abortedAttemptId),
     db.prepare(`SELECT p.*,COALESCE(c.until_ms,0) AS cooldown FROM
       (SELECT ? AS chat) target LEFT JOIN telegram_channel_permits p ON p.chat_id=target.chat
       LEFT JOIN telegram_upload_cooldowns c ON c.chat_id=target.chat`).bind(chat),
@@ -175,17 +215,96 @@ export async function prepareTelegramPart(env, owner, input) {
     throw new Error('Telegram permit batch unavailable');
   }
   const at = Date.now();
-  if (slot.cooldown <= at && slot.upload_id === uploadId && slot.chunk_index === chunkIndex &&
-      slot.attempt === attemptId && slot.sha256 === sha256 && !slot.sending && slot.until_ms > at) {
+  const ownTicket = slot.upload_id === uploadId && slot.chunk_index === chunkIndex &&
+    slot.attempt === attemptId && slot.sha256 === sha256 && !slot.sending && slot.until_ms > at;
+  if (ownTicket && slot.cooldown <= at && slot.next_start_ms <= at) {
     return Response.json({ state: 'send', ticket: slot.ticket, validForMs: slot.until_ms - at });
   }
   const canReclaim = slot.upload_id === uploadId && (
-    (!slot.sending && (slot.attempt !== attemptId || slot.chunk_index !== chunkIndex)) ||
+    (!slot.sending && (slot.attempt !== attemptId || slot.chunk_index !== chunkIndex || slot.sha256 === DIGEST_PENDING)) ||
     (allowReleaseSending && Boolean(slot.sending) && slot.chunk_index === abortedChunkIndex && slot.attempt === abortedAttemptId)
   );
-  const blockedUntil = Math.max(slot.cooldown, slot.next_start_ms, canReclaim ? 0 : Math.min(slot.until_ms, at + 5000));
+  const blockedUntil = Math.max(slot.cooldown, slot.next_start_ms, ownTicket || canReclaim ? 0 : Math.min(slot.until_ms, at + 5000));
   const retryAt = blockedUntil > at ? blockedUntil : at + 500;
   return Response.json({ state: 'wait', retryAt, retryAfterMs: retryAt - at, reason: slot.cooldown > at ? 'cooldown' : 'channel' });
+}
+
+/**
+ * Resolve only the immediate predecessor's handoff. This never reserves a
+ * channel or reads the request body. consumePermit still has to win the write.
+ * @param {any} db D1 binding
+ * @param {any} task Authenticated local upload
+ * @param {number} index Zero-based part index
+ * @param {string} sha256 Digest of this part
+ * @param {string|null} attemptId Browser run that requested the handoff
+ * @param {AbortSignal} signal Request cancellation
+ * @returns {Promise<string|null>}
+ */
+export async function waitForTelegramHandoff(db, task, index, sha256, attemptId, signal) {
+  if (task.remoteSourceId || index < 1 || !isAttemptId(attemptId) || !isChunkSha256(sha256)) return null;
+  const lookup = db.prepare(`SELECT p.chunk_index,p.sending,p.ticket,p.sha256,p.until_ms,p.next_start_ms
+    FROM telegram_upload_sessions s JOIN telegram_channel_permits p ON p.chat_id=s.chat_id AND p.upload_id=s.upload_id
+    WHERE s.upload_id=? AND s.owner_id=? AND s.chat_id=? AND s.remote=0 AND ${openSession}
+      AND p.attempt=? AND p.chunk_index=s.next_index AND p.chunk_index IN (?,?)
+      AND NOT EXISTS (SELECT 1 FROM telegram_upload_cooldowns c WHERE c.chat_id=s.chat_id AND c.until_ms>?)`);
+  const deadline = Date.now() + 12000;
+  const maxPolls = 12;
+  const finalReadAt = deadline - 150;
+  const readSlot = async () => {
+    // D1 does not expose cancellation for first(). Race only this read-only
+    // lookup; a late result cannot become a permit or start another poll.
+    let timer, stop;
+    const stopped = new Promise(resolve => {
+      stop = () => resolve(null);
+      timer = setTimeout(stop, Math.max(0, deadline - Date.now()));
+      signal.addEventListener('abort', stop, { once: true });
+    });
+    try {
+      if (signal.aborted || Date.now() >= deadline) return null;
+      return await Promise.race([
+        lookup.bind(task.uploadId, task.ownerId, task.telegramChatId,
+          attemptId, index - 1, index, Date.now()).first(),
+        stopped,
+      ]);
+    } finally {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', stop);
+    }
+  };
+  for (let poll = 0; poll < maxPolls && !signal.aborted && Date.now() < deadline; poll++) {
+    const slot = await readSlot();
+    const now = Date.now();
+    if (!slot || !slot.until_ms || (slot.sending && slot.until_ms <= now) || signal.aborted || now >= deadline) return null;
+    const ready = slot.chunk_index === index;
+    if (ready && (slot.sending || !slot.ticket.startsWith(PIPELINE_PREFIX) ||
+        (slot.sha256 !== sha256 && slot.sha256 !== DIGEST_PENDING))) return null;
+    // Don't keep polling during a known spacing interval. Leave enough time
+    // for a final read near the boundary, then let consume recheck the lease.
+    const remaining = slot.next_start_ms - now;
+    let delay = remaining;
+    if (!ready) {
+      // Keep the quick first seven polls, then distribute the remaining
+      // reads across the tail instead of exhausting all twelve at 8.2s.
+      const pollsLeft = maxPolls - 1 - poll;
+      const untilFinalRead = finalReadAt - now;
+      if (!pollsLeft || untilFinalRead <= 0) return null;
+      const quick = Math.min(1000, 80 * 2 ** poll, untilFinalRead);
+      const tail = poll >= 6 ? Math.ceil(untilFinalRead / pollsLeft) : 0;
+      delay = Math.max(remaining - 150, quick, tail);
+    }
+    if (delay > deadline - now) return null;
+    if (delay > 0) await new Promise(resolve => {
+      const done = () => {
+        clearTimeout(timer);
+        signal.removeEventListener('abort', done);
+        resolve();
+      };
+      const timer = setTimeout(done, delay);
+      signal.addEventListener('abort', done, { once: true });
+    });
+    if (ready) return signal.aborted || Date.now() >= deadline ? null : slot.ticket;
+  }
+  return null;
 }
 
 // A proxy can finish receiving the local Blob before the Worker sees its headers.
@@ -193,28 +312,60 @@ export async function prepareTelegramPart(env, owner, input) {
 // late request bound to the same unconsumed reservation AND prepare attempt,
 // issue a fresh ticket and consume it in one conditional write. Replacements,
 // replays, cancellation and cooldown all fail without reserving the channel.
-export async function consumePermit(db, task, index, ticket, sha256, attemptId) {
+/**
+ * Consume a reservation. Local requests also register their send in the same transaction.
+ * @param {any} db D1 binding
+ * @param {any} task Validated upload contract
+ * @param {number} index Zero-based part number
+ * @param {string} ticket Client reservation
+ * @param {string} sha256 Local digest or empty string for Range
+ * @param {string|null} attemptId Browser attempt
+ * @param {string|null} localToken Fresh server-only token for this local invocation, null for Range
+ * @returns {Promise<{ticket:string, nextStartAt:number, armed?:boolean}|null>}
+ */
+export async function consumePermit(db, task, index, ticket, sha256, attemptId, localToken) {
   const { uploadId, telegramChatId: chat, ownerId } = task;
-  const lateAttempt = !task.remoteSourceId && typeof attemptId === 'string' &&
-    /^[a-f0-9-]{36}$/i.test(attemptId) ? attemptId : null;
+  if (!task.remoteSourceId && (!localToken || !isChunkSha256(sha256))) return null;
+  const lateAttempt = !task.remoteSourceId && isAttemptId(attemptId) ? attemptId : null;
+  // Init and an opted-in handoff can precede the digest. Only their matching
+  // local attempt can bind it. Regular tickets always stay hash-bound.
+  const bindingAttempt = index === 0 || ticket.startsWith(PIPELINE_PREFIX) ? lateAttempt : null;
   const now = Date.now();
   // Local ingress starts with the reservation. Recover its issue time from the
   // old lease before replacing it, including for a ticket carried by a receipt.
+  // A paced handoff may be issued before ingress is allowed. Never credit
+  // time spent waiting for the previous interval towards this one.
   // Remote range transfers start only when this Worker consumes the permit.
-  return db.prepare(`UPDATE telegram_channel_permits SET
-    ticket=CASE WHEN until_ms<=? THEN ? ELSE ticket END, sending=1, until_ms=?,
-    next_start_ms=(CASE WHEN ? THEN ? ELSE MIN(?, until_ms - ?) END) + ?
-    WHERE chat_id=? AND upload_id=? AND chunk_index=? AND ticket=? AND sha256=? AND sending=0 AND next_start_ms<=?
+  const consume = db.prepare(`UPDATE telegram_channel_permits SET
+    ticket=?, sending=1, until_ms=?, sha256=?,
+    next_start_ms=(CASE WHEN ? THEN ? ELSE MAX(next_start_ms, MIN(?, until_ms - ?)) END) + ?
+    WHERE chat_id=? AND upload_id=? AND chunk_index=? AND ticket=? AND sending=0 AND next_start_ms<=?
+    AND (sha256=? OR (sha256=? AND attempt=?))
     AND (until_ms>? OR (attempt=? AND until_ms>0 AND until_ms>?))
     AND EXISTS (SELECT 1 FROM telegram_upload_sessions s WHERE s.upload_id=? AND s.chat_id=?
       AND s.owner_id=? AND s.next_index=? AND ${openSession})
     AND NOT EXISTS (SELECT 1 FROM telegram_upload_cooldowns WHERE chat_id=? AND until_ms>?)
     RETURNING ticket, next_start_ms AS nextStartAt`)
-    .bind(now, crypto.randomUUID(), now + SENDING_LEASE_MS,
+    .bind(localToken ?? ticket, now + SENDING_LEASE_MS, sha256,
       Number(Boolean(task.remoteSourceId)), now, now, RESERVATION_MS, TELEGRAM_SEND_SPACING_MS,
-      chat, uploadId, index, ticket, sha256, now,
+      chat, uploadId, index, ticket, now, sha256, DIGEST_PENDING, bindingAttempt,
       now, lateAttempt, now - (LOCAL_INGRESS_DEADLINE_MS - RESERVATION_MS),
-      uploadId, chat, ownerId, index, chat, now).first();
+      uploadId, chat, ownerId, index, chat, now);
+  // Range must validate its origin response before installing a send guard.
+  if (task.remoteSourceId) return consume.first();
+
+  // Rotate even an unexpired ticket. If two requests present the same reservation,
+  // only the winning UPDATE can expose its private token to the following INSERT.
+  const [lease, guard] = await db.batch([consume, telegramSendGuard(db, task, index, localToken)]);
+  if (!lease?.success || !guard?.success || (guard.meta?.changes !== 0 && guard.meta?.changes !== 1)) {
+    throw new Error('Telegram admission unavailable');
+  }
+  if (lease.meta.changes === 0 && guard.meta.changes === 0) return null;
+  const row = lease.results?.[0];
+  if (lease.meta.changes !== 1 || row?.ticket !== localToken || !Number.isSafeInteger(row.nextStartAt)) {
+    throw new Error('Unconfirmed Telegram admission');
+  }
+  return { ...row, armed: guard.meta.changes === 1 };
 }
 
 export function releasePermit(db, chat, ticket) {
@@ -227,7 +378,7 @@ export function releaseUploadPermit(db, uploadId) {
     .bind(uploadId);
 }
 
-async function writeReceipt(db, task, index, ticket, receipt, nextSha, uploadedAt) {
+async function writeReceipt(db, task, index, ticket, receipt, nextSha, uploadedAt, pacedStartAt, pipeline) {
   const { uploadId, telegramChatId: chat } = task;
   // D1 batch is transactional. A fenced INSERT produces zero rows; the cursor can
   // advance only for the exact Telegram message inserted by this operation.
@@ -244,22 +395,23 @@ async function writeReceipt(db, task, index, ticket, receipt, nextSha, uploadedA
   ];
   // Only hand the channel back to a lone active upload. An abandoned
   // session can disable this shortcut until expiry without blocking prepare.
+  // Opted-in clients can hold the ticket during the remaining spacing window.
+  // The persisted next_start_ms and the 15s reservation lifetime stay intact.
   const now = Date.now();
   let nextTicket;
   const expires = now + RESERVATION_MS;
   const canOffer = index + 1 < task.totalChunks &&
-    (task.remoteSourceId ? nextSha === '' : isChunkSha256(nextSha));
+    (task.remoteSourceId ? nextSha === '' : isChunkSha256(nextSha) || (pipeline && nextSha === null));
   if (canOffer) {
-    nextTicket = crypto.randomUUID();
+    nextTicket = (pipeline ? PIPELINE_PREFIX : '') + crypto.randomUUID();
     statements.push(db.prepare(`UPDATE telegram_channel_permits
       SET chunk_index=?,ticket=?,sha256=?,sending=0,until_ms=?
       WHERE chat_id=? AND ticket=? AND sending=1 AND until_ms>? AND next_start_ms<=?
       AND EXISTS (SELECT 1 FROM telegram_upload_sessions s WHERE s.upload_id=? AND s.next_index=? AND ${openSession})
       AND EXISTS (SELECT 1 FROM upload_parts WHERE upload_id=? AND chunk_index=? AND etag=?)
-      AND NOT EXISTS (SELECT 1 FROM telegram_upload_sessions s WHERE s.chat_id=? AND s.upload_id<>?
-        AND s.next_index<s.total_chunks AND ${openSession})
+      AND ${noOtherActiveUpload}
       AND NOT EXISTS (SELECT 1 FROM telegram_upload_cooldowns WHERE chat_id=? AND until_ms>?)`)
-      .bind(index + 1, nextTicket, nextSha, expires, chat, ticket, now, now, uploadId, index + 1,
+      .bind(index + 1, nextTicket, nextSha ?? DIGEST_PENDING, expires, chat, ticket, now, Math.max(now, pacedStartAt), uploadId, index + 1,
         uploadId, index, receipt.etag, chat, uploadId, chat, now));
   }
   // Cursor and receipt become authoritative atomically. A fenced/zero-row
@@ -269,10 +421,12 @@ async function writeReceipt(db, task, index, ticket, receipt, nextSha, uploadedA
     .bind(sendKey(uploadId), ticket, uploadId, index, receipt.etag));
   statements.push(releasePermit(db, chat, ticket));
   const [insert, , handoff] = await db.batch(statements);
+  const at = Date.now();
   return {
     saved: insert.meta.changes === 1,
     nextPermit: canOffer && handoff.meta.changes === 1
-      ? { chunkIndex: index + 1, ticket: nextTicket, validForMs: Math.max(0, expires - Date.now()) }
+      ? { chunkIndex: index + 1, ticket: nextTicket, validForMs: Math.max(0, expires - at),
+          ...(pacedStartAt > at ? { waitMs: pacedStartAt - at } : {}) }
       : undefined,
   };
 }
@@ -289,10 +443,22 @@ async function hasCommittedTelegramReceipt(db, task, index, receipt) {
       receipt.etag, receipt.size, receipt.sha256).first());
 }
 
-export async function commitReceipt(db, task, index, ticket, receipt, nextSha) {
+/**
+ * Commit a Telegram receipt and optionally reserve the next local part.
+ * @param {any} db D1 binding
+ * @param {any} task Validated upload contract
+ * @param {number} index Zero-based part index
+ * @param {string} ticket Consumed channel ticket
+ * @param {{etag:string, size:number, sha256:string|null}} receipt Verified part
+ * @param {string|null} nextSha Next digest, empty for Range, or null
+ * @param {number} [pacedStartAt] Earliest send time from consumePermit for opted-in local uploads
+ * @param {boolean} [pipeline] Permit the same local attempt to wait for this handoff
+ * @returns {Promise<{saved:boolean, nextPermit?:{chunkIndex:number, ticket:string, validForMs:number, waitMs?:number}}>}
+ */
+export async function commitReceipt(db, task, index, ticket, receipt, nextSha, pacedStartAt = 0, pipeline = false) {
   const uploadedAt = Date.now();
   for (let attempt = 0; attempt < 2; attempt++) {
-    const result = await writeReceipt(db, task, index, ticket, receipt, nextSha, uploadedAt).catch(() => null);
+    const result = await writeReceipt(db, task, index, ticket, receipt, nextSha, uploadedAt, pacedStartAt, pipeline).catch(() => null);
     if (result?.saved) return result;
     if (await hasCommittedTelegramReceipt(db, task, index, receipt).catch(() => false)) return { saved: true };
     // A completed batch with zero inserts was fenced. Only an ambiguous D1
@@ -302,6 +468,17 @@ export async function commitReceipt(db, task, index, ticket, receipt, nextSha) {
   return { saved: false };
 }
 
+/**
+ * D1 is authoritative on this route. The query aliases one-based part_number;
+ * no KV fallback or success inference from a pending ticket.
+ * @typedef {import('./core-contracts.js').TelegramPartReceipt} TelegramPartReceipt
+ * @typedef {{DB: {prepare: (sql: string) => {bind: (uploadId: string) => {all: () => Promise<{results: TelegramPartReceipt[]}>}}}}} TelegramReceiptBindings
+ */
+/**
+ * @param {TelegramReceiptBindings} env
+ * @param {string} uploadId
+ * @returns {Promise<TelegramPartReceipt[]>}
+ */
 export async function listTelegramReceipts(env, uploadId) {
   const result = await env.DB.prepare(`SELECT part_number AS partNumber,size,etag,sha256
     FROM upload_parts WHERE upload_id=? ORDER BY chunk_index`).bind(uploadId).all();

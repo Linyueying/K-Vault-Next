@@ -19,9 +19,13 @@ curl -X POST "https://your-kvault-domain/api/admin/tokens" \
   -d '{"name":"blog-bot","scopes":["upload","read"],"expiresAtMs":1790000000000,"policies":{"folderPrefix":"blog"}}'
 ```
 
-> 未配置 `BASIC_USER` / `BASIC_PASS` 时 admin API 整体 fail-closed，返回 503 `ADMIN_AUTH_NOT_CONFIGURED`。
+> 未配置 `BASIC_USER` / `BASIC_PASS` 时 admin API 整体 fail-closed，返回 503 `ADMIN_AUTH_NOT_CONFIGURED`。普通业务还必须同时绑定 `DB` 和 `img_url` 并通过 D1 接管身份核验：缺绑定返回 503 `REQUIRED_BINDINGS_MISSING`，双绑定未接管或原库核验失败返回 503 `D1_UNAVAILABLE`。不要换空库或删接管标记来绕过错误。
 
 Telegram 实验下载属于站点管理设置，不属于 REST v1 Token 或 MCP 的权限。管理员通过 `GET /api/manage/settings` 查看 `download.telegramLiveEnabled`；向同一路径 POST `{"download":{"telegramLiveEnabled":true}}` 开放可选入口，传 `false` 关闭。只接受 JSON 布尔值，`DELETE /api/manage/settings?group=download` 恢复默认关闭。客户端的普通文件下载不需要读管理设置。
+
+### 影像展来源复核（仅管理员）
+
+`GET /api/show` 是公开清单，不含待核对的作品、候选文件或核对值。按 `next` 继续翻页，不能把带游标的空页当作结束。`/api/manage/show` 只接受站点管理员会话或 Basic，不属于 REST v1 Token 的 `share` 权限。管理端 GET 可返回 `sourcePending: true`；只有合格的当前 D1 文件才有 `candidate`，这不是原文件身份的证明。保留原展品文案时，先请管理员在“设置 → 站点与展示 → 影像展作品”核对具体文件和公开范围，确认后才向同一路径 POST `{action:"confirm-source", id, stamp: candidate.stamp}`。不要自动批量确认。只编辑待核对的标题、说明或标签用 `edit-pending`，不公开文件。若收到 409 则重新读取并核对；回执未知不要重发。见[来源与回退边界](native-settings-parity.md#indexed-publication-contract)。
 
 ### 数据一致性诊断（仅管理员）
 
@@ -65,7 +69,7 @@ Telegram 实验下载属于站点管理设置，不属于 REST v1 Token 或 MCP 
   - 403 `SCOPE_REQUIRED` / `POLICY_DENIED`
   - 413 `FILE_TOO_LARGE`（文件或整份 multipart 表单）、`POLICY_FILE_TOO_LARGE`（令牌）、`IMPORT_TOO_LARGE`（图片导入）
   - 触发令牌级限流返回 429
-- 仅 `POST /api/v1/upload` 实现 `Idempotency-Key`（≤200 字符）：同一 Token、Key 和请求在 24 小时内可重放已记录的结果，响应头带 `Idempotency-Replayed: true`。这不保证超时的第三方写入一定没有发生。`/api/v1/import` 不提供此类请求键重放；它的 `deduplicate: true` 是按已发布图片的内容查重，不能排除并发写入。
+- 仅 `POST /api/v1/upload` 实现 `Idempotency-Key`（≤200 字符）：同一 Token、Key、文件完整字节和上传选项在 24 小时内可重放已记录的结果，响应头带 `Idempotency-Replayed: true`。同名、同尺寸、同格式但字节不同会返回 409（不能用元信息代替内容）；表单 boundary 改变不影响同一请求。这不保证超时的第三方写入一定没有发生。`/api/v1/import` 不提供此类请求键重放；它的 `deduplicate: true` 是按已发布图片的内容查重，不能排除并发写入。
 
 ## 3. MCP 端点（原生，推荐 Agent 使用）
 
@@ -290,10 +294,12 @@ curl -s -X POST "https://your-kvault-domain/mcp" \
 
 | 你传的 | 效果 |
 | :--- | :--- |
-| 不传 `maxDownloads` | 保持原有次数限制 |
-| `"maxDownloads": 0` | **清除**次数限制（变为不限） |
+| 不传 `expiresIn` | 保持原有有效期 |
+| `"expiresIn": 0` | **清除**有效期限制 |
 | `"password": ""` | **清除**密码 |
 | `"slug": ""` | **清除**自定义短链（回落自动 slug） |
+
+**下载次数限制已退役。** REST、MCP 和 Web 新建或修改分享均不支持设置下载次数。历史元数据中的上限和计数字段为迁移兼容保留，不代表当前访问限制：下载不会按次数拒绝或累计。请使用访问密码和有效期保护分享，不要依赖旧的 `maxDownloads` / `max_downloads` 参数。
 
 > 这层语义由 `utils/share-options.js` 集中实现，REST 与 MCP 共用同一份逻辑。`runManageShare` 只把**实际出现在 args 里**的字段转发给端点——漏掉这层过滤，`update` 就会退化成 `create`，把用户没提的限制悄悄清掉。
 
@@ -492,6 +498,20 @@ curl -X POST "https://your-kvault-domain/api/v1/upload" \
 
 成功：`{"success":true,"file":{"id":"...","name":"cover.png",...},"links":{"download":"...","share":"...","delete":"..."}}`。启用内容去重且符合匹配条件（包括文件 ≤25 MiB）时，命中索引会附加 `"deduplicated": true` 并返回已有文件。
 
+普通成功回执使用本次已登记的文件元数据，不以历史 KV 记录代替本次登记。Telegram 关闭元数据时，只有已配置的签名直链模式可发起新上传（`links.delete: null`，无新的管理索引）；非签名模式的新发送返回 409 `TELEGRAM_METADATA_REQUIRED`，需先修正配置。此前同任务的已确认回执与显式 D1 查重命中仍可直接返回。新的分享保护需登记元数据，关闭元数据时返回 409 `SHARE_METADATA_UNAVAILABLE`。
+
+若目标可能已接收文件、但返回的成功响应缺少应有的文件标识或元数据登记回执，REST v1 返回 409 `UPLOAD_RESULT_UNKNOWN`（`error.retryable: false`）。请先核对原任务与目标存储，不要自动重传；提供了 `Idempotency-Key` 且结果成功记入账本时，按既有 24 小时窗口重放同一未确认结果。若账本写入不可确认，保留原处理租约而不主动释放；既有 15 分钟处理过期规则和 24 小时账本期限不是永久防重复保证。
+
+提供 `Idempotency-Key` 时，D1 预占结果无法确认会在发起目标存储写入前返回 503 `D1_UNAVAILABLE`，请保留原键稍后重试。若已尝试目标写入或完成回执但未能确认账本，亦返回 503；请保留原键并先核对文件列表及目标，不换键或盲目重传。D1 故障不回落 KV 幂等账本。
+
+提供请求键时必须确认整个已解析文件的 SHA-256。普通 ≤25 MiB 文件复用已有可信指纹，其他请求键上传使用原生流式摘要（不另分配大文件完整副本；会增加读取与哈希 CPU 时间）。摘要无法确认在新幂等租约和目标存储写入前返回 503 `IDEMPOTENCY_CONTENT_UNAVAILABLE`；确认在发起目标写入前取消本次请求返回 408 `UPLOAD_ABORTED`。不要盲目换键，按原任务核对；无请求键的上传与原 25 MiB 显式查重限制不变。
+
+**升级注意**：此前仅文件元信息和选项的请求键账本无法普遍证明原文件字节。仅同 Token、Key 与旧请求哈希的、未过期且完整的成功去重回执中保存的 SHA-256 与本次完整摘要相同，才可只读重放。其他旧键（包括未知、进行中及没有内容证明的普通成功回执）返回 409 `IDEMPOTENCY_CONFLICT`；请保留旧键、核对原文件/任务，不因升级自动换键重传。不要将可变文件索引中的旧指纹当成原请求的证明。宜避免新旧版本同时处理上传，并在切换前排空在途请求；24 小时是已完成回执的重放窗口，而非永久的防重复保证。
+
+默认不查重：相同指纹可以登记多个独立文件 ID，不合并存储对象；Telegram 若返回同一文件 ID 和扩展名，仍沿用其既有文件标识。显式查重只复用 90 天内未回收的候选，按最近上传时间、再按文件 ID 选取；有目录范围策略时只查目标目录；新的分享设置不复用已有文件。查重不预占物理对象，不保证不同请求同时查重时只发生一次写入。请求重放使用同一 `Idempotency-Key`，并遵循前述请求键约束，不等于按内容自动合并任务。
+
+显式查重预检重新核对当前 D1+KV 权威标记、实际数据库身份及索引；若权威状态、索引迁移或查询结果不可用，在目标存储写入前返回 503 `DEDUP_INDEX_UNAVAILABLE`（`Retry-After`、`Cache-Control: no-store`），不会把故障当成未命中、回退到陈旧 KV 或多存一份。按原请求键重试；已记录的请求键成功回执仍优先重放。仅成功的 D1 查询明确未命中才允许继续写入；默认不查重行为不变。
+
 ### 4.4 kvault_import_url
 
 | 参数 | 位置 | 必填 | 说明 |
@@ -509,6 +529,10 @@ curl -X POST "https://your-kvault-domain/api/v1/import" \
 ```
 
 返回 `data.file`（含 `sha256`）、`data.links.download / share`、`data.source.url`、`data.deduplicated`。导入全局上限仍是 100 MiB。GitHub Contents 实际写入最多 20 MiB：不查重的超限请求直接返回 413 `IMPORT_TOO_LARGE`；显式查重可在有效导入上限内查找已有文件，未命中仍不能写超大对象。未编码来源若实读长度与声明不一致，返回 502 `IMPORT_UPSTREAM_ERROR`，而非登记部分文件；编码后的传输长度不拿来和解码后的文件字节硬比。
+
+源图读取及摘要完成后，显式查重重新核对当前 D1 权威；标记缺失、数据库变化或索引故障时同样返回 503 `DEDUP_INDEX_UNAVAILABLE`。此时可能已读取源图，但尚未写入目标存储，也不会读取旧 KV 查重回执。重试仍是内容查重，不提供请求键重放。
+
+Telegram 关闭元数据时，普通新导入须启用可用的签名直链，否则返回 409 `TELEGRAM_METADATA_REQUIRED`。源站可能已读取（显式查重需先计算内容指纹），但不会新发送到 Telegram；显式查重命中的已有 D1 文件仍直接返回，不新创建目标对象。已选择其他存储的导入不受此 Telegram 配置影响。
 
 SSRF 防护：仅允许 http/https；端口白名单 80 / 443 / 8080 / 8443；内网、环回、链路本地、CGNAT、云厂商 metadata 主机与字面 IP 一律拒绝（Docker 侧对每个 DNS 解析结果复检）；每一跳重定向都重新校验。
 
@@ -543,7 +567,7 @@ curl -H "Authorization: Bearer $KVAULT_API_TOKEN" \
 # 创建 / 覆盖（scope: share）
 curl -X PATCH "https://your-kvault-domain/api/v1/file/<id>/share" \
   -H "Authorization: Bearer $KVAULT_API_TOKEN" -H 'Content-Type: application/json' \
-  -d '{"action":"create","slug":"promo","expiresIn":3600,"maxDownloads":5,"password":"s3cret","title":"标题"}'
+  -d '{"action":"create","slug":"promo","expiresIn":3600,"password":"s3cret","title":"标题"}'
 
 # 增量修改：只改传入字段（scope: share）
 curl -X PATCH "https://your-kvault-domain/api/v1/file/<id>/share" \
@@ -552,7 +576,7 @@ curl -X PATCH "https://your-kvault-domain/api/v1/file/<id>/share" \
 # 清除限制：空串 / 0
 curl -X PATCH "https://your-kvault-domain/api/v1/file/<id>/share" \
   -H "Authorization: Bearer $KVAULT_API_TOKEN" -H 'Content-Type: application/json' \
-  -d '{"action":"update","password":"","maxDownloads":0}'
+  -d '{"action":"update","password":"","expiresIn":0}'
 
 # 取消分享（scope: share）
 curl -X PATCH "https://your-kvault-domain/api/v1/file/<id>/share" \

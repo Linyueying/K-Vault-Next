@@ -1,6 +1,8 @@
+// @ts-check
 ;(function () {
   "use strict";
-  window.KVaultUploadShare = {
+  // Keep the classic global and CommonJS type view bound to the same fragment.
+  const { share } = { share: {
     data() { return {
         /* 交付结果 */
         resultSelectMode: false,
@@ -591,6 +593,26 @@
           this.shareDialogError = "网络错误，请稍后重试。";
         } finally { this.shareDialogBusy = false; }
       },
+      /** @param {{url?: string}} item @returns {string} */
+      resultFileLocation(item) {
+        if (!this.isAuthenticated || !item?.url) return "";
+        try {
+          const url = new URL(item.url, this.baseURL);
+          if (url.origin !== this.baseURL || !url.pathname.startsWith("/file/")) return "";
+          const key = this.shareTargetIdOf({ url: url.href });
+          return key && key.length <= 2048 && !/[\x00-\x1f\x7f]/.test(key) ?
+            "/admin/files?" + new URLSearchParams({ locate: key }) : "";
+        } catch { return ""; }
+      },
+      /** @returns {string} */
+      resultFolderLocation() {
+        if (!this.isAuthenticated || this.uploadedFiles.length < 2) return "";
+        const folder = this.uploadedFiles[0].folderPath;
+        // Empty string is a known root; undefined means we have no reliable destination.
+        if (typeof folder !== "string" || folder.length > 1024 ||
+            this.uploadedFiles.some(file => file.folderPath !== folder)) return "";
+        return "/admin/files?" + new URLSearchParams({ folder });
+      },
       /* 从任意条目里解析出可用的文件 ID。与 shareDialogTargetId 同源逻辑，
          但作用于传入的条目而非弹窗的当前条目 —— 合集要逐个解析。 */
       shareTargetIdOf(item) {
@@ -704,7 +726,7 @@
           menu.style.maxHeight = Math.max(46, up ? above : below) + "px";
           const left = Math.max(8, Math.min(rect.right - menu.offsetWidth, root.clientWidth - menu.offsetWidth - 8));
           menu.style.right = Math.round(rect.right - left - menu.offsetWidth) + "px";
-          menu.querySelector('[role="menuitem"]')?.focus({ preventScroll: true });
+          /** @type {HTMLElement|null} */ (menu.querySelector('[role="menuitem"]'))?.focus({ preventScroll: true });
         });
       },
       resultMenuBlur(e) {
@@ -728,7 +750,7 @@
       },
       runResultMenuAction(action, file) {
         if (this.resultMenuFor !== file) return;
-        const anchor = document.getElementById("upload-file-actions")?.previousElementSibling;
+        const anchor = /** @type {HTMLElement|null} */ (document.getElementById("upload-file-actions")?.previousElementSibling);
         anchor?.focus({ preventScroll: true });
         this.menuAct();
         if (action === "preview") this.openPreview(file, anchor);
@@ -868,5 +890,7 @@
       },
       closeResultMenus() { this.resultMenuFor = null; this.resultFormatMenuOpen = false; },
     },
-  };
+  } };
+  window.KVaultUploadShare = share;
+  if (typeof module === "object" && module.exports) module.exports = share;
 })();

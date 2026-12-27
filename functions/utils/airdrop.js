@@ -1,3 +1,4 @@
+// @ts-check
 import { deleteTelegramMessagesBatch } from './telegram.js';
 /**
  * 隔空投送（Airdrop）核心逻辑
@@ -50,17 +51,40 @@ import { deleteTelegramMessagesBatch } from './telegram.js';
  */
 import { parseByteLength, upstreamByteLength } from './download-length.js';
 import { ensureSchema } from './schema.js';
+import { requireOperationalD1 } from './d1-authority.js';
+import { prepareRoomQuota, preflightRoomQuota, commitRoomWithQuota, hasCommittedRoomReceipt } from './airdrop-room-quota.js';
 import { assessAirdropFiles } from './airdrop-risk.js';
 import { getAirdropConfig } from './runtime-config.js';
 import { getClientIp } from './ratelimit.js';
 import { checkAuthentication, isAuthRequired } from './auth.js';
 import { envValue } from './env-config.js';
+import { getTelegramCooldownRemainingSec, recordTelegramCooldown, telegramRetryAfter } from './telegram-cooldown.js';
 import {
   getTelegramUploadMethodAndField,
   buildTelegramBotApiUrl,
   buildTelegramFileUrl,
   pickTelegramFileId
 } from './telegram.js';
+
+/** Fields read from the D1 session row. files_json is nullable on old rooms.
+ * @typedef {{code:string, status:string, sender_token:string, receiver_token:string|null,
+ *   files_json:string|null, file_count:number, total_size:number, progress:number, error:string|null,
+ *   created_at:number, linked_at:number|null, uploaded_at:number|null, completed_at:number|null, expires_at:number}} AirdropSession */
+/** Request routes may have only Telegram enabled. R2 operations below run after node selection.
+ * @typedef {Record<string,unknown> & import('./auth-sessions.js').AuthEnv & {
+ *   R2_BUCKET?: {
+ *     get: (key:string, options?:{range:{offset:number,length:number}}) => Promise<{size:number,body:ReadableStream<Uint8Array<ArrayBuffer>>}|null>,
+ *     put: (key:string, body:Blob|ReadableStream<Uint8Array<ArrayBuffer>>) => Promise<unknown>,
+ *     delete: (key:string) => Promise<unknown>
+ *   }
+ * }} AirdropEnv */
+/** @typedef {{request: Request, env: AirdropEnv}} AirdropContext */
+/** @typedef {{key:'r2'|'telegram', label:string, maxBytes:number}} AirdropNode */
+/** @typedef {{key:string, meta:{chatId:string, messageId:number|null}|null}} AirdropWriteReceipt */
+/** Metadata accepted by the manifest writer; stored legacy manifests may have different fields.
+ * @typedef {{name:string, size:number, type:string|null, backend:string} & AirdropWriteReceipt} AirdropFileInput */
+/** @typedef {{body: ReadableStream<Uint8Array<ArrayBuffer>>, size:number|null, totalSize:number|null,
+ *    status?:number, contentRange?:string|null}} AirdropDownload */
 
 // New rooms use six decimal digits. Legacy codes remain valid for existing rooms.
 export const AIRDROP_CODE_PATTERN = /^[0-9]{6}$/;
@@ -119,7 +143,7 @@ const UPLOADED_GRACE_MS = 5 * 60 * 1000;
  * 隔空投送的接口全部由本站点页面同源调用，不需要（也不该）加 CORS 头 ——
  * 加了反而把接口开放给任意站点。no-store 是必须的：房间状态是实时数据，
  * 被任何一层缓存住都会让两端看到不同的进度。
- */
+ * @param {unknown} data @param {number} [status] @param {Record<string,string>} [extraHeaders] */
 export function jsonResponse(data, status = 200, extraHeaders) {
   return new Response(JSON.stringify(data), {
     status,
@@ -162,11 +186,6 @@ function nowMs() {
   return Date.now();
 }
 
-/** 当天日期键（UTC），与 guest.js 的口径一致 */
-function todayKey() {
-  return new Date().toISOString().slice(0, 10);
-}
-
 // ============================================================================
 // 存储节点
 // ============================================================================
@@ -181,6 +200,7 @@ function todayKey() {
  * KV 已移除：最终一致 + 25MB 硬顶，不适合私密临时传输。
  */
 export function availableBackends(env) {
+  /** @type {AirdropNode[]} */
   const out = [];
   if (env?.R2_BUCKET && typeof env.R2_BUCKET.put === 'function') {
     out.push({ key: 'r2', label: 'R2', maxBytes: R2_MAX_FILE_SIZE });
@@ -238,25 +258,20 @@ export async function isGuestRequest(request, env) {
 }
 
 /**
- * 发端门禁：这个请求能不能**发起/发送**一次投递（create）。
- *
- * 检查顺序是「便宜的先做」：功能总开关 → 节点可用性 → 访客权限 → 每日次数。
- *
- * ⚠️ 本函数是**发端语义**。收端加入（join）请用 checkAirdropReceiveAccess ——
- * 访客能不能当收端由独立开关 guestReceiveAllowed 决定，与这里的
- * guestAllowed（访客能否发起）不是一回事。曾经 join 复用了本函数，
- * 导致授权用户开的房间、访客扫码也收不了文件。
+ * Shared sender eligibility, including current guest policy. Existing rooms
+ * still need this check after their sender capability and lifecycle checks.
+ * @param {Request} request @param {AirdropEnv} env
  */
-export async function checkAirdropAccess(request, env) {
+async function checkAirdropSenderEligibility(request, env) {
   const cfg = await getAirdropConfig(env);
   if (!cfg.enabled) {
-    return { allowed: false, status: 403, code: 'AIRDROP_DISABLED', reason: '隔空投送已关闭' };
+    return { allowed: /** @type {const} */(false), status: 403, code: 'AIRDROP_DISABLED', reason: '隔空投送已关闭' };
   }
 
   const nodes = availableBackends(env);
   if (!nodes.length) {
     return {
-      allowed: false,
+      allowed: /** @type {const} */(false),
       status: 503,
       code: 'AIRDROP_NO_STORAGE',
       reason: '未绑定 R2 或 Telegram，隔空投送没有可用的中转节点'
@@ -266,40 +281,33 @@ export async function checkAirdropAccess(request, env) {
   const isGuest = await isGuestRequest(request, env);
   if (isGuest && !cfg.guestAllowed) {
     return {
-      allowed: false,
+      allowed: /** @type {const} */(false),
       status: 401,
       code: 'AIRDROP_GUEST_DENIED',
       reason: '当前未开放访客发起投送，请先登录'
     };
   }
 
-  const ip = getClientIp(request);
-  const used = await readDailyCount(env, ip);
-  if (used >= cfg.dailyLimit) {
-    return {
-      allowed: false,
-      status: 429,
-      code: 'AIRDROP_DAILY_LIMIT',
-      reason: `今日隔空投送次数已达上限（${cfg.dailyLimit} 次）`
-    };
-  }
+  return { allowed: /** @type {const} */(true), isGuest, ip: getClientIp(request), config: cfg, nodes };
+}
 
-  // 本地同步占坑：KV 的"读-判定-写"不是原子的，并发请求会读到同一个旧值
-  // 一起放行（实测限额 3 时并发 12 个全部成功）。这里在任何 await 之后、
-  // 但在**返回放行之前**完成一次同步判定与占用，把同一瞬间的一批收掉。
-  // 注意：仅**发端**（create/upload）消耗额度，收端走
-  // checkAirdropReceiveAccess，不会走到这里。
-  const claim = claimDailySlot(ip, cfg.dailyLimit);
-  if (!claim.allowed) {
-    return {
-      allowed: false,
-      status: 429,
-      code: 'AIRDROP_DAILY_LIMIT',
-      reason: `今日隔空投送次数已达上限（${cfg.dailyLimit} 次）`
-    };
-  }
+/**
+ * Sender eligibility only. Daily room quota is decided atomically with the
+ * actual new room in createSession, not with a process-local pre-reservation.
+ * @param {Request} request @param {AirdropEnv} env
+ */
+export function checkAirdropAccess(request, env) {
+  return checkAirdropSenderEligibility(request, env);
+}
 
-  return { allowed: true, isGuest, ip, config: cfg, nodes };
+/**
+ * Uploading another file in a room must not claim another room-creation slot.
+ * Only call after verifying the actual room's sender token and current state;
+ * the upload handler still checks the selected backend, byte limits and IP rate.
+ * @param {Request} request @param {AirdropEnv} env
+ */
+export function checkAirdropExistingSenderAccess(request, env) {
+  return checkAirdropSenderEligibility(request, env);
 }
 
 /**
@@ -345,82 +353,6 @@ export async function checkAirdropReceiveAccess(request, env) {
   return { allowed: true, isGuest, ip: getClientIp(request), config: cfg, nodes };
 }
 
-async function readDailyCount(env, ip) {
-  if (!env?.img_url?.get) return 0;
-  try {
-    const raw = await env.img_url.get(`airdrop:count:${ip}:${todayKey()}`);
-    return parseInt(raw || '0', 10) || 0;
-  } catch {
-    return 0;
-  }
-}
-
-/**
- * isolate 内的当日额度计数（同步、无 await）。
- *
- * 为什么需要它：每日额度原本是「读 KV → 判定 → 写 KV」，三步都有 await。
- * 并发请求会同时读到同一个旧值、一起放行 —— 实测限额 3 时并发 12 个全部
- * 建成功（见 scripts/test-airdrop-quota-race.mjs）。KV 没有原子自增，
- * 跨 isolate 无法根治。
- *
- * 但**创建房间是低频操作**（正常人一天最多几次），完全不需要精确的分布式
- * 计数；只需要挡住"同一瞬间打进来的一批"。因此：
- *   · 建房间前先在本地 Map 里同步 +1（无 await，并发下准确），
- *     本地已达上限就直接拒，KV 都不必读；
- *   · 再把结果补写进 KV，供其他 isolate / 后续请求做粗粒度判断。
- *
- * 语义与 ratelimit.js 的本地计数器一致：本地负责「同一瞬间的一批」，
- * KV 负责「跨 isolate 的粗粒度约束」，两者取较大值。
- * 本地计数只在 isolate 存活期内有效，不承担长期准确性，也不做持久化。
- */
-const localDailyCounts = new Map();
-
-/** 清理过期的本地当日计数（避免 Map 无限增长） */
-function sweepLocalDailyCounts(today) {
-  if (localDailyCounts.size < 256) return;
-  for (const [k, v] of localDailyCounts) {
-    if (v.day !== today) localDailyCounts.delete(k);
-  }
-}
-
-/**
- * 同步占用一次当日额度并判定是否超限。
- *
- * 必须在任何 await 之前调用（否则又变成读-改-写竞态）。
- *
- * @returns {{allowed:boolean, localUsed:number}}
- *   allowed=false 表示本地已确定超限，调用方应直接拒绝，无需再读 KV。
- */
-export function claimDailySlot(ip, limit) {
-  const day = todayKey();
-  const key = `${ip}|${day}`;
-  sweepLocalDailyCounts(day);
-  const used = localDailyCounts.get(key)?.count || 0;
-  if (used >= limit) return { allowed: false, localUsed: used };
-  localDailyCounts.set(key, { count: used + 1, day });
-  return { allowed: true, localUsed: used + 1 };
-}
-
-/** 归还一次本地占用（房间创建失败时用，避免"失败也扣次数"） */
-export function releaseDailySlot(ip) {
-  const key = `${ip}|${todayKey()}`;
-  const cur = localDailyCounts.get(key);
-  if (cur && cur.count > 0) localDailyCounts.set(key, { ...cur, count: cur.count - 1 });
-}
-
-/** 计数自增。仅在实际创建房间成功后调用，失败的请求不该消耗额度。 */
-export async function incrementDailyCount(env, ip) {
-  if (!env?.img_url) return;
-  const key = `airdrop:count:${ip}:${todayKey()}`;
-  try {
-    const current = await readDailyCount(env, ip);
-    await env.img_url.put(key, String(current + 1), { expirationTtl: 86400 });
-  } catch (e) {
-    // 计数失败不该阻断投递本身：宁可少记一次，不可让用户传不了文件
-    console.error('Airdrop count error:', e);
-  }
-}
-
 // ============================================================================
 // 房间读写
 // ============================================================================
@@ -434,8 +366,11 @@ export async function claimJoinAttempt(env, ip) {
   const shortStart = Math.floor(now / JOIN_SHORT_WINDOW_MS) * JOIN_SHORT_WINDOW_MS;
   const longStart = Math.floor(now / JOIN_LONG_WINDOW_MS) * JOIN_LONG_WINDOW_MS;
   const ipScope = `ip:${ip}`;
+  /** @type {[number, number]} */
   const ipLimits = [6, 20];
+  /** @type {[number, number]} */
   const globalLimits = [180, 900];
+  /** @param {string} scope @param {[number, number]} limits */
   const claim = (scope, [shortLimit, longLimit]) => env.DB.prepare(
     `INSERT INTO airdrop_join_limits (scope, short_start, short_count, long_start, long_count)
      SELECT ?, ?, 1, ?, 1 WHERE NOT EXISTS (
@@ -479,44 +414,61 @@ export async function claimJoinAttempt(env, ip) {
 /**
  * 建房间（发端）。
  *
- * 连接码由主键约束保证唯一，碰撞时重新抽取。
+ * 连接码由主键约束保证唯一；仅已确认未写入的碰撞时重新抽取。
+ * @param {AirdropEnv & import('./d1-authority.js').D1AuthorityEnv} env
+ * @param {Request} request
+ * @param {{ip:string,config:{ttlMinutes:number,dailyLimit:number}}} gate
+ * @returns {Promise<{ok:true,code:string,senderToken:string,expiresAt:number,pairingExpiresAt:number,ttlMs:number}|{ok:false,status:number,code:string,error:string}>}
  */
-export async function createSession(env, request) {
-  await ensureSchema(env);
-  const cfg = await getAirdropConfig(env);
-  const ttlMs = Math.max(1, cfg.ttlMinutes) * 60 * 1000;
-  const now = nowMs();
-
-  // 顺手清理过期房间，避免表无限膨胀。放在建房间时做，是因为这是唯一
-  // 一个「反正要写一次库」的时机，额外一条 DELETE 几乎不增加成本。
-  await cleanupExpired(env, now);
-
-  for (let attempt = 0; attempt < CODE_MAX_ATTEMPTS; attempt += 1) {
-    const code = generateCode();
-    const senderToken = generateToken();
-    const expiresAt = now + ttlMs;
-    try {
-      const result = await env.DB.prepare(
-        `INSERT OR REPLACE INTO airdrop_sessions
-         (code, status, sender_token, receiver_token, progress, files_json, created_at, expires_at)
-         SELECT ?, 'waiting', ?, NULL, 0, '[]', ?, ?
-         WHERE NOT EXISTS (
-           SELECT 1 FROM airdrop_sessions WHERE code = ? AND (
-             expires_at >= ? OR status NOT IN ('done', 'failed', 'cancelled', 'expired')
-           )
-         )`
-      ).bind(code, senderToken, now, expiresAt, code, now - CODE_REUSE_DELAY_MS).run();
-      if (result.meta?.changes !== 1) continue;
-
-      return { ok: true, code, senderToken, expiresAt, pairingExpiresAt: Math.min(expiresAt, now + PAIRING_TTL_MS), ttlMs };
-    } catch (e) {
-      const msg = String(e?.message || '');
-      // 只有主键冲突才重试，其他错误（表不存在、D1 超时）重试没有意义
-      if (msg.includes('UNIQUE') || msg.includes('PRIMARY KEY')) continue;
-      return { ok: false, error: msg || '创建房间失败' };
+export async function createSession(env, request, gate) {
+  const unavailable = (code='AIRDROP_QUOTA_UNAVAILABLE') => ({
+    ok: /** @type {const} */(false), status: 503, code, error: '暂无法确认建房次数或回执，请先核对当前投送状态。'
+  });
+  try {
+    // Never migrate or run the existing cleanup against an unconfirmed DB.
+    await requireOperationalD1(env);
+    request.signal.throwIfAborted();
+    const cfg = gate.config;
+    const ttlMs = Math.max(1, cfg.ttlMinutes) * 60 * 1000;
+    const now = nowMs();
+    const quota = await prepareRoomQuota(env, {ip:gate.ip,now,limit:cfg.dailyLimit});
+    const limited = () => ({ok:/** @type {const} */(false),status:429,code:'AIRDROP_DAILY_LIMIT',
+      error:`今日隔空投送次数已达上限（${cfg.dailyLimit} 次）`});
+    await requireOperationalD1(env);
+    if (!await preflightRoomQuota(env.DB, quota)) return limited();
+    // Preserve the original bounded cleanup only after an initially eligible
+    // request. The transaction below still handles concurrent exhaustion.
+    request.signal.throwIfAborted();
+    await cleanupExpired(env, now);
+    for (let attempt=0; attempt<CODE_MAX_ATTEMPTS; attempt+=1) {
+      const code = generateCode(), senderToken = generateToken(), expiresAt = now + ttlMs;
+      const room = {code,senderToken,createdAt:now,expiresAt,reuseCutoff:now-CODE_REUSE_DELAY_MS};
+      const success = () => ({
+        ok: /** @type {const} */(true), code, senderToken, expiresAt,
+        pairingExpiresAt: Math.min(expiresAt, now + PAIRING_TTL_MS), ttlMs
+      });
+      // Cleanup and the old KV tally read can take time. Confirm the
+      // authoritative binding again immediately before each new transaction.
+      await requireOperationalD1(env);
+      request.signal.throwIfAborted();
+      const receipt = await commitRoomWithQuota(env.DB, quota, room);
+      if (receipt === 'created') return success();
+      if (receipt === 'limited') return limited();
+      if (receipt === 'collision') continue; // Explicit 0/0 receipt, no room/debit.
+      if (receipt === 'ambiguous') {
+        // D1 commits the room and debit together. Read only this fresh
+        // generated identity; a missing or failed read cannot authorize retry.
+        try {
+          await requireOperationalD1(env);
+          if (await hasCommittedRoomReceipt(env.DB, quota, room)) return success();
+        } catch {}
+      }
+      return unavailable('AIRDROP_CREATE_UNCONFIRMED');
     }
+    return {ok:false,status:500,code:'CREATE_FAILED',error:'连接码生成冲突，请重试'};
+  } catch {
+    return unavailable();
   }
-  return { ok: false, error: '连接码生成冲突，请重试' };
 }
 
 /**
@@ -557,13 +509,15 @@ export async function joinSession(env, code) {
   return { ok: true, code, receiverToken, expiresAt: session.expires_at };
 }
 
-/** 读一条房间记录；交付中的房间可在宽限期内继续审核或下载。 */
+/** 读一条房间记录；交付中的房间可在宽限期内继续审核或下载。
+ * @param {import('./auth-sessions.js').AuthEnv} env @param {string} code @param {{deliveryGrace?:boolean}} [options] @returns {Promise<AirdropSession|null>} */
 export async function getSession(env, code, { deliveryGrace = false } = {}) {
   await ensureSchema(env);
   if (!code) return null;
-  const row = await env.DB.prepare(
+  // SELECT * from the session schema plus migration 0011.
+  const row = /** @type {AirdropSession|null} */ (await env.DB.prepare(
     'SELECT * FROM airdrop_sessions WHERE code = ?'
-  ).bind(String(code).toUpperCase()).first();
+  ).bind(String(code).toUpperCase()).first());
 
   if (!row || TERMINAL_STATUSES.includes(row.status)) return row;
   const now = nowMs();
@@ -584,7 +538,8 @@ export function getSessionForDelivery(env, code) {
   return getSession(env, code, { deliveryGrace: true });
 }
 
-/** token 对应的角色；不匹配返回 null */
+/** token 对应的角色；不匹配返回 null
+ * @param {Pick<AirdropSession,'sender_token'|'receiver_token'>|null} session @param {string} token @returns {'sender'|'receiver'|null} */
 export function roleOf(session, token) {
   if (!session || !token) return null;
   if (session.sender_token && session.sender_token === token) return 'sender';
@@ -592,7 +547,8 @@ export function roleOf(session, token) {
   return null;
 }
 
-/** 从 files_json 列解析文件清单（永远返回数组，坏数据也不抛） */
+/** 从 files_json 列解析文件清单（永远返回数组，坏数据也不抛）
+ * @param {string|null|undefined} raw */
 export function parseManifest(raw) {
   if (!raw) return [];
   try {
@@ -656,6 +612,8 @@ const UPLOAD_SNAPSHOT_MATCH = `code = ? AND sender_token = ? AND files_json IS ?
     AND created_at + ${PAIRING_TTL_MS} > ${DB_NOW_MS}))
   AND expires_at >= ${DB_NOW_MS}`;
 
+/** @param {Pick<AirdropSession,'code'|'sender_token'|'files_json'|'status'>} session
+ * @param {AirdropFileInput} file @param {boolean} isFinal @returns {Promise<{fileCount:number,totalSize:number}|null>} */
 export async function addManifestFile(env, session, file, isFinal) {
   const files = parseManifest(session.files_json);
   const entry = {
@@ -691,7 +649,8 @@ export async function addManifestFile(env, session, file, isFinal) {
 
 const DELIVERY_OPEN = `status = 'uploaded' AND expires_at + ${UPLOADED_GRACE_MS} >= ${DB_NOW_MS}`;
 
-/** 在数据库里更新单个文件，避免并发确认覆盖其他文件的进度。 */
+/** 在数据库里更新单个文件，避免并发确认覆盖其他文件的进度。
+ * @param {Pick<AirdropSession,'code'|'sender_token'|'receiver_token'>} session @param {number} idx @returns {Promise<boolean>} */
 export async function markFileDownloaded(env, session, idx) {
   const path = `$[${idx}].status`;
   const result = await env.DB.prepare(
@@ -756,6 +715,9 @@ export async function cleanupExpired(env, now, onlyCode) {
 /** 写入中转节点。返回 { key, meta }。
  *  R2 走流式直传；Telegram 经由 Bot API 发到频道，
  *  meta 里带回 message_id 供完成后删除消息。 */
+/** @param {AirdropEnv} env
+ * @param {string} code @param {string} backend @param {string} fileName @param {Blob|ReadableStream<Uint8Array<ArrayBuffer>>} body
+ * @param {number} size @param {number} seq @param {{cloudSource?:boolean}} [options] @returns {Promise<AirdropWriteReceipt>} */
 export async function writeTempFile(env, code, backend, fileName, body, size, seq, { cloudSource = false } = {}) {
   if (backend === 'r2') {
     const key = storageKeyFor(code, seq, fileName);
@@ -773,16 +735,30 @@ export async function writeTempFile(env, code, backend, fileName, body, size, se
   throw new Error('不支持的存储节点：' + backend);
 }
 
+/** @param {number} retryAfter @param {boolean} shared */
+function tempTelegramCooldownError(retryAfter, shared) {
+  return Object.assign(new Error('Telegram 频道正在冷却，请稍后重试当前文件。'), {
+    code: /** @type {const} */ ('TG_RATE_LIMITED'), retryAfter, shared,
+  });
+}
+
 /**
  * 把文件发到 Telegram 频道作为临时中转。
  *
  * 与主上传 uploadToTelegramStorage 同一条链路：FormData + sendDocument/
  * sendAudio/sendVideo，拿回 file_id（索引键）与 message_id（删除用）。
  * Telegram 的 20MB 上限在 API 层已经拦过，这里再兜底一次。
- */
+ * @param {AirdropEnv} env @param {string} fileName @param {Blob|ReadableStream<Uint8Array<ArrayBuffer>>} body
+ * @param {number} size @param {boolean} cloudSource @returns {Promise<AirdropWriteReceipt>} */
 async function sendToTelegramTemp(env, fileName, body, size, cloudSource) {
   if (size && size > TG_MAX_FILE_SIZE) {
     throw new Error('文件超出 Telegram 节点上限');
+  }
+  const chatId = envValue(env, 'TG_CHAT_ID');
+  const cooldown = await getTelegramCooldownRemainingSec(env, chatId);
+  if (cooldown > 0) {
+    if (!(body instanceof Blob)) body.cancel().catch(() => {});
+    throw tempTelegramCooldownError(cooldown, true);
   }
   const name = String(fileName || 'airdrop-file');
   const contentType = guessContentType(fileName);
@@ -800,10 +776,15 @@ async function sendToTelegramTemp(env, fileName, body, size, cloudSource) {
     : new File([contents], name, { type: contentType });
   const { method, field } = getTelegramUploadMethodAndField(contentType);
   const form = new FormData();
-  const chatId = envValue(env, 'TG_CHAT_ID');
   form.append('chat_id', chatId);
   form.append(field, file, name);
 
+  // A cloud stream may take longer to read; recheck the same shared
+  // cooldown immediately before its actual send, without retrying any POST.
+  if (!(body instanceof Blob)) {
+    const remaining = await getTelegramCooldownRemainingSec(env, chatId);
+    if (remaining > 0) throw tempTelegramCooldownError(remaining, true);
+  }
   const apiUrl = buildTelegramBotApiUrl(env, method);
   let response;
   try {
@@ -819,6 +800,10 @@ async function sendToTelegramTemp(env, fileName, body, size, cloudSource) {
   }
 
   const data = await response.json().catch(() => ({}));
+  if (response.status === 429) {
+    const seconds = await recordTelegramCooldown(env, chatId, telegramRetryAfter(response, data));
+    throw tempTelegramCooldownError(seconds, false);
+  }
   if (!response.ok || !data?.ok) {
     throw new Error('上传到 Telegram 失败：' + (data?.description || `HTTP ${response.status}`));
   }
@@ -853,7 +838,10 @@ async function getTelegramFilePath(env, fileId) {
   return data.result.file_path;
 }
 
-/** 从中转节点读出单个文件条目对应的字节流（支持 R2 瞬态重试与 Range 断点续传）。file 是 files_json 里的一条。 */
+/** 从中转节点读出单个文件条目对应的字节流（支持 R2 瞬态重试与 Range 断点续传）。file 是 files_json 里的一条。
+ * @param {AirdropEnv} env @param {{key:string,backend:string,size?:number}|null} file
+ * @param {{range?:{offset:number,length:number}|null, rangeHeader?:string|null}} [options]
+ * @returns {Promise<AirdropDownload|null>} */
 export async function readTempFile(env, file, options = {}) {
   if (!file || !file.key) return null;
   if (file.backend === 'r2') {
@@ -1103,13 +1091,15 @@ async function runUsageStats(env, days, since, hasDetail) {
          MAX(created_at) AS lastAt
        FROM airdrop_stats WHERE created_at >= ?`
     ).bind(since).first(),
+    // The longest management range is 30 rolling 24-hour periods. Its
+    // inclusive UTC date buckets can span 31 calendar dates.
     env.DB.prepare(
       `SELECT date(created_at / 1000, 'unixepoch') AS day,
               COUNT(*) AS total,
               SUM(CASE WHEN outcome = 'completed' THEN 1 ELSE 0 END) AS completed,
               SUM(CASE WHEN outcome = 'completed' THEN file_size ELSE 0 END) AS bytes
        FROM airdrop_stats WHERE created_at >= ?
-       GROUP BY day ORDER BY day DESC LIMIT 14`
+       GROUP BY day ORDER BY day DESC LIMIT 31`
     ).bind(since).all(),
     // 明细查询带新旧两套列。迁移 M0012 只需成功执行一次，之后恒走新结构；
     // 未执行（如迁移尚未生效）时自动退回旧结构，绝不因"多了几列"让整个统计接口失败。
@@ -1226,7 +1216,7 @@ export async function clearStats(env) {
  * 用 created_at 作水位线而不是 rowid —— code 可能重复，created_at 有索引
  * （idx_airdrop_stats_created），取水位线和删除都走索引。
  *
- * @param {any} env
+ * @param {AirdropEnv} env
  * @param {number} [retention] 显式指定保留条数；缺省从运行时配置读
  * @returns {Promise<{deleted: number, retention: number}>}
  */
@@ -1242,15 +1232,16 @@ export async function pruneStats(env, retention) {
   if (!Number.isFinite(keep) || keep <= 0) return { deleted: 0, retention: 0 };
 
   // 找水位线：第 keep 新的那一行的时间戳（OFFSET keep-1 即第 keep 条）
-  const edge = await env.DB.prepare(
+  const edge = /** @type {{created_at:number}|null} */ (await env.DB.prepare(
     `SELECT created_at FROM airdrop_stats ORDER BY created_at DESC LIMIT 1 OFFSET ?`
-  ).bind(keep - 1).first();
+  ).bind(keep - 1).first());
 
   // 记录数还没到 keep 条：没什么可删
   if (!edge || edge.created_at == null) return { deleted: 0, retention: keep };
 
   // 删掉所有比水位线更旧的。用 `<` 而不是 `<=`：与水位线同刻的记录一并保留，
   // 避免同一毫秒内写入的一批记录被拦腰截断。
+  /** @type {import('./d1-result.js').D1ChangeResult} */
   const result = await env.DB.prepare(
     `DELETE FROM airdrop_stats WHERE created_at < ?`
   ).bind(edge.created_at).run();

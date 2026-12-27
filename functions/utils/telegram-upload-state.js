@@ -1,3 +1,4 @@
+// @ts-check
 import { isTelegramSessionId, readUploadTask } from './upload-task.js';
 import { clearTelegramSend, readPendingTelegramSend } from './telegram-permit.js';
 import { envValue } from './env-config.js';
@@ -140,6 +141,12 @@ export async function forgetTelegramUploadParts(env, uploadId, totalChunks) {
   await env.img_url.delete(taskJournalKey(uploadId));
 }
 
+/**
+ * @param {Record<string,unknown>} env
+ * @param {string|number} chatId
+ * @param {(string|number)[]} ids
+ * @param {{maxFallbackMessages?:number,verifyDeletion?:boolean}} [options]
+ */
 async function deleteMessages(env, chatId, ids, { maxFallbackMessages, verifyDeletion = false } = {}) {
   if (!ids.length || !chatId || chatId !== envValue(env, 'TG_CHAT_ID') || !envValue(env, 'TG_BOT_TOKEN')) {
     return { deleted: 0, total: ids.length, pendingMessageIds: ids };
@@ -149,6 +156,15 @@ async function deleteMessages(env, chatId, ids, { maxFallbackMessages, verifyDel
   });
 }
 
+/**
+ * @param {{img_url:{put(key:string,value:string,opts:{expirationTtl:number,metadata:{dueAt:number}}):Promise<unknown>}}} env
+ * @param {string} uploadId
+ * @param {number} chunkIndex
+ * @param {{fileName?:string}} task
+ * @param {string|number} chatId
+ * @param {string|number} messageId
+ * @param {{knownUntracked?:boolean,sendTicket?:string|null}} [options]
+ */
 export async function discardUnconfirmedTelegramPart(env, uploadId, chunkIndex, task, chatId, messageId, { knownUntracked = false, sendTicket } = {}) {
   if (!messageId) return;
   try {

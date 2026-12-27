@@ -1,3 +1,4 @@
+// @ts-check
 import { isD1Required } from '../utils/d1-authority.js';
 /**
  * 分享短链入口 —— `GET /s/:slug`
@@ -115,7 +116,7 @@ export async function onRequest(context) {
 
   const redirectUrl = new URL(SHARE_PAGE_PATH, request.url);
   const cacheableMethod = request.method === 'GET' || request.method === 'HEAD';
-  const cache = target && cacheableMethod ? globalThis.caches?.default : null;
+  const cache = target && cacheableMethod ? /** @type {CacheStorage & {default?:Cache}} */ (globalThis.caches)?.default : null;
   let cacheKey;
   if (cache) {
     // 按站点和解码后的标识缓存。原请求的查询参数始终丢弃。

@@ -17,6 +17,14 @@
 
 可选命令只调用 [版本标记脚本](../../scripts/stamp-deployment-version.mjs)，读取 Cloudflare Git 构建提供的 `CF_PAGES_BRANCH` 和 `CF_PAGES_COMMIT_SHA`，不需要额外绑定或 GitHub Token。部署包含此功能的代码后，后台「系统设置 → 版本更新」只对比同频道的上游分支（`main` 对 `main`，`dev` 对 `dev`）；没有标记时显示未知，非这两个分支不支持对比。不影响上传下载。使用 CLI 直接上传时没有该 Git 构建标记；不要拿标签名或前端显示的版本号代替实际提交。更新检查是只读提示，不会自动合并、发布或迁移。
 
+## 必需的运行时绑定
+
+所有实际运行的 Pages 部署均须绑定 D1 数据库（`DB`）和 KV 命名空间（`img_url`），生产与预览分别配置，预览不要复用生产资源。登录前即可出现站点配置指引；任一缺少或类型错误时，所有业务请求返回 HTTP 503，API 使用 `REQUIRED_BINDINGS_MISSING` 及 `missingBindings`。绑定存在但 D1 尚未接管、库身份不匹配或服务暂不可用时，普通业务返回 HTTP 503、`D1_UNAVAILABLE`，不是缺绑定。管理员仍可登录和使用已鉴权的诊断与接管流程。
+
+在 Pages 项目 **设置 → 绑定** 选择已有或专门创建的资源，绑定名称须完全一致，随后重新部署。Git 集成构建成功不代表运行时绑定已正确配置；不能用同名文本变量替代绑定。在 Pages 配置中选择 Functions **Fail closed**，这样额度耗尽时不会绕过 Functions 回落到静态文件。静态 `/assets/*` 无业务数据，可以继续提供。参见 [Cloudflare Pages 绑定](https://developers.cloudflare.com/pages/functions/bindings/) 与 [路由和额度耗尽行为](https://developers.cloudflare.com/pages/functions/routing/)。
+
+仓库中的 `wrangler.toml` 是本地开发示例，不设置 `pages_build_output_dir`，避免覆盖 Pages 控制台的资源配置。需要改为 Wrangler 部署配置时，先核对现存资源的配置和生产、预览环境的独立性，再配置两类绑定；生产配置文件启用后将作为绑定配置真源。参见 [Pages Wrangler 配置](https://developers.cloudflare.com/pages/functions/wrangler-configuration/)。使用原生 R2 时，可按 [R2 绑定排障](storage-backends.md#r2-绑定排障) 用本地检查器只读校验已有 JSONC 或创建新候选。它不会覆盖、替换真实配置，也不能验证 Dashboard 实际绑定或发布结果。
+
 ## 升级已有站点
 
 1. 记录生产项目、部署提交、原始 D1/KV/存储绑定与备份时间，不记录密钥。阅读目标版本发布说明；在隔离预览按实际使用的存储和功能完成一次上传、下载、旧链接访问和管理员登录。

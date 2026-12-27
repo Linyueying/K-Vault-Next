@@ -25,15 +25,16 @@ npx playwright install chromium
 - **本地全栈类**（默认 `BASE=http://127.0.0.1:8099`，详见 [`docs/development.md`](../../docs/development.md)）：
   ```bash
   npx wrangler pages dev ./ \
-    --kv "img_url" --r2=R2_BUCKET \
+    --kv "img_url" --d1 DB --r2=R2_BUCKET \
     --compatibility-date=2026-05-03 \
     --port 8099 --persist-to /tmp/kvdata \
     --binding BASIC_USER=admin --binding "BASIC_PASS=${BASIC_PASS:?请先设置本地开发密码}" \
     --log-level warn
   BASE=http://127.0.0.1:8099 node scripts/verify/<script>.mjs
   ```
-  需要登录的验证脚本请按脚本头部提示，通过 `BASIC_USER` / `BASIC_PASS` 或 `ADMIN_USER` / `ADMIN_PASS` 提供同一组本地凭据。
-- **自包含 Miniflare 类**（无需先启服务）：直接 `node scripts/verify/download-content-length.mjs`。
+  使用隔离的本地测试 D1 与 KV，首次开始前先登录后台，在「设置 → 系统维护 → 数据库维护」明确完成接管，确认 ready。两绑定存在不代表普通业务已可用。需要登录的验证脚本请按脚本头部提示，通过 `BASIC_USER` / `BASIC_PASS` 或 `ADMIN_USER` / `ADMIN_PASS` 提供同一组本地凭据。
+- **自包含 Miniflare 类**（无需先启服务）：旧版 `download-content-length.mjs`、`upload-pages-local.mjs` 与 `perf-budget.mjs` 编译真实 Pages，但当前各自的本地测试库尚未完成管理员接管准备；只运行建表或预置历史 KV 不足以通过本版门禁，须补齐隔离测试库的接管流程再作全栈验收。
+- **直接处理器验证**：`r2-pinned-local-stream.mjs` 使用独立 Workerd 与真实本地 R2 绑定、调用实际上传处理器（不经过完整 Pages 入口），可用于验证 R2 分片流和回执，不代替双绑定及接管门禁的全栈验收。
 
 ---
 
@@ -41,7 +42,7 @@ npx playwright install chromium
 
 ### 共享辅助
 - `_playwright.mjs`：`playwright-core` 与 Chromium/Chrome 路径自动发现（支持 `PW_CORE`、`CHROME_PATH`、`KVAULT_CHROMIUM`、`$HOME/.cache/ms-playwright` 与系统浏览器）。
-- `_seed-kv.mjs`：向本地纯 KV 模式的 Miniflare SQLite 预置种子文件（供 `share-bundle.mjs`、`share-page.mjs` 使用；默认自动探测 `./data` 或 `/tmp/kvdata`，可用 `KV_PERSIST` 覆盖）。
+- `_seed-kv.mjs`：仅供已知旧版纯 KV 的历史兼容演练预置 Miniflare SQLite 种子文件（旧 `share-bundle.mjs`、`share-page.mjs` 仍依赖它）。当前已接管 D1 实例不会仅凭这种 KV 种子显示文件；这两个旧脚本尚需改为真实 D1 fixture 才能作为本版本的全栈验收。只对隔离本地数据使用。
 
 ### A. 静态服务器即可运行（7 个）
 
@@ -74,7 +75,7 @@ npx playwright install chromium
 
 | 脚本 | 覆盖范围 |
 | :--- | :--- |
-| `download-content-length.mjs` | 直接用 `wrangler` 内置 Miniflare 启动真实 Functions，验证 `/file/` 与 `/api/airdrop/download` 的 `Content-Length`、`no-transform`、Range `206`、字节缓存及 `upstreamByteLength()` 边界。 |
+| `download-content-length.mjs` | 历史验收脚本（待更新本地 D1 接管和索引 fixture）：直接用 `wrangler` 内置 Miniflare 启动真实 Functions，验证 `/file/` 与 `/api/airdrop/download` 的 `Content-Length`、`no-transform`、Range `206`、字节缓存及 `upstreamByteLength()` 边界。 |
 
 ---
 
@@ -100,3 +101,22 @@ npm test
 python3 -m http.server 8788 --bind 127.0.0.1 &
 node scripts/verify/smoke.mjs
 ```
+
+## Retired host scopes
+
+`/admin*`、`/upload`、`/upload.html` 是原生工作台的长期 HTTP 入口，不是磁盘文件名。
+五区验收必须访问真实 Pages 入口；`phase4-route-compatibility.mjs` 验证实际 GET/HEAD/POST 响应，
+原生 UI 脚本检查真实渲染。路由或页面失效不能以“找不到就跳过”代替。
+
+原 admin/upload 组件的单独对照仅使用 `scripts/fixtures/legacy-workspace/*.fixture`。
+它们是以 SHA‑256 固定的两份 gzip **数据**，不是可打开的 HTML。只有 Node
+的 `historic-document.mjs` 解码；没有浏览器入口、部署步骤或服务端读取。
+`_routes.json` 仍把非 assets 路径交给 Functions；中间件在静态文件查找前对
+`/scripts/` 返回 404。当前产品检查不应把这些对照算成原生体验测试。
+
+老 `dock-indicator`、`folder-ops`、`glass-fx`、`guest-banner-login`、`overflow-x`、
+`queue-collapse`、`queue-node-badge`、`select-bar-actions`、`sync-status` 等脚本针对旧界面控件；
+`phase2-shell`、`phase4-browser` 和 `phase5-management-names` 也各自描述其原阶段，
+不用于证明当前五区通过。这些手工对照可在保留原文档的阶段 2/3 工作树运行。
+`native-stage2-legacy-pages.mjs <旧阶段工作树>` 会在其真实双文档路由上检查，不在当前
+部署临时补回页面。公开分享、Vault、收件和原上传协议的独立检查不受退役影响。

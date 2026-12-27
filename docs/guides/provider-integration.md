@@ -9,7 +9,7 @@
 | 定时集成 | `node scripts/verify/provider-integration.mjs --tier scheduled --provider r2` | 由测试环境负责人在满足下方隔离条件后启用私有定时任务；单次选一个后端、不重试。仓库不新增排程，也不会从 PR 自动访问供应商。脚本只报告应用端往返；还需人工确认目标回执和清理。 |
 | 发布验收 | `node scripts/verify/provider-integration.mjs --tier release --provider r2` | 已确认候选提交部署到专用 QA Pages 后，逐后端运行并在供应商侧核实。该小文件探针不等于发布通过；还要补齐[验收矩阵](upload-acceptance.md#3-真实供应商矩阵)中的边界和回退证据。 |
 
-运行本地层前先按本仓库锁文件装好开发依赖（`npm ci`）；也可通过 `KVAULT_WRANGLER_CLI` 指定已安装的锁定版本 Wrangler CLI 本地路径。工具不需要连接或登录 Cloudflare。每次本地运行都用新目录，未预期的外部请求一律拦截；不使用任何配置的站点凭据或本地真实数据。
+运行本地层前先按本仓库锁文件装好开发依赖（`npm ci`）；也可通过 `KVAULT_WRANGLER_CLI` 指定已安装的锁定版本 Wrangler CLI 本地路径。工具不需要连接或登录 Cloudflare。每次本地运行都用新目录，未预期的外部请求一律拦截；不使用任何配置的站点凭据或本地真实数据。完整 Pages 本地层须在隔离测试库明确完成管理员接管并确认 ready 才进行业务往返；旧版仅建表或预置 KV 的运行结果不等于本版本的端到端验收。
 
 ## 后端覆盖
 

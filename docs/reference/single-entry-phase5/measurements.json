@@ -1,0 +1,967 @@
+{
+  "samples": 3,
+  "rows": [
+    {
+      "kind": "base",
+      "view": "home",
+      "width": 1100,
+      "colorScheme": "light",
+      "sample": 1,
+      "fcp": 216,
+      "lcp": 384,
+      "scopeReady": 344.6000000014901,
+      "transferBytes": 177095,
+      "requests": 20,
+      "apis": [
+        "/api/auth/check",
+        "/api/status",
+        "/api/site-branding"
+      ]
+    },
+    {
+      "kind": "base",
+      "view": "home",
+      "width": 1100,
+      "colorScheme": "light",
+      "sample": 2,
+      "fcp": 216,
+      "lcp": 368,
+      "scopeReady": 330.6000000014901,
+      "transferBytes": 177095,
+      "requests": 20,
+      "apis": [
+        "/api/auth/check",
+        "/api/status",
+        "/api/site-branding"
+      ]
+    },
+    {
+      "kind": "base",
+      "view": "home",
+      "width": 1100,
+      "colorScheme": "light",
+      "sample": 3,
+      "fcp": 240,
+      "lcp": 392,
+      "scopeReady": 353.30000000447035,
+      "transferBytes": 177095,
+      "requests": 20,
+      "apis": [
+        "/api/auth/check",
+        "/api/status",
+        "/api/site-branding"
+      ]
+    },
+    {
+      "kind": "base",
+      "view": "promo",
+      "width": 1100,
+      "colorScheme": "light",
+      "sample": 1,
+      "fcp": 580,
+      "lcp": 1148,
+      "scopeReady": 489.20000000298023,
+      "transferBytes": 390558,
+      "requests": 18,
+      "apis": [
+        "/api/show",
+        "/api/site-branding"
+      ]
+    },
+    {
+      "kind": "base",
+      "view": "promo",
+      "width": 1100,
+      "colorScheme": "light",
+      "sample": 2,
+      "fcp": 500,
+      "lcp": 1028,
+      "scopeReady": 451.90000000596046,
+      "transferBytes": 390558,
+      "requests": 18,
+      "apis": [
+        "/api/show",
+        "/api/site-branding"
+      ]
+    },
+    {
+      "kind": "base",
+      "view": "promo",
+      "width": 1100,
+      "colorScheme": "light",
+      "sample": 3,
+      "fcp": 528,
+      "lcp": 1056,
+      "scopeReady": 469.79999999701977,
+      "transferBytes": 390558,
+      "requests": 18,
+      "apis": [
+        "/api/show",
+        "/api/site-branding"
+      ]
+    },
+    {
+      "kind": "candidate",
+      "view": "home",
+      "width": 1100,
+      "colorScheme": "light",
+      "sample": 1,
+      "fcp": 36,
+      "lcp": 36,
+      "scopeReady": 374.3999999985099,
+      "transferBytes": 282625,
+      "requests": 32,
+      "apis": [
+        "/api/auth/check",
+        "/api/status",
+        "/api/site-branding"
+      ]
+    },
+    {
+      "kind": "candidate",
+      "view": "home",
+      "width": 1100,
+      "colorScheme": "light",
+      "sample": 2,
+      "fcp": 44,
+      "lcp": 44,
+      "scopeReady": 287,
+      "transferBytes": 282625,
+      "requests": 32,
+      "apis": [
+        "/api/auth/check",
+        "/api/status",
+        "/api/site-branding"
+      ]
+    },
+    {
+      "kind": "candidate",
+      "view": "home",
+      "width": 1100,
+      "colorScheme": "light",
+      "sample": 3,
+      "fcp": 52,
+      "lcp": 52,
+      "scopeReady": 299.70000000298023,
+      "transferBytes": 282625,
+      "requests": 32,
+      "apis": [
+        "/api/auth/check",
+        "/api/status",
+        "/api/site-branding"
+      ]
+    },
+    {
+      "kind": "candidate",
+      "view": "promo",
+      "width": 1100,
+      "colorScheme": "light",
+      "sample": 1,
+      "fcp": 532,
+      "lcp": 1084,
+      "scopeReady": 493,
+      "transferBytes": 409275,
+      "requests": 20,
+      "apis": [
+        "/api/show",
+        "/api/site-branding"
+      ]
+    },
+    {
+      "kind": "candidate",
+      "view": "promo",
+      "width": 1100,
+      "colorScheme": "light",
+      "sample": 2,
+      "fcp": 516,
+      "lcp": 1084,
+      "scopeReady": 471.20000000298023,
+      "transferBytes": 409275,
+      "requests": 20,
+      "apis": [
+        "/api/show",
+        "/api/site-branding"
+      ]
+    },
+    {
+      "kind": "candidate",
+      "view": "promo",
+      "width": 1100,
+      "colorScheme": "light",
+      "sample": 3,
+      "fcp": 516,
+      "lcp": 584,
+      "scopeReady": 472.69999999552965,
+      "transferBytes": 409275,
+      "requests": 20,
+      "apis": [
+        "/api/show",
+        "/api/site-branding"
+      ]
+    },
+    {
+      "kind": "candidate",
+      "view": "home",
+      "width": 360,
+      "colorScheme": "dark",
+      "sample": 1,
+      "fcp": 44,
+      "lcp": 116,
+      "scopeReady": 334.3999999985099,
+      "transferBytes": 278097,
+      "requests": 31,
+      "apis": [
+        "/api/auth/check",
+        "/api/status",
+        "/api/site-branding"
+      ]
+    },
+    {
+      "kind": "candidate",
+      "view": "home",
+      "width": 360,
+      "colorScheme": "dark",
+      "sample": 2,
+      "fcp": 52,
+      "lcp": 52,
+      "scopeReady": 277.20000000298023,
+      "transferBytes": 278097,
+      "requests": 31,
+      "apis": [
+        "/api/auth/check",
+        "/api/status",
+        "/api/site-branding"
+      ]
+    },
+    {
+      "kind": "candidate",
+      "view": "home",
+      "width": 360,
+      "colorScheme": "dark",
+      "sample": 3,
+      "fcp": 40,
+      "lcp": 40,
+      "scopeReady": 303.69999999552965,
+      "transferBytes": 278097,
+      "requests": 31,
+      "apis": [
+        "/api/auth/check",
+        "/api/status",
+        "/api/site-branding"
+      ]
+    },
+    {
+      "kind": "candidate",
+      "view": "promo",
+      "width": 360,
+      "colorScheme": "dark",
+      "sample": 1,
+      "fcp": 488,
+      "lcp": 488,
+      "scopeReady": 449.3999999985099,
+      "transferBytes": 404747,
+      "requests": 19,
+      "apis": [
+        "/api/show",
+        "/api/site-branding"
+      ]
+    },
+    {
+      "kind": "candidate",
+      "view": "promo",
+      "width": 360,
+      "colorScheme": "dark",
+      "sample": 2,
+      "fcp": 516,
+      "lcp": 516,
+      "scopeReady": 474,
+      "transferBytes": 404747,
+      "requests": 19,
+      "apis": [
+        "/api/show",
+        "/api/site-branding"
+      ]
+    },
+    {
+      "kind": "candidate",
+      "view": "promo",
+      "width": 360,
+      "colorScheme": "dark",
+      "sample": 3,
+      "fcp": 452,
+      "lcp": 452,
+      "scopeReady": 420,
+      "transferBytes": 404747,
+      "requests": 19,
+      "apis": [
+        "/api/show",
+        "/api/site-branding"
+      ]
+    },
+    {
+      "kind": "base",
+      "view": "home",
+      "width": 360,
+      "colorScheme": "dark",
+      "sample": 1,
+      "fcp": 240,
+      "lcp": 372,
+      "scopeReady": 350.70000000298023,
+      "transferBytes": 172567,
+      "requests": 19,
+      "apis": [
+        "/api/auth/check",
+        "/api/status",
+        "/api/site-branding"
+      ]
+    },
+    {
+      "kind": "base",
+      "view": "home",
+      "width": 360,
+      "colorScheme": "dark",
+      "sample": 2,
+      "fcp": 200,
+      "lcp": 348,
+      "scopeReady": 317.5,
+      "transferBytes": 172567,
+      "requests": 19,
+      "apis": [
+        "/api/auth/check",
+        "/api/status",
+        "/api/site-branding"
+      ]
+    },
+    {
+      "kind": "base",
+      "view": "home",
+      "width": 360,
+      "colorScheme": "dark",
+      "sample": 3,
+      "fcp": 224,
+      "lcp": 372,
+      "scopeReady": 346.59999999403954,
+      "transferBytes": 172567,
+      "requests": 19,
+      "apis": [
+        "/api/auth/check",
+        "/api/status",
+        "/api/site-branding"
+      ]
+    },
+    {
+      "kind": "base",
+      "view": "promo",
+      "width": 360,
+      "colorScheme": "dark",
+      "sample": 1,
+      "fcp": 480,
+      "lcp": 480,
+      "scopeReady": 441.79999999701977,
+      "transferBytes": 386030,
+      "requests": 17,
+      "apis": [
+        "/api/show",
+        "/api/site-branding"
+      ]
+    },
+    {
+      "kind": "base",
+      "view": "promo",
+      "width": 360,
+      "colorScheme": "dark",
+      "sample": 2,
+      "fcp": 492,
+      "lcp": 492,
+      "scopeReady": 458.19999999552965,
+      "transferBytes": 386030,
+      "requests": 17,
+      "apis": [
+        "/api/show",
+        "/api/site-branding"
+      ]
+    },
+    {
+      "kind": "base",
+      "view": "promo",
+      "width": 360,
+      "colorScheme": "dark",
+      "sample": 3,
+      "fcp": 456,
+      "lcp": 456,
+      "scopeReady": 419.20000000298023,
+      "transferBytes": 386030,
+      "requests": 17,
+      "apis": [
+        "/api/show",
+        "/api/site-branding"
+      ]
+    },
+    {
+      "kind": "base",
+      "view": "home",
+      "width": 1100,
+      "colorScheme": "dark",
+      "sample": 1,
+      "fcp": 188,
+      "lcp": 340,
+      "scopeReady": 310.1000000014901,
+      "transferBytes": 177095,
+      "requests": 20,
+      "apis": [
+        "/api/auth/check",
+        "/api/status",
+        "/api/site-branding"
+      ]
+    },
+    {
+      "kind": "base",
+      "view": "home",
+      "width": 1100,
+      "colorScheme": "dark",
+      "sample": 2,
+      "fcp": 188,
+      "lcp": 324,
+      "scopeReady": 301.3999999985099,
+      "transferBytes": 177095,
+      "requests": 20,
+      "apis": [
+        "/api/auth/check",
+        "/api/status",
+        "/api/site-branding"
+      ]
+    },
+    {
+      "kind": "base",
+      "view": "home",
+      "width": 1100,
+      "colorScheme": "dark",
+      "sample": 3,
+      "fcp": 188,
+      "lcp": 320,
+      "scopeReady": 298.5,
+      "transferBytes": 177095,
+      "requests": 20,
+      "apis": [
+        "/api/auth/check",
+        "/api/status",
+        "/api/site-branding"
+      ]
+    },
+    {
+      "kind": "base",
+      "view": "promo",
+      "width": 1100,
+      "colorScheme": "dark",
+      "sample": 1,
+      "fcp": 524,
+      "lcp": 600,
+      "scopeReady": 485.1000000014901,
+      "transferBytes": 390558,
+      "requests": 18,
+      "apis": [
+        "/api/show",
+        "/api/site-branding"
+      ]
+    },
+    {
+      "kind": "base",
+      "view": "promo",
+      "width": 1100,
+      "colorScheme": "dark",
+      "sample": 2,
+      "fcp": 488,
+      "lcp": 1056,
+      "scopeReady": 445.1000000014901,
+      "transferBytes": 390558,
+      "requests": 18,
+      "apis": [
+        "/api/show",
+        "/api/site-branding"
+      ]
+    },
+    {
+      "kind": "base",
+      "view": "promo",
+      "width": 1100,
+      "colorScheme": "dark",
+      "sample": 3,
+      "fcp": 572,
+      "lcp": 656,
+      "scopeReady": 427.79999999701977,
+      "transferBytes": 390558,
+      "requests": 18,
+      "apis": [
+        "/api/show",
+        "/api/site-branding"
+      ]
+    },
+    {
+      "kind": "candidate",
+      "view": "home",
+      "width": 1100,
+      "colorScheme": "dark",
+      "sample": 1,
+      "fcp": 52,
+      "lcp": 52,
+      "scopeReady": 327.5,
+      "transferBytes": 282625,
+      "requests": 32,
+      "apis": [
+        "/api/auth/check",
+        "/api/status",
+        "/api/site-branding"
+      ]
+    },
+    {
+      "kind": "candidate",
+      "view": "home",
+      "width": 1100,
+      "colorScheme": "dark",
+      "sample": 2,
+      "fcp": 44,
+      "lcp": 44,
+      "scopeReady": 291.90000000596046,
+      "transferBytes": 282625,
+      "requests": 32,
+      "apis": [
+        "/api/auth/check",
+        "/api/status",
+        "/api/site-branding"
+      ]
+    },
+    {
+      "kind": "candidate",
+      "view": "home",
+      "width": 1100,
+      "colorScheme": "dark",
+      "sample": 3,
+      "fcp": 48,
+      "lcp": 48,
+      "scopeReady": 261.30000000447035,
+      "transferBytes": 282625,
+      "requests": 32,
+      "apis": [
+        "/api/auth/check",
+        "/api/status",
+        "/api/site-branding"
+      ]
+    },
+    {
+      "kind": "candidate",
+      "view": "promo",
+      "width": 1100,
+      "colorScheme": "dark",
+      "sample": 1,
+      "fcp": 492,
+      "lcp": 1020,
+      "scopeReady": 454.20000000298023,
+      "transferBytes": 409275,
+      "requests": 20,
+      "apis": [
+        "/api/show",
+        "/api/site-branding"
+      ]
+    },
+    {
+      "kind": "candidate",
+      "view": "promo",
+      "width": 1100,
+      "colorScheme": "dark",
+      "sample": 2,
+      "fcp": 488,
+      "lcp": 1016,
+      "scopeReady": 438.70000000298023,
+      "transferBytes": 409275,
+      "requests": 20,
+      "apis": [
+        "/api/show",
+        "/api/site-branding"
+      ]
+    },
+    {
+      "kind": "candidate",
+      "view": "promo",
+      "width": 1100,
+      "colorScheme": "dark",
+      "sample": 3,
+      "fcp": 444,
+      "lcp": 984,
+      "scopeReady": 402.40000000596046,
+      "transferBytes": 409275,
+      "requests": 20,
+      "apis": [
+        "/api/show",
+        "/api/site-branding"
+      ]
+    },
+    {
+      "kind": "candidate",
+      "view": "home",
+      "width": 360,
+      "colorScheme": "light",
+      "sample": 1,
+      "fcp": 40,
+      "lcp": 116,
+      "scopeReady": 348.8999999985099,
+      "transferBytes": 278097,
+      "requests": 31,
+      "apis": [
+        "/api/auth/check",
+        "/api/status",
+        "/api/site-branding"
+      ]
+    },
+    {
+      "kind": "candidate",
+      "view": "home",
+      "width": 360,
+      "colorScheme": "light",
+      "sample": 2,
+      "fcp": 32,
+      "lcp": 32,
+      "scopeReady": 289.5,
+      "transferBytes": 278097,
+      "requests": 31,
+      "apis": [
+        "/api/auth/check",
+        "/api/status",
+        "/api/site-branding"
+      ]
+    },
+    {
+      "kind": "candidate",
+      "view": "home",
+      "width": 360,
+      "colorScheme": "light",
+      "sample": 3,
+      "fcp": 32,
+      "lcp": 32,
+      "scopeReady": 277.29999999701977,
+      "transferBytes": 278097,
+      "requests": 31,
+      "apis": [
+        "/api/auth/check",
+        "/api/status",
+        "/api/site-branding"
+      ]
+    },
+    {
+      "kind": "candidate",
+      "view": "promo",
+      "width": 360,
+      "colorScheme": "light",
+      "sample": 1,
+      "fcp": 528,
+      "lcp": 528,
+      "scopeReady": 488.1000000014901,
+      "transferBytes": 404747,
+      "requests": 19,
+      "apis": [
+        "/api/show",
+        "/api/site-branding"
+      ]
+    },
+    {
+      "kind": "candidate",
+      "view": "promo",
+      "width": 360,
+      "colorScheme": "light",
+      "sample": 2,
+      "fcp": 520,
+      "lcp": 520,
+      "scopeReady": 486.6000000014901,
+      "transferBytes": 404747,
+      "requests": 19,
+      "apis": [
+        "/api/show",
+        "/api/site-branding"
+      ]
+    },
+    {
+      "kind": "candidate",
+      "view": "promo",
+      "width": 360,
+      "colorScheme": "light",
+      "sample": 3,
+      "fcp": 488,
+      "lcp": 488,
+      "scopeReady": 446.19999999552965,
+      "transferBytes": 404747,
+      "requests": 19,
+      "apis": [
+        "/api/show",
+        "/api/site-branding"
+      ]
+    },
+    {
+      "kind": "base",
+      "view": "home",
+      "width": 360,
+      "colorScheme": "light",
+      "sample": 1,
+      "fcp": 236,
+      "lcp": 388,
+      "scopeReady": 359.29999999701977,
+      "transferBytes": 172567,
+      "requests": 19,
+      "apis": [
+        "/api/auth/check",
+        "/api/status",
+        "/api/site-branding"
+      ]
+    },
+    {
+      "kind": "base",
+      "view": "home",
+      "width": 360,
+      "colorScheme": "light",
+      "sample": 2,
+      "fcp": 200,
+      "lcp": 420,
+      "scopeReady": 382,
+      "transferBytes": 172567,
+      "requests": 19,
+      "apis": [
+        "/api/auth/check",
+        "/api/status",
+        "/api/site-branding"
+      ]
+    },
+    {
+      "kind": "base",
+      "view": "home",
+      "width": 360,
+      "colorScheme": "light",
+      "sample": 3,
+      "fcp": 196,
+      "lcp": 328,
+      "scopeReady": 302.20000000298023,
+      "transferBytes": 172567,
+      "requests": 19,
+      "apis": [
+        "/api/auth/check",
+        "/api/status",
+        "/api/site-branding"
+      ]
+    },
+    {
+      "kind": "base",
+      "view": "promo",
+      "width": 360,
+      "colorScheme": "light",
+      "sample": 1,
+      "fcp": 484,
+      "lcp": 484,
+      "scopeReady": 445.5,
+      "transferBytes": 386030,
+      "requests": 17,
+      "apis": [
+        "/api/show",
+        "/api/site-branding"
+      ]
+    },
+    {
+      "kind": "base",
+      "view": "promo",
+      "width": 360,
+      "colorScheme": "light",
+      "sample": 2,
+      "fcp": 480,
+      "lcp": 480,
+      "scopeReady": 443.20000000298023,
+      "transferBytes": 386030,
+      "requests": 17,
+      "apis": [
+        "/api/show",
+        "/api/site-branding"
+      ]
+    },
+    {
+      "kind": "base",
+      "view": "promo",
+      "width": 360,
+      "colorScheme": "light",
+      "sample": 3,
+      "fcp": 452,
+      "lcp": 452,
+      "scopeReady": 408.30000000447035,
+      "transferBytes": 386030,
+      "requests": 17,
+      "apis": [
+        "/api/show",
+        "/api/site-branding"
+      ]
+    }
+  ],
+  "summary": [
+    {
+      "width": 1100,
+      "colorScheme": "light",
+      "view": "home",
+      "before": {
+        "fcp": 216,
+        "lcp": 384,
+        "scopeReady": 345,
+        "requests": 20,
+        "transferBytes": 177095
+      },
+      "after": {
+        "fcp": 44,
+        "lcp": 44,
+        "scopeReady": 300,
+        "requests": 32,
+        "transferBytes": 282625
+      },
+      "scopeAllowanceMs": 125,
+      "withinScopeBudget": true
+    },
+    {
+      "width": 1100,
+      "colorScheme": "light",
+      "view": "promo",
+      "before": {
+        "fcp": 528,
+        "lcp": 1056,
+        "scopeReady": 470,
+        "requests": 18,
+        "transferBytes": 390558
+      },
+      "after": {
+        "fcp": 516,
+        "lcp": 1084,
+        "scopeReady": 473,
+        "requests": 20,
+        "transferBytes": 409275
+      },
+      "scopeAllowanceMs": 125,
+      "withinScopeBudget": true
+    },
+    {
+      "width": 360,
+      "colorScheme": "dark",
+      "view": "home",
+      "before": {
+        "fcp": 224,
+        "lcp": 372,
+        "scopeReady": 347,
+        "requests": 19,
+        "transferBytes": 172567
+      },
+      "after": {
+        "fcp": 44,
+        "lcp": 52,
+        "scopeReady": 304,
+        "requests": 31,
+        "transferBytes": 278097
+      },
+      "scopeAllowanceMs": 125,
+      "withinScopeBudget": true
+    },
+    {
+      "width": 360,
+      "colorScheme": "dark",
+      "view": "promo",
+      "before": {
+        "fcp": 480,
+        "lcp": 480,
+        "scopeReady": 442,
+        "requests": 17,
+        "transferBytes": 386030
+      },
+      "after": {
+        "fcp": 488,
+        "lcp": 488,
+        "scopeReady": 449,
+        "requests": 19,
+        "transferBytes": 404747
+      },
+      "scopeAllowanceMs": 125,
+      "withinScopeBudget": true
+    },
+    {
+      "width": 1100,
+      "colorScheme": "dark",
+      "view": "home",
+      "before": {
+        "fcp": 188,
+        "lcp": 324,
+        "scopeReady": 301,
+        "requests": 20,
+        "transferBytes": 177095
+      },
+      "after": {
+        "fcp": 48,
+        "lcp": 48,
+        "scopeReady": 292,
+        "requests": 32,
+        "transferBytes": 282625
+      },
+      "scopeAllowanceMs": 125,
+      "withinScopeBudget": true
+    },
+    {
+      "width": 1100,
+      "colorScheme": "dark",
+      "view": "promo",
+      "before": {
+        "fcp": 524,
+        "lcp": 656,
+        "scopeReady": 445,
+        "requests": 18,
+        "transferBytes": 390558
+      },
+      "after": {
+        "fcp": 488,
+        "lcp": 1016,
+        "scopeReady": 439,
+        "requests": 20,
+        "transferBytes": 409275
+      },
+      "scopeAllowanceMs": 125,
+      "withinScopeBudget": true
+    },
+    {
+      "width": 360,
+      "colorScheme": "light",
+      "view": "home",
+      "before": {
+        "fcp": 200,
+        "lcp": 388,
+        "scopeReady": 359,
+        "requests": 19,
+        "transferBytes": 172567
+      },
+      "after": {
+        "fcp": 32,
+        "lcp": 32,
+        "scopeReady": 290,
+        "requests": 31,
+        "transferBytes": 278097
+      },
+      "scopeAllowanceMs": 125,
+      "withinScopeBudget": true
+    },
+    {
+      "width": 360,
+      "colorScheme": "light",
+      "view": "promo",
+      "before": {
+        "fcp": 480,
+        "lcp": 480,
+        "scopeReady": 443,
+        "requests": 17,
+        "transferBytes": 386030
+      },
+      "after": {
+        "fcp": 520,
+        "lcp": 520,
+        "scopeReady": 487,
+        "requests": 19,
+        "transferBytes": 404747
+      },
+      "scopeAllowanceMs": 125,
+      "withinScopeBudget": true
+    }
+  ]
+}

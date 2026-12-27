@@ -1,6 +1,7 @@
+// @ts-check
 import {
   consumePermit, releasePermit, commitReceipt, armTelegramSend, clearTelegramSend, pendingTelegramSendResponse, telegramResultUnknown,
-  TELEGRAM_SEND_SPACING_MS,
+  TELEGRAM_SEND_SPACING_MS, waitForTelegramHandoff,
 } from './telegram-permit.js';
 import { encodeTelegramPartRef } from './chunk-state.js';
 import { buildTelegramBotApiUrl } from './telegram.js';
@@ -13,20 +14,45 @@ import { envValue } from './env-config.js';
 const TRANSFER_TIMEOUT_MS = 240_000;
 const REPLY_TIMEOUT_MS = 45_000;
 
+// Both cleanup writes match the original ticket. Repeating one after a lost
+// D1 acknowledgement cannot release a newer sender or dispatch another POST.
+async function releaseWithRetry(statement, warning) {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const result = await statement().run();
+      if (result.success !== false) return;
+    } catch { /* retry once, including failures while preparing the statement */ }
+  }
+  console.warn(warning);
+}
+
 export async function transferTelegramPart(context, task, index, size, sha256, getSource, timing) {
   const { request, env } = context;
-  const offered = request.headers.get('X-Upload-Permit');
+  const attempt = request.headers.get('X-Telegram-Upload-Attempt');
+  const pipeline = !task.remoteSourceId && request.headers.get('X-Telegram-Pipeline') === '1';
+  let offered = request.headers.get('X-Upload-Permit');
   const chat = task.telegramChatId;
   if (chat !== envValue(env, 'TG_CHAT_ID')) return Response.json({ code: 'TG_CHAT_CHANGED' }, { status: 409 });
-  const permit = offered ? await consumePermit(env.DB, task, index, offered, sha256 || '',
-    request.headers.get('X-Telegram-Upload-Attempt')) : null;
-  const prepareRequired = async () => await pendingTelegramSendResponse(env.DB, task.uploadId, task.ownerId) ||
-    Response.json({ code: 'PREPARE_REQUIRED', retryable: true }, { status: 409 });
-  if (!permit) return prepareRequired();
-  const { ticket, nextStartAt } = permit;
+  const prepareRequired = async (localConflict = false) => {
+    const pending = await pendingTelegramSendResponse(env.DB, task.uploadId, task.ownerId);
+    // Only simultaneous contenders saw the same unused ticket. Later retries
+    // still see TG_TASK_BUSY, and TG_RESULT_UNKNOWN always stops retries.
+    if (pending && !(localConflict && task.hadTelegramReservation && pending.status === 503)) return pending;
+    return Response.json({ code: 'PREPARE_REQUIRED', retryable: true }, { status: 409 });
+  };
+  if (!offered && pipeline) {
+    offered = await waitForTelegramHandoff(env.DB, task, index, sha256, attempt, request.signal);
+  }
+  if (!offered) return prepareRequired();
+  // A private token lets the pre-dispatch cleanup target only this request,
+  // even if the acknowledgement of the local D1 batch is lost.
+  const localToken = task.remoteSourceId ? null : crypto.randomUUID();
+  let ticket = null, nextStartAt;
   // Pre-register waitUntil before streaming so Cloudflare Workers keeps the
   // isolate alive to release the D1 permit even when the client aborts mid-chunk.
+  /** @type {() => void} */
   let finishTransfer;
+  /** @type {Promise<void>} */
   const transferLifecycle = new Promise((resolve) => { finishTransfer = resolve; });
   context.waitUntil?.(transferLifecycle);
 
@@ -35,12 +61,15 @@ export async function transferTelegramPart(context, task, index, size, sha256, g
   request.signal.addEventListener('abort', abort, { once: true });
   let timedOut = false;
   const timeout = () => { timedOut = true; abort(); };
-  const endsAt = Date.now() + TRANSFER_TIMEOUT_MS;
-  let timer = setTimeout(timeout, TRANSFER_TIMEOUT_MS);
+  let endsAt, timer;
   let awaitingReply = false;
   const startReplyTimeout = () => {
     if (awaitingReply || ctrl.signal.aborted) return;
     awaitingReply = true;
+    // The multipart writer has closed or Telegram has already returned an
+    // error status. Keep reading the receipt / FloodWait under waitUntil even
+    // if the browser disconnects. The reply and transfer deadlines still apply.
+    request.signal.removeEventListener('abort', abort);
     timing?.phase('telegramReply');
     clearTimeout(timer);
     timer = setTimeout(timeout, Math.min(REPLY_TIMEOUT_MS, Math.max(0, endsAt - Date.now())));
@@ -49,8 +78,9 @@ export async function transferTelegramPart(context, task, index, size, sha256, g
   let arming = false, dispatched = false, rejected = false;
   async function beforeDispatch() {
     arming = true;
-    if (!await armTelegramSend(env.DB, task, index, ticket)) {
+    if (!localToken && !await armTelegramSend(env.DB, task, index, ticket)) {
       arming = false; // Zero rows: this invocation never owned the existing fence.
+      /** @type {Error & {code?: "PREPARE_REQUIRED"}} */
       const stale = new Error('Re-check Telegram permit');
       stale.code = 'PREPARE_REQUIRED';
       throw stale;
@@ -62,6 +92,22 @@ export async function transferTelegramPart(context, task, index, size, sha256, g
   try {
     if (request.signal.aborted) abort();
     ctrl.signal.throwIfAborted();
+    ticket = localToken;
+    arming = Boolean(localToken);
+    const permit = await consumePermit(env.DB, task, index, offered, sha256 || '', attempt, localToken);
+    if (!permit) {
+      arming = false;
+      ticket = null;
+      return prepareRequired(Boolean(localToken));
+    }
+    ({ ticket, nextStartAt } = permit);
+    if (localToken && !permit.armed) {
+      arming = false;
+      return prepareRequired();
+    }
+    ctrl.signal.throwIfAborted();
+    endsAt = Date.now() + TRANSFER_TIMEOUT_MS;
+    timer = setTimeout(timeout, TRANSFER_TIMEOUT_MS);
     source = await getSource(ctrl.signal);
     ctrl.signal.throwIfAborted();
     // 单路原生流式转发：正文只经过一次 FixedLengthStream（multipart 包装），
@@ -99,16 +145,18 @@ export async function transferTelegramPart(context, task, index, size, sha256, g
     }
     const receipt = { etag: encodeTelegramPartRef(fileId, messageId), size, sha256: sha256 || null };
     timing?.phase('receipt');
-    const nextHeader = request.headers.get('X-Telegram-Next-Part');
+    const nextHeader = request.signal.aborted ? null : request.headers.get('X-Telegram-Next-Part');
     const nextSha = task.remoteSourceId && nextHeader === 'range' ? '' : nextHeader;
-    const committed = await commitReceipt(env.DB, task, index, ticket, receipt, nextSha);
+    const paced = !task.remoteSourceId && request.headers.get('X-Telegram-Paced-Permit') === '1';
+    const committed = await commitReceipt(env.DB, task, index, ticket, receipt, nextSha, paced ? nextStartAt : 0,
+      pipeline && !request.signal.aborted);
     saved = committed.saved;
     if (!saved) {
       timing.failure = 'receipt_unconfirmed';
       return unknown();
     }
     // Report the remaining part of the pacing window already written.
-    // This is not a reservation: the next prepare still enforces live channel state.
+    // The legacy hint alone never grants permission to send.
     const nextPrepareWaitMs = Math.max(0, Math.min(TELEGRAM_SEND_SPACING_MS, nextStartAt - Date.now()));
     return Response.json({ success: true, partNumber: index + 1, chunkIndex: index, ...receipt, nextPermit: committed.nextPermit,
       ...(index + 1 < task.totalChunks ? { nextPrepareWaitMs } : {}),
@@ -140,14 +188,12 @@ export async function transferTelegramPart(context, task, index, size, sha256, g
       // Releasing the channel is independent: other uploads must still run.
       if (!dispatched && source) void source.cancel().catch(() => {});
       if (arming && (!dispatched || rejected)) {
-        await clearTelegramSend(env.DB, task.uploadId, ticket).run().catch(() => {
-          console.warn('Telegram part send fence release unconfirmed');
-        });
+        await releaseWithRetry(() => clearTelegramSend(env.DB, task.uploadId, ticket),
+          'Telegram part send fence release unconfirmed');
       }
-      if (!saved) {
-        const cleanup = Promise.resolve().then(() => releasePermit(env.DB, chat, ticket).run()).catch(() => {
-          console.warn('Telegram send permit release failed');
-        });
+      if (!saved && ticket) {
+        const cleanup = releaseWithRetry(() => releasePermit(env.DB, chat, ticket),
+          'Telegram send permit release failed');
         context.waitUntil?.(cleanup);
         await cleanup;
         if (messageId) {
@@ -169,6 +215,7 @@ const FIXED_LENGTH_ERROR = /fixedlengthstream|exceeded|ended prematurely|expecte
 function asBytesMismatch(error) {
   if (error?.code === 'CHUNK_BYTES_MISMATCH') return error;
   if (!FIXED_LENGTH_ERROR.test(String(error?.message || error || ''))) return error;
+  /** @type {Error & {code?: "CHUNK_BYTES_MISMATCH"}} */
   const mismatch = new Error('CHUNK_BYTES_MISMATCH');
   mismatch.code = 'CHUNK_BYTES_MISMATCH';
   return mismatch;

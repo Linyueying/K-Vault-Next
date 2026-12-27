@@ -9,7 +9,7 @@ export function isSampledUpload(fileId) {
 
 /**
  * @param {unknown} value
- * @returns {boolean}
+ * @returns {value is import('./core-contracts.js').Sha256Hex}
  */
 export function isChunkSha256(value) {
   return typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
@@ -31,22 +31,26 @@ export async function chunkSha256(bytes) {
   return asHex(await crypto.subtle.digest('SHA-256', bytes));
 }
 
-// Recovery only: a lost R2 Complete acknowledgement requires hashing each
-// stored range, but nothing downstream needs its bytes. Do not hash uploads
-// in flight or put a JS reader/relay between the range and the native sink.
+// Native incremental hash; never buffer the input to emulate DigestStream.
+/** @returns {{writable: WritableStream<Uint8Array>, digest: Promise<string>}} */
+export function createChunkDigestStream() {
+  const DigestStreamCtor = /** @type {Crypto & {DigestStream?: new (algorithm: 'SHA-256') =>
+    WritableStream<Uint8Array> & {digest: Promise<ArrayBuffer>}}} */ (crypto).DigestStream;
+  if (typeof DigestStreamCtor !== 'function') throw new Error('Native streaming SHA-256 unavailable');
+  const writable = new DigestStreamCtor('SHA-256');
+  const digest = writable.digest.then(asHex);
+  digest.catch(() => {});
+  return {writable, digest};
+}
+
+// Lost R2 Complete recovery: hash stored ranges without retaining their bytes.
 /**
  * @param {ReadableStream<Uint8Array>} body
  * @returns {Promise<string>}
  */
 export async function chunkStreamSha256(body) {
-  // crypto.DigestStream is not in the TS 5.9 DOM lib; read it through a
-  // cast so the runtime call stays exactly the same.
-  const DigestStreamCtor = /** @type {any} */ (crypto).DigestStream;
-  const stream = new DigestStreamCtor('SHA-256');
-  // A source error also aborts the sink. Observe both rejections, and wait
-  // for the pipe (including cancellation) before inspecting its digest.
-  const digest = stream.digest;
-  digest.catch(() => {});
-  await body.pipeTo(stream);
-  return asHex(await digest);
+  const {writable, digest} = createChunkDigestStream();
+  // A source error also aborts the sink. Both rejections are observed.
+  await body.pipeTo(writable);
+  return await digest;
 }

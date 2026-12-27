@@ -1,3 +1,6 @@
+// @ts-check
+/// <reference path="../../types/vault-browser.d.ts" />
+/// <reference path="../../types/workspace-classic.d.ts" />
 setTimeout(function () {
   var root = document.getElementById("app");
   if (!root?.hasAttribute("v-cloak")) return;
@@ -50,6 +53,7 @@ setTimeout(function () {
   }
 
   var READ = typeof VaultCore !== "undefined" && VaultCore || null;
+  /** @type {(() => void) | undefined} */
   var invalidateVaultSession;
   var SYNC = typeof VaultSync !== "undefined" && VaultSync
     ? VaultSync.createClient({
@@ -58,7 +62,7 @@ setTimeout(function () {
       })
     : null;
 
-  var vaultApp = Vue.createApp({
+  var vaultApp = (/** @type {ClassicVueFactory<VaultPageBindings>} */ (Vue.createApp))({
     render: VaultRender.page,
     data: function () {
       return {
@@ -69,12 +73,13 @@ setTimeout(function () {
         busy: false,
 
         // 密钥材料（仅内存）
-        envelope: null,
-        syncRevision: 0,
+        envelope: /** @type {VaultCheckedWire | null} */ (null),
+        // Legacy pending journals pass both fields through; only display comparisons coerce the revision.
+        syncRevision: /** @type {unknown} */ (0),
         lastSyncedAt: 0,
-        hasPendingLocalChanges: false,
-        key: null,
-        kdf: null,
+        hasPendingLocalChanges: /** @type {unknown} */ (false),
+        key: /** @type {CryptoKey | null} */ (null),
+        kdf: /** @type {VaultMemoryKdf | null} */ (null),
         doc: null,
 
         // 主密码输入
@@ -135,7 +140,7 @@ setTimeout(function () {
         generatorTarget: null,
 
         // 生成器
-        gen: (READ ? READ.defaultGeneratorSettings() : {}),
+        gen: /** @type {Partial<VaultGeneratorOptions>} */ (READ ? READ.defaultGeneratorSettings() : {}),
         generatorResult: "",
 
         // 安全检查
@@ -161,7 +166,7 @@ setTimeout(function () {
         cardFields: CARD_FIELDS,
 
         lockTimer: null,
-        saveChain: Promise.resolve(),
+        saveChain: /** @type {Promise<VaultSyncOutcome | null | void>} */ (Promise.resolve()),
         editRevision: 0,
         enqueueSave: null
       };
@@ -263,10 +268,10 @@ setTimeout(function () {
         if (!this.cloudWritable) return "仅本地保存（云端保存需要 D1）";
         if (this.syncState === "deleted") return "云端密码库已删除";
         if (this.syncState === "syncing") return "同步中…";
-        if (this.syncState === "synced") return this.syncRevision > 0 ? ("已同步 v" + this.syncRevision) : "刚刚同步";
+        if (this.syncState === "synced") return Number(this.syncRevision) > 0 ? ("已同步 v" + this.syncRevision) : "刚刚同步";
         if (this.syncState === "failed") return "同步失败（点此重试）";
         if (this.hasPendingLocalChanges) return "待同步…";
-        return this.syncRevision > 0 ? ("已同步 v" + this.syncRevision) : "未同步到云端";
+        return Number(this.syncRevision) > 0 ? ("已同步 v" + this.syncRevision) : "未同步到云端";
       },
       syncShortText: function () {
         if (!this.cloudWritable) return "仅本地";
@@ -274,7 +279,7 @@ setTimeout(function () {
         if (this.syncState === "syncing") return "同步中…";
         if (this.syncState === "failed") return "同步失败";
         if (this.hasPendingLocalChanges) return "待同步";
-        if (this.syncRevision > 0) return "已同步 v" + this.syncRevision;
+        if (Number(this.syncRevision) > 0) return "已同步 v" + this.syncRevision;
         return this.syncState === "synced" ? "已同步" : "未同步";
       },
       syncTriggerClass: function () {
@@ -319,10 +324,33 @@ setTimeout(function () {
       invalidateVaultSession = function () { self.invalidateSession(); };
       this.enqueueSave = KVault.debounce(function () { self._runSave(); }, 900);
       this.restoreUi();
+      // Animate only a user change of scope or a return to the phone list.
+      // No record snapshots, search keystrokes, first unlock or periodic refresh.
+      this.$watch(function () {
+        return this.phase === "unlocked" && {
+          view: this.uiView, type: this.filterType, folder: this.filterFolder, conflict: this.filterConflict
+        };
+      }, function (next, prev) {
+        if (!prev || !next || next.view !== "list" || document.documentElement.dataset.perf === "low" ||
+            !window.matchMedia?.("(prefers-reduced-motion: no-preference)").matches) return;
+        if (next.type === prev.type && next.folder === prev.folder && next.conflict === prev.conflict &&
+            !window.matchMedia("(max-width: 860px)").matches) return;
+        var list = document.querySelector(".vault-list > :is(.list-arrival, .empty-state)");
+        if (!list || list.classList.contains("kv-feedback")) return;
+        function settle(event) {
+          if (event.target !== list || event.animationName !== "kv-content-in") return;
+          list.classList.remove("kv-feedback");
+          list.removeEventListener("animationend", settle);
+          list.removeEventListener("animationcancel", settle);
+        }
+        list.addEventListener("animationend", settle);
+        list.addEventListener("animationcancel", settle);
+        list.classList.add("kv-feedback");
+      }, { flush: "post" });
       try { localStorage.removeItem("kvault.vault.iconCache"); } catch (e) {}
       this.restoreUnlockGuard();
       this.init();
-      document.addEventListener("click", function (event) {
+      document.addEventListener("click", function (/** @type {MouseEvent & {target: Node | null}} */ event) {
         if (self.menuNew && !self.$refs.newMenu?.contains(event.target)) self.closeNewMenu();
         if (self.menuMore && !self.$refs.moreMenu?.contains(event.target)) self.closeMoreMenu();
         if (self.menuFilter && !self.$refs.filterMenu?.contains(event.target)) self.closeFilterMenu();
@@ -644,6 +672,7 @@ setTimeout(function () {
         if (this.doc) this.doc.updatedAt = Date.now();
         if (this.enqueueSave) this.enqueueSave();
       },
+      /** @param {VaultPageSyncOptions} [opts] */
       syncNow: function (opts) {
         var self = this;
         var o = { ...opts, epoch: this.unlockEpoch };
@@ -652,6 +681,7 @@ setTimeout(function () {
           .catch(function () {});
         return this.saveChain;
       },
+      /** @param {VaultPageSyncOptions} opts @returns {Promise<VaultSyncOutcome | null>} */
       _performSync: async function (opts) {
         if (!this.authenticated) return null;
         if (opts.epoch != null && opts.epoch !== this.unlockEpoch && !opts.detached) return null;
@@ -702,7 +732,7 @@ setTimeout(function () {
 
           var editedWhileSyncing = this.editRevision !== editRevision;
           var existingIds = new Set(snapshot.items.concat(snapshot.deleted).map(function (item) { return item.id; }));
-          var hasNewConflicts = result.doc && (result.doc.items || []).concat(result.doc.deleted || []).some(function (item) {
+          var hasNewConflicts = result.doc && (result.doc.items || []).concat(result.doc.deleted || []).some(function (/** @type {{conflictOf?: unknown, id?: unknown}} */ item) {
             return item.conflictOf && !existingIds.has(item.id);
           });
           if (!detached && this.phase === "unlocked" && result.doc) {
@@ -834,6 +864,7 @@ setTimeout(function () {
         this.busy = true;
         try {
           // 创建前再次检查云端是否已在另一台设备建库，防止双端各自建空库分叉
+          /** @type {VaultPull | VaultCommitOk | null} */
           var existingCloud = await SYNC.pull({ metaOnly: false });
           await SYNC.inspectRemote(existingCloud);
           if (epoch !== this.unlockEpoch) return;
@@ -941,7 +972,8 @@ setTimeout(function () {
             this.doc = normalizeDoc(READ.mergeProtected(this.doc, opened.doc));
             this.hasPendingLocalChanges = true;
             var result = await this.syncNow({ push: true });
-            if (result && ["pushed", "merged"].includes(result.action)) SYNC.removeRecovery(copy);
+            // The copy is removed only after openVault accepted its envelope and the sync succeeded.
+            if (result && ["pushed", "merged"].includes(result.action)) SYNC.removeRecovery(/** @type {VaultCheckedWire} */ (copy));
             this.recoveryCount = SYNC.readRecovery().length;
             this.showToast("已合并待同步编辑", "success");
             return;
@@ -1093,6 +1125,7 @@ setTimeout(function () {
         if (!this.doc) return 0;
         return this.doc.items.filter(function (it) { return it.folderId === id; }).length;
       },
+      /** @param {KeyboardEvent} event @param {"newMenu" | "moreMenu"} refName */
       onMenuKeydown: function (event, refName) {
         if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
         var root = this.$refs[refName];
@@ -1705,7 +1738,7 @@ setTimeout(function () {
     var blob = new Blob([content], { type: (mime || "application/octet-stream") + ";charset=utf-8" });
     var handoff = await window.KVault.scheduleDownload({ blob: blob, fileName: filename });
     if (handoff.kind !== "handed-off" || handoff.method !== "blob") {
-      throw new Error(handoff.feedback?.message || "浏览器未能开始保存文件，请检查下载权限。");
+      throw new Error(("feedback" in handoff && handoff.feedback?.message) || "浏览器未能开始保存文件，请检查下载权限。");
     }
   }
 
@@ -1721,6 +1754,7 @@ setTimeout(function () {
       var latest;
       var controller = new AbortController();
       var options = { passive: true, signal: controller.signal };
+      function enabled() { return preference.matches && document.documentElement.dataset.perf !== "low"; }
       function reset() {
         cancelAnimationFrame(frame);
         frame = 0;
@@ -1728,11 +1762,12 @@ setTimeout(function () {
         element.style.removeProperty("--seal-tilt-y");
       }
       element.addEventListener("pointermove", function (event) {
-        if (!preference.matches || event.pointerType === "touch") return;
+        if (!enabled() || event.pointerType === "touch") return;
         latest = event;
         if (frame) return;
         frame = requestAnimationFrame(function () {
           frame = 0;
+          if (!enabled()) { reset(); return; }
           var rect = element.getBoundingClientRect();
           var x = (latest.clientX - rect.left) / rect.width - .5;
           var y = (latest.clientY - rect.top) / rect.height - .5;

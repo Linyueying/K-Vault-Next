@@ -666,7 +666,7 @@ export class S3Client {
 
 /**
  * 创建 S3 客户端实例
- * @param {any} env
+ * @param {import('./s3-native-plan.js').S3Env} env
  * @returns {S3Client}
  */
 export function createS3Client(env) {

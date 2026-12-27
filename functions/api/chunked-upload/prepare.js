@@ -1,3 +1,4 @@
+// @ts-check
 import { emitOperationalEvent } from '../../utils/operational-events.js';
 import { getOwnerId } from '../../utils/upload-task.js';
 import { checkAuthentication } from '../../utils/auth.js';

@@ -1,3 +1,5 @@
+// @ts-check
+/// <reference path="../../types/vault-browser.d.ts" />
 /*!
  * vault-sync.js —— 密码库多端同步客户端（独立可复用模块）
  *
@@ -12,7 +14,7 @@
  *   - `fetchImpl`: 可注入自定义 fetch（便于 Node 单测或代理层包装）；
  *   - `storage`: 可替换为 IndexedDB / 内存存储适配器。
  */
-(function (global) {
+(function (/** @type {typeof globalThis & {VaultEnvelope?: VaultBrowserEnvelopeVerifier}} */ global) {
   "use strict";
 
   var DEFAULT_ENDPOINT = "./api/manage/vault";
@@ -34,6 +36,7 @@
     }
   }
 
+  /** @param {VaultBrowserStorage} [storage] @returns {string} */
   function getOrCreateDeviceId(storage) {
     var st = storage || defaultStorage();
     var existing = "";
@@ -45,10 +48,12 @@
     return id;
   }
 
+  /** @param {unknown} env @returns {env is VaultCheckedWire} */
   function isValidEnvelope(env) {
     return global.VaultEnvelope.validate(env);
   }
 
+  /** @param {VaultSyncOptions} [options] @returns {VaultSyncClient} */
   function createClient(options) {
     var opts = options || {};
     var endpoint = opts.endpoint || DEFAULT_ENDPOINT;
@@ -63,6 +68,7 @@
       sessionController?.abort();
     }
 
+    /** @returns {VaultLocalRead} Pending journal fields are passed through, unlike a normalized primary record. */
     function readLocalState() {
       if (!storage) {
         return { revision: 0, envelope: null, updatedAt: 0, pendingPush: false };
@@ -85,17 +91,19 @@
       var legacyRaw = null;
       try { legacyRaw = storage.getItem(LS_LEGACY_ENVELOPE); } catch (e) {}
       var legacyEnv = safeJsonParse(legacyRaw, null);
+      // v1 does not validate optional metadata; this legacy branch only reads its optional raw timestamp.
       if (isValidEnvelope(legacyEnv)) {
         return {
           revision: 0,
           envelope: legacyEnv,
-          updatedAt: Number(legacyEnv.meta && legacyEnv.meta.updatedAt) || 0,
+          updatedAt: Number((/** @type {{meta?: unknown}} */ (legacyEnv)).meta && (/** @type {VaultCheckedWire & {meta?: {updatedAt?: unknown}}} */ (legacyEnv)).meta.updatedAt) || 0,
           pendingPush: false,
         };
       }
       return { revision: 0, envelope: null, updatedAt: 0, pendingPush: false };
     }
 
+    /** @param {VaultLocalWrite} next */
     function writeLocalState(next) {
       if (!storage) throw new Error("无法访问浏览器存储，草稿尚未保存。");
       var payload = {
@@ -125,6 +133,7 @@
       } catch (_) { throw new Error("无法保存本地密文，请导出加密备份。"); }
     }
 
+    /** @param {unknown} revision @param {VaultSyncHeaders} [headers] */
     async function deleteCloud(revision, headers) {
       var result = await requestJson(endpoint, { method: "DELETE", headers: headers, body: { expectedRevision: revision, confirm: "delete" } });
       if (!result.ok) throw syncFailure(result.data?.code, result.data?.error || "删除云端密码库失败。");
@@ -157,7 +166,7 @@
       return { status: res.status, ok: res.ok, data: data };
     }
 
-    /** 拉取云端记录（或仅元信息） */
+    /** Client-owned recovery journal; reading it does not validate or decrypt its entries. @returns {unknown[]} */
     function readRecovery() {
       try {
         return safeJsonParse(storage.getItem(LS_STATE_V2 + ":recovery"), []);
@@ -166,19 +175,22 @@
       }
     }
 
+    /** @param {VaultEnvelopeData} envelope */
     function preserveRecovery(envelope) {
       var copies = readRecovery();
-      if (!copies.some(function (copy) { return copy.ct === envelope.ct; })) {
+      if (!copies.some(function (/** @type {{ct?: unknown}} */ copy) { return copy.ct === envelope.ct; })) {
         storage.setItem(LS_STATE_V2 + ":recovery", JSON.stringify(copies.concat(envelope)));
       }
     }
 
+    /** @param {VaultEnvelopeData} envelope */
     function removeRecovery(envelope) {
-      storage.setItem(LS_STATE_V2 + ":recovery", JSON.stringify(readRecovery().filter(function (copy) {
+      storage.setItem(LS_STATE_V2 + ":recovery", JSON.stringify(readRecovery().filter(function (/** @type {{ct?: unknown}} */ copy) {
         return copy.ct !== envelope.ct;
       })));
     }
 
+    /** @param {{metaOnly?: boolean}} [pullOpts] @returns {Promise<VaultPull>} */
     async function pull(pullOpts) {
       var metaOnly = Boolean(pullOpts && pullOpts.metaOnly);
       var sep = endpoint.indexOf("?") > -1 ? "&" : "?";
@@ -186,6 +198,7 @@
       var res = await requestJson(url, { method: "GET" });
       if (!res.ok || !res.data || !res.data.ok) {
         var msg = (res.data && (res.data.error || res.data.message)) || ("HTTP " + res.status);
+        /** @type {VaultHttpError} */
         var err = new Error(msg);
         err.status = res.status;
         err.code = res.data?.code;
@@ -208,6 +221,7 @@
     }
 
     /** 推送密文信封（带乐观锁 expectedRevision） */
+    /** @param {VaultPushInput} params @returns {Promise<VaultPushOk | VaultPushConflict>} */
     async function push(params) {
       var env = params && params.envelope;
       if (!isValidEnvelope(env)) throw new Error("待同步的密文信封无效。");
@@ -243,6 +257,7 @@
 
       if (!res.ok || !res.data || !res.data.ok) {
         var msg = (res.data && (res.data.error || res.data.message)) || ("HTTP " + res.status);
+        /** @type {VaultHttpError} */
         var err = new Error(msg);
         err.status = res.status;
         err.code = res.data?.code;
@@ -262,6 +277,7 @@
      * 解密云端信封。若云端使用同一把派生密钥（相同 salt/iterations）直接解密；
      * 若 KDF 参数已变更（另一台设备改过主密码），抛错并标记 code = 'KDF_CHANGED'。
      */
+    /** @param {VaultEnvelopeData} remoteEnv @param {CryptoKey} key @param {VaultMemoryKdf} kdf @returns {Promise<VaultDecodedDocument>} */
     async function decryptRemoteEnvelope(remoteEnv, key, kdf) {
       if (!isValidEnvelope(remoteEnv)) {
         throw new Error("云端返回了无效的密文信封。");
@@ -271,6 +287,7 @@
         remoteEnv.kdf.salt !== localSaltB64 ||
         Number(remoteEnv.kdf.iterations) !== Number(kdf.iterations)
       ) {
+        /** @type {VaultHttpError} */
         var kdfErr = new Error("云端主密码已变更，请重新解锁。");
         kdfErr.code = "KDF_CHANGED";
         throw kdfErr;
@@ -278,6 +295,7 @@
       try {
         return await core.decryptVault(remoteEnv, key);
       } catch (e) {
+        /** @type {VaultHttpError} */
         var decErr = new Error("云端密文无法通过认证，已保留本地副本。");
         decErr.code = "DECRYPT_FAILED";
         throw decErr;
@@ -292,6 +310,7 @@
       return safeJsonParse(storage?.getItem(LS_STATE_V2 + ":anchor"), null);
     }
 
+    /** @param {VaultInspectInput} remote @returns {Promise<string | null>} */
     async function inspectRemote(remote) {
       var anchor = readAnchor();
       if (anchor && (remote.revision < anchor.revision || (remote.revision === anchor.revision && remote.deleted))) {
@@ -329,6 +348,7 @@
       }
     }
 
+    /** @param {VaultInspectInput} remote @param {boolean} [keepPending] */
     async function acceptRemote(remote, keepPending) {
       var digest = await inspectRemote(remote);
       if (remote.envelope) assertAnchor(readAnchor(), remote, digest);
@@ -344,6 +364,7 @@
       });
     }
 
+    /** @param {VaultPlainInput} doc @param {CryptoKey} key @param {VaultMemoryKdf} kdf @param {VaultInspectInput} base @param {boolean} [recreate] @param {VaultSyncHeaders} [headers] @returns {Promise<VaultCommitOk | VaultPushConflict>} */
     async function commitEnvelope(doc, key, kdf, base, recreate, headers) {
       await inspectRemote(base);
       var prior = base.envelope?.context;
@@ -366,6 +387,7 @@
       return committed;
     }
 
+    /** @param {VaultSyncParams} params @returns {Promise<VaultSyncOutcome>} */
     async function secureSync(params) {
       var { doc, key, kdf } = params;
       var local = readLocalState();
@@ -378,6 +400,7 @@
       }
 
       if (pending) {
+        /** @type {VaultEnvelopeContext | null} */
         var localContext = kdf.iterations >= global.VaultEnvelope.MIN_ITERATIONS ? {
           purpose: "local", id: core.uuid(), generation: 1, revision: 0, parent: "",
         } : null;
@@ -443,7 +466,8 @@
      *   - 无本地未推送修改时：先走 `?metaOnly=1` 快速比对版本号，仅云端有新版本才拉取解密并合并；
      *   - 有本地修改时：加密推送，遇 409 自动拉取云端版本 → 条目级合并 → 重推（最多 3 轮）。
      *
-     * @returns {Promise<{action:string, doc?:object, envelope?:object, revision:number, updatedAt:number, remote?:object}>}
+     * @param {VaultSyncParams} params
+     * @returns {Promise<VaultSyncOutcome>}
      */
     async function sync(params) {
       if (!core) throw new Error("VaultCore 未加载。");

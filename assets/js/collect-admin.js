@@ -1,5 +1,43 @@
 // @ts-check
 /* 收文件链接只作为管理后台的 Vue 分区挂载，和普通分享共享登录、主题和弹窗。 */
+/**
+ * 收集箱链接行（GET /api/manage/collect 返回的 links 行；后端 SELECT 列见 collect.js）。
+ * @typedef {{
+ *   id: string, title: string, folder_path: string, created_at: string,
+ *   expires_at: string|null, max_files: number|null, max_file_bytes: number|null,
+ *   max_total_bytes: number|null, revoked: number, target_lost: number,
+ *   backend: 'telegram'|'r2'
+ * }} CollectLinkRow
+ */
+
+/**
+ * 收集箱条目行（GET /api/manage/collect 返回的 entries 行；后端 SELECT 列见 collect.js）。
+ * @typedef {{
+ *   id: string, name: string, bytes: number, state: string, created_at: string,
+ *   storage: 'telegram'|'r2'
+ * }} CollectEntryRow
+ */
+
+/** Telegram 分片定位器（name 为分片标识，status 为清理状态）。 @typedef {{name: string, status: string}} CollectLocator */
+
+/**
+ * 收集箱管理状态（Vue data 的 collectAdmin 字段）。
+ * @typedef {{
+ *   authReady: boolean, loginRequired: boolean, loginHref: string,
+ *   loaded: boolean, linksLoading: boolean, linksError: string,
+ *   links: CollectLinkRow[], linkOffset: number, hasMoreLinks: boolean,
+ *   inbox: CollectLinkRow|null, entriesLoading: boolean, entriesError: string,
+ *   entries: CollectEntryRow[], entryOffset: number, hasMoreEntries: boolean, entrySeq: number,
+ *   draft: {
+ *     title: string, folderPath: string, storage: 'telegram'|'r2',
+ *     days: number, maxFiles: number, fileMiB: number, totalMiB: number
+ *   },
+ *   storageEdited: boolean, defaultStorage: 'telegram'|'r2', savedDefault: 'telegram'|'r2',
+ *   backends: {telegram: boolean, r2: boolean}|null,
+ *   formOpen: boolean, secret: string, error: string, busy: string, locators: CollectLocator[]|null
+ * }} CollectAdminState
+ */
+
 (function () {
   'use strict';
 
@@ -17,44 +55,6 @@
    *   copy: (text: string) => Promise<boolean>,
    *   scheduleDownload: (input: KVaultDownloadRequest | ReadonlyArray<KVaultDownloadRequest>) => Promise<KVaultDownloadOutcome>
    * }} KVaultCollectAdminApi
-   */
-
-  /**
-   * 收集箱链接行（GET /api/manage/collect 返回的 links 行；后端 SELECT 列见 collect.js）。
-   * @typedef {{
-   *   id: string, title: string, folder_path: string, created_at: string,
-   *   expires_at: string|null, max_files: number|null, max_file_bytes: number|null,
-   *   max_total_bytes: number|null, revoked: number, target_lost: number,
-   *   backend: 'telegram'|'r2'
-   * }} CollectLinkRow
-   */
-
-  /**
-   * 收集箱条目行（GET /api/manage/collect 返回的 entries 行；后端 SELECT 列见 collect.js）。
-   * @typedef {{
-   *   id: string, name: string, bytes: number, state: string, created_at: string,
-   *   storage: 'telegram'|'r2'
-   * }} CollectEntryRow
-   */
-
-  /** Telegram 分片定位器（name 为分片标识，status 为清理状态）。 @typedef {{name: string, status: string}} CollectLocator */
-
-  /**
-   * 收集箱管理状态（Vue data 的 collectAdmin 字段）。
-   * @typedef {{
-   *   authReady: boolean, loginRequired: boolean, loginHref: string,
-   *   loaded: boolean, linksLoading: boolean, linksError: string,
-   *   links: CollectLinkRow[], linkOffset: number, hasMoreLinks: boolean,
-   *   inbox: CollectLinkRow|null, entriesLoading: boolean, entriesError: string,
-   *   entries: CollectEntryRow[], entryOffset: number, hasMoreEntries: boolean, entrySeq: number,
-   *   draft: {
-   *     title: string, folderPath: string, storage: 'telegram'|'r2',
-   *     days: number, maxFiles: number, fileMiB: number, totalMiB: number
-   *   },
-   *   storageEdited: boolean, defaultStorage: 'telegram'|'r2', savedDefault: 'telegram'|'r2',
-   *   backends: {telegram: boolean, r2: boolean}|null,
-   *   formOpen: boolean, secret: string, error: string, busy: string, locators: CollectLocator[]|null
-   * }} CollectAdminState
    */
 
   /**

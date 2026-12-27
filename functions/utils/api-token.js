@@ -655,7 +655,7 @@ export async function createApiToken({ name, scopes, expiresAt, policies, enable
 
 /**
  * @param {any} env
- * @returns {Promise<PublicTokenRecord[]>}
+ * @returns {Promise<ListedPublicTokenRecord[]>}
  */
 export async function listApiTokens(env) {
   if (isD1Enabled(env)) {
@@ -928,9 +928,30 @@ export async function verifyApiToken(tokenValue, env, requiredScope = '') {
 }
 
 /**
+ * D1 list projections predate normalization and omit the computed preview. Never
+ * present their unvalidated JSON scopes or policy entries as authorization data.
+ * @typedef {NonNullable<Awaited<ReturnType<typeof getTokenRecord>>>} StoredTokenProjection
+ * @typedef {Omit<PublicTokenRecord, 'scopes'|'policies'> & {scopes: unknown[], policies: Record<string, unknown>|null}} ListedPublicTokenRecord
+ */
+
+/**
+ * @overload
  * @param {ApiTokenRecord} record
- * @param {TokenStat | null} [stat]
+ * @param {TokenStat|null} [stat]
  * @returns {PublicTokenRecord}
+ */
+/**
+ * @overload
+ * @param {StoredTokenProjection} record
+ * @param {TokenStat|null} [stat]
+ * @returns {ListedPublicTokenRecord}
+ */
+/**
+ * @template P
+ * @param {Pick<ApiTokenRecord, 'id'|'name'|'expiresAt'|'createdAt'|'enabled'|'rotatedAt'|'tokenSuffix'> &
+ *   {scopes: unknown, policies: P, tokenPreview?: string, lastUsedAt?: number|null}} record
+ * @param {TokenStat|null} [stat]
+ * @returns {ListedPublicTokenRecord}
  */
 function toPublicRecord(record, stat = null) {
   const legacyLastUsed = record.lastUsedAt == null ? null : Number(record.lastUsedAt || 0);
@@ -945,7 +966,7 @@ function toPublicRecord(record, stat = null) {
     lastOperation: stat?.lastOperation ?? null,
     lastClient: stat?.lastClient ?? null,
     enabled: Boolean(record.enabled),
-    policies: record.policies ? { ...record.policies } : null,
+    policies: record.policies ? /** @type {Record<string, unknown>} */ ({ ...record.policies }) : null,
     rotatedAt: record.rotatedAt == null ? null : Number(record.rotatedAt || 0),
     tokenPreview: record.tokenPreview || maskTokenSuffix(record.tokenSuffix || ''),
   };

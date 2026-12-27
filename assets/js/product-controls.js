@@ -1,22 +1,22 @@
 // @ts-check
+/**
+ * 已挂载的 select 增强实例（按 select 元素取；sync 刷新显示，destroy 拆掉增强并恢复原 select）。
+ * @typedef {{sync: () => void, destroy: () => void}} ChoiceInstance
+ */
+
+/**
+ * 对外暴露的产品控件接口（admin.js / index.js / vault-page.js 的 installVue 调用）。
+ * @typedef {{
+ *   installVue: (app: {directive:(name:string, hooks:object)=>unknown}) => void,
+ *   mountChoice: (select: HTMLSelectElement) => void,
+ *   syncChoice: (select: HTMLSelectElement) => void,
+ *   destroyChoice: (select: HTMLSelectElement) => void
+ * }} ProductControlsApi
+ */
+
 /* Product-only controls. The page owns the data and saves; this layer owns presentation and focus. */
 (() => {
   'use strict';
-
-  /**
-   * 已挂载的 select 增强实例（按 select 元素取；sync 刷新显示，destroy 拆掉增强并恢复原 select）。
-   * @typedef {{sync: () => void, destroy: () => void}} ChoiceInstance
-   */
-
-  /**
-   * 对外暴露的产品控件接口（admin.js / index.js / vault-page.js 的 installVue 调用）。
-   * @typedef {{
-   *   installVue: (app: any) => void,
-   *   mountChoice: (select: HTMLSelectElement) => void,
-   *   syncChoice: (select: HTMLSelectElement) => void,
-   *   destroyChoice: (select: HTMLSelectElement) => void
-   * }} ProductControlsApi
-   */
 
   /** @type {WeakMap<HTMLSelectElement, ChoiceInstance>} */
   const instances = new WeakMap();
@@ -69,6 +69,8 @@
     const panel = document.createElement('div');
     panel.id = id; panel.popover = 'auto'; panel.className = 'cfg-popover kv-choice-panel';
     panel.setAttribute('role', 'radiogroup'); panel.setAttribute('aria-label', label);
+    panel.inert = true;
+    panel.addEventListener('beforetoggle', event => { panel.inert = event.newState === 'closed'; });
     host.append(trigger, panel);
     trigger.popoverTargetElement = panel;
     select.hidden = true;
@@ -92,6 +94,7 @@
       const w = document.documentElement.clientWidth, h = document.documentElement.clientHeight;
       const below = h - b.bottom - edge - gap, above = b.top - edge - gap;
       const up = below < Math.min(panel.scrollHeight, 240) && above > below;
+      panel.classList.toggle('is-up', up);
       panel.style.maxHeight = Math.min(360, Math.max(0, up ? above : below)) + 'px';
       panel.style.left = Math.max(edge, Math.min(b.right - panel.offsetWidth, w - edge - panel.offsetWidth)) + 'px';
       panel.style.top = Math.max(edge, up ? b.top - gap - panel.offsetHeight : b.bottom + gap) + 'px';
@@ -112,6 +115,11 @@
         row.className = 'cfg-popover__opt kv-choice-row';
         const radio = document.createElement('input');
         radio.type = 'radio'; radio.name = id; radio.checked = option.selected; radio.disabled = option.disabled;
+        // Keep focus inside until label activation. Otherwise a click on the
+        // text can focus the surrounding page and dismiss before the radio click.
+        row.addEventListener('mousedown', event => {
+          if (event.button === 0 && event.target !== radio) event.preventDefault();
+        });
         // Selection is committed on activation; arrow/Home/End only preview focus.
         radio.addEventListener('click', () => commit(i));
         const text = document.createElement('span'); text.textContent = option.text;

@@ -5,9 +5,12 @@ import {
   generateAuthenticationOptions, verifyAuthenticationResponse,
 } from '../../vendor/webauthn/server.js';
 import { checkAuthentication, createClearSessionCookieHeader, createLegacyClearSessionCookieHeader,
-  createSession, createSessionCookieHeader, resolveSessionPolicy, safeStringEqual } from '../../utils/auth.js';
+  createSession, createSessionCookieHeader, resolveSessionPolicy } from '../../utils/auth.js';
 import { apiError, apiSuccess } from '../../utils/api-v1.js';
-import { applyFailure, fixedWindowRateLimit, getAccountLockState, getClientIp, resetFailures } from '../../utils/ratelimit.js';
+import { fixedWindowRateLimit } from '../../utils/ratelimit.js';
+import { authClientIp, authFailureHeaders } from '../../utils/auth-failure-guard.js';
+import { verifySitePassword } from '../../utils/auth-password.js';
+import { readAuthJson } from '../../utils/auth-request.js';
 import { hasStepUp, validStepUpTarget } from '../../utils/step-up.js';
 import {
   activePasskeys, consumePasskeyTransaction, credentialIdPattern, findPasskey, fromBase64url,
@@ -26,8 +29,8 @@ import {
  */
 
 const LOGIN_COOKIE = '__Host-k_vault_passkey_login';
-const LOGIN_LOCK = { maxFails: 5, windowMs: 900_000, lockMs: 900_000 };
-const MAX_BODY = 32_768;
+/** @type {Map<string, {count: number, windowStart: number, windowMs: number}>} */
+const counters = new Map();
 
 /**
  * @param {string} token
@@ -59,28 +62,13 @@ function denied() {
  * @returns {Promise<any>} 解析后的 JSON 对象
  */
 async function readBody(request) {
-  if (request.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase() !== 'application/json') {
-    throw passkeyError(415, 'PASSKEY_MEDIA_TYPE', '请求须使用 JSON。');
+  const { body, status } = await readAuthJson(request);
+  if (status === 415) throw passkeyError(415, 'PASSKEY_MEDIA_TYPE', '请求须使用 JSON。');
+  if (status === 413) throw passkeyError(413, 'PASSKEY_BODY_LIMIT', '请求体超出上限。');
+  if (status !== 200 || (body.remember !== undefined && typeof body.remember !== 'boolean')) {
+    throw passkeyError(400, 'PASSKEY_JSON', '请提交有效的 JSON 对象。');
   }
-  const reader = request.body?.getReader();
-  const decoder = new TextDecoder('utf-8', { fatal: true });
-  let size = 0;
-  let text = '';
-  try {
-    while (reader) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      size += value.length;
-      if (size > MAX_BODY) throw passkeyError(413, 'PASSKEY_BODY_LIMIT', '请求体超出上限。');
-      text += decoder.decode(value, { stream: true });
-    }
-    const body = JSON.parse(text + decoder.decode());
-    if (!body || typeof body !== 'object' || Array.isArray(body)) throw new Error();
-    return body;
-  } catch (error) {
-    await reader?.cancel().catch(() => {});
-    throw error.status ? error : passkeyError(400, 'PASSKEY_JSON', '请求体必须是 JSON 对象。');
-  }
+  return body;
 }
 
 /**
@@ -102,10 +90,15 @@ async function session(context) {
  */
 async function rateLimit(context, namespace, max) {
   const result = await fixedWindowRateLimit({
-    env: context.env, key: getClientIp(context.request), namespace,
-    windowMs: 60_000, max, localFallback: true,
+    env: context.env, key: authClientIp(context.request), namespace,
+    windowMs: 60_000, max, localFallback: true, boundedCounterStore: counters,
   });
-  if (!result.allowed) throw passkeyError(429, 'PASSKEY_RATE_LIMIT', '操作过于频繁，请稍后重试。');
+  if (!result.allowed) throw throttled(result.retryAfterMs);
+}
+
+/** @param {number} retryAfterMs @returns {Error} */
+function throttled(retryAfterMs) {
+  return Object.assign(passkeyError(429, 'PASSKEY_RATE_LIMIT', '操作过于频繁，请稍后重试。'), { retryAfterMs });
 }
 
 /**
@@ -161,13 +154,10 @@ async function assertion(db, site, challenge, response, requireHandle) {
  */
 async function confirmPassword(context, user, password) {
   await rateLimit(context, 'step-up-password-ip', 10);
-  const lock = await getAccountLockState(context.env, user, 'login-account', LOGIN_LOCK);
-  if (lock.locked) throw passkeyError(429, 'PASSKEY_RATE_LIMIT', '操作过于频繁，请稍后重试。');
-  if (typeof password !== 'string' || !safeStringEqual(password, context.env.BASIC_PASS)) {
-    await applyFailure(context.env, lock._internal, LOGIN_LOCK);
-    throw passkeyError(403, 'PASSKEY_PASSWORD', '站点密码不正确。');
-  }
-  await resetFailures(context.env, user, 'login-account');
+  if (typeof password !== 'string' || !password) throw passkeyError(400, 'PASSKEY_PASSWORD', '请输入站点密码。');
+  const result = await verifySitePassword(context, user, password);
+  if (result.retryAfterMs) throw throttled(result.retryAfterMs);
+  if (!result.accepted) throw passkeyError(403, 'PASSKEY_PASSWORD', '站点密码不正确。');
 }
 
 /**
@@ -282,8 +272,11 @@ async function post(context, site, body) {
  * @returns {Response}
  */
 function failure(error) {
+  if (error.status === 429 && error.retryAfterMs) {
+    return apiError(error.code, error.message, 429, { retryAfterMs: error.retryAfterMs }, authFailureHeaders(error.retryAfterMs));
+  }
   if (error.status) return apiError(error.code, error.message, error.status);
-  console.error('Passkey operation failed:', error?.name);
+  console.error('Passkey operation failed');
   return apiError('PASSKEY_UNAVAILABLE', 'Passkey 服务暂不可用。', 503);
 }
 

@@ -1,3 +1,4 @@
+// @ts-check
 /**
  * MCP 工具注册表 —— 工具定义、scope 过滤、调用分发。
  *
@@ -311,8 +312,8 @@ export const TOOL_DEFINITIONS = [
  * ⚠️ 这只是**可用性过滤**，不是安全边界。真正的权限判定在 dispatchTool 里
  * 每次都重新做一遍 —— 两者都要有，缺一不可。
  *
- * @param {object} token middleware 注入的 token 记录
- * @param {object} [env] 用于按部署实际情况收敛 storage enum
+ * @param {Pick<import('../utils/api-token.js').ApiTokenRecord, 'scopes'>|null} token middleware 注入的 token 记录
+ * @param {import('./handlers.js').McpEnv} [env] 用于按部署实际情况收敛 storage enum
  */
 export function listToolsFor(token, env = {}, disabledTools = []) {
   const disabled = normalizeDisabledSet(disabledTools);
@@ -397,12 +398,14 @@ export function findTool(name) {
  * 放进了 context.data.apiToken，这里直接读 scopes 即可 —— 同一请求内的快照，
  * 语义与重新校验一致，但不引入额外存储读。
  *
- * @param {object} octx MCP 请求的 context（含 data.apiToken / data.mcpDisabledTools）
+ * @param {import('./handlers.js').McpContext} octx MCP 请求的 context（含 data.apiToken / data.mcpDisabledTools）
  * @param {string|number|null} id JSON-RPC 请求 id
  * @param {string} name 工具名
- * @param {object} args 工具参数
- * @param {Record<string, Function>} [handlers] 可注入的执行映射（测试用）
- * @returns {Promise<{result: object} | {denied: object} | {notFound: true}>}
+ * @param {import('./handlers.js').ToolArguments} args 工具参数
+ * @param {Record<string, import('./handlers.js').ToolHandler>} [handlers] 可注入的执行映射（测试用）
+ * @returns {Promise<{result: ReturnType<typeof toolError>}
+ *   | {denied: ReturnType<typeof toolError>}
+ *   | {notFound: true}>}
  */
 export async function dispatchTool(octx, id, name, args, handlers = TOOL_HANDLERS) {
   const tool = findTool(name);

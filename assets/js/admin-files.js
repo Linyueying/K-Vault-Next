@@ -1,9 +1,37 @@
+// @ts-check
 /* 后台文件与回收站。脚本由 admin.js 按原先顺序装入同一 Vue 应用。 */
 (function () {
 // DOM-only tickets: a cancelled animation from an older open cycle cannot close a reopened dialog.
 const fileDialogExits = new WeakMap();
+/** @type {WeakMap<object, {id: number, x: number, y: number, path: string, seq: number}>} */
+const folderSwipes = new WeakMap();
 
-window.KVaultAdminFiles = {
+/** @returns {URL} */
+function fileFolderHistoryUrl(path = '') {
+  const url = new URL(location.href);
+  // Upload-location links are one-time entry points, not the next folder's URL.
+  url.searchParams.delete('locate');
+  const scopedQuery = url.searchParams.has('q') && ['all', 'folder'].includes(url.searchParams.get('scope'));
+  if (scopedQuery) url.searchParams.delete('q');
+  url.searchParams.delete('scope');
+  url.searchParams.delete('type');
+  // Even the root is an explicit destination when revealing a search hit.
+  if (path || scopedQuery) url.searchParams.set('folder', path);
+  else url.searchParams.delete('folder');
+  return url;
+}
+
+/** @param {string} from @param {string} to @returns {void} */
+function recordFolderStep(from, to) {
+  try {
+    const state = history.state || {};
+    const trail = state.kvaultFileFolder === from && Array.isArray(state.kvaultFileTrail) ? state.kvaultFileTrail : [];
+    history.replaceState({ ...state, kvaultFileFolder: from, kvaultFileTrail: trail }, '');
+    history.pushState({ kvaultFileFolder: to, kvaultFileTrail: [...trail.slice(-31), from] }, '', fileFolderHistoryUrl(to));
+  } catch { /* In-app navigation still works without the History API. */ }
+}
+
+const fragment = {
   folderNodeComponent: window.KVaultAdminFolderNode,
   stageState() { return {
     /* 视图切换锁高：true 时 .view-stage 带 min-height（值由 --stage-lock-h
@@ -31,7 +59,7 @@ window.KVaultAdminFiles = {
     trashingNames: [], deletingNames: [], restoringNames: [],
     loadError: '', folderLoadError: '',
     fileWorkspaceAuth: 'pending', fileListReady: false, folderListReady: false,
-    fileWorkspaceRevealed: false,
+    fileWorkspaceRevealed: false, libraryCategory: '', fileUploadRouteState: '',
   }; },
   queryState() { return {
     search: '', searchScope: 'folder', currentPage: 1, pageSize: 24,
@@ -103,13 +131,16 @@ window.KVaultAdminFiles = {
         const n = String(f.metadata.fileName || f.name || '').toLowerCase();
         if (s && !n.includes(s) && !String(f.name).toLowerCase().includes(s)) return false;
         if (this.filter === 'favorites' && !f.metadata.liked) return false;
-        const t = this.type(f.name);
-        if (this.fileType === 'document' ? t !== 'file' : (this.fileType !== 'all' && t !== this.fileType)) return false;
+        const t = f.metadata.fileType || this.type(f.metadata.fileName || f.name);
+        const category = this.effectiveFileType || this.fileType;
+        if (category !== 'all' && (t === 'file' ? 'document' : t) !== category) return false;
         if (this.storage !== 'all' && (f.metadata.storageType || this.storageType(f.name)) !== this.storage) return false;
         return true;
       });
     },
-    searchAcrossFolders() { return Boolean(this.search.trim()) && this.searchScope === 'all'; },
+    searchAcrossFolders() { return Boolean(this.libraryCategory) || (Boolean(this.search.trim()) && this.searchScope === 'all'); },
+    effectiveFileType() { return this.libraryCategory || this.fileType; },
+    /** @this {{filtered:ClassicListedFile[],sort:string,compareEntryNames:(a:string,b:string)=>number}} */
     sorted() {
       const entries = this.filtered.slice();
       const order = this.sort;
@@ -142,7 +173,7 @@ window.KVaultAdminFiles = {
       return counts;
     },
     currentFolders() {
-      if (this.activeFilterCount) return [];
+      if (this.libraryCategory || this.activeFilterCount) return [];
       const cur = this.normalizeFolderPath(this.folderPath);
       const prefix = cur ? cur + '/' : '';
       const term = this.search.trim().toLowerCase();
@@ -171,9 +202,11 @@ window.KVaultAdminFiles = {
         this.compareEntryNames(a.path, b.path));
     },
     /* 文件夹在前 + 文件在后，作为内容区的统一数据源 */
+    /** @this {{currentFolders:ClassicBrowserRow[],sorted:ClassicListedFile[]}} */
     currentEntries() {
       return this.currentFolders.concat(this.sorted);
     },
+    /** @this {{currentEntries:ClassicBrowserRow[],currentPage:number,pageSize:number}} */
     pageEntries() {
       return this.currentEntries.slice((this.currentPage - 1) * this.pageSize, this.currentPage * this.pageSize);
     },
@@ -199,7 +232,9 @@ window.KVaultAdminFiles = {
       return entries.length ? this.entryKey(entries[0]) : null;
     },
     entriesTotal() { return this.currentEntries.length; },
+    /** @this {{entriesTotal:number,pageSize:number}} */
     totalPages() { return Math.max(1, Math.ceil(this.entriesTotal / this.pageSize)); },
+    /** @this {{totalPages:number,currentPage:number}} */
     pageNumbers() {
       const tp = this.totalPages, cur = this.currentPage, out = [];
       let start = Math.max(1, cur - 2);
@@ -212,7 +247,7 @@ window.KVaultAdminFiles = {
 
     activeFilterCount() {
       let n = 0;
-      if (this.fileType !== 'all') n += 1;
+      if ((this.effectiveFileType || this.fileType) !== 'all') n += 1;
       if (this.storage !== 'all') n += 1;
       if (this.filter === 'favorites') n += 1;
       return n;
@@ -241,6 +276,7 @@ window.KVaultAdminFiles = {
     },
     /* 用扁平路径构建 <folder-node> 树；根节点不渲染。
        旧 KV 或迁移数据可能缺父目录，沿路径补齐中间层，确保子节点从根可达。 */
+    /** @this {{folderTreeNodes:Array<{path:string,fileCount:number}>}} */
     folderTreeRoot() {
       const root = { name: '', path: '', children: [] };
       const map = { '': root };
@@ -289,6 +325,7 @@ window.KVaultAdminFiles = {
     selectedTrashItems() {
       return this.trashItems.filter(item => this.trashChecked.includes(this.trashKey(item)));
     },
+    /** @this {{selectedCount:number,pageEntries:ClassicBrowserRow[]}} */
     offPageSelectionCount() {
       return this.selectedCount - this.pageEntries.filter(item => item.selected).length;
     },
@@ -296,9 +333,22 @@ window.KVaultAdminFiles = {
       return this.selectedFolders.length === 0 ? this.selectedFiles.length > 0
         : this.selectedFolders.length === 1 && this.selectedFiles.length === 0;
     },
+    /** @this {ClassicFileActionsView} */
     fileActionGroups() {
       const item = this.fileActionItem;
       const action = (id, label, icon, run, danger = false) => ({ id, label, icon, run, danger });
+      const trash = item?.trashEntry;
+      if (trash) {
+        if (trash.processing) return [[action(
+          'resume-trash', '继续' + ({ trash:'回收', restore:'恢复', purge:'删除' }[trash.operation] || '处理'),
+          'fa-circle-check', () => this.applyTrash('resume', [trash])
+        )]];
+        return [
+          [{ ...action('restore-trash', '恢复', 'fa-circle-check', () => this.applyTrash('restore', [trash])),
+            disabled: this.trashBusy || trash.purging }],
+          [action('purge-trash', trash.purging ? '继续删除' : '彻底删除', 'fa-trash', () => this.confirmPurge(trash), true)],
+        ];
+      }
       if (item?.__isFolder) return [
         [action('open', '打开', 'fa-folder-open', () => this.openEntry(item)),
          action('consistency', '检查一致性', 'fa-circle-check', () => this.openEntryConsistency(item))],
@@ -311,28 +361,30 @@ window.KVaultAdminFiles = {
         [action('trash', '移入回收站', 'fa-trash', () => this.deleteFolderAt(item.path), true)],
       ];
       if (item) {
+        // Trash wrappers and folders both returned above; this is a normalized list row.
+        const file = /** @type {ClassicListedFile} */ (item);
         const sharing = [
-          action('share', '分享', 'fa-share-nodes', () => this.openBundleShare([item])),
-          action('copy', '复制直链', 'fa-link', () => this.copy(item)),
+          action('share', '分享', 'fa-share-nodes', () => this.openBundleShare([file])),
+          action('copy', '复制直链', 'fa-link', () => this.copy(file)),
         ];
-        if (this.isShowMedia(item) && !this.showBusy) sharing.push(
-          action('show', '添加到 Show', 'fa-images', () => this.publishShow([item]))
+        if (this.isShowMedia(file) && !this.showBusy) sharing.push(
+          action('show', '添加到 Show', 'fa-images', () => this.publishShow([file]))
         );
         return [
           [
-            action('preview', '预览', 'fa-eye', trigger => this.openEntry(item, trigger)),
-            action('download', '下载', 'fa-download', () => this.downloadEntry(item)),
-            ...(item.id || item.metadata?.id ? [action('consistency', '检查一致性', 'fa-circle-check', () => this.openEntryConsistency(item))] : []),
+            action('preview', '预览', 'fa-eye', trigger => this.openEntry(file, trigger)),
+            action('download', '下载', 'fa-download', () => this.downloadEntry(file)),
+            ...(file.id || file.metadata?.id ? [action('consistency', '检查一致性', 'fa-circle-check', () => this.openEntryConsistency(file))] : []),
           ],
           sharing,
           [
-            action('rename', '重命名', 'fa-pen', () => this.editName(item)),
-            action('like', item.metadata.liked ? '取消收藏' : '收藏', 'fa-bookmark', () => this.toggleLike(item)),
-            action('move', '移动到…', 'fa-folder-tree', () => this.openMove(item)),
-            ...(!this.r2Move && ['telegram', 'kv'].includes(item.metadata.storageType || item.metadata.storage || this.storageType(item.name))
-              ? [action('move-r2', '移动到 R2', 'fa-cloud-arrow-up', () => this.moveToR2(item))] : []),
+            action('rename', '重命名', 'fa-pen', () => this.editName(file)),
+            action('like', file.metadata.liked ? '取消收藏' : '收藏', 'fa-bookmark', () => this.toggleLike(file)),
+            action('move', '移动到…', 'fa-folder-tree', () => this.openMove(file)),
+            ...(!this.r2Move && ['telegram', 'kv'].includes(file.metadata.storageType || file.metadata.storage || this.storageType(file.name))
+              ? [action('move-r2', '移动到 R2', 'fa-cloud-arrow-up', () => this.moveToR2(file))] : []),
           ],
-          [action('trash', '移入回收站', 'fa-trash', () => this.deleteFile(item), true)],
+          [action('trash', '移入回收站', 'fa-trash', () => this.deleteFile(file), true)],
         ];
       }
       if (!this.selectedCount) return [];
@@ -399,6 +451,7 @@ window.KVaultAdminFiles = {
       }
       return crumbs;
     },
+    /** @this {{moveSearch:string,moveTarget:string,moveFolderIndex:Map<string,Array<{path:string,name:string}>>,isInsideMoveSource:(path:string)=>boolean,compareEntryNames:(a:string,b:string)=>number}} */
     moveOptions() {
       const kw = this.moveSearch.trim().toLowerCase();
       return (this.moveFolderIndex.get(this.moveTarget) || [])
@@ -453,7 +506,7 @@ window.KVaultAdminFiles = {
       else item.selected = selected;
     },
     openEntry(item, trigger) {
-      if (item.__isFolder) this.selectFolder(item.path);
+      if (item.__isFolder) this.selectFolder(item.path, true);
       else this.openPreview(item, trigger);
     },
     fileTabIndex(item) {
@@ -471,9 +524,13 @@ window.KVaultAdminFiles = {
     },
     async revealEntryFolder(item) {
       const key = this.entryKey(item);
-      this.search = '';
-      this.selectFolder(this.entryParent(item));
+      const target = this.entryParent(item);
+      const needsList = this.libraryCategory || this.search.trim();
+      const selected = this.selectFolder(target, true);
+      if (needsList && selected) await selected;
+      const nav = this.navSeq;
       await this.$nextTick();
+      if (this.activeSection !== 'files' || this.folderPath !== target || this.search || this.libraryCategory || this.loadError) return;
       const index = this.currentEntries.findIndex(entry => this.entryKey(entry) === key);
       if (index < 0) return;
       const entry = this.currentEntries[index];
@@ -481,7 +538,7 @@ window.KVaultAdminFiles = {
       this.selectionAnchor = key;
       this.currentPage = Math.floor(index / this.pageSize) + 1;
       await this.$nextTick();
-      this.focusFileEntry(index % this.pageSize);
+      if (this.navSeq === nav && this.activeSection === 'files') this.focusFileEntry(index % this.pageSize);
     },
     selectEntry(item, event) {
       const additive = event.metaKey || event.ctrlKey || event.key === ' ' || this.longPressActive;
@@ -563,7 +620,7 @@ window.KVaultAdminFiles = {
       }
       this.openMenu = null;
       this.fileActionItem = item?.selected && this.selectedCount > 1 ? null : item;
-      this.fileActionOpenKey = item ? this.entryKey(item) : null;
+      this.fileActionOpenKey = item?.trashEntry ? 'trash:' + this.trashKey(item.trashEntry) : item ? this.entryKey(item) : null;
       this._fileActionTrigger = trigger;
       this.$nextTick(() => {
         if (dialog.open || !dialog.isConnected) return;
@@ -771,33 +828,47 @@ window.KVaultAdminFiles = {
       this.selectionAnchor = null;
       this.currentPage = 1;
     },
-    setType(v) {
-      this.fileType = v;
+    /** @param {boolean} open @returns {void} */
+    setFileFiltersOpen(open) {
+      this.filterSheetOpen = open;
+      if (!open) {
+        this.openMenu = null;
+        if (document.activeElement?.closest('#file-filters')) this.$refs.fileFilterTrigger?.focus({ preventScroll:true });
+      }
+    },
+    /** Reuse the file list's keyed movement for a user-initiated sort or filter.
+     * @param {() => void} change @returns {void} */
+    _animateFileQuery(change) {
+      const snapshot = document.documentElement.dataset.perf === 'low' ? null : this._captureEntryRects();
+      change();
       this.currentPage = 1;
       this.openMenu = null;
+      if (snapshot) this.$nextTick(() => this._playEntryFlip(snapshot));
+    },
+    setType(v) {
+      this._animateFileQuery(() => {
+        if (this.libraryCategory) this.setLibraryCategory(v === 'all' ? '' : v);
+        else { this._temporaryFileFilters = false; this.fileType = v; }
+      });
     },
     setStorage(v) {
       if (this.storage === v) { this.openMenu = null; return; }
-      this.storage = v;
-      this.currentPage = 1;
-      this.openMenu = null;
+      this._animateFileQuery(() => { this._temporaryFileFilters = false; this.storage = v; });
     },
     setSort(v) {
-      this.sort = v;
-      this.currentPage = 1;
-      this.openMenu = null;
+      this._animateFileQuery(() => { this.sort = v; });
     },
     setFilter(v) {
-      this.filter = v;
-      this.currentPage = 1;
-      this.openMenu = null;
+      this._animateFileQuery(() => { this._temporaryFileFilters = false; this.filter = v; });
     },
     clearFileFilters() {
-      this.fileType = 'all';
-      this.storage = 'all';
-      this.filter = 'all';
-      this.currentPage = 1;
-      this.openMenu = null;
+      this._animateFileQuery(() => {
+        if (this.libraryCategory) this.setLibraryCategory('');
+        this._temporaryFileFilters = false;
+        this.fileType = 'all';
+        this.storage = 'all';
+        this.filter = 'all';
+      });
     },
     clearAllFilters() {
       this.clearFileFilters();
@@ -826,8 +897,7 @@ window.KVaultAdminFiles = {
          见 preSettleStage 的机理说明 */
       this.$nextTick(() => this.preSettleStage());
     },
-    /* 新分支挂载即平滑修正越界的 scrollY，让内容在视口内完成入场，而不是过渡后再滚动。
-       期间 min-height 不变，避免旧分支裁剪和 dock 重排；位置合法后解锁无需二次动画。 */
+    /* 新分支挂载就修正越界的 scrollY；平铺与列表的共用底板在首帧开始收起。 */
     preSettleStage() {
       const el = this.$refs.viewStage;
       const lockH = this._stageLockH;
@@ -847,23 +917,18 @@ window.KVaultAdminFiles = {
          （实测 534→475，−59px）。下一帧读到的才是 anchoring 后的真值。 */
       this._stagePreRaf = requestAnimationFrame(() => {
         this._stagePreRaf = 0;
-        const y0 = window.scrollY;
-        /* 内容没变矮、或位置本就合法（桌面端 sy=0 常见）→ 无需收敛 */
-        if (!(hNatural && hNatural < lockH) || y0 <= y1) return;
-        /* 一帧到位，不做逐帧滚动动画。
-           ── 为什么放弃 420ms 缓动（2026-12-05 实测）──
-           逐帧 window.scrollTo() 会在 420ms 内持续派发 scroll 事件，移动端
-           浏览器据此判定「用户正在向下滚动」→ 地址栏收起，动画结束后又
-           展开。布局视口高度随之变化，position:fixed 的底部 dock 就在这段
-           时间里先下沉再回弹，dock 内的指示器胶囊同步位移 —— 这正是用户
-           报的「进入文件夹时导航栏和提示胶囊移动抽搐」。
-           越界的 scrollY 本来就必须让位（新内容更矮，不滚也会被浏览器
-           clamp），区别只在于「跳一次」还是「抖 420ms」。这里选择跳一次：
-           位置在转场第一帧就落到终态，此后画面完全静止，地址栏不会再被
-           反复触发的 scroll 事件推来推去。
-           min-height 仍保持锁定（见 lockStageHeight），新内容更长时不会有
-           高度塌陷；这里只处理「变矮且越界」这一种必须让位的情况。 */
-        window.scrollTo(0, y1);
+        if (!(hNatural && hNatural < lockH)) return;
+        // 越界只校正一次，不用逐帧滚动触发移动浏览器的地址栏伸缩。
+        if (window.scrollY > y1) window.scrollTo(0, y1);
+        const y = window.scrollY;
+        if (lockH <= hNatural + 2 || y > y1 || this._prefersReducedMotion()) return;
+        // 两个分支仍在切换，先把锁高交给现有的沉降动画。离场分支脱离文档流，
+        // 舞台从旧高度连续过渡，不用等到原锁高定时器结束才开始收白底。
+        clearTimeout(this._stageLockTimer);
+        this._stageLockTimer = null;
+        this._stageLockH = 0;
+        this.stageLocking = false;
+        this._settleStageHeightAfterReflow(lockH, hNatural, 260, y);
       });
     },
     unlockStageHeight() {
@@ -900,13 +965,14 @@ window.KVaultAdminFiles = {
       const newSH = document.documentElement.scrollHeight - lockH + hNatural;
       const y1 = Math.max(0, newSH - window.innerHeight);   /* 终态合法滚动上限 */
       if (hNatural && hNatural < lockH) {
-        /* 只有「滚动位置需要收敛」（y0 > y1）才值得做渐变。位置本就合法时
-           （桌面端 sy 恒 0、移动端已在顶部，都极常见），渐变毫无意义 ——
-           它只是在缓慢收起一大片空白（实测桌面端 stage 476→183 耗时
-           600ms，观感像页面在塌陷），纯视觉噪音。此时直接移除锁高：
-           终态 maxScroll = y1 ≥ y0，scrollTop 一步到位仍合法，不触发 clamp。 */
+        /* 舞台底板可见；若未在首帧开始收起，位置合法时复用文件移除的高度收敛，
+           不发出额外滚动事件。 */
         if (y0 <= y1) {
-          el.style.removeProperty('--stage-lock-h');
+          if (lockH > hNatural + 2 && !this._prefersReducedMotion()) {
+            this._settleStageHeightAfterReflow(lockH, hNatural, 260, y0);
+          } else {
+            el.style.removeProperty('--stage-lock-h');
+          }
           return;
         }
         /* min-height 与 scrollY 并行双动画（JS rAF 驱动，smoothstep 缓动）：
@@ -993,20 +1059,117 @@ window.KVaultAdminFiles = {
     },
   },
   listMethods: {
+    /** URLs explicitly request a cross-directory file category; prefer precise locators.
+     * @returns {void} */
+    applyScopedFileRoute() {
+      const params = new URLSearchParams(location.search);
+      const locate = params.has('locate');
+      const q = params.get('q');
+      const type = params.get('type');
+      this.libraryCategory = !locate && !params.has('folder') && params.get('scope') === 'all' &&
+        ['image','video','audio','document'].includes(type || '') ? type : '';
+      if (this.libraryCategory || (q !== null && params.get('scope') === 'all')) {
+        this._temporaryFileFilters = true;
+        this.storage = this.filter = 'all';
+        if (!this.libraryCategory) this.fileType = 'all';
+      }
+      if (locate || q !== null || this._explicitFileQuery) this.search = locate ? '' : (q || '');
+      if (q !== null || this._explicitFileQuery) this.searchScope = params.get('scope') === 'all' ? 'all' : 'folder';
+      this._explicitFileQuery = q !== null;
+      this._explicitScopedSearch = this._explicitFileQuery && ['all','folder'].includes(params.get('scope') || '');
+    },
+    /** @param {string} value @returns {void} */
+    setLibraryCategory(value) {
+      this.libraryCategory = value;
+      try {
+        const url = new URL(location.href);
+        if (value) {
+          url.searchParams.set('type',value);
+          url.searchParams.set('scope','all');
+          url.searchParams.delete('folder');
+          url.searchParams.delete('locate');
+        } else {
+          url.searchParams.delete('type');
+          if (!url.searchParams.has('q')) url.searchParams.delete('scope');
+        }
+        history.replaceState(history.state,'',url);
+      } catch { /* The in-page selection remains usable without History. */ }
+      this.queueScopedFileList();
+    },
+    /** Decode the current input once; the value stays stable for a request and its continuation.
+     * @returns {string} */
+    scopedFileQuery() {
+      const term = this.search.trim();
+      if (!this.libraryCategory && (!term || (this.searchScope !== 'all' && !this._explicitScopedSearch))) return '';
+      const cross = this.searchScope === 'all' || Boolean(this.libraryCategory);
+      const params = new URLSearchParams({scope: cross ? 'all' : 'folder'});
+      if (term) params.set('q',term);
+      if (this.libraryCategory) params.set('type',this.libraryCategory);
+      if (!cross) params.set('folder',this.folderPath);
+      return params.toString();
+    },
+    /** Keep routed search refreshable. Editing a normal, local search still does not change URL. @returns {void} */
+    syncExplicitFileQuery() {
+      if (!this._explicitFileQuery || this.activeSection !== 'files') return;
+      try {
+        const url = new URL(location.href);
+        if (this.search.trim()) {
+          url.searchParams.set('q',this.search);
+          if (!this.libraryCategory) url.searchParams.set('scope',this.searchScope);
+        } else {
+          url.searchParams.delete('q');
+          if (!this.libraryCategory) url.searchParams.delete('scope');
+          this._explicitFileQuery = false;
+          this._explicitScopedSearch = false;
+        }
+        if (url.search !== location.search) history.replaceState(history.state,'',url);
+      } catch { /* The in-page search remains usable without History. */ }
+    },
+    /** Discard results from an outdated search, including during the debounce window. @returns {void} */
+    queueScopedFileList() {
+      if (this._scopedFileTimer) clearTimeout(this._scopedFileTimer);
+      this._scopedFileTimer = null;
+      if (this.activeSection !== 'files' || this.fileWorkspaceAuth !== 'ready' || !this._fileListingStarted) return;
+      const query = this.scopedFileQuery();
+      if (query === this._activeFileQueryKey) return;
+      this._fileLoadSeq = (this._fileLoadSeq || 0) + 1;
+      this._activeFileQueryKey = null;
+      this._scopedFileTimer = setTimeout(() => this.loadList(),160);
+      this.files = [];
+      this.nextCursor = null;
+      this.fileListReady = false;
+      this.loadError = '';
+      this.loadingMore = true;
+    },
+    /** @returns {Promise<void>|undefined} */
+    loadNextScopedFilePage() {
+      if (this.loadingMore || !this.nextCursor || this.scopedFileQuery() !== this._activeFileQueryKey) return;
+      return this.loadList({append:true});
+    },
     async loadList(opts = {}) {
+      if (this._scopedFileTimer) clearTimeout(this._scopedFileTimer);
+      this._scopedFileTimer = null;
       const sequence = this._fileLoadSeq = (this._fileLoadSeq || 0) + 1;
+      const query = this.scopedFileQuery();
+      const append = Boolean(opts.append && query && query === this._activeFileQueryKey && this.nextCursor);
+      this._activeFileQueryKey = query;
       if (!opts.silent) this.loadingMore = true;
       this.loadError = '';
       try {
-        const files = [];
-        let after = null;
+        const files = append ? this.files.slice() : [];
+        const seen = new Set(files.map(item => item.name));
+        let after = append ? this.nextCursor : null;
         do {
-          const params = new URLSearchParams({ view: 'browser' });
+          const params = new URLSearchParams(query);
+          params.set('view','browser');
           if (after) params.set('after', after);
-          const result = await KVault.fetchJSON('/api/manage/list?' + params);
-          if (sequence !== this._fileLoadSeq) return;
-          if (!Array.isArray(result?.keys) || result.success === false) throw new Error('文件列表响应无效');
+          const result = await KVault.fetchJSON(`/api/manage/list?${params}`);
+          if (sequence !== this._fileLoadSeq || query !== this.scopedFileQuery()) return;
+          if (!Array.isArray(result?.keys) || result.success === false ||
+              (result.after && (typeof result.after !== 'string' || result.after === after))) throw new Error('文件列表响应无效');
           for (const item of result.keys) {
+            if (seen.has(item.name)) continue;
+            seen.add(item.name);
             files.push({
               ...item,
               selected: false,
@@ -1014,13 +1177,13 @@ window.KVaultAdminFiles = {
             });
           }
           after = result.after;
-        } while (after);
+        } while (after && !query);
         const selected = new Set(this.selectedFiles.map(item => item.name));
         files.forEach(item => { item.selected = selected.has(item.name); });
         const snap = typeof opts.beforeApply === 'function' ? opts.beforeApply() : null;
         this.files = files;
         this.fileListReady = true;
-        this.nextCursor = null;
+        this.nextCursor = query ? after : null;
         this.total = files.length;
         this.currentPage = Math.min(this.currentPage, this.totalPages);
         if (typeof opts.afterApply === 'function') opts.afterApply(snap);
@@ -1042,7 +1205,7 @@ window.KVaultAdminFiles = {
       this.folderLoadError = '';
       try {
         const p = new URLSearchParams();
-        p.set('_t', Date.now());
+        p.set('_t', String(Date.now()));
         /* fresh=1：写操作成功后的静默校正专用。绕开后端 fstat: 快照直扫 KV ——
            快照键在 KV 最终一致/边缘缓存（最长 60s）下可能读到旧值，
            把刚删的目录刷回界面。读操作【不】走同步状态点：
@@ -1112,7 +1275,13 @@ window.KVaultAdminFiles = {
 
     async refresh() {
       if (this.fileWorkspaceAuth !== 'ready') return this.initializeFileWorkspace();
+      const route = location.pathname + location.search;
       await Promise.all([this.loadFolders(), this.loadList()]);
+      if (this.activeSection === 'files' && !this._workspaceAdminInactive &&
+          location.pathname + location.search === route && this.fileUploadRouteState) {
+        const target = this.readUploadResultLocation();
+        if (target) await this.showUploadResultLocation(target);
+      }
     },
   },
   treeMethods: {
@@ -1162,9 +1331,100 @@ window.KVaultAdminFiles = {
     onTreeNodeDragleave() { this.drag.target = null; },
     onTreeNodeDrop(path, e) { return this.dropFolder(path, e); },
 
-    selectFolder(path) {
+    /** Apply a browser Back or Forward entry for this file workspace.
+     * @param {unknown} path @returns {void} */
+    restoreFileFolderHistory(path) {
+      if (typeof path !== 'string' || this.normalizeFolderPath(path) !== path) return;
+      let next = path;
+      if (this.folderListReady && this.fileListReady) {
+        const exists = dir => this.moveFolderIndex.has(dir) || this.files.some(file => this.entryParent(file) === dir);
+        while (next && !exists(next)) next = next.slice(0, Math.max(0, next.lastIndexOf('/')));
+      }
+      this.selectFolder(next);
+    },
+
+    /** @returns {boolean} */
+    canSwipeFileFolder() {
+      return this.activeSection === 'files' && !!this.folderPath && !this.longPressActive &&
+        !this.selectedCount && !this.filterSheetOpen && !this.openMenu && !document.querySelector('dialog[open]');
+    },
+
+    /** @param {TouchEvent} event @returns {void} */
+    startFileFolderSwipe(event) {
+      folderSwipes.delete(this);
+      if (event.touches.length !== 1 || !this.canSwipeFileFolder() ||
+          event.target instanceof Element && event.target.closest('button, a, input, textarea, select, [contenteditable]')) return;
+      const finger = event.touches[0], left = this.$refs.viewStage.getBoundingClientRect().left;
+      if (finger.clientX < left || finger.clientX - left > 36) return;
+      folderSwipes.set(this, { id: finger.identifier, x: finger.clientX, y: finger.clientY,
+        path: this.folderPath, seq: this.navSeq });
+    },
+
+    /** @param {TouchEvent} event @returns {void} */
+    moveFileFolderSwipe(event) {
+      const start = folderSwipes.get(this), finger = event.touches[0];
+      if (!start) return;
+      if (event.touches.length !== 1 || finger.identifier !== start.id ||
+          (Math.abs(finger.clientY - start.y) > 14 &&
+           Math.abs(finger.clientY - start.y) >= Math.abs(finger.clientX - start.x))) {
+        this.cancelFileFolderSwipe();
+      }
+    },
+
+    /** @returns {void} */
+    cancelFileFolderSwipe() { folderSwipes.delete(this); },
+
+    /** @param {TouchEvent} event @returns {void} */
+    finishFileFolderSwipe(event) {
+      const start = folderSwipes.get(this), finger = event.changedTouches[0];
+      this.cancelFileFolderSwipe();
+      if (!start || !finger || event.touches.length || start.id !== finger.identifier ||
+          start.path !== this.folderPath || start.seq !== this.navSeq || !this.canSwipeFileFolder()) return;
+      const dx = finger.clientX - start.x, dy = Math.abs(finger.clientY - start.y);
+      if (dx < 76 || dy > 48 || dx < 2 * dy) return;
+      if (event.cancelable) event.preventDefault(); // Avoid activating the item under the swipe.
+      this.cancelCardPress();
+      this.goToFileAncestor(this.folderPath.slice(0, Math.max(0, this.folderPath.lastIndexOf('/'))));
+    },
+
+    /** Navigate an existing breadcrumb without putting the child behind it in history.
+     * @param {string} path @returns {void} */
+    goToFileAncestor(path) {
+      const current = this.folderPath;
+      if (!current || (path && !current.startsWith(path + '/'))) return;
+      try {
+        const state = history.state || {}, trail = state.kvaultFileTrail;
+        if (state.kvaultFileFolder === current && Array.isArray(trail)) {
+          const index = trail.lastIndexOf(path);
+          if (index !== -1) {
+            history.go(index - trail.length);
+            return;
+          }
+        }
+        // A deep link or a restored location may not have an in-app Back entry.
+        history.replaceState({ ...state, kvaultFileFolder: path, kvaultFileTrail: [] }, '', fileFolderHistoryUrl());
+      } catch { /* Native history is optional; the in-page navigation still works. */ }
+      this.selectFolder(path);
+    },
+
+    /** @param {string} path @param {boolean} [recordHistory] @returns {void} */
+    selectFolder(path, recordHistory = false) {
       const next = this.normalizeFolderPath(path);
-      if (next === this.folderPath) return;
+      const leaveSearch = recordHistory && Boolean(this.libraryCategory || this.search.trim());
+      if (next === this.folderPath && !leaveSearch && !this.fileUploadRouteState) return;
+      if (recordHistory) {
+        this.fileUploadRouteState = '';
+        recordFolderStep(this.folderPath, next);
+      }
+      if (leaveSearch) {
+        this.libraryCategory = '';
+        this._explicitFileQuery = false;
+        this._explicitScopedSearch = false;
+        this._temporaryFileFilters = true;
+        this.search = '';
+        this.searchScope = 'folder';
+        this.storage = this.filter = this.fileType = 'all';
+      }
       /* 方向感知转场：进入子目录（路径深度增加）→ view-forward，新目录从右侧
          推入、旧目录向左退出；返回上级/根目录（深度减少）→ view-back，方向相反。
          复用视图切换那套 .view-forward/back（design-system.css）：非线性
@@ -1184,6 +1444,7 @@ window.KVaultAdminFiles = {
       try { localStorage.setItem('adminFolderPath', this.folderPath); } catch (e) {}
       /* 选中即展开祖先链，保证该节点在树里可见（对齐 index 的 selectUploadFolder） */
       if (next) this.autoExpandAncestors(next);
+      if (leaveSearch) return this.loadList();
     },
   },
   actionMethods: {
@@ -1588,7 +1849,9 @@ window.KVaultAdminFiles = {
       }
       if (response.ok === false || result?.success !== true) {
         const unknown = response.status >= 500 || typeof result?.success !== 'boolean';
-        const detail = KVault.errorMessage(result, '未能确认移动结果');
+        const detail = url === '/api/manage/files/move-folder' && result?.error === 'D1_UNAVAILABLE' &&
+          typeof result.message === 'string' && result.message
+          ? result.message : KVault.errorMessage(result, '未能确认移动结果');
         task?.finish({status: unknown ? 'unknown' : 'failed', detail});
         throw new Error(detail);
       }
@@ -1954,7 +2217,7 @@ window.KVaultAdminFiles = {
       this.trashLoading = true;
       this.trashError = '';
       try {
-        const data = await KVault.fetchJSON('/api/manage/trash?offset=' + offset);
+        const data = await KVault.fetchJSON(`/api/manage/trash?offset=${offset}`);
         if (!data?.success) throw new Error('无法读取回收站。');
         if (seq !== this._trashListSeq) return;
         this.trashItems = offset ? this.trashItems.concat(data.entries) : data.entries;
@@ -1968,9 +2231,30 @@ window.KVaultAdminFiles = {
       }
     },
 
+    /**
+     * Serialize accepted recycle-bin operations through their final refresh, including undo.
+     * @param {'trash'|'restore'|'purge'|'resume'} action
+     * @param {Array<{id:string, name?:string, kind?:string, folderPath?:string, trashedAt?:number, operation?:string, storage?:string}>} items
+     * @returns {Promise<void>}
+     */
     async applyTrash(action, items) {
-      if (!items.length || this.trashBusy) return;
+      if (!items.length) return;
+      const previous = this._trashOperationTail;
       this.trashBusy = true;
+      const task = Promise.resolve(previous).catch(() => {})
+        .then(() => this._applyTrashOperation(action, items));
+      this._trashOperationTail = task;
+      try {
+        await task;
+      } finally {
+        if (this._trashOperationTail === task) {
+          this._trashOperationTail = null;
+          this.trashBusy = false;
+        }
+      }
+    },
+
+    async _applyTrashOperation(action, items) {
       const changed = [];
       const errors = [];
       const purging = action === 'purge' || (action === 'resume' && items.some(item => item.operation === 'purge'));
@@ -2005,6 +2289,7 @@ window.KVaultAdminFiles = {
             let data;
             let operation;
             if (action === 'trash' && item.kind === 'folder') operation = 'tree:' + crypto.randomUUID();
+            /** @type {{action:string,kind:string,id:string,trashedAt?:number,operation?:string}} */
             let body = { action, kind: item.kind || 'file', id: item.id, trashedAt: item.trashedAt, operation };
             let continuationRetries = 0;
             do {
@@ -2146,7 +2431,6 @@ window.KVaultAdminFiles = {
         if (pendingNames.length) this._setTrashing(pendingNames, false);
         if (activeDeletingNames.length) this._setDeleting(activeDeletingNames, false);
         if (activeRestoringNames.length) this._finishRestoring(activeRestoringNames);
-        this.trashBusy = false;
       }
       if (completed === 'trash' && changed.length) {
         this.showUndoToast(`已将 ${changed.length} 项移入回收站`,
@@ -2200,8 +2484,22 @@ window.KVaultAdminFiles = {
       if (ok) await this.applyTrash('purge', items);
     },
 
-    deleteFile(item) {
-      return this.applyTrash('trash', [{ id: item.name, name: item.metadata.fileName || item.name }]);
+    /**
+     * Move the exact file to the recycle bin, coalescing clicks while it is queued or running.
+     * @param {{name:string, metadata:{fileName?:string}}} item
+     * @returns {Promise<void>}
+     */
+    async deleteFile(item) {
+      const id = item.name;
+      const pending = this._singleFileTrashPending || (this._singleFileTrashPending = new Set());
+      if (pending.has(id)) return;
+      pending.add(id);
+      try {
+        if (this.trashBusy) this.showToast('已排队，上一项完成后移入回收站。');
+        await this.applyTrash('trash', [{ id, name: item.metadata.fileName || id }]);
+      } finally {
+        pending.delete(id);
+      }
     },
 
     async moveToR2(item) {
@@ -2253,7 +2551,8 @@ window.KVaultAdminFiles = {
           '/api/manage/editName/' + encodeURIComponent(item.name) + '?newName=' + encodeURIComponent(val),
           { credentials: 'include' }
         ).then(r => r.json());
-        if (!r.success) throw new Error(KVault.errorMessage(r, '重命名失败'));
+        if (!r.success) throw new Error(r.error === 'D1_UNAVAILABLE' && typeof r.message === 'string' && r.message
+          ? r.message : KVault.errorMessage(r, '重命名失败'));
         item.metadata.fileName = val;
         this.showToast('重命名成功', 'success');
       } catch (e) {
@@ -2299,4 +2598,7 @@ window.KVaultAdminFiles = {
     },
   },
 };
+window.KVaultAdminFiles = fragment;
+// TypeScript imports the real fragment through the Node test entry; the browser uses its existing binding.
+if (typeof module === "object" && module?.exports) module.exports = fragment;
 })();

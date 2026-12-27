@@ -1,3 +1,5 @@
+// @ts-check
+/// <reference path="../../types/remote-upload-error.d.ts" />
 import { emitOperationalEvent } from './operational-events.js';
 import { MAX_REDIRECTS, validateRedirectLocation, validateRemoteUrl } from "./ssrf-guard.js";
 import { normalizeRangeValidator, parseContentRange } from './range-upload-source.js';
@@ -9,6 +11,11 @@ const MAX_RESUME_ATTEMPTS = 2;
 const MAX_BUFFER_RESERVATION_RATIO = 16;
 
 export class RemoteUploadError extends Error {
+  /**
+   * @param {number} status
+   * @param {string} message
+   * @param {import('../../types/remote-upload-error').RemoteUploadErrorDetails | null} [extra]
+   */
   constructor(status, message, extra = null) {
     super(message);
     this.status = status;
@@ -363,9 +370,17 @@ export async function* readRemoteChunks(response, options) {
   }
 }
 
+/**
+ * Optional ES2024 capabilities are scoped to this one feature-detected path.
+ * A fixed-length backing from older runtimes is still valid.
+ * @typedef {ArrayBuffer & {readonly resizable?:boolean,resize?(length:number):void,
+ *   transferToFixedLength?(length:number):ArrayBuffer}} RemoteBacking
+ */
 export async function bufferRemoteFile(chunks, maxBytes, totalBytes, { growInPlace = false, wholeBody = null } = {}) {
-  let canResize = growInPlace && typeof ArrayBuffer.prototype.resize === "function" &&
-    typeof ArrayBuffer.prototype.transferToFixedLength === "function";
+  /** @type {ArrayBufferConstructor & {prototype:RemoteBacking,new(size:number,options:{maxByteLength:number}):ArrayBuffer}} */
+  const BufferCtor = ArrayBuffer;
+  let canResize = growInPlace && typeof BufferCtor.prototype.resize === "function" &&
+    typeof BufferCtor.prototype.transferToFixedLength === "function";
   // A native reader supplies its existing exact backing only after EOF.
   // Allocate the portable buffer on demand if that reader is unavailable.
   let file = wholeBody ? null : new Uint8Array(totalBytes ?? 0);
@@ -379,11 +394,13 @@ export async function bufferRemoteFile(chunks, maxBytes, totalBytes, { growInPla
       // Don't reserve the whole ceiling for many concurrent small, fragmented reads.
       if (canResize && size > 0 && size >= maxBytes / MAX_BUFFER_RESERVATION_RATIO) {
         try {
-          if (file.buffer.resizable) {
-            file.buffer.resize(capacity);
+          /** @type {RemoteBacking} */
+          const backing = file.buffer;
+          if (backing.resizable) {
+            backing.resize(capacity);
             next = file;
           } else {
-            next = new Uint8Array(new ArrayBuffer(capacity, { maxByteLength: maxBytes }));
+            next = new Uint8Array(new BufferCtor(capacity, { maxByteLength: maxBytes }));
           }
         } catch (error) {
           if (!(error instanceof RangeError)) throw error;
@@ -402,7 +419,9 @@ export async function bufferRemoteFile(chunks, maxBytes, totalBytes, { growInPla
   // Signing and PUT still receive an exact, fixed-length, replayable ArrayBuffer.
   if (wholeBody?.bytes) return wholeBody.bytes.buffer;
   file ??= new Uint8Array(totalBytes ?? 0);
-  if (canResize && file.buffer.resizable) return file.buffer.transferToFixedLength(size);
+  /** @type {RemoteBacking} */
+  const backing = file.buffer;
+  if (canResize && backing.resizable) return backing.transferToFixedLength(size);
   return size === file.byteLength ? file.buffer : file.buffer.slice(0, size);
 }
 

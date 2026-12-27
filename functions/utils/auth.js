@@ -1,3 +1,4 @@
+// @ts-check
 import { emitOperationalEvent } from './operational-events.js';
 /**
  * 认证工具模块
@@ -14,12 +15,12 @@ export { createSession, deleteSession, generateSessionToken, resolveSessionPolic
 /** @typedef {{authenticated: true, reason: 'no-auth-required', user?: never, sessionId?: never, retryAfterMs?: never}} PublicAuthentication */
 /** @typedef {BasicIdentity & {reason: 'basic-auth', sessionId?: never, retryAfterMs?: never}} BasicAuthentication */
 /**
- * KV-backed sessions intentionally leave the D1-only identifiers absent.
+ * Session identities are projected from the verified D1 row.
  * @typedef {{
  *   authenticated: true, reason: 'session', user: string,
- *   sessionId: string|undefined, credentialTag: string|undefined,
- *   method: string|undefined, passkeyId: string|null|undefined,
- *   createdAt: number, retryAfterMs?: never
+ *   sessionId: string, credentialTag: string,
+ *   method: string, passkeyId: string|null,
+ *   createdAt: number, viewerTag?: string, retryAfterMs?: never
  * }} SessionAuthentication
  */
 /** @typedef {{authenticated: false, reason?: 'session-invalid'|'session-unavailable', retryAfterMs?: number, user?: never, sessionId?: never}} RejectedAuthentication */
@@ -33,35 +34,40 @@ const LEGACY_SESSION_COOKIE_NAME = 'katelya_session';
 const requestAuthentication = new WeakMap();
 
 /**
+ * Validate the entire Basic field and decode strict UTF-8 for both site and DAV login.
+ * @param {Request} request
+ * @param {string} expectedUser
+ * @param {string} expectedPassword
+ * @returns {BasicIdentity|null}
+ */
+export function matchBasicCredentials(request, expectedUser, expectedPassword) {
+  const authorization = request.headers.get('Authorization') || '';
+  const encoded = /^Basic +([A-Za-z0-9+/]+={0,2})$/i.exec(authorization)?.[1];
+  if (!encoded || !expectedUser || !expectedPassword) return null;
+
+  try {
+    const buffer = Uint8Array.from(atob(encoded), c => c.charCodeAt(0));
+    const decoded = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(buffer);
+    const index = decoded.indexOf(':');
+    if (index === -1 || /[\0-\x1F\x7F]/.test(decoded)) return null;
+    const user = decoded.slice(0, index);
+    const userMatch = safeStringEqual(user, expectedUser);
+    const passMatch = safeStringEqual(decoded.slice(index + 1), expectedPassword);
+    if (userMatch && passMatch) return { user, authenticated: true };
+  } catch {
+    emitOperationalEvent('auth_error', 'basic_decode');
+  }
+  return null;
+}
+
+/**
  * 验证 Basic Auth 凭据
  * @param {Request} request
  * @param {AuthEnv} env
  * @returns {BasicIdentity|null}
  */
 export function verifyBasicAuth(request, env) {
-  const authorization = request.headers.get('Authorization');
-  if (!authorization) return null;
-
-  const [scheme, encoded] = authorization.split(' ');
-  if (!encoded || scheme !== 'Basic') return null;
-
-  try {
-    const buffer = Uint8Array.from(atob(encoded), c => c.charCodeAt(0));
-    const decoded = new TextDecoder().decode(buffer).normalize();
-    const index = decoded.indexOf(':');
-
-    if (index === -1 || /[\0-\x1F\x7F]/.test(decoded)) return null;
-
-    const user = decoded.substring(0, index);
-    const pass = decoded.substring(index + 1);
-
-    if (env.BASIC_USER === user && env.BASIC_PASS === pass) {
-      return { user, authenticated: true };
-    }
-  } catch {
-    emitOperationalEvent('auth_error', 'basic_decode');
-  }
-  return null;
+  return matchBasicCredentials(request, env.BASIC_USER || '', env.BASIC_PASS || '');
 }
 
 /**
@@ -247,8 +253,7 @@ export function checkAuthentication({ request, env }, { readOnlySession = false,
   const cached = requestAuthentication.get(request);
   if (cached?.env === env && cached.readOnlySession === readOnlySession &&
       cached.recoveryBasic === recoveryBasic &&
-      // A later ordinary check may reuse the preceding guarded result, never the reverse.
-      (cached.guardBasic === guardBasic || cached.guardBasic && !guardBasic)) return cached.result;
+      cached.guardBasic === guardBasic) return cached.result;
 
   const result = authenticate(request, env, readOnlySession, guardBasic, recoveryBasic);
   requestAuthentication.set(request, { env, readOnlySession, guardBasic, recoveryBasic, result });
@@ -271,6 +276,21 @@ async function guardedBasicAttempt(request, env) {
   const basic = verifyBasicAuth(request, env);
   if (basic) return { basic, retryAfterMs: 0 };
   return { basic: null, retryAfterMs: await guard.recordFailure() };
+}
+
+/**
+ * Non-authorizing indication that two native workbench responses were issued for
+ * the same verified session. Use the D1 row ID (preserve the existing
+ * D1 tag format), never a credential or unverified header.
+ * @param {Request} request @param {string} id
+ * @returns {Promise<{viewerTag?:string}>}
+ */
+async function workspaceContinuity(request, id) {
+  const url = new URL(request.url);
+  if (url.pathname !== '/api/auth/check' || url.searchParams.get('upload') !== '1') return {};
+  const data = JSON.stringify(['k-vault/workspace-continuity/v1', 'd1', id]);
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(data));
+  return { viewerTag: Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2,'0')).join('') };
 }
 
 /**
@@ -307,6 +327,7 @@ async function authenticate(request, env, readOnlySession, guardBasic, recoveryB
         return {
           authenticated: true,
           reason: 'session',
+          ...(request.headers.get('X-KVault-Continuity') === '1' ? await workspaceContinuity(request, session.id) : {}),
           sessionId: session.id,
           credentialTag: session.credentialTag,
           method: session.method,
@@ -330,11 +351,6 @@ async function authenticate(request, env, readOnlySession, guardBasic, recoveryB
     }
   }
 
-  const basicAuth = verifyBasicAuth(request, env);
-  if (basicAuth) {
-    return { authenticated: true, reason: 'basic-auth', user: basicAuth.user };
-  }
-
   return { authenticated: false };
 }
 
@@ -348,7 +364,7 @@ async function authenticate(request, env, readOnlySession, guardBasic, recoveryB
  *
  * 长度不同直接反映到 diff 并返回 false（不泄露「差多少」，只泄露「不相等」），
  * 调用方务必「总是执行两次比较、再用 && 组合」，避免短路泄露用户名是否存在
- * （见 functions/api/auth/login.js）。
+ * （见 functions/utils/auth-password.js）。
  * @param {unknown} a
  * @param {unknown} b
  * @returns {boolean}

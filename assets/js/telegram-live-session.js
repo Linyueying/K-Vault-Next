@@ -1,3 +1,5 @@
+// @ts-check
+/// <reference path="../../types/workspace-classic.d.ts" />
 // Experimental, same-page sequential download. No provider URL, credentials or
 // file contents are placed in the attachment URL or the control channel.
 (function (scope) {
@@ -17,6 +19,7 @@
   }
 
   function fault(code, message, attempted) {
+    /** @type {Error & {code?:string, attachmentAttempted?:boolean}} */
     const error = new Error(message);
     error.code = code;
     error.attachmentAttempted = attempted;
@@ -24,6 +27,7 @@
     return error;
   }
 
+  /** @param {Partial<LiveSessionOptions>} [options] Invalid/missing sizes reject before registration. @returns {Promise<BrowserLiveSession>} */
   function open({ size, fileName, signal, onAttachmentAttempt, registerTimeoutMs = 15000, startTimeoutMs = 20000 } = {}) {
     return new Promise((started, rejectStart) => {
       let attempted = false;
@@ -33,6 +37,7 @@
       let closingWriter = false;
       let worker, port, peer, frame, timer, readable, writer, output, id;
       let complete, rejectDone;
+      /** @type {Promise<void>} */
       const done = new Promise((resolve, reject) => { complete = resolve; rejectDone = reject; });
       // The browser may cancel before the caller even receives the started session.
       done.catch(noop);

@@ -1,5 +1,6 @@
 // @ts-check
 import { d1Unavailable, isD1Required } from '../../../utils/d1-authority.js';
+import { toggleFileLikeD1 } from '../../../utils/metadata-d1.js';
 ﻿import { getRecordWithKey as findRecordWithKey, deriveIndexId, putKvFileMetadata, registerFileRecord } from '../../../utils/file-record.js';
 
 /**
@@ -48,7 +49,7 @@ function isD1Enabled(env) {
 }
 
 /**
- * POST /api/manage/toggleLike/:id → 切换一条文件的点赞状态（D1 优先，失败回落 KV）。
+ * POST /api/manage/toggleLike/:id → 权威 D1 原子切换收藏；接管前保留旧 KV 兼容。
  * @param {any} context - Pages Function 上下文
  * @returns {Promise<Response>} 成功返回 `{success: true, liked, key}`；未找到 404，未绑 KV 500
  */
@@ -60,6 +61,35 @@ export async function onRequest(context) {
   }
 
   const fileId = decodeFileId(params.id);
+  const unconfirmed = () => new Response(JSON.stringify({
+    success: false,
+    error: 'D1_UNAVAILABLE',
+    message: '收藏结果未确认，请刷新列表核对后再操作。',
+  }), { status: 503, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } });
+
+  let authoritative;
+  try {
+    authoritative = await isD1Required(env);
+  } catch {
+    return unconfirmed();
+  }
+
+  if (authoritative) {
+    // Resolve the same historical alias to its primary key, without reading
+    // and reconstructing the row before the atomic write.
+    const id = deriveIndexId(fileId);
+    let result;
+    try { result = await toggleFileLikeD1(env, id); }
+    catch { return unconfirmed(); }
+    if (result.status === 404) {
+      return jsonResponse({ success: false, error: `Image metadata not found for ID: ${fileId}` }, 404);
+    }
+    if (result.status !== 200 || deriveIndexId(result.key) !== id) return unconfirmed();
+    return jsonResponse({ success: true, liked: result.liked, key: result.key });
+  }
+
+  // Migration-only compatibility: ordinary post-cutover requests never
+  // reach the old read/UPSERT or legacy KV write below.
   const { record, kvKey } = await getRecordWithKey(env, fileId);
 
   if (!record?.metadata) {

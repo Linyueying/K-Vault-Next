@@ -11,6 +11,54 @@
  *   - 兼容期：toast 同时接受 message / text 字段；保留各页原有方法名可继续调用。
  *   - 任何一项都不改变现有页面的外观与行为，只把实现换成同一份。
  */
+/**
+ * @typedef {{ method?: string, headers?: Record<string, string>, body?: unknown, onUnauthorized?: boolean, signal?: AbortSignal, redirect?: RequestRedirect }} FetchJsonOptions
+ * @typedef {Error & { status?: number, data?: unknown }} FetchJsonError
+ */
+
+/**
+ * @typedef {"idle" | "syncing" | "synced" | "failed"} SyncState
+ * @typedef {{ attempts: number, lastError: unknown, at: number, label?: string, verifying?: boolean, timedOut?: boolean }} SyncDetail
+ * @typedef {(state: string, detail: SyncDetail) => void} SyncListener
+ * @typedef {{ maxRetries?: number, backoff?: number[], holdMs?: number, onChange?: SyncListener }} SyncTrackerOptions
+ * @typedef {{ label?: string, settle?: string }} SyncTrackMeta
+ */
+
+/**
+ * @typedef {object} SyncTrackerActions
+ * @property {<T>(fn: () => T | PromiseLike<T>, meta?: SyncTrackMeta) => Promise<T>} track - 执行并重试同步动作，返回动作结果。
+ * @property {(fn: SyncListener) => () => void} subscribe - 立即回放当前状态，并返回取消订阅函数。
+ * @property {() => void} reset - 无待完成的动作时重置为空闲。
+ * @property {() => string} explain - 返回界面用的同步延迟说明。
+ * @property {(extra?: Partial<SyncDetail>) => void} holdPending - 保持同步中，等待验证证据。
+ * @property {() => boolean} confirmSynced - 没有动作仍在执行时确认同步完成，返回是否确认成功。
+ */
+
+/**
+ * 同步操作及只读状态：state 为当前状态，detail 为最新详情，pending 为正在执行的动作数量。
+ * @typedef {SyncTrackerActions & Readonly<{state: SyncState, detail: SyncDetail, pending: number}> & {
+ *   STATE_IDLE: "idle", STATE_SYNCING: "syncing", STATE_SYNCED: "synced", STATE_FAILED: "failed"
+ * }} SyncTracker
+ */
+
+/**
+ * @typedef {{ path?: string }} SyncFolder
+ * @typedef {{ type: 'create' | 'delete', path: string } | { type: 'rename', path: string, to: string }} SyncExpectation
+ * @typedef {object} SyncVerifierOptions
+ * @property {SyncTracker} tracker - 状态点状态机
+ * @property {() => PromiseLike<{ folders?: SyncFolder[] }>} fetcher - fresh 读回云端目录
+ * @property {(folders: SyncFolder[]) => void} [onApply] - 把证据应用到界面
+ * @property {number} [firstDelay] - 首次验证延迟（毫秒）
+ * @property {number} [interval] - 验证轮询间隔（毫秒）
+ * @property {number} [timeout] - 高频验证持续时间（毫秒）
+ * @property {number} [slowInterval] - 低频验证间隔（毫秒）
+ */
+
+/**
+ * @typedef {object} SyncVerifier
+ * @property {(expected: SyncExpectation[], label?: string) => void} queueVerify - 登记预期的目录变更，并启动或重启验证轮询；空数组不启动验证。
+ */
+
 (function () {
   "use strict";
 
@@ -19,7 +67,8 @@
    *   基准：admin.html 的 Intl 版本（带本地化千分位与小数分隔）
    *   opts.zero 用于保留 share.html 「0 时显示『未知大小』」的业务语义
    * ------------------------------------------------------------------ */
-  var SIZE_FMT = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 2 });
+  /** @type {Intl.NumberFormat|undefined} */
+  var SIZE_FMT;
   var SIZE_UNITS = ["B", "KB", "MB", "GB", "TB"];
 
   function formatBytes(bytes, opts) {
@@ -28,21 +77,23 @@
     if (n <= 0) return options.zero !== undefined ? options.zero : "0 B";
     var k = 1024;
     var i = Math.min(SIZE_UNITS.length - 1, Math.floor(Math.log(n) / Math.log(k)));
+    if (!SIZE_FMT) SIZE_FMT = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 2 });
     return SIZE_FMT.format(n / Math.pow(k, i)) + " " + SIZE_UNITS[i];
   }
 
   /* Presentation only: never use a filename/MIME icon as a preview or trust decision. */
   var FILE_ICON_EXTENSIONS = {
     pdf: "pdf",
+    apk: "apk",
     archive: "zip rar 7z tar gz gzip tgz bz2 tbz tbz2 xz txz zst lz lzma",
-    image: "png jpg jpeg jfif gif webp avif svg bmp ico tif tiff heic heif",
-    video: "mp4 webm mov mkv avi m4v mpeg mpg m2ts",
-    audio: "mp3 wav flac aac ogg opus m4a oga aiff wma",
+    image: "png jpg jpeg jfif pjpeg pjp apng gif webp avif svg bmp ico tif tiff heic heif",
+    video: "mp4 webm mov mkv avi m4v mpeg mpg m2ts m4s",
+    audio: "mp3 wav flac aac ogg opus m4a m4b weba oga aiff wma",
     document: "doc docx odt rtf pages",
     spreadsheet: "xls xlsx ods csv tsv numbers",
     presentation: "ppt pptx odp key",
-    text: "txt md markdown log",
-    code: "js mjs cjs jsx tsx ts css scss html htm json xml yml yaml py sh bash zsh sql go rs java c cpp h cs rb php swift toml ini vue svelte"
+    text: "txt md markdown log srt vtt lrc ass ssa ics vcf rst",
+    code: "js mjs cjs jsx tsx ts css scss html htm json xml yml yaml py sh bash zsh sql go rs java c cpp h cs rb php swift toml ini vue svelte jsonl ndjson json5 jsonc properties env dart lua less sass astro cts xhtml rss atom xsd xsl plist gradle fish clj"
   };
   var FILE_ICON_FAMILY_BY_EXT = Object.create(null);
   Object.keys(FILE_ICON_EXTENSIONS).forEach(function (family) {
@@ -56,9 +107,11 @@
     var t = String(mime || "").split(";")[0].trim().toLowerCase();
     // .ts can mean TypeScript or MPEG transport stream.
     if (ext === "ts" && t.startsWith("video/")) return "video";
+    if (ext === "m4s" && t.startsWith("audio/")) return "audio";
     var known = FILE_ICON_FAMILY_BY_EXT[ext];
     if (known) return known;
     if (t === "application/pdf") return "pdf";
+    if (t === "application/vnd.android.package-archive") return "apk";
     if (/^application\/(?:zip|gzip|zstd|vnd\.rar|x-(?:zip-compressed|7z-compressed|rar(?:-compressed)?|tar|gzip|bzip2?|xz))$/.test(t)) return "archive";
     if (t.startsWith("image/")) return "image";
     if (t.startsWith("video/")) return "video";
@@ -138,9 +191,35 @@
     }
   }
 
+  /** @param {string} message @param {string} [type]
+   * @param {{action?:()=>void,actionLabel?:string,duration?:number,dialog?:HTMLDialogElement,
+   * onProgressReady?:(controls:{update:(message:string)=>void,dismiss:()=>void})=>void}} [opts]
+   * Progress updates reuse the capsule without restarting its timer or entry animation.
+   * @returns {boolean} False only if a native modal cannot present a capsule. */
   function showToast(message, type, opts) {
-    initToastStack();
     var options = opts || {};
+    var modal = options.dialog;
+    // Native modal dialogs make the document stack inert. Keep the same capsule markup
+    // in a manual popover owned by that dialog, above its backdrop and outside its scroll.
+    var stack;
+    if (modal) {
+      stack = /** @type {HTMLDivElement|null} */ (modal.querySelector(":scope > .toast-stack[data-dialog-toast]"));
+      if (!stack) {
+        stack = document.createElement("div");
+        stack.className = "toast-stack";
+        stack.setAttribute("data-dialog-toast", "");
+        stack.setAttribute("popover", "manual");
+        stack.setAttribute("aria-live", "polite");
+        stack.setAttribute("aria-relevant", "additions");
+        if (typeof stack.showPopover !== "function") return false;
+        modal.appendChild(stack);
+      }
+      try { if (!stack.matches(":popover-open")) stack.showPopover(); }
+      catch (_) { stack.remove(); return false; }
+    } else {
+      initToastStack();
+      stack = toastStack;
+    }
     var tone = ["success", "error", "warn", "undo"].indexOf(type) === -1 ? "info" : type;
     var text = String(message == null ? "" : message);
     var row = document.createElement("div");
@@ -154,7 +233,8 @@
     icon.setAttribute("aria-hidden", "true");
     var label = document.createElement("span");
     label.className = "toast__text";
-    label.textContent = text;
+    var content = document.createTextNode(text);
+    label.appendChild(content);
     capsule.append(icon, label);
 
     var timer;
@@ -162,6 +242,10 @@
       clearTimeout(timer);
       row.remove();
       toastRemovers.delete(remove);
+      if (modal) {
+        modal.removeEventListener("close", remove);
+        if (!stack.childElementCount) stack.remove();
+      }
     }
     function dismiss() {
       if (row.classList.contains("is-leaving")) return;
@@ -190,9 +274,21 @@
 
     inner.appendChild(capsule);
     row.appendChild(inner);
-    toastStack.appendChild(row);
+    stack.appendChild(row);
+    if (modal) modal.addEventListener("close", remove, { once: true });
     toastRemovers.add(remove);
     timer = setTimeout(dismiss, options.duration || toastDuration(text));
+    if (options.onProgressReady) {
+      label.classList.add("toast__text--progress");
+      options.onProgressReady({
+        update: function (message) {
+          // Mutate the existing text so the additions-only live region stays quiet.
+          if (row.isConnected && !row.inert && content.data !== message) content.data = message;
+        },
+        dismiss: dismiss,
+      });
+    }
+    return true;
   }
 
   function clearToasts() {
@@ -270,14 +366,11 @@
    * 带凭据的 JSON 请求
    *   统一 credentials:'include'、统一错误抛出、统一 401 语义
    * ------------------------------------------------------------------ */
-  /**
-   * @typedef {{ method?: string, headers?: Record<string, string>, body?: unknown, onUnauthorized?: boolean }} FetchJsonOptions
-   * @typedef {Error & { status?: number, data?: unknown }} FetchJsonError
-   */
 
   /**
    * @param {RequestInfo | URL} url
    * @param {FetchJsonOptions} [options]
+   * @returns {Promise<any>} 解析后的响应内容，非成功状态抛出 FetchJsonError。
    */
   function fetchJSON(url, options) {
     var opts = options || {};
@@ -287,6 +380,8 @@
       credentials: "include",
       headers: Object.assign({}, opts.headers || {}),
     };
+    if (opts.signal) init.signal = opts.signal;
+    if (opts.redirect) init.redirect = opts.redirect;
     if (opts.body !== undefined) {
       if (typeof opts.body === "string" || opts.body instanceof FormData) {
         init.body = opts.body;
@@ -339,31 +434,6 @@
   var SYNC_RETRY_BACKOFF = [600, 1500];
   // 成功后绿点停留时长：够看清「刚刚同步成功」，又不会一直亮着干扰。
   var SYNC_SETTLED_HOLD = 2200;
-
-  /**
-   * @typedef {"idle" | "syncing" | "synced" | "failed"} SyncState
-   * @typedef {{ attempts: number, lastError: unknown, at: number, label?: string, verifying?: boolean, timedOut?: boolean }} SyncDetail
-   * @typedef {(state: string, detail: SyncDetail) => void} SyncListener
-   * @typedef {{ maxRetries?: number, backoff?: number[], holdMs?: number, onChange?: SyncListener }} SyncTrackerOptions
-   * @typedef {{ label?: string, settle?: string }} SyncTrackMeta
-   */
-
-  /**
-   * @typedef {object} SyncTrackerActions
-   * @property {<T>(fn: () => T | PromiseLike<T>, meta?: SyncTrackMeta) => Promise<T>} track - 执行并重试同步动作，返回动作结果。
-   * @property {(fn: SyncListener) => () => void} subscribe - 立即回放当前状态，并返回取消订阅函数。
-   * @property {() => void} reset - 无待完成的动作时重置为空闲。
-   * @property {() => string} explain - 返回界面用的同步延迟说明。
-   * @property {(extra?: Partial<SyncDetail>) => void} holdPending - 保持同步中，等待验证证据。
-   * @property {() => boolean} confirmSynced - 没有动作仍在执行时确认同步完成，返回是否确认成功。
-   */
-
-  /**
-   * 同步操作及只读状态：state 为当前状态，detail 为最新详情，pending 为正在执行的动作数量。
-   * @typedef {SyncTrackerActions & Readonly<{state: SyncState, detail: SyncDetail, pending: number}> & {
-   *   STATE_IDLE: "idle", STATE_SYNCING: "syncing", STATE_SYNCED: "synced", STATE_FAILED: "failed"
-   * }} SyncTracker
-   */
 
   /**
    * 创建一个同步状态追踪器，提供 track、订阅、当前状态与手动重置。
@@ -578,24 +648,6 @@
   var SYNC_VERIFY_TIMEOUT = 90000;
   // 超时后的低频轮询间隔（黄点保持，不放弃）
   var SYNC_VERIFY_SLOW_INTERVAL = 12000;
-
-  /**
-   * @typedef {{ path?: string }} SyncFolder
-   * @typedef {{ type: 'create' | 'delete', path: string } | { type: 'rename', path: string, to: string }} SyncExpectation
-   * @typedef {object} SyncVerifierOptions
-   * @property {SyncTracker} tracker - 状态点状态机
-   * @property {() => PromiseLike<{ folders?: SyncFolder[] }>} fetcher - fresh 读回云端目录
-   * @property {(folders: SyncFolder[]) => void} [onApply] - 把证据应用到界面
-   * @property {number} [firstDelay] - 首次验证延迟（毫秒）
-   * @property {number} [interval] - 验证轮询间隔（毫秒）
-   * @property {number} [timeout] - 高频验证持续时间（毫秒）
-   * @property {number} [slowInterval] - 低频验证间隔（毫秒）
-   */
-
-  /**
-   * @typedef {object} SyncVerifier
-   * @property {(expected: SyncExpectation[], label?: string) => void} queueVerify - 登记预期的目录变更，并启动或重启验证轮询；空数组不启动验证。
-   */
 
   /**
    * 创建目录同步验证管理器。
@@ -1144,6 +1196,51 @@
     return { r, pad, gap, slotW, inner, step: slotW + gap, count };
   }
 
+  /**
+   * 在 Vue 更新稳定键列表前记录位置。只移动仍在原列表中的可见节点，
+   * 不保留离场内容。调用方只监听顺序或成员变化，进度和轮询不触发布局读取。
+   * @param {HTMLElement|null} list
+   * @param {(apply: () => void) => void} afterRender Vue nextTick
+   * @param {boolean} [revealNew] 新加入的本次传输可轻入
+   * @returns {void}
+   */
+  function animateListUpdate(list, afterRender, revealNew = false) {
+    const enabled = () => list?.isConnected && !list.closest('[data-perf=low],[data-native-covered],[data-nv-enter],[data-nv-panel-enter]') &&
+      window.matchMedia('(prefers-reduced-motion: no-preference)').matches;
+    if (!list || !enabled()) return;
+    const before = new Map();
+    const origin = list.getBoundingClientRect();
+    for (const row of list.children) before.set(row, row.getBoundingClientRect());
+    afterRender(() => {
+      if (!enabled() || !list.childElementCount) return;
+      // Interrupt a previous sort at its current visual position. Batch all
+      // reads before writing the inverse offsets and commit them together.
+      list.classList.add('kv-reordering');
+      const bounds = list.getBoundingClientRect();
+      const offsets = new Map();
+      for (const row of list.children) {
+        const box = row.getBoundingClientRect(), old = before.get(row);
+        if (!box.height || box.bottom <= Math.max(bounds.top, 0) || box.top >= Math.min(bounds.bottom, innerHeight)) continue;
+        if (!old) {
+          if (revealNew) offsets.set(row, null);
+        } else if (old.height && old.bottom > Math.max(origin.top, 0) && old.top < Math.min(origin.bottom, innerHeight)) {
+          const x = old.left - box.left, y = old.top - box.top;
+          if (x || y) offsets.set(row, x + 'px ' + y + 'px');
+        }
+      }
+      for (const [row, offset] of offsets) {
+        if (offset) row.style.setProperty('--kv-row-offset', offset);
+        else row.classList.add('kv-list-new');
+      }
+      if (offsets.size) void list.offsetWidth;
+      list.classList.remove('kv-reordering');
+      for (const [row, offset] of offsets) {
+        if (offset) row.style.removeProperty('--kv-row-offset');
+        else row.classList.remove('kv-list-new');
+      }
+    });
+  }
+
   /** Move focus without selecting a tab; buttons still activate on Enter/Space.
    * @param {KeyboardEvent} event
    * @returns {void}
@@ -1199,6 +1296,7 @@
     initNavbar: initNavbar,
     measureBottomDock: measureBottomDock,
     focusBottomDock: focusBottomDock,
+    animateListUpdate: animateListUpdate,
   };
 
   // 若 download-engine.js 先于 app-core.js 加载，立刻把下载引擎 API 挂到 window.KVault；
