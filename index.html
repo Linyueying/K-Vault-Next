@@ -11,16 +11,22 @@
   <meta property="og:title" content="K-Vault-NEXT">
   <link rel="icon" type="image/x-icon" href="/assets/img/favicon.ico">
   <link rel="apple-touch-icon" href="/assets/img/logo-180.png">
-  <!-- Only the public scoped admission check starts before the app. No token, private list or persisted identity. -->
+  <!-- Only the scoped admission check may start before the session owner verifies it. -->
   <script>
-    window.KVaultInitialAdmission = fetch('/api/auth/check?upload=1', { credentials: 'same-origin', cache: 'no-store', signal: typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(12000) : undefined, redirect: 'error', headers: {Accept:'application/json','X-KVault-Continuity':'1'} })
+    window.KVaultInitialAdmission = fetch('/api/auth/check?upload=1', { credentials: 'same-origin', cache: 'no-store', priority: 'high', signal: typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(12000) : undefined, redirect: 'error', headers: {Accept:'application/json','X-KVault-Continuity':'1'} })
       .then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; });
+    try {
+      if ((localStorage.getItem('theme') || localStorage.getItem('themeMode')) === 'dark')
+        document.documentElement.dataset.theme='dark';
+    } catch (_) {}
   </script>
-  <link rel="stylesheet" href="/assets/vendor/fontawesome/css/all.min.css">
+  <!-- The shell uses inline SVG. Keep optional surfaces in cascade order
+       without delaying the public skeleton for their styles. -->
+  <link rel="stylesheet" href="/assets/vendor/fontawesome/css/all.min.css" media="print" onload="this.onload=null;this.media='all'">
   <link rel="stylesheet" href="/assets/css/design-system.css">
   <link rel="stylesheet" href="/assets/css/theme.css">
   <link rel="stylesheet" href="/assets/css/product-controls.css">
-  <link rel="stylesheet" href="/assets/css/quick-look.css">
+  <link rel="stylesheet" href="/assets/css/quick-look.css" media="print" onload="this.onload=null;this.media='all'">
   <link rel="stylesheet" href="/assets/css/transfer-console.css">
   <!-- Optional room resources stay inert until admitted; preserve the cascade and classic script order. -->
   <template data-airdrop-room><link rel="stylesheet" href="/assets/css/airdrop.css"></template>
@@ -32,8 +38,9 @@
   <link rel="stylesheet" href="/assets/css/native-workspace-apple-controls.css">
   <link rel="stylesheet" href="/assets/css/native-workspace-motion.css">
   <template data-airdrop-room><link rel="stylesheet" href="/assets/css/native-workspace-airdrop.css"></template>
-  <link rel="stylesheet" href="/assets/css/passkey.css">
+  <link rel="stylesheet" href="/assets/css/passkey.css" media="print" onload="this.onload=null;this.media='all'">
   <script defer fetchpriority="high" src="/assets/vendor/vue.global.prod.min.js"></script>
+  <link rel="modulepreload" href="/assets/js/native-workspace/startup.mjs" fetchpriority="high">
   <link rel="modulepreload" href="/assets/js/native-workspace/state.mjs">
   <link rel="modulepreload" href="/assets/js/native-workspace/panel-motion.mjs">
   <link rel="modulepreload" href="/assets/js/native-workspace/bookmark-target.mjs">
@@ -81,6 +88,7 @@
   <script defer src="/assets/vendor/webauthn/browser.js"></script>
   <script defer src="/assets/js/passkey.js"></script>
   <script defer src="/assets/js/transfer-center.js"></script>
+  <script type="module">import '/assets/js/native-workspace/startup.mjs';</script>
   <script defer src="/assets/js/download-engine.js"></script>
   <script defer src="/assets/js/preview-gestures.js"></script>
   <script defer src="/assets/js/quick-look.js"></script>
@@ -90,7 +98,7 @@
     <script defer src="/assets/js/airdrop-wire.js"></script>
     <script defer src="/assets/js/airdrop.js"></script>
   </template>
-  <script type="module" src="/assets/js/native-workspace/app.mjs"></script>
+  <script type="module" fetchpriority="high" src="/assets/js/native-workspace/app.mjs"></script>
   <script type="module" src="/assets/js/product-corner-path.js"></script>
   <script defer src="/assets/js/branding.js"></script>
 </head>
@@ -145,7 +153,7 @@
         <div class="nv-global-actions" role="group" aria-label="全局操作">
           <button type="button" class="nv-top-action" data-global-upload v-show="transferMember &amp;&amp; (w.route.section!=='files' || rootUpload)" data-smoothed-surface :disabled="!mayUpload" @click="rootUpload ? w.uploadTo('') : w.uploadTo()">
             <svg aria-hidden="true"><use href="#nv-upload"/></svg><span>上传<template v-if="rootUpload">到根目录</template></span></button>
-          <button v-if="!compact && airdrop.available.value" type="button" class="nv-top-action" data-global-airdrop data-smoothed-surface :aria-busy="airdrop.loading.value" :disabled="!airdrop.canOpen.value" @click="airdrop.open()">
+          <button v-if="!compact && airdrop.available.value" v-cloak type="button" class="nv-top-action" data-global-airdrop data-smoothed-surface :aria-busy="airdrop.loading.value" :disabled="!airdrop.canOpen.value" @click="airdrop.open()">
             <svg aria-hidden="true"><use href="#nv-air"/></svg><span>{{ airdrop.loading.value ? '加载中…' : '隔空投送' }}</span></button>
         </div>
       </div>
@@ -167,9 +175,9 @@
         </div>
       </section></template>
       <template v-if="admitted">
-        <div :key="'home:'+w.auth.epoch" data-native-view="home" data-protected v-show="w.route.section==='home'"><home-view :compact="compact" :workspace="w" :airdrop="airdrop"></home-view></div>
-        <div v-if="admin" :key="'files:'+w.auth.epoch" data-native-view="files" data-protected v-show="w.route.section==='files'"><files-view :compact="compact" :airdrop="airdrop" :workspace="w"></files-view></div>
-        <div v-if="admin" :key="'shares:'+w.auth.epoch" data-native-view="shares" data-protected v-show="w.route.section==='shares'"><shares-view :workspace="w"></shares-view></div>
+        <div v-if="visited.has('home')" :key="'home:'+w.auth.epoch" data-native-view="home" data-protected v-show="w.route.section==='home'"><home-view :compact="compact" :workspace="w" :summary="summary" :airdrop="airdrop"></home-view></div>
+        <div v-if="admin &amp;&amp; visited.has('files')" :key="'files:'+w.auth.epoch" data-native-view="files" data-protected v-show="w.route.section==='files'"><files-view :compact="compact" :airdrop="airdrop" :workspace="w" :shelf="shelf"></files-view></div>
+        <div v-if="admin &amp;&amp; visited.has('shares')" :key="'shares:'+w.auth.epoch" data-native-view="shares" data-protected v-show="w.route.section==='shares'"><shares-view :workspace="w"></shares-view></div>
         <div v-if="transferMember" data-native-view="transfers" data-protected v-show="w.route.section==='transfers'"><transfer-view :workspace="w"></transfer-view></div>
         <div :key="'settings:'+w.auth.epoch" data-native-view="settings" data-protected v-show="w.route.section==='settings'">
           <settings-view :workspace="w">

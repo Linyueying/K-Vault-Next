@@ -893,6 +893,58 @@ paths:
             sourcePending, stamp, storage metadata or admin-only fileKey is returned.
         '400': { description: Invalid cursor }
         '503': { description: Gallery or index unavailable }
+  /api/manage/list:
+    get:
+      tags: [Admin]
+      security: [{siteSession: []}, {siteBasic: []}]
+      summary: Read a workbench file page or mobile Home summary
+      description: |
+        These optional workbench projections require site administrator access.
+        Omit X-KVault-List to retain the existing management response.
+        With workspace, use view=browser and an explicit scope. Folder scope
+        seeks within one directory. All scope searches across directories.
+        With recent, use exactly ?limit=3 for the newest uploads without a total.
+        REST v1 clients should use /api/v1/files.
+      parameters:
+        - { in: header, name: X-KVault-List, schema: { type: string, enum: [workspace, recent] } }
+        - { in: header, name: X-KVault-Skip-Empty, schema: { type: string, enum: ['1'] } }
+        - { in: query, name: view, schema: { type: string, enum: [browser] } }
+        - { in: query, name: scope, schema: { type: string, enum: [folder, all] } }
+        - { in: query, name: folder, allowEmptyValue: true, schema: { type: string } }
+        - { in: query, name: q, schema: { type: string } }
+        - { in: query, name: type, schema: { type: string } }
+        - { in: query, name: storage, schema: { type: string } }
+        - { in: query, name: favorite, schema: { type: string, enum: ['1'] } }
+        - { in: query, name: after, schema: { type: string } }
+        - { in: query, name: limit, schema: { type: integer } }
+      responses:
+        '200':
+          description: |
+            No-store keys. Browser pages include a nullable after cursor and may
+            include skipped cursors for up to two empty pages. Continue while
+            after is present, even if keys is empty. Workspace metadata omits
+            provider locators and manifests and represents password fields as
+            presence flags. The recent projection contains only keys.
+        '400': { description: Invalid filter or cursor }
+        '401': { description: Admin authentication required }
+        '503': { description: Admin credentials or file index unavailable }
+  /api/manage/folders:
+    get:
+      tags: [Admin]
+      security: [{siteSession: []}, {siteBasic: []}]
+      summary: Read the workbench directory tree
+      parameters:
+        - { in: header, name: X-KVault-List, schema: { type: string, enum: [workspace] } }
+        - { in: query, name: storage, schema: { type: string } }
+      responses:
+        '200':
+          description: |
+            No-store success and folders, including explicit empty folders.
+            For workspace without a storage filter, each entry contains path
+            and fileCount. Derive labels, parents and display order locally.
+            Other requests retain the full directory format.
+        '401': { description: Admin authentication required }
+        '503': { description: Admin credentials or directory index unavailable }
   /api/manage/show:
     get:
       tags: [Admin]

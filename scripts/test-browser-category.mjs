@@ -13,6 +13,69 @@ function page(env, params) {
   return onRequest({env, request: new Request('https://kvault.test/api/manage/list?' + new URLSearchParams({view:'browser', ...params}))});
 }
 
+test('workspace folder seeks skip unrelated rows, merge both roots and retain normalized legacy paths', async t => {
+  const env=makeMigratedEnv();t.after(()=>env._db.close());
+  env.img_url={list:()=>assert.fail('bound index must not restart on KV')};
+  await ensureSchema(env);
+  const insert=env._db.prepare(`INSERT INTO files(id,kv_key,storage,file_name,folder_path,uploaded_at,storage_extra,
+    share_password_hash,liked) VALUES(?,?,'r2','Été.jpg',?,42,?,'protected',1)`);
+  const folder='相册/%_';
+  for(let i=0;i<1000;i++)insert.run(String(i).padStart(4,'0'),'r2:'+i,'other',null);
+  for(let i=0;i<202;i++)insert.run(String(i+1000),'r2:photo'+i,folder,'{"contentVersion":"private"}');
+  for(const [id,path,extra] of [['a',null],['b',''],['c','/相册//%_/'],['d','other',{folderPath:folder}],
+    ['e','相册/　%_'],['f','相册/../'],['g','相册/%_x'],['h',folder,{folderPath:'other'}]]){
+    insert.run(id,id,path,JSON.stringify(extra??{}));
+  }
+  const prepare=env.DB.prepare;
+  let plan=[];
+  env.DB.prepare=sql=>{
+    if(sql.includes('FROM files'))plan=env._db.prepare('EXPLAIN QUERY PLAN '+sql)
+      .all(...Array((sql.match(/\?/g)||[]).length).fill('')).map(r=>r.detail);
+    return prepare(sql);
+  };
+  const read=(path,after='')=>onRequest({env,request:new Request('https://kvault.test/api/manage/list?'+
+    new URLSearchParams({view:'browser',scope:'folder',folder:path,q:'été',favorite:'1',after}),
+    {headers:{'X-KVault-List':'workspace','X-KVault-Skip-Empty':'1'}})});
+  const first=await (await read(folder)).json();
+  assert.equal(first.keys.length,200);
+  assert.equal(first.after,'d:1199');
+  assert.ok(plan.some(x=>/SEARCH .*idx_files_browser_folder.*folder_path=.*id>/.test(x)),plan);
+  assert.ok(plan.some(x=>/SEARCH .*idx_files_browser_legacy.*id>/.test(x)),plan);
+  assert.ok(!plan.some(x=>x.startsWith('SCAN files')),plan);
+  assert.equal(first.keys[0].metadata.sharePasswordHash,true);
+  assert.equal(first.keys[0].metadata.contentVersion,undefined);
+  const tail=await (await read(folder,first.after)).json();
+  assert.deepEqual(tail.keys.map(x=>x.id),['1200','1201','c','d','e']);
+  assert.equal(tail.after,null);
+  assert.deepEqual((await (await read('')).json()).keys.map(x=>x.id),['a','b','f']);
+  assert.deepEqual(await (await page(env,{scope:'folder',folder})).json(),{keys:[],after:'d:0199'});
+  env.DB.prepare=sql=>sql.includes('FROM files')?{bind:()=>({all:async()=>({success:false,results:[]})})}:prepare(sql);
+  assert.equal((await read(folder)).status,503);
+});
+
+test('recent workspace summary reads only three active uploads without a total or backend locators',async t=>{
+  const env=makeMigratedEnv();t.after(()=>env._db.close());env.img_url={};
+  await ensureSchema(env);
+  const insert=env._db.prepare(`INSERT INTO files(id,storage,file_name,uploaded_at,folder_path,trashed_at,storage_extra)
+    VALUES(?,'r2','report.txt',?,'docs',?,'{"storageNode":"private"}')`);
+  for(let i=0;i<6;i++)insert.run(String(i),i,i===5?1:null);
+  const sqls=[],prepare=env.DB.prepare;
+  env.DB.prepare=sql=>{sqls.push(sql);return prepare(sql);};
+  const read=()=>onRequest({env,request:new Request('https://kvault.test/api/manage/list?limit=3',{headers:{'X-KVault-List':'recent'}})});
+  const res=await read(),body=await res.json();
+  assert.match(res.headers.get('cache-control'),/^no-store/);
+  assert.deepEqual(body.keys.map(item=>item.name),['4','3','2']);
+  assert.equal(body.keys[0].metadata.folderPath,'docs');
+  assert.equal(body.keys[0].metadata.storageNode,undefined);
+  assert.equal(sqls.filter(sql=>sql.includes('FROM files')).length,1);
+  assert.ok(sqls.every(sql=>!sql.includes('COUNT(')));
+  assert.equal((await (await onRequest({env,request:new Request('https://kvault.test/api/manage/list?limit=3')})).json()).total,5);
+  env.DB.prepare=sql=>sql.includes('FROM files')?{all:async()=>({success:false})}:prepare(sql);
+  assert.equal((await read()).status,503);
+  env.DB.prepare=sql=>sql.includes('FROM files')?{all:async()=>({success:true,results:[{id:'incomplete'}]})}:prepare(sql);
+  assert.equal((await read()).status,503);
+});
+
 test('D1 scoped pages use bounded keysets, include Unicode queries, and never return total counts', async () => {
   const env = makeMigratedEnv();
   env.img_url = {get: async () => null, list: () => { throw Error('unexpected KV path'); }};

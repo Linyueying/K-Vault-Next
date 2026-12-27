@@ -166,8 +166,16 @@ export function taskCard(row) {
  * version; older staged shells can retain the dialog while migrating. No nested
  * Vue app, duplicated picker, second queue or template fetch.
  * @param {boolean} inline */
-function transferSurface(inline){return {
-  name:inline?'NativeTransferView':'NativeTransferPanel',components:{TransferHistory},props:{workspace:{type:Object,required:true}},
+function transferSurface(inline){
+  // Keep the picker and drop listeners mounted globally. Vue only compiles
+  // the queue, history and URL forms when this surface actually opens.
+  const TransferContent={
+    name:'TransferContent',components:{TransferHistory},props:{bindings:{type:Object,required:true}},
+    setup:props=>props.bindings,
+    template:transferContent(inline),
+  };
+  return {
+  name:inline?'NativeTransferView':'NativeTransferPanel',components:{TransferHistory,TransferContent},props:{workspace:{type:Object,required:true}},
   setup(props) {
     const {ref,computed,watch,onMounted,onBeforeUnmount,nextTick}=/** @type {any} */(window).Vue;
     const ws=props.workspace, tx=ws.transfers, s=tx.state;
@@ -362,14 +370,22 @@ function transferSurface(inline){return {
       batch.value=null;dragging.value=false;clearNotice.value='';
     },{flush:'sync'});
     watch(urlActions,available=>{if(!available&&batch.value?.verb==='cancel')batch.value=null;});
-    return {tx,s,ws,inline,tabTrack,isAdmin,node,cards,taskList,observed,urlActions,dragging,drag,leave,dropClick,invalid,icon,family,tone,batch,bulk,doBatch,pasteUrls,exclusive,chooseOriginal,dialog,picker,chooseFolder,tabFirst,picked,phases,bytes,mayPause,mayRetry,copy,limit,pageSize,
+    const bindings={tx,s,ws,inline,tabTrack,isAdmin,node,cards,taskList,observed,urlActions,dragging,drag,leave,dropClick,invalid,icon,family,tone,batch,bulk,doBatch,pasteUrls,exclusive,chooseOriginal,chooseFolder,tabFirst,phases,bytes,mayPause,mayRetry,copy,limit,pageSize,
       queueTitle,clearButton,keepButton,clearable,clearing,clearNotice,reviewClear,closeClear,tab:name=>tx.selectSurfaceTab(name)};
+    return {bindings,tx,s,dialog,picker,picked};
   },
   template:`
     <div class="ntx-root">
       <input ref="picker" type="file" multiple hidden @change="picked" @cancel.stop="picked">
       ${inline?'<section class="ntx ntx-inline" aria-labelledby="ntx-title" data-native-transfer-view>':'<dialog ref="dialog" class="ntx" aria-labelledby="ntx-title" @cancel.prevent="tx.close()" @click.self="tx.close()">'}
-        <section v-if="s.open" class="ntx-inner">
+        <transfer-content v-if="s.open" :bindings="bindings"/>
+      ${inline?'</section>':'</dialog>'}
+    </div>`,
+};}
+
+/** @param {boolean} inline @returns {string} */
+function transferContent(inline){
+  return `<section class="ntx-inner">
           ${inline?'<header class="nv-page-title ntx-page-title"><h1 id="ntx-title">传输</h1><small v-if="tx.count" role="status">{{tx.count}} 项待处理</small></header>':
             '<header class="ntx-heading"><div><small>工作台</small><h2 id="ntx-title">传输面板</h2></div><button class="btn btn--sm" ref="tabFirst" type="button" aria-label="关闭传输面板" @click="tx.close()">关闭</button></header>'}
           <template v-if="exclusive">
@@ -519,10 +535,8 @@ function transferSurface(inline){return {
           <transfer-history v-else :tx="tx" :workspace="ws" :bytes="bytes"/>
           </div></template>
 
-        </section>
-      ${inline?'</section>':'</dialog>'}
-    </div>`,
-};}
+        </section>`;
+}
 
 /** Single primary transfer content area. Mount exactly once with v-show, not
  * alongside TransferPanel. Stable picker and queue work while another tab is visible. */

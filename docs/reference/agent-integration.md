@@ -23,6 +23,10 @@ curl -X POST "https://your-kvault-domain/api/admin/tokens" \
 
 Telegram 实验下载属于站点管理设置，不属于 REST v1 Token 或 MCP 的权限。管理员通过 `GET /api/manage/settings` 查看 `download.telegramLiveEnabled`；向同一路径 POST `{"download":{"telegramLiveEnabled":true}}` 开放可选入口，传 `false` 关闭。只接受 JSON 布尔值，`DELETE /api/manage/settings?group=download` 恢复默认关闭。客户端的普通文件下载不需要读管理设置。
 
+### 工作台文件列表（仅管理员）
+
+`GET /api/manage/list` 和 `GET /api/manage/folders` 的 `X-KVault-List` 只控制工作台的返回字段与读取方式，不能授予管理权限。已有管理客户端省略该头即可保持兼容。机器客户端继续使用 REST v1 或 MCP 的 `kvault_list_files`。详见[工作台文件列表协议](../development.md#工作台文件列表的空页合并)。
+
 ### 影像展来源复核（仅管理员）
 
 `GET /api/show` 是公开清单，不含待核对的作品、候选文件或核对值。按 `next` 继续翻页，不能把带游标的空页当作结束。`/api/manage/show` 只接受站点管理员会话或 Basic，不属于 REST v1 Token 的 `share` 权限。管理端 GET 可返回 `sourcePending: true`；只有合格的当前 D1 文件才有 `candidate`，这不是原文件身份的证明。保留原展品文案时，先请管理员在“设置 → 站点与展示 → 影像展作品”核对具体文件和公开范围，确认后才向同一路径 POST `{action:"confirm-source", id, stamp: candidate.stamp}`。不要自动批量确认。只编辑待核对的标题、说明或标签用 `edit-pending`，不公开文件。若收到 409 则重新读取并核对；回执未知不要重发。见[来源与回退边界](native-settings-parity.md#indexed-publication-contract)。

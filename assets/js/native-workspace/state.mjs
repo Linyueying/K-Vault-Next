@@ -5,8 +5,8 @@ import { readWorkspaceRoute, workspaceLogin, workspaceReturn } from '../workspac
 import { deriveWorkspaceSession, loadWorkspaceSession } from '../workspace/session.js';
 
 /** Small checked surface of the pinned local Vue global used by the native shell.
- * @typedef {{reactive:<T extends object>(v:T)=>T, ref:<T>(v:T)=>{value:T},
- * computed:<T>(fn:()=>T)=>{readonly value:T}, watch:(source:()=>unknown,cb:(next:any)=>void,opts?:object)=>void,
+ * @typedef {{reactive:<T extends object>(v:T)=>T, shallowReactive:<T extends object>(v:T)=>T, ref:<T>(v:T)=>{value:T},
+ * computed:<T>(fn:()=>T)=>{readonly value:T}, watch:(source:()=>unknown,cb:(next:any)=>void,opts?:object)=>()=>void,
  * watchSyncEffect:(fn:()=>void)=>void, nextTick:()=>Promise<void>, onBeforeUnmount:(fn:()=>void)=>void,
  * createApp:(root:object)=>{component:(name:string,definition:object)=>unknown,mount:(root:HTMLElement)=>unknown}}} NativeVue */
 /** @typedef {'home'|'files'|'shares'|'transfers'|'settings'} Section */

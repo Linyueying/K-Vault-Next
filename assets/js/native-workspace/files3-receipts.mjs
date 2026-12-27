@@ -5,6 +5,16 @@ import {isFolderPath} from './files2-controller.mjs';
 /** @typedef {{auth:{status:string,epoch:number}}} Principal */
 const limit = 100;
 
+/** Keep verified upload receipts even before Files is first opened.
+ * @param {Principal} ws @param {string} origin
+ * @param {Pick<ClassicVue,'shallowRef'>} vue
+ * @returns {{received:{value:FileEntry[]},receipts:ReturnType<typeof createFileReceipts>}} */
+export function createReceiptShelf(ws,origin,vue) {
+  const received=vue.shallowRef(/** @type {FileEntry[]} */([]));
+  const receipts=createFileReceipts(ws,origin,rows=>{received.value=rows;});
+  return {received,receipts};
+}
+
 /** Preserve a requested or protected share; an unconfirmed share link has no safe direct-link fallback.
  * Input is the transfer controller's bounded receipt, never arbitrary link metadata from a DOM event.
  * @param {any} receipt @param {string} origin @returns {string} */

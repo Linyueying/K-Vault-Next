@@ -1,5 +1,5 @@
 // @ts-check
-import { browserFileQuery, listBrowserQuery } from '../../utils/browser-category.js';
+import { browserFileQuery, listBrowserQuery, workspaceRows } from '../../utils/browser-category.js';
 ﻿import { d1FileToKey } from '../../utils/file-record.js';
 import { isD1Enabled } from '../../utils/metadata-d1.js';
 import { ensureSchema } from '../../utils/schema.js';
@@ -123,6 +123,28 @@ async function browseFiles(env, after) {
   return jsonResponse({ keys, after: null });
 }
 
+// Mobile Home only needs the three newest names, never the count, offsets
+// or provider details. Keep the ordinary list's timestamp order and matcher.
+/** @param {any} env @returns {Promise<Response>} */
+async function recentFiles(env) {
+  try {
+    if (!(await ensureSchema(env)).ok) throw Error();
+    const page = await env.DB.prepare(
+      `SELECT id, kv_key, file_name, folder_path, uploaded_at, storage_extra FROM files
+       WHERE trashed_at IS NULL AND is_folder = 0 AND file_name != ''
+       ORDER BY uploaded_at DESC LIMIT 3`
+    ).all();
+    const keys = workspaceRows(page,3).map(row => {
+      const {name,metadata} = normalizeKey(d1FileToKey(row));
+      const {fileName,folderPath,TimeStamp,mimeType,trashedAt} = metadata;
+      return {name,metadata:{fileName,folderPath,TimeStamp,mimeType,trashedAt}};
+    });
+    return jsonResponse({keys});
+  } catch {
+    return jsonResponse({error:'文件索引暂时不可用，请重新加载。', code:'D1_UNAVAILABLE'},503);
+  }
+}
+
 export async function onRequest(context) {
   try {
     return await readList(context);
@@ -154,11 +176,14 @@ async function readList(context) {
     });
   }
 
+  const projection = request.headers.get('X-KVault-List');
+  if (requireD1 && projection === 'recent' && url.search === '?limit=3') return recentFiles(env);
   if (url.searchParams.get('view') === 'browser') {
     const after = url.searchParams.get('after') || '';
     const query = browserFileQuery(url.searchParams);
     if (!query && (url.searchParams.has('favorite')||url.searchParams.has('storage'))) return Response.json({error:'查询范围或筛选参数无效。'},{status:400,headers:{'Cache-Control':'no-store'}});
-    return query ? listBrowserQuery(env, query, after, request.headers.get('X-KVault-Skip-Empty') === '1', { requireD1 }) : browseFiles(env, after);
+    return query ? listBrowserQuery(env, query, after, request.headers.get('X-KVault-Skip-Empty') === '1',
+      {requireD1,workspace:projection==='workspace'}) : browseFiles(env, after);
   }
 
   const rawLimit = url.searchParams.get('limit');

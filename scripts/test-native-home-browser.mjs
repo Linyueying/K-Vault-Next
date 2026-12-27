@@ -276,6 +276,32 @@ test('browser: creating a collection uses only the verified folder and current s
   }finally{await browser.close();}
 });
 
+test('browser: admitted Files overlaps the remaining scripts and adopts both reads only once',
+  {skip:!enabled,timeout:25_000},async()=>{
+  const browser=await createBrowser(),auth=Promise.withResolvers(),scripts=Promise.withResolvers();
+  try {
+    const {page,requests,errors}=await pageFixture(browser,{width:1280,auth:()=>auth.promise});
+    page.setDefaultTimeout(4000);
+    await page.route('**/assets/js/quick-look.js',async route=>{await scripts.promise;await route.fallback();});
+    const folders=page.waitForRequest('**/api/manage/folders'), list=page.waitForRequest('**/api/manage/list?*');
+    await page.route('**/api/manage/list?*',route=>route.fulfill({json:{keys:[{name:'visible.txt',metadata:{folderPath:'docs'}}],after:null}}));
+    await page.goto(origin+'/?view=files&folder=docs',{waitUntil:'commit'});
+    await page.locator('[data-native-skeleton]').waitFor();
+    assert.ok(!requests.some(privateRoute));
+    auth.resolve(role.admin);
+    const [tree,files]=await Promise.all([folders,list]);
+    for(const r of [tree,files])assert.equal(r.headers()['x-kvault-list'],'workspace');
+    assert.equal(new URL(files.url()).searchParams.get('folder'),'docs');
+    assert.equal(await page.locator('[data-protected]').count(),0);
+    scripts.resolve();
+    await page.getByText('visible.txt',{exact:true}).waitFor();
+    assert.equal(await page.locator('.nv-home,.nshare').count(),0);
+    assert.equal(requests.filter(privateRoute).length,2);
+    assert.equal(requests.filter(r=>r==='/api/auth/check').length,1);
+    assert.deepEqual(errors,[]);
+  }finally{auth.resolve(role.admin);scripts.resolve();await browser.close();}
+});
+
 test('browser: native entry paints before auth and never requests code on section switches',
   {skip:!enabled,timeout:60_000},async()=>{
   const browser=await createBrowser();
@@ -296,6 +322,7 @@ test('browser: native entry paints before auth and never requests code on sectio
         await page.locator(rootSelector+'[data-workspace-ready][data-auth-state=admin]').waitFor();
         await page.locator('[data-native-upload-ready]').waitFor();
         await page.waitForLoadState('networkidle');
+        assert.equal(await page.locator('[data-native-view=files],[data-native-view=shares]').count(),0);
         assert.equal(requests.filter(x=>x==='/api/manage/list').length,width<960?1:0,'only mobile admin Home loads one recent slice');
         assert.equal(await page.getByRole('heading',{name:'最近文件'}).count(),width<960?1:0);
         const start=requests.length;
@@ -330,6 +357,7 @@ test('browser: mobile Home reads recent uploads across folders and links to thei
       const p=new URL(r.request().url()).searchParams;
       if(p.has('limit')){
         assert.deepEqual([...p],[['limit','3']]);
+        assert.equal(r.request().headers()['x-kvault-list'],'recent');
         return r.fulfill(++recentReads===1?{status:500,json:{}}:{json:{keys:rows}});
       }
       const folder=p.get('folder'), q=p.get('q');
@@ -603,6 +631,9 @@ test('browser: member Home links to verified transfers only until the queue is c
       assert.doesNotMatch(await home.innerText(),/transfer-fixture/);
       assert.ok(!requests.includes('/api/manage/folders'));
       assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+      await page.locator(layout+' a[data-section=files]').click();
+      await page.locator('[data-file-origin=receipt]').filter({hasText:name}).waitFor({timeout:4000});
+      await goHome();
       await jump.click();
       await page.locator('#ntx-tab-queue[aria-selected=true]').waitFor();await card.waitFor();
       await page.getByRole('button',{name:/清理已结束/}).click();

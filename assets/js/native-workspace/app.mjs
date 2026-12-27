@@ -1,6 +1,6 @@
 // @ts-check
 import { alignMarker } from './panel-motion.mjs';
-import { createWorkspace } from './state.mjs';
+import { claimWorkspace } from './startup.mjs';
 import { HomeView } from './home.mjs';
 import { FilesView } from './files.mjs';
 import { clearedSearch, filesQuery } from './files2-controller.mjs';
@@ -8,29 +8,26 @@ import { SharesView } from './shares.mjs';
 import { createWorkspaceAirdrop, WorkspaceAirdropPanel } from './airdrop.mjs';
 import { uploadRole, publicUploadNodes } from './transfer-state.mjs';
 import { SettingsView } from './settings.mjs';
-import { installWorkspaceTransfers, TransferView } from './transfer.mjs';
+import { TransferView } from './transfer.mjs';
 
 // Only one application owns the actual document markup and every retained section.
 const root = document.getElementById('workspace-entry');
 if (!(root instanceof HTMLElement)) throw new Error('WORKSPACE_ROOT_UNAVAILABLE');
-const win = /** @type {Window & {Vue?:import('./state.mjs').NativeVue,AirdropPanel?:object,KVaultInitialAdmission?:Promise<unknown>}} */ (window);
+const win = /** @type {Window & {Vue?:import('./state.mjs').NativeVue,AirdropPanel?:object}} */ (window);
 if (!win.Vue) throw new Error('VUE_UNAVAILABLE');
-const {createApp,ref,watch,computed,watchSyncEffect,nextTick,onBeforeUnmount} = win.Vue;
-const workspace = createWorkspace(win.Vue,win);
-// Declare the section host before even a cold bookmark can restore a transfer.
-installWorkspaceTransfers(workspace).bindSection(true);
+const {createApp,reactive,ref,watch,computed,watchSyncEffect,nextTick,onBeforeUnmount} = win.Vue;
 const app = createApp({
   components:{HomeView,FilesView,SharesView,TransferView,SettingsView,WorkspaceAirdropPanel},
   setup() {
-    const w = workspace, query = ref(''), account = ref(/** @type {HTMLDetailsElement|null} */ (null));
-    // Match the breakpoint where the single navigation strip becomes a bottom dock.
-    const narrow = win.matchMedia('(max-width:959px)');
-    const compact = ref(narrow.matches);
-    const syncWidth = () => { compact.value = narrow.matches; account.value?.removeAttribute('open'); };
-    narrow.addEventListener('change',syncWidth);
-    onBeforeUnmount(()=>narrow.removeEventListener('change',syncWidth));
+    const {w,compact,summary,shelf}=claimWorkspace();
+    const query = ref(''), account = ref(/** @type {HTMLDetailsElement|null} */ (null));
+    watch(()=>compact.value,()=>account.value?.removeAttribute('open'),{flush:'sync'});
     const admin = computed(() => w.auth.status === 'admin');
     const admitted = computed(() => ['admin','guest','open'].includes(w.auth.status));
+    // Retain visited sections for this session only.
+    const visited=reactive(new Set());
+    watch(()=>w.auth.epoch,()=>visited.clear(),{flush:'sync'});
+    watchSyncEffect(()=>{if(admitted.value)visited.add(w.route.section);});
     const airdrop=createWorkspaceAirdrop(w,win,()=>{
       if (win.AirdropPanel) app.component('airdrop-panel',win.AirdropPanel);
     });
@@ -143,12 +140,9 @@ const app = createApp({
       }
     });
     watchSyncEffect(() => { root.dataset.authState = w.auth.status; root.dataset.section = w.route.section; });
-    return {w,compact,admin,admitted,transferMember,mayUpload,rootUpload,airdrop,query,activeSearch,account,searchFiles,go,current};
+    return {w,compact,admin,admitted,visited,summary,shelf,transferMember,mayUpload,rootUpload,airdrop,query,activeSearch,account,searchFiles,go,current};
   },
 });
 /** @type {Window & {KVaultControls?:{installVue:(app:any)=>void}}} */ (window).KVaultControls?.installVue(app);
 app.mount(root);
 root.setAttribute('data-workspace-ready','');
-const first = win.KVaultInitialAdmission;
-delete win.KVaultInitialAdmission;
-void workspace.verify(first);

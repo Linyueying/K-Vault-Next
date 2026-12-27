@@ -637,7 +637,8 @@ test('the shipped Vue compiler compiles the native panel without a legacy templa
     get children(){return [{getAttribute:()=>/foo="([\s\S]*?)"/.exec(this._html)?.[1]||''}];}};
   const sandbox={console,document:{createElement:()=>decoder}};sandbox.window=sandbox;sandbox.globalThis=sandbox;
   vm.runInNewContext(fs.readFileSync(new URL('../assets/vendor/vue.global.prod.min.js',import.meta.url),'utf8'),sandbox);
-  for(const component of [TransferPanel,TransferView,TransferView.components.TransferHistory]){
+  for(const component of [TransferPanel,TransferView,TransferView.components.TransferHistory,
+    TransferPanel.components.TransferContent,TransferView.components.TransferContent]){
     const issues=[],render=sandbox.Vue.compile(component.template,{onError:e=>issues.push(e),onWarn:e=>issues.push(e)});
     assert.deepEqual(issues,[]);assert.equal(typeof render,'function');
   }

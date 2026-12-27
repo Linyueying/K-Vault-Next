@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
-import { createFilesBrowser, fileHref, filesQuery, clearedSearch, filesState, isFolderPath } from '../assets/js/native-workspace/files2-controller.mjs';
+import { createFilesBrowser, fileHref, filesQuery, clearedSearch, filesState, isFolderPath, prepareFilesBrowser, takeFilesBrowser } from '../assets/js/native-workspace/files2-controller.mjs';
 import { FilesView } from '../assets/js/native-workspace/files.mjs';
 import { onRequest as manage } from '../functions/api/manage/_middleware.js';
 import { onRequest as listHandler } from '../functions/api/manage/list.js';
@@ -178,6 +178,24 @@ test('switching folders, revoking admission or rechecking identity stops sparse 
   assert.deepEqual(state,filesState()); assert.equal(requests.length,6);
 });
 
+test('the first Files read expires before mount on an identity or route change', async () => {
+  const sandbox={};
+  runInNewContext(readFileSync(new URL('../assets/vendor/vue.runtime.global.prod.js',import.meta.url),'utf8'),sandbox);
+  const {Vue}=sandbox;
+  for (const leave of [ws=>ws.auth.epoch++,ws=>ws.route.section='settings']) {
+    const {ws,requests}=harness();
+    ws.auth=Vue.reactive(ws.auth);ws.route=Vue.reactive(ws.route);
+    prepareFilesBrowser(ws,Vue);
+    assert.equal(requests.length,2);
+    leave(ws);
+    assert.ok(requests.every(req=>req.init.signal.aborted));
+    requests[0].reply(tree); requests[1].reply(page([row])); await tick();
+    const {state,io}=takeFilesBrowser(ws,Vue);
+    assert.deepEqual(state,filesState());
+    io.dispose();
+  }
+});
+
 test('bad payloads are not treated as a successful empty search', async () => {
   for (const data of [{}, {keys:[]},page([{name:'..',metadata:{}}]),page(['oops']),page([], 'wrong-source'),page(Array(201).fill(row))]) {
     const {io,state,requests} = harness({...home(),category:'image'}); const task=io.sync(); requests[0].reply(data); await task;
@@ -191,16 +209,27 @@ test('real Pages handlers and migrated in-memory D1: nested paths, category acro
   const insert = env._db.prepare(`INSERT INTO files(id, kv_key, file_name, file_size, file_type, folder_path, uploaded_at, is_folder, storage)
     VALUES(?,?,?,42,'document',?,1800000000000,0,'r2')`);
   insert.run('01','k1','猫.JPG','相册/一月'); insert.run('02','k2','猫.txt','资料'); insert.run('03','k3','海边.jpg','相册/二月');
+  env._db.prepare("INSERT INTO files(id,kv_key,file_name,folder_path,uploaded_at,is_folder,storage) VALUES('04','folder:constructor/空','空','constructor/空',1,1,'folder')").run();
+  const batch=env.DB.batch;
+  let treeBatches=0;
+  env.DB.batch=statements=>{
+    if(statements.length===2)treeBatches++;
+    return batch(statements);
+  };
   const requests = [];
-  const ws={route:home(),auth:{status:'admin',epoch:1},verifiedFetch:async path => {
+  const ws={route:home(),auth:{status:'admin',epoch:1},verifiedFetch:async (path,init) => {
     const url=new URL(path,'https://kv.test'); requests.push(url);
-    const request=new Request(url,{headers:{Authorization:'Basic '+btoa(`${env.BASIC_USER}:${env.BASIC_PASS}`)}});
+    assert.equal(init.headers['X-KVault-List'],'workspace');
+    const request=new Request(url,{headers:{...init.headers,Authorization:'Basic '+btoa(`${env.BASIC_USER}:${env.BASIC_PASS}`)}});
     const ctx={env,request}; ctx.next=()=>url.pathname.endsWith('/folders') ? foldersHandler(ctx) : listHandler(ctx);
     return manage[1](ctx);
   }};
   const state=filesState(); const io=createFilesBrowser(ws,state); await io.sync();
   assert.deepEqual(state.rows,[]); assert.equal(state.listError,''); assert.equal(state.folderError,''); assert.equal(io.mayUpload(),true);
   assert.ok(state.folders.some(f=>f.path==='相册/一月' && f.parent==='相册'));
+  assert.ok(state.folders.some(f=>f.path==='constructor' && f.count===0));
+  assert.ok(state.folders.some(f=>f.path==='constructor/空' && f.count===0));
+  assert.equal(treeBatches,1,'grouped counts and empty-folder markers share one D1 trip');
   ws.route.path='相册/一月'; await io.sync(); assert.deepEqual(state.rows.map(r=>r.metadata.fileName),['猫.JPG']);
   ws.route.category='image'; await io.sync(); assert.deepEqual(state.rows.map(r=>r.metadata.fileName),['猫.JPG','海边.jpg']);
   ws.route={...home(),q:'猫',scope:'all'}; await io.sync(); assert.deepEqual(state.rows.map(r=>r.metadata.fileName),['猫.JPG','猫.txt']);
@@ -215,6 +244,10 @@ test('real Pages handlers and migrated in-memory D1: nested paths, category acro
   ws.route={...home(),q:'匹配',scope:'all'}; await io.sync();
   assert.equal(requests.length-start,2); assert.equal(state.rows.length,15); assert.match(state.after,/^d:/);
   await io.next(); assert.equal(requests.length-start,3); assert.equal(state.rows.length,16); assert.equal(state.after,null);
+  env.DB.batch=async statements=>[ (await batch(statements))[0], {success:false,results:[]} ];
+  const unavailable=await ws.verifiedFetch('/api/manage/folders',{headers:{'X-KVault-List':'workspace'}});
+  assert.equal(unavailable.status,503,'incomplete markers cannot authorize a partial tree');
+  assert.match(unavailable.headers.get('cache-control'),/^no-store/);
 });
 
 test('vendored Vue render: native component routes, private actions, preview reuse, scoped upload and expiry', async t => {
