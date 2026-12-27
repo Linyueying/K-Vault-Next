@@ -166,6 +166,106 @@ test('only admins get two shared slots for files and URLs regardless of legacy p
 const telegramNode={id:'telegram',label:'Telegram',maxBytes:2*1024**3,directThreshold:20*1024**2,
   supportsChunkUpload:true,streamDirect:true};
 
+// Drive the real queue and XHR callbacks with a virtual link. Advancing to the
+// next event also lets us check for stalls without wall-clock timing assertions.
+test('Telegram sustained batches hide slow replies with bounded, single-body dispatch',async t=>{
+  const start=1_800_000_000_000, size=256*1024, count=32;
+  t.mock.timers.enable({apis:['Date'],now:start});
+  const pending=[];
+  let bodies=0,active=0,peak=0;
+  const f=rig({options:[telegramNode],write(xhr){
+    ++bodies;
+    peak=Math.max(peak,++active);
+    pending.push({at:Date.now()+100,run(){
+      --bodies;
+      xhr.upload.onload({lengthComputable:true,loaded:size,total:size});
+    }},{at:Date.now()+3100,run(){
+      --active;
+      xhr.reply([{src:'/file/'+xhr.body.name,size}]);
+    }});
+  }});
+  await f.tx.drop(Array.from({length:count},(_,i)=>new File([new Uint8Array(size)],'photo-'+i)),'album');
+  let firstRowReads=0;
+  f.tx.state.tasks=new Proxy(f.tx.state.tasks,{get(rows,key){
+    if(key==='0')firstRowReads++;
+    return rows[key];
+  }});
+  for(let i=0;i<2*count;i++){
+    await new Promise(setImmediate);
+    assert.ok(bodies<=1,'only one browser request body may be sending');
+    const next=pending.sort((a,b)=>a.at-b.at).shift();
+    assert.ok(next,'batch stalled');
+    t.mock.timers.tick(next.at-Date.now());
+    next.run();
+  }
+  await f.tx.idle();
+  t.diagnostic('32 × 256 KiB, 100 ms body + 3000 ms reply: '+(Date.now()-start)+' ms, peak '+peak);
+  assert.equal(f.xhrs.length,count);
+  assert.equal(new Set(f.receipts.map(r=>r.name)).size,count);
+  assert.ok(f.tx.state.tasks.every(row=>row.status==='done'));
+  assert.ok(peak>2 && peak<=6);
+  assert.ok(firstRowReads<10,'scheduling should move past completed rows, reads: '+firstRowReads);
+});
+
+test('Telegram retries only a proven admin direct refusal after cooldown and cancellation wins',async t=>{
+  t.mock.timers.enable({apis:['Date','setTimeout'],now:1_800_000_000_000});
+  for(const cancel of [false,true]){
+    const f=rig({options:[telegramNode]});
+    const records=retryRecord(f,{id:'unrelated-1234'});
+    const file=new File(['text'],'file.txt');
+    await f.tx.drop([file],'docs');
+    await new Promise(setImmediate);
+    const [first]=f.xhrs,[row]=f.tx.state.tasks;
+    first.upload.onload({lengthComputable:true,loaded:4,total:4});
+    first.getResponseHeader=()=> '2';
+    first.reply({code:'TG_RATE_LIMITED',retryable:true,retryAfter:2,directRejected:true},429);
+    await new Promise(setImmediate);
+    assert.equal(row.status,'running');
+    assert.equal(row.bytes,0);
+    assert.match(row.detail,/频道/);
+    assert.equal(records.map.get(row.id).outcomeUnknown,true,'the in-flight record stays fenced');
+    if(cancel)assert.equal(await f.tx.cancel(row),true);
+    t.mock.timers.tick(1999);
+    await new Promise(setImmediate);
+    assert.equal(f.xhrs.length,1);
+    t.mock.timers.tick(1);
+    await new Promise(setImmediate);
+    if(!cancel){
+      assert.equal(f.xhrs[1].body,file);
+      f.xhrs[1].reply([{src:'/file/saved',size:4}]);
+    }
+    await f.tx.idle();
+    assert.equal(f.xhrs.length,cancel?1:2);
+    assert.equal(row.status,cancel?'cancelled':'done');
+    assert.equal(f.receipts.length,cancel?0:1);
+    assert.equal(records.access.filter(k=>k==='lock').length,1);
+    assert.equal(records.map.get(row.id).outcomeUnknown,false);
+  }
+});
+
+test('Telegram stops on conflicting retry evidence and bounds consecutive FloodWait retries',async t=>{
+  t.mock.timers.enable({apis:['Date','setTimeout'],now:1_800_000_000_000});
+  const refused={code:'TG_RATE_LIMITED',retryable:true,retryAfter:4,directRejected:true};
+  for(const [body,header,attempts] of [[refused,'5',1],[{...refused,result:{src:'/file/conflict'}},'4',1],
+    [{...refused,retryAfter:301},'301',1],[refused,'4',3]]){
+    const f=rig({options:[telegramNode]});
+    await f.tx.drop([new File(['x'],'refused.txt')],'docs');
+    for(let i=0;i<attempts;i++){
+      await new Promise(setImmediate);
+      const xhr=f.xhrs[i];
+      xhr.getResponseHeader=()=>header;
+      xhr.reply(body,429);
+      await new Promise(setImmediate);
+      t.mock.timers.tick(4000);
+    }
+    await new Promise(setImmediate);
+    assert.equal(f.xhrs.length,attempts);
+    assert.equal(f.tx.state.tasks[0].status,'failed');
+    assert.deepEqual(f.receipts,[]);
+    await f.tx.idle();
+  }
+});
+
 test('Telegram direct files overlap only the reply, keep independent receipts and never replay a lost response',async t=>{
   const digest=t.mock.method(crypto.subtle,'digest');
   const f=rig({options:[telegramNode]});

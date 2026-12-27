@@ -219,15 +219,17 @@ export async function recordTelegramCooldown(env, chatId, retryAfterSec) {
  * 标准的 429 频控响应（带 Retry-After 头；shared 时注明是共享频控）。
  * @param {unknown} retryAfterSec
  * @param {boolean} [shared]
+ * @param {boolean} [directRejected] 管理端直传已证实未写入，允许原文件在冷却结束后重试。
  * @returns {Response}
  */
-export function telegramRateLimitResponse(retryAfterSec, shared = false) {
+export function telegramRateLimitResponse(retryAfterSec, shared = false, directRejected = false) {
   const retryAfter = normalizeRetryAfter(retryAfterSec);
   return Response.json(/** @satisfies {import('./core-contracts.js').TelegramSendProblem} */ ({
     error: `Telegram 触发频控限流，将在 ${retryAfter} 秒后重试`,
     code: 'TG_RATE_LIMITED',
     retryable: true,
     retryAfter,
+    ...(directRejected ? { directRejected: true } : {}),
     ...(shared ? { cooldownSource: 'shared' } : {}),
   }), { status: 429, headers: { 'Retry-After': String(retryAfter) } });
 }

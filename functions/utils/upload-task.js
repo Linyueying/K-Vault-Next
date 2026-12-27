@@ -60,9 +60,10 @@ export function isTelegramSessionId(id) {
  * @param {any} env - Pages environment (needs the `img_url` KV binding and `DB`)
  * @param {string} id - Upload task id
  * @param {string|null} [telegramTicket] Local chunk reservation, for conflict reporting only
+ * @param {{chunkIndex:number,attempt:string|null,ownerId:string}|null} [pipeline] Local early part. A matching handoff is only a lookup hint.
  * @returns {Promise<UploadTask>}
  */
-export async function readUploadTask(env, id, telegramTicket = null) {
+export async function readUploadTask(env, id, telegramTicket = null, pipeline = null) {
   if (isStagedSessionId(id)) return stagedContract(env, id);
   if (isS3NativeId(id)) return env.img_url.get(s3NativeTaskKey(id), { type: 'json' });
   if (!isTelegramSessionId(id)) return env.img_url.get(`upload:${id}`, { type: 'json' });
@@ -74,6 +75,19 @@ export async function readUploadTask(env, id, telegramTicket = null) {
         AND p.chunk_index=s.next_index AND p.ticket=? AND p.sending=0
     ) AS reserved FROM telegram_upload_sessions s WHERE s.upload_id=?`).bind(telegramTicket, id).first();
     return row ? { ...JSON.parse(row.contract), expiresAt: row.expires_at, hadTelegramReservation: row.reserved === 1 } : null;
+  }
+  if (pipeline?.attempt) {
+    // The preceding receipt may already be durable by the time the new body
+    // reaches Pages. Read its offer in this snapshot, never a different task's
+    // ticket. A missing offer still takes the bounded polling path.
+    const row = await env.DB.prepare(`SELECT s.contract,s.expires_at,p.chunk_index,p.ticket,p.sha256,p.until_ms,p.next_start_ms
+      FROM telegram_upload_sessions s LEFT JOIN telegram_channel_permits p
+      ON p.chat_id=s.chat_id AND p.upload_id=s.upload_id AND s.owner_id=? AND s.remote=0
+        AND p.attempt=? AND p.chunk_index=s.next_index AND p.chunk_index=? AND p.sending=0 AND p.until_ms>?
+      WHERE s.upload_id=?`).bind(pipeline.ownerId, pipeline.attempt, pipeline.chunkIndex, Date.now(), id).first();
+    if (!row) return null;
+    const { contract, expires_at, ...handoff } = row;
+    return { ...JSON.parse(contract), expiresAt: expires_at, telegramHandoff: handoff.ticket ? handoff : null };
   }
   const row = await env.DB.prepare('SELECT contract,expires_at FROM telegram_upload_sessions WHERE upload_id=?').bind(id).first();
   return row ? { ...JSON.parse(row.contract), expiresAt: row.expires_at } : null;

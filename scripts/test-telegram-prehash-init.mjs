@@ -74,6 +74,24 @@ function setup({ read, chunkSize = planned, mode = 'telegram', resume = false, p
 
 const firstPermit = { chunkIndex: 0, ticket: 'init-ticket', validForMs: 15000 };
 
+test('Telegram counts a paced first permit wait from receipt, not init dispatch',async t=>{
+  t.mock.timers.enable({apis:['Date','setTimeout'],now:1_800_000_000_000});
+  const r=setup({plan:{resumed:false,firstPermit:{...firstPermit,waitMs:800}},
+    clock:{now:()=>Date.now()},expectedFirstTicket:firstPermit.ticket,handoff:true});
+  const work=r.start();
+  await flush();
+  assert.equal(r.events[0].payload.pacedFirstPermit,true);
+  t.mock.timers.tick(1100);
+  r.init.resolve();
+  await flush();
+  t.mock.timers.tick(799);
+  await flush();
+  assert.deepEqual(r.events.map(e=>e.phase),['init','hash','hash']);
+  t.mock.timers.tick(1);
+  await work;
+  assert.deepEqual(r.events.map(e=>e.phase),['init','hash','hash','send','send','complete']);
+});
+
 test('Telegram overlaps both digests with init and skips the second prepare on handoff', async () => {
   const r = setup({ plan: { resumed: false, firstPermit }, expectedFirstTicket: firstPermit.ticket, handoff: true });
   const work = r.start();
