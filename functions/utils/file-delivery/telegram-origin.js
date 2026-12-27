@@ -137,7 +137,8 @@ function readMemoryPath(cacheId, context) {
   const cached = tgFilePathCache.get(cacheId);
   if (cached) {
     if (cached.expiresAt > Date.now()) {
-      // A speculative getFile can receive a rate limit before the foreground asks for that part.
+      // A foreground or speculative chunk lookup may already have received
+      // a Retry-After for this exact scoped ID. Never persist it to L2.
       if (!cached.path) return { ok: false, status: 429, upstreamStatus: 429,
         retryAfter: Math.max(1, Math.ceil((cached.expiresAt - Date.now()) / 1000)), error: 'Telegram getFile rate limited' };
       if (context) context.__kvTgPathSource = 'memory';
@@ -200,9 +201,10 @@ export async function resolveTelegramFilePathDetailed(env, fileId, context = nul
   }
 
   // ---- L3：Bot API（唯一可能跨洋的一跳） ----
+  const cacheRateLimit = Boolean(options?.prefetch || options?.cacheRateLimit);
   function startLookup(firstAttempt) {
     const prefetch = Boolean(options?.prefetch);
-    const flight = { prefetch, cacheRateLimit: prefetch };
+    const flight = { prefetch, cacheRateLimit };
     // Never re-read a just-deleted, eventually consistent KV/edge entry. The
     // flight owns eviction, overlaps it with getFile and orders fills after it.
     const eviction = failedPath && firstAttempt === 1
@@ -226,13 +228,14 @@ export async function resolveTelegramFilePathDetailed(env, fileId, context = nul
       error: 'Telegram path prefetch paused' };
   }
   if (!flight) flight = startLookup(1);
-  if (options?.prefetch) flight.cacheRateLimit = true;
+  if (cacheRateLimit) flight.cacheRateLimit = true;
   let res = await flight.lookup;
   // A speculative flight gets one attempt. A Range that joined it still has
   // two retries on transient errors, shared with other foreground waiters.
   if (flight.prefetch && !options?.prefetch && !res.ok && res.phase !== 'budget' && !res.subrequestLimit &&
       (res.status === 408 || res.status >= 500)) {
     flight = tgFilePathInFlight.get(cacheId) || startLookup(2);
+    if (cacheRateLimit) flight.cacheRateLimit = true;
     res = await flight.lookup;
   }
   if (!res?.ok || !res.path) {

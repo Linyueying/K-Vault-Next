@@ -41,6 +41,31 @@ Cloudflare Workers Free 每次调用允许 50 个外部子请求。Cache API 与
 
 这组测试的首字节时间相近，收益集中在暂存阶段。浏览器进程内存采样随运行环境变化，不能用应用层缓冲区大小代替。另用同一回环源测试了 2 GiB 文件，专用写入器完成 115 个 Range，零重试，落盘散列与下文 2 GiB 参考值一致。390 像素窄屏模拟 4 GB 内存时，256 MiB + 37 B 文件经原接口保存并通过散列校验。公网、真实 Telegram 和移动设备仍需单独验证。
 
+## 批量下载对照
+
+在同一台 Linux 桌面上，用 Chromium 156.0.8078.79 点击实际分享页的「下载全部」，交替运行 `7808266` 和新版下载引擎各三次。下表是从进入调度器到整批交付完成的中位数。每份浏览器落盘文件另行校验 SHA-256。模拟源运行在本机回环地址，HEAD 延迟 35 ms，完整 18 MiB 分片延迟 215 ms，尾片延迟 55 ms。实际公网速度还受 Telegram、网络和设备影响。
+
+| 同一批文件 | 每轮 HEAD / Range | 峰值请求数 | 原版 | 新版 | 耗时下降 |
+| --- | --- | --- | --- | --- | --- |
+| Blob，6 份各 21 MiB + 37 B | 6 / 12 | 3 | 1.758 s | 1.143 s | 35% |
+| OPFS，2 份各 256 MiB + 37 B | 2 / 30 | 2 | 9.733 s | 7.982 s | 18% |
+
+每轮均按选择顺序交付，所有散列匹配，无重复 Range。新版两组分别提前发出 5 和 3 次 Range。6 份 Blob 在批次结果中保留的引用合计从 126 MiB + 222 B 降至 0 B。这个数字只统计结果对象持有的文件大小，浏览器仍需为下载和对象 URL 分配存储。390 像素窄屏、模拟 4 GB 内存时，第一组在 32 MiB 窗口内仅提前 HEAD，6 份文件也通过校验。
+
+用下列命令复测。省略 `KVAULT_BATCH_BASELINE` 时脚本只测试当前引擎一次。需要已安装的项目开发依赖和 Chromium，必要时设置 `CHROME_PATH`。
+
+```sh
+baseline=$(mktemp)
+git show 7808266:assets/js/download-engine.js > "$baseline"
+KVAULT_BATCH_BASELINE="$baseline" node scripts/verify/telegram-batch-download.mjs
+KVAULT_BATCH_BASELINE="$baseline" node scripts/verify/telegram-batch-download.mjs --opfs
+node scripts/verify/telegram-batch-download.mjs --narrow
+```
+
+可从 `outcomes[].details.metrics.overlappedRanges` 查看该项在前台交接前派发的分片数，缺省为 0。桌面 OPFS 如有强 ETag 且写入跟得上，首片成功即可开启第二路。低内存设备仍先观察 4 片。断网事件会中断在途 Telegram 请求，联网后保留已验证的分片与可恢复写入。
+
+在单个 Worker 实例内，同一作用域同一分片的 `getFile` 如收到 429，后续请求可直接得到剩余冷却时间。其他分片的前台读取仍可继续。客户端断开时，支持请求取消信号的运行时会停止该次文件 GET 和重试，保留其他读者共用的路径查询。响应头发出前识别到的客户端取消以内部状态 499 结束。
+
 ## 单文件流式下载（实验）
 
 **默认关闭。** 管理后台 → 设置 → 存储与传输 → 实验下载，启用「开放实时下载选项」，点击「检查更改」并「确认保存」。保存后，符合条件的 Telegram 单文件直链下载页会多一个「流式下载（实验）」按钮；普通下载按钮、批量下载、分享权限和其他存储的交付方式不变。只在确认过下面验收项的环境试用。关闭同一开关即可撤回新任务，不会主动中断已开始的附件。

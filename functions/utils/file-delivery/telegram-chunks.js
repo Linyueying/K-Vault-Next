@@ -80,14 +80,21 @@ async function openTelegramChunkSlice(
   }
 
   const multiChunk = options.multiChunk;
+  const signal = context.request.signal;
+  const cancelled = { ok: false, status: 499, phase: 'cancelled', error: 'Download cancelled' };
+  if (signal?.aborted) return cancelled;
   const pathCacheOpts = {
     ...(multiChunk ? TG_CHUNK_STREAM_PATH_OPTS : TG_CHUNK_PATH_CACHE_OPTS),
+    cacheRateLimit: true,
     budget,
   };
 
+  // getFile may have other waiters. Only the byte fetch belongs to this
+  // request, so leave shared path resolution alive when a reader disconnects.
   const pathStarted = Date.now();
   const resolved = await resolveTelegramFilePathDetailed(env, item.fileId, context, pathCacheOpts);
   context.__kvTgPathMs = Date.now() - pathStarted;
+  if (signal?.aborted) return cancelled;
   if (!resolved.ok) return { ...resolved, phase: 'getFile' };
   let filePath = resolved.path;
 
@@ -96,26 +103,18 @@ async function openTelegramChunkSlice(
   let useRange = !budget.rangeUnsupported && env.TG_FILE_RANGE === '1' &&
     (reqStart > 0 || needBytes < item.chunkSize);
   const doFetch = async (targetPath) => {
-    const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-    let timer = null;
-    if (ctrl) {
-      timer = setTimeout(() => {
-        try { ctrl.abort(); } catch {}
-      }, HEADER_TIMEOUT_MS);
-    }
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), HEADER_TIMEOUT_MS);
     try {
-      const resp = await fetch(buildTelegramFileUrl(env, targetPath), {
+      return await fetch(buildTelegramFileUrl(env, targetPath), {
         method: 'GET',
         redirect: 'manual',
         headers: { 'Accept-Encoding': 'identity', ...(useRange ? { Range: `bytes=${reqStart}-${reqEnd}` } : {}) },
         cf: { cacheTtl: 0, cacheEverything: false },
-        ...(ctrl ? { signal: ctrl.signal } : {}),
+        signal: signal ? AbortSignal.any([signal, ctrl.signal]) : ctrl.signal,
       });
-      if (timer !== null) clearTimeout(timer);
-      return resp;
-    } catch (err) {
-      if (timer !== null) clearTimeout(timer);
-      throw err;
+    } finally {
+      clearTimeout(timer);
     }
   };
 
@@ -130,6 +129,7 @@ async function openTelegramChunkSlice(
   });
 
   while (true) {
+    if (signal?.aborted) return cancelled;
     if (!budget.take()) return telegramDownloadBudgetError();
     let detail = 'upstream connection failed';
     try {
@@ -138,6 +138,10 @@ async function openTelegramChunkSlice(
       if (isTelegramSubrequestLimit(error)) return telegramDownloadBudgetError(true);
       if (error?.name === 'AbortError') detail = 'upstream header timeout';
       resp = null;
+    }
+    if (signal?.aborted) {
+      resp?.body?.cancel().catch(() => {});
+      return cancelled;
     }
 
     const status = resp?.status || 0;
@@ -158,6 +162,7 @@ async function openTelegramChunkSlice(
 
     const retryAfter = parseTelegramDownloadRetryAfter(resp?.headers.get('Retry-After'));
     await resp?.body?.cancel().catch(() => {});
+    if (signal?.aborted) return cancelled;
     if (status === 429) return failed(429, status, 'rate limited', retryAfter);
 
     if (useRange && [200, 206, 400, 416, 501, 502].includes(status)) {
@@ -243,6 +248,7 @@ export async function handleChunkedTelegramFile(context, fileId, record, env) {
   let rangeStart = null;
   let rangeEnd = null;
   const failureResponse = (stage, failure, item, extraHeaders) => {
+    if (failure.phase === 'cancelled') return new Response(null, { status: failure.status });
     reportFailure(stage, failure, item);
     return errorResponse(`${failure.error} (ID: ${downloadId})`, failure.status, {
       'X-KVault-Download-Id': downloadId,

@@ -241,6 +241,60 @@ test('OPFS stages bounded ranges, streams the attachment, and removes the spool 
   assert.ok(spool.removed.length > 0);
 });
 
+test('desktop OPFS starts the second lane after one healthy slice, keeping the mobile ramp conservative', async () => {
+  for (const deviceMemory of [8, 4]) {
+    const spool = testSpool(), gate = Promise.withResolvers(), seen = [];
+    spool.globals.navigator.deviceMemory = deviceMemory;
+    const download = loadDownloader(async (_url, options) => {
+      const range = options.headers.Range;
+      if (range) {
+        seen.push(range);
+        if (seen.length > 1) await gate.promise;
+      }
+      const response = range ? segmentResponse(range, 24) : telegramHead(24);
+      response.headers.set('ETag', '"spool"');
+      return response;
+    }, spool.globals);
+    const job = download('https://vault.test/file/sample', { maxBlobBytes: 4 });
+    await new Promise(setImmediate);
+    const initial = seen.slice();
+    gate.resolve();
+    await job.promise;
+    assert.deepEqual(initial, deviceMemory > 4 ? ['bytes=0-3','bytes=4-7','bytes=8-11'] : ['bytes=0-3','bytes=4-7']);
+    assert.equal(seen.length, 6);
+    assert.deepEqual([...new Uint8Array(await spool.getSaved())], Array.from({ length: 24 }, (_, i) => i));
+  }
+});
+
+test('going offline releases stalled Telegram headers, resumes once and cancels a late body', async () => {
+  const window = Object.assign(new EventTarget(), { location: new URL('https://vault.test/') });
+  const navigator = { onLine: true }, pending = Promise.withResolvers(), states = [], signals = [];
+  let discarded = false;
+  const download = loadDownloader(async (_url, options) => {
+    if (options.method === 'HEAD') return telegramHead(4);
+    signals.push(options.signal);
+    return signals.length === 1 ? pending.promise : segmentResponse(options.headers.Range, 4);
+  }, { window, navigator });
+  const job = download('/file/slow', { autoSave: false, requireTelegramChunks: true,
+    onProgress: p => states.push(p.status) });
+  await new Promise(setImmediate);
+  navigator.onLine = false;
+  window.dispatchEvent(new Event('offline'));
+  await new Promise(setImmediate);
+  const offline = { calls: signals.length, aborted: signals[0].aborted, status: states.at(-1) };
+  navigator.onLine = true;
+  window.dispatchEvent(new Event('online'));
+  await new Promise(setImmediate);
+  const resumed = signals.length;
+  pending.resolve(new Response(new ReadableStream({ cancel() { discarded = true; } }), { status: 503 }));
+  const result = await job.promise;
+  assert.deepEqual(offline, { calls: 1, aborted: true, status: 'offline' });
+  assert.equal(resumed, 2);
+  assert.equal(result.metrics.retries, 0);
+  assert.equal(discarded, true);
+  assert.deepEqual([...new Uint8Array(await result.blob.arrayBuffer())], [0,1,2,3]);
+});
+
 function spoolTestStream(bytes, byteMode) {
   return new ReadableStream({
     ...(byteMode ? { type: 'bytes' } : {}),
@@ -817,6 +871,68 @@ test('a Telegram 429 suppresses subsequent speculative getFile calls without den
   assert.equal(await resolve('limited', false), null);
   assert.equal(await resolve('other', false), 'valid.bin');
   assert.deepEqual(paths, ['limited', 'other']);
+});
+
+test('repeated chunk readers respect the same scoped getFile cooldown without blocking unrelated parts', async t => {
+  clearTgFilePathMemoryCache();
+  t.after(clearTgFilePathMemoryCache);
+  const paths = [];
+  t.mock.method(console, 'warn', () => {});
+  t.mock.method(globalThis, 'fetch', async url => {
+    const id = new URL(url).searchParams.get('file_id');
+    if (!id) return new Response(Uint8Array.of(1, 2, 3, 4));
+    paths.push(id);
+    if (id === 'sample-0') return Response.json({ parameters: { retry_after: 30 } }, { status: 429 });
+    return Response.json({ ok: true, result: { file_path: id } });
+  });
+  for (const range of ['bytes=0-3', 'bytes=1-3']) {
+    const response = await fileRequest({ Range: range });
+    assert.equal(response.status, 429);
+    assert.ok(Number(response.headers.get('Retry-After')) > 0);
+  }
+  const other = await fileRequest({ Range: 'bytes=4-7' });
+  assert.equal(other.status, 206);
+  await other.arrayBuffer();
+  assert.deepEqual(paths, ['sample-0', 'sample-1']);
+});
+
+test('aborting a chunk stops its origin GET and retries, without cancelling a shared path lookup', async t => {
+  clearTgFilePathMemoryCache();
+  t.after(clearTgFilePathMemoryCache);
+  const lookup = Promise.withResolvers(), pending = Promise.withResolvers();
+  let paths = 0, bodies = 0, originSignal;
+  t.mock.method(console, 'warn', () => {});
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    if (new URL(url).pathname.endsWith('/getFile')) {
+      paths++;
+      await lookup.promise;
+      return Response.json({ ok: true, result: { file_path: 'chunk.bin' } });
+    }
+    if (++bodies === 1) return new Response(Uint8Array.of(1,2,3,4));
+    originSignal = options.signal;
+    await pending.promise;
+    return new Response(null, { status: 503 });
+  });
+  const read = signal => handleTelegramFile({
+    request: new Request('https://vault.test/file/x', { signal, headers: { Range: 'bytes=0-3' } }),
+    env: { TG_BOT_TOKEN: '12345:TEST' },
+  }, 'x', { metadata: { telegramChunked: true, fileSize: 4,
+    telegramChunks: [{ i: 0, fileId: 'shared-path', size: 4 }] } });
+  const previous = new AbortController(), current = new AbortController();
+  const first = read(previous.signal), second = read();
+  previous.abort();
+  lookup.resolve();
+  await new Promise(setImmediate);
+  const third = read(current.signal);
+  await new Promise(setImmediate);
+  current.abort();
+  const stopped = originSignal?.aborted;
+  pending.resolve();
+  const replies = await Promise.all([first, second, third]);
+  assert.deepEqual(replies.map(r => r.status), [499, 206, 499]);
+  assert.equal(stopped, true);
+  assert.deepEqual({ paths, bodies }, { paths: 1, bodies: 2 });
+  assert.equal((await replies[1].arrayBuffer()).byteLength, 4);
 });
 
 test('wide requests are rejected before Telegram and the suggested range remains downloadable', async t => {
