@@ -2640,6 +2640,16 @@ test('browser: download queue shows live speed and ETA only while receiving byte
       await page.setViewportSize({width,height:800});
       assert.ok(await card.evaluate(el=>el.scrollWidth<=el.clientWidth && document.documentElement.scrollWidth<=innerWidth));
     }
+    // Rounding to tenths of a GiB and whole percentages used to hide an
+    // entire 18 MiB boundary even while the engine reported fresh bytes.
+    await page.setViewportSize({width:320,height:800});
+    await page.evaluate(()=>window.reportDownload({total:2*1024**3,loaded:1025*1024**2,percent:50}));
+    await card.getByText('已下载 1.001 GiB / 2.000 GiB',{exact:true}).waitFor();
+    assert.equal(await bar.evaluate(el=>el.value),50.04);
+    await page.evaluate(()=>window.reportDownload({total:2*1024**3,loaded:1026*1024**2,percent:50}));
+    await card.getByText('已下载 1.002 GiB / 2.000 GiB',{exact:true}).waitFor();
+    assert.equal(await bar.evaluate(el=>el.value),50.09);
+    assert.ok(await card.evaluate(el=>el.scrollWidth<=el.clientWidth && document.documentElement.scrollWidth<=innerWidth));
     await card.getByRole('button',{name:'暂停'}).click();
     await card.getByText('已暂停',{exact:true}).waitFor();
     assert.doesNotMatch(await card.innerText(),/MiB\/s|剩余约/);

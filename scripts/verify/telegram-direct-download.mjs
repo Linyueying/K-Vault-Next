@@ -18,9 +18,10 @@ import { findChrome, loadPlaywright } from './_playwright.mjs';
 const narrow = process.argv.includes('--narrow'), opfs = process.argv.includes('--opfs');
 const writer = process.argv.includes('--writer');
 const prefetch = process.argv.includes('--prefetch');
+const transfers = process.argv.includes('--transfers'), stall = process.argv.includes('--stall');
 assert.ok(!opfs || !writer, 'choose --opfs or --writer');
-const blockMs = process.argv.includes('--fast') ? 25 : 100;
-const MiB = 1024 ** 2, span = 18 * MiB, size = (opfs || writer ? 256 : 180) * MiB + 37;
+const blockMs = stall ? 200 : process.argv.includes('--fast') ? 25 : 100;
+const MiB = 1024 ** 2, span = 18 * MiB, size = (opfs || writer ? 256 : stall ? 72 : 180) * MiB + 37;
 const chunks = Array.from({ length: Math.ceil(size / span) }, (_, i) => ({
   i, size: Math.min(size - i * span, span), fileId: 'part-' + i,
 }));
@@ -29,7 +30,7 @@ const root = new URL('../../', import.meta.url);
 const current = await readFile(new URL('assets/js/download-engine.js', root));
 const basePath = process.argv.find(arg => arg.startsWith('--baseline='))?.slice('--baseline='.length);
 const baseline = basePath ? await readFile(basePath) : null;
-const mime = { css: 'text/css', js: 'text/javascript', woff2: 'font/woff2' };
+const mime = { css: 'text/css', js: 'text/javascript', mjs: 'text/javascript', woff2: 'font/woff2', svg: 'image/svg+xml' };
 const expected = createHash('sha256');
 for (const { i, size } of chunks) expected.update(Buffer.alloc(size, i + 1));
 const sha256 = expected.digest('hex');
@@ -47,6 +48,22 @@ async function measure(browser, version, engine) {
   async function serve(req, res) {
     const url = new URL(req.url, env.CUSTOM_BOT_API_URL), path = url.pathname;
     res.setHeader('Cache-Control', 'no-store');
+    if (transfers && path === '/') {
+      res.setHeader('Content-Type', 'text/html');
+      return res.end(await readFile(new URL('index.html', root)));
+    }
+    if (transfers && path.startsWith('/api/')) {
+      // Supply a local workspace and listing. All file requests still run the real handler.
+      const replies = {
+        '/api/auth/check': { authenticated: true, authRequired: true },
+        '/api/manage/folders': { success: true, folders: [] },
+        '/api/manage/list': { success: true, after: null, keys: [{ name: key, metadata: {
+          fileName: 'fixture.bin', folderPath: '', storageType: 'telegram', telegramChunked: true, fileSize: size,
+        } }] },
+      };
+      res.setHeader('Content-Type', 'application/json');
+      return res.end(JSON.stringify(replies[path] || {}));
+    }
     if (path.startsWith('/assets/')) {
       const data = path === '/assets/js/download-engine.js' ? engine :
         await readFile(new URL(path.slice(1), root)).catch(() => null);
@@ -57,13 +74,13 @@ async function measure(browser, version, engine) {
     // One cold getFile per part. Pace each independent origin body and respect TCP backpressure.
     if (path === '/botfixture/getFile') {
       stats.paths++;
-      await delay(120);
+      await delay(stall ? 1800 : 120);
       return res.end(JSON.stringify({ ok: true, result: { file_path: url.searchParams.get('file_id') } }));
     }
     if (path.startsWith('/file/botfixture/part-')) {
       const part = chunks[Number(path.split('-').pop())];
       stats.bodies++;
-      await delay(60);
+      await delay(stall ? 1000 : 60);
       res.writeHead(200, { 'Content-Length': part.size });
       const block = Buffer.alloc(MiB, part.i + 1);
       for (let pos = 0; pos < part.size; pos += MiB) {
@@ -109,7 +126,9 @@ async function measure(browser, version, engine) {
       Reflect.set(window, 'showSaveFilePicker', async () =>
         (await navigator.storage.getDirectory()).getFileHandle('picked.bin', { create: true }));
     });
-    await page.goto(env.CUSTOM_BOT_API_URL + route);
+    if (opfs && transfers) await page.addInitScript(() => Reflect.set(window, 'showSaveFilePicker', undefined));
+    await page.goto(env.CUSTOM_BOT_API_URL + (transfers ? '/?view=files' : route));
+    if (transfers) await page.locator('.nf-entry .nf-more').click({ timeout: 10000 });
     assert.equal(stats.paths + stats.bodies + stats.heads, 0);
     await page.evaluate(() => {
       const scope = /** @type {any} */ (window);
@@ -120,13 +139,35 @@ async function measure(browser, version, engine) {
         return result;
       };
     });
-    const button = page.locator(opfs ? '#download-browser-save:visible, #download-start:visible' : '#download-start').last();
+    const button = transfers ? page.getByRole('dialog').getByRole('button', { name: '下载', exact: true })
+      : page.locator(opfs ? '#download-browser-save:visible, #download-start:visible' : '#download-start').last();
     const start = performance.now();
-    const event = writer ? null : page.waitForEvent('download', { timeout: 90000 });
+    const event = writer ? null : page.waitForEvent('download', { timeout: 150000 });
     await button.click();
+    if (transfers) {
+      await page.locator('a[data-section="transfers"]').click();
+      const card = page.getByRole('list', { name: '下载与其他传输' }).getByRole('listitem');
+      await card.getByRole('progressbar').waitFor({ timeout: 10000 });
+      await card.evaluate(el => {
+        const times = [];
+        let last = '';
+        Reflect.set(window, 'progressTimes', times);
+        new MutationObserver(() => {
+          const amount = el.querySelector('.ntx-progress-amount span')?.textContent;
+          if (!amount || amount === last) return;
+          last = amount;
+          times.push(performance.now());
+        }).observe(el, { childList: true, characterData: true, subtree: true });
+      });
+    }
     const download = event ? { path: await (await event).path(), at: performance.now() } : null;
     const outcome = await (await page.waitForFunction(() => Reflect.get(window, 'outcome'), null, { timeout: 90000 })).jsonValue();
     const diskMs = Math.round((download?.at ?? performance.now()) - start);
+    if (transfers) {
+      const times = await page.evaluate(() => Reflect.get(window, 'progressTimes'));
+      assert.ok(times.length > 1);
+      stats.maxCardGapMs = Math.round(Math.max(...times.slice(1).map((t, i) => t - times[i])));
+    }
     await Promise.all(background);
     assert.deepEqual(errors, []);
     assert.equal(outcome.kind, 'saved');
@@ -167,8 +208,8 @@ async function measure(browser, version, engine) {
 const { chromium } = await loadPlaywright();
 const browser = await chromium.launch({ executablePath: findChrome(), headless: true });
 try {
-  console.log(JSON.stringify({ browser: browser.version(), opfs, writer, narrow, prefetch, size, blockMs, sha256 }));
-  for (let i = 0; i < (baseline ? 3 : 1); i++) {
+  console.log(JSON.stringify({ browser: browser.version(), opfs, writer, narrow, prefetch, transfers, stall, size, blockMs, sha256 }));
+  for (let i = 0; i < (baseline && !stall ? 3 : 1); i++) {
     if (baseline) await measure(browser, 'baseline', baseline);
     await measure(browser, 'current', current);
   }

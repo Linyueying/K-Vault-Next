@@ -92,7 +92,7 @@ async function openTelegramChunkSlice(
   }
 
   const multiChunk = options.multiChunk;
-  const signal = context.request.signal;
+  const signal = options.signal;
   const cancelled = { ok: false, status: 499, phase: 'cancelled', error: 'Download cancelled' };
   if (signal?.aborted) return cancelled;
   const pathCacheOpts = {
@@ -225,7 +225,7 @@ async function openTelegramChunkSlice(
  *   响应体，字节不经过 JS 堆；只有首尾需要裁切时才用 subarray 过滤（零拷贝视图）
  * - 开放式 Range 在单片末尾截断，返回真实区间的 206，客户端按 Content-Range 续传
  * - 单片 Range 请求走 L1 + Edge Cache (caches.default, 45min, 0 KV 写)
- * - Android 系统下载器的 HTTP 附件按需顺序读取有限个分片，首片在发头前打开。
+ * - Android 系统下载器的 HTTP 附件按序输出，首片在发头前打开，消费时只提前打开相邻一片。
  */
 export async function handleChunkedTelegramFile(context, fileId, record, env) {
   const { request } = context;
@@ -405,10 +405,21 @@ export async function handleChunkedTelegramFile(context, fileId, record, env) {
       },
     };
   }
-  const openOpts = { multiChunk: isMultiChunkPlan };
-  const openSlice = async (item, offset) => {
+  // Cancelling a response reader does not necessarily abort request.signal.
+  // Only byte GETs belong to this stream. Shared getFile lookups can finish.
+  const lifetime = isMultiChunkPlan ? new AbortController() : null;
+  const openOpts = { multiChunk: isMultiChunkPlan, signal: lifetime && request.signal
+    ? AbortSignal.any([lifetime.signal, request.signal]) : lifetime?.signal || request.signal };
+  const openSlice = async (item, offset, prime = false) => {
     try {
-      return await openTelegramChunkSlice(env, context, item, offset, openOpts, item.budget);
+      const opened = await openTelegramChunkSlice(env, context, item, offset, openOpts, item.budget);
+      if (!prime || !opened.ok) return opened;
+      // Some origins send headers well before the first byte. Read exactly
+      // once and let upstream backpressure hold the rest until handoff.
+      const reader = opened.response.body.getReader();
+      const firstRead = reader.read();
+      firstRead.catch(() => {}); // Observed by pull(), possibly after an earlier part retries.
+      return { ...opened, reader, firstRead };
     } catch (error) {
       if (isTelegramSubrequestLimit(error)) return telegramDownloadBudgetError(true);
       return { ok: false, status: 503, retryAfter: 2, phase: 'open', error: 'Telegram chunk open failed' };
@@ -458,14 +469,13 @@ export async function handleChunkedTelegramFile(context, fileId, record, env) {
   let sliceAttempt = 0;
   const maxSliceAttempts = isMultiChunkPlan ? 3 : 4;
   let activeReader = null;
+  let ahead = null;
   let skipRemaining = 0;
   let preOpenedFirst = firstSlice;
   let sentBytes = 0;
   let cancelled = false;
 
-  const releaseReader = async () => {
-    const r = activeReader;
-    activeReader = null;
+  const discard = async (r) => {
     if (r) {
       try {
         await withTimeout(r.cancel(), 1000);
@@ -474,36 +484,73 @@ export async function handleChunkedTelegramFile(context, fileId, record, env) {
       }
     }
   };
+  const releaseReader = () => {
+    const r = activeReader;
+    activeReader = null;
+    return discard(r);
+  };
+  let onDisconnect;
+  const detach = () => {
+    if (onDisconnect) request.signal.removeEventListener('abort', onDisconnect);
+  };
+  const stop = () => {
+    cancelled = true;
+    detach();
+    lifetime?.abort();
+    // Do not wait for shared path resolution or for a late GET to settle.
+    if (ahead) {
+      ahead.opening.then(opened => discard(opened.reader));
+      ahead = null;
+    }
+    const first = preOpenedFirst;
+    preOpenedFirst = null;
+    return Promise.all([releaseReader(), discard(first?.response?.body)]);
+  };
 
   const stream = new ReadableStream({
+    start(controller) {
+      if (!lifetime || !request.signal) return;
+      onDisconnect = () => {
+        controller.error(new Error('Download cancelled'));
+        void stop();
+      };
+      if (request.signal.aborted) onDisconnect();
+      else request.signal.addEventListener('abort', onDisconnect, { once: true });
+    },
     async pull(controller) {
       try {
         while (!cancelled) {
           if (planIdx >= plan.length) {
+            detach();
             controller.close();
             return;
           }
 
           const item = plan[planIdx];
 
+          let firstRead;
           if (!activeReader) {
-            const opened = preOpenedFirst || await openSlice(item, emittedForSlice);
+            // Retrying the current part must not consume its neighbour.
+            const prepared = ahead?.index === planIdx ? ahead.opening : null;
+            const opened = preOpenedFirst || await (prepared || openSlice(item, emittedForSlice));
             preOpenedFirst = null;
-            if (!opened.ok) throw opened;
-
             if (cancelled) {
-              await opened.response.body.cancel().catch(() => {});
+              if (!prepared) void discard(opened.response?.body);
               return;
             }
+            if (prepared) ahead = null;
+            if (!opened.ok) throw opened;
             skipRemaining = opened.skipBytes;
-            activeReader = opened.response.body.getReader();
+            activeReader = opened.reader || opened.response.body.getReader();
+            firstRead = opened.firstRead;
           }
 
           let readResult;
           try {
             // 单次读超时保护：上游卡住时不能让 pull() 永远挂着。
-            readResult = await withTimeout(activeReader.read(), 25000);
+            readResult = await withTimeout(firstRead || activeReader.read(), 25000);
           } catch (readErr) {
+            if (cancelled) return;
             await releaseReader();
             sliceAttempt += 1;
             if (sliceAttempt >= maxSliceAttempts || isTelegramSubrequestLimit(readErr)) {
@@ -513,6 +560,7 @@ export async function handleChunkedTelegramFile(context, fileId, record, env) {
             continue;
           }
 
+          if (cancelled) return;
           const { done, value } = readResult;
           if (done) {
             await releaseReader();
@@ -553,8 +601,13 @@ export async function handleChunkedTelegramFile(context, fileId, record, env) {
             emittedForSlice += view.byteLength;
             sentBytes += view.byteLength;
 
+            if (!ahead && planIdx + 1 < plan.length) {
+              ahead = { index: planIdx + 1, opening: openSlice(plan[planIdx + 1], 0, true) };
+            }
             if (emittedForSlice >= item.sliceLen) {
-              await releaseReader();
+              // Do not serialize the next read behind a slow cancel acknowledgement.
+              const released = releaseReader();
+              if (!isMultiChunkPlan) await released;
               planIdx += 1;
               emittedForSlice = 0;
               sliceAttempt = 0;
@@ -563,26 +616,17 @@ export async function handleChunkedTelegramFile(context, fileId, record, env) {
           }
         }
       } catch (err) {
-        await releaseReader();
         if (!cancelled) {
           reportFailure('after_headers', err, plan[planIdx], sentBytes);
           controller.error(new Error(`Telegram download interrupted (ID: ${downloadId})`));
+          await stop();
         }
       }
     },
     async cancel() {
-      cancelled = true;
-      await releaseReader();
-      if (preOpenedFirst?.response?.body) {
-        try {
-          await preOpenedFirst.response.body.cancel();
-        } catch {
-          // ignore
-        }
-        preOpenedFirst = null;
-      }
+      await stop();
     },
-  });
+  }, isMultiChunkPlan ? { highWaterMark: 0 } : undefined);
 
   return new Response(stream, {
     status: isPartial ? 206 : 200,
