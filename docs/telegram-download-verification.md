@@ -6,7 +6,7 @@ Cloudflare Workers Free 每次调用允许 50 个外部子请求。Cache API 与
 
 以一个 2 GiB 文件为例，按 18 MiB 分片会产生 114 片。冷路径通常每片调用一次 `getFile` 加一次文件 GET，旧的单次下载约有 228 次 Telegram 请求，重试还会增加调用数。
 
-每个分片请求最多交付一片，打开文件、路径解析和重试共享 8 次 Telegram 外部请求预算，另有路径缓存操作。完整分片直接透传上游响应流。Telegram fetch 不跟随重定向，使用自定义 Bot API 地址时应配置直达端点。普通 HEAD 只读取清单和鉴权所需的元数据，Telegram 请求数为零。
+常规分片请求最多交付一片，打开文件、路径解析和重试共享 8 次 Telegram 外部请求预算，另有路径缓存操作。完整分片直接透传上游响应流。Telegram fetch 不跟随重定向，使用自定义 Bot API 地址时应配置直达端点。普通 HEAD 只读取清单和鉴权所需的元数据，Telegram 请求数为零。[Android 系统下载器](#android-系统下载器)的实验附件另有请求上限。
 
 ## 首片启动
 
@@ -70,7 +70,15 @@ node scripts/verify/telegram-batch-download.mjs --narrow
 
 **默认关闭。** 管理后台 → 设置 → 存储与传输 → 实验下载，启用「开放实时下载选项」，点击「检查更改」并「确认保存」。保存后，符合条件的 Telegram 单文件直链下载页会多一个「流式下载（实验）」按钮；普通下载按钮、批量下载、分享权限和其他存储的交付方式不变。只在确认过下面验收项的环境试用。关闭同一开关即可撤回新任务，不会主动中断已开始的附件。
 
-实验模式要求安全上下文、可用的 Service Worker/可转移字节流，以及 HEAD 返回强 ETag、精确长度和可验证的物理分片布局。它先建立一次性浏览器附件，再下载、校验并顺序提交分片，不创建整份 OPFS 暂存。**请保持来源页打开。** 页面提示「已交付浏览器」不等于磁盘保存成功，最终结果以下载管理器为准。已尝试打开附件后不自动另起下载；中断后可由用户从头重试或改用普通下载。
+实验模式要求安全上下文，以及 HEAD 返回强 ETag、精确长度和可验证的物理分片布局。页面接收分片时，通过 Service Worker 和可转移字节流建立一次性附件，再下载、校验并顺序提交分片，不创建整份 OPFS 暂存。**请保持来源页打开。** 页面提示「已交付浏览器」不等于磁盘保存成功，最终结果以下载管理器为准。尝试打开附件后，页面不会自动另起下载。
+
+### Android 系统下载器
+
+部分 Android 浏览器会在首片校验完成、首次写入时把下载地址交给系统。系统无法访问仅在网页 Service Worker 内有效的一次性地址。首片大小默认为 18 MiB，因此页面可能停在「已验证 18 MiB」，系统下载器报 `HTTP Data Error`。
+
+- 对 2 至 8 片的公开 Telegram 单文件直链，Android 或 Via 下载页选择实验按钮后，系统下载器可直接接收 HTTP 附件。页面显示「已请求系统下载」，请在弹窗确认，并在系统下载列表查看进度和保存结果。页面不再显示进度百分比。
+- 服务器按需顺序读取分片。跨片流每片最多使用 6 次 Telegram 请求，含路径解析和重试，合计最多 48 次，不读写路径边缘缓存。带密码、有效期、合集或收件限制的文件不使用此方式。识别为 Via 或 WebView 且不满足条件时，请使用常规下载或更换浏览器。
+- 仅显式选择时探测 `/file/…?dl=1&downloadMode=tg-attachment`。HEAD 需返回 `X-KVault-Telegram-Attachment: 1`，GET 另带 `tgVersion`（编码后的强 ETag）。包括下载器重发的 HEAD、GET 和 Range，每次均重新校验访问权限和实验开关。版本不符返回 412，超出支持范围返回 422，关闭开关后新请求返回 409。原有普通直链和 `tg-live` 分片协议保持不变。
 
 ### 可重复的本机验收
 
@@ -81,7 +89,7 @@ node scripts/verify/telegram-batch-download.mjs --narrow
 export KVAULT_PLAYWRIGHT_MODULE=/absolute/path/to/playwright-core/index.mjs
 export CHROME_PATH=/absolute/path/to/chromium
 export KVAULT_LIVE_SCRATCH=/absolute/path/to/existing/disk-backed/scratch
-npm run test:telegram-live-browser                   # 8 MiB + 37 B、停写、版本变化、下载器取消、关闭页面
+npm run test:telegram-live-browser                   # Android 窄屏模拟 81.9 MiB、8 MiB + 37 B、停写、版本变化、取消、关闭页面
 npm run test:telegram-live-browser -- --full         # 另加 256 MiB、2 GiB；至少预留 2.2 GiB 可用磁盘
 npm run test:telegram-live-browser -- --compare-opfs # 等条件对照，大小 256 MiB + 37 B，超过旧 Blob 阈值
 ```
@@ -156,6 +164,6 @@ head -c 2147483648 /dev/zero | openssl enc -aes-128-ctr -nosalt \
 
 ## 纯 Telegram 的边界
 
-- 文件上传上限为 2 GiB。每个请求最多交付一个物理分片，默认 18 MiB，实际边界以清单为准。外部下载器需要能控制每次发出的 Range 长度，大文件的任意开尾 Range 可能超过上限。
+- 文件上传上限为 2 GiB。常规请求最多交付一个物理分片，默认 18 MiB，实际边界以清单为准。外部下载器需要能控制每次发出的 Range 长度，大文件的任意开尾 Range 可能超过上限。
 - 未启用或未选择上述实验时，Blob 内存预算为 256 MiB。更大的文件需要浏览器支持选文件写盘，或在 HTTPS 下支持本地下载 Worker、且有空间使用站点私有文件系统（OPFS）。OPFS 会用本机存储暂存一份文件。浏览器读完附件流，或下载失败、取消时，页面和本地下载 Worker 会清理暂存。首页、分享页和直链下载页初始化时会清理超过 24 小时的遗留文件。设备或内置浏览器缺少这些能力时，使用支持固定 Range 的下载器，或换可写盘的浏览器。
 - Telegram 全面限流、文件永久缺片或平台自身故障仍可能导致失败。页面可以延迟重试或恢复区间，永久缺片需要从原文件补传。

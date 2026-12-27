@@ -57,6 +57,7 @@
  * @property {boolean} [requireTelegramChunks]
  * @property {boolean} [reportSaving]
  * @property {boolean} [liveTelegram]
+ * @property {boolean} [liveAttachment] - Probe a bounded HTTP attachment for a separate download manager.
  * @property {number} [liveBudgetBytes]
  * @property {number} [maxBlobBytes]
  * @property {number} [maxConcurrency]
@@ -67,6 +68,7 @@
  * @typedef {"storage-moved" | "exceeds-blob-budget" | "stream-unavailable"} KVaultDownloadFallbackReason
  * @typedef {(
  *   { ok: true, size: number, etag: string | null, lanes: number, metrics: Record<string, number | null>, blob?: Blob | null, liveStream?: true }
+ *   | { liveAttachment: true, etag: string, size: number }
  *   | { fallbackNative: true, reason: KVaultDownloadFallbackReason, totalBytes: number, storageHint: string }
  *   | { requiresSaveLocation: true, totalBytes: number }
  * )} KVaultDownloadResult
@@ -88,6 +90,7 @@
  * @property {() => boolean} [observeNativeAdmin] - Verified native owner opts in to sanitized transfer observation; never a download permission.
  * @property {boolean} [useBrowserStorage]
  * @property {boolean} [liveTelegram]
+ * @property {boolean} [liveAttachment] - Only for an eligible Telegram landing page's explicit live action.
  * @property {boolean} [autoSave] - False disables the experimental live handoff.
  * @property {KVaultDownloadWriter} [writable] - Existing writer disqualifies the experimental live handoff.
  * @property {HeadersInit} [headers] - Forwarded only for the experimental live handoff.
@@ -112,7 +115,7 @@
  * @typedef {(
  *   { kind: "saved", size: number, details: KVaultDownloadResult }
  *   | { kind: "guided" | "duplicate" }
- *   | { kind: "handed-off", method: "native" | "blob" | "telegram-live", size?: number, reason?: KVaultDownloadFallbackReason, message?: string, details?: KVaultDownloadResult }
+ *   | { kind: "handed-off", method: "native" | "blob" | "telegram-live" | "telegram-attachment", size?: number, reason?: KVaultDownloadFallbackReason, message?: string, details?: KVaultDownloadResult }
  *   | { kind: "needs-location", retry: (() => Promise<KVaultDownloadOutcome>) | null, message: string }
  *   | { kind: "failed" | "interrupted" | "cancelled" | "live-unavailable" | "save-cancelled", method?: "telegram-live", feedback?: KVaultDownloadFeedback, error?: unknown, browserRetry?: (() => Promise<KVaultDownloadOutcome>) | null, attachmentAttempted?: boolean }
  * )} KVaultSingleDownloadOutcome
@@ -1468,6 +1471,7 @@
       if (ctx.liveMode && res.status === 409 && res.headers.get("X-KVault-Download-Error") === "live-disabled") {
         throw liveUnavailable("站点已关闭实验性流式下载。", "disabled");
       }
+      if (ctx.opts.liveAttachment && res.status === 422) throw liveUnavailable("文件不支持系统流式下载。", "metadata");
       ctx.checkStatus(res);
       var headers = res.headers;
       if (res.status !== 200 || headers.has("Content-Range")) {
@@ -1483,6 +1487,7 @@
         supportsRange: (headers.get("Accept-Ranges") || "").toLowerCase() === "bytes",
         contentType: headers.get("Content-Type") || "application/octet-stream",
         storageHint: (headers.get("X-KVault-Storage") || "").toLowerCase(),
+        liveAttachment: headers.get("X-KVault-Telegram-Attachment") === "1",
         pathPrefetch: headers.get("X-KVault-Path-Prefetch") === "1",
         lengths: headers.get("X-KVault-Chunk-Lengths"),
         chunkSize: headers.get("X-KVault-Chunk-Size"),
@@ -2054,9 +2059,10 @@
       ctx.checkCancelled();
       var api = scope.KVaultTelegramLiveSession;
       var target = new URL(ctx.url, window.location.href);
+      var attachment = ctx.opts.liveAttachment === true;
       if (target.origin !== new URL(window.location.href).origin ||
           !(target.pathname.startsWith("/file/") || (target.pathname === "/api/manage/collect" && target.searchParams.has("download"))) ||
-          !api?.open || (api.supported && !api.supported())) {
+          (!attachment && (!api?.open || (api.supported && !api.supported())))) {
         throw liveUnavailable("此浏览器或下载入口不支持实时流式交付。", "capability");
       }
       ctx.tracker.report("preparing", null, true);
@@ -2067,6 +2073,12 @@
       }
       ctx.total = meta.length;
       var layout = telegramDownloadLayout(meta);
+      // A manager outside the SW scope must be able to reopen the attachment.
+      // A generic HEAD from an older server is not permission to issue a full GET.
+      if (attachment) {
+        if (!meta.liveAttachment) throw liveUnavailable("服务器不支持系统流式下载。", "metadata");
+        return { liveAttachment: true, etag: meta.etag, size: ctx.total };
+      }
       var budget = (isConstrainedMemoryDevice() ? 32 : 64) * 1024 * 1024;
       // Callers may lower, but never raise, the physical device budget.
       if (Number.isSafeInteger(ctx.opts.liveBudgetBytes) && ctx.opts.liveBudgetBytes >= 0) {
@@ -2304,12 +2316,17 @@
     return size > 0 || listed === 0 || listed === "0" ? size : null;
   }
 
-  // A cheap eligibility check for showing the optional control, not proof of
-  // support. Only the real transferable-stream handshake can establish that.
-  function canOfferTelegramLive() {
+  /**
+   * Check presentation eligibility. The authenticated HEAD and, for a local
+   * stream, the worker handshake still have to succeed.
+   * @param {boolean} [attachment] Whether the server offered a real HTTP attachment.
+   * @returns {boolean}
+   */
+  function canOfferTelegramLive(attachment = false) {
     try {
-      return !detectInAppBrowser() && !(scope.top && scope.self && scope.top !== scope.self) &&
-        !(typeof navigator !== "undefined" && /;\s*wv\)/i.test(navigator.userAgent || "")) &&
+      if (detectInAppBrowser() || (scope.top && scope.self && scope.top !== scope.self)) return false;
+      if (attachment) return scope.isSecureContext === true;
+      return !(typeof navigator !== "undefined" && /;\s*wv\)|\bVia\b/i.test(navigator.userAgent || "")) &&
         scope.KVaultTelegramLiveSession?.supported() === true;
     } catch (_) { return false; }
   }
@@ -2481,7 +2498,8 @@
   function cleanDownloadParams(url) {
     url.searchParams.delete("preview");
     url.searchParams.delete("dl");
-    if (url.searchParams.get("downloadMode") === "tg-live") url.searchParams.delete("downloadMode");
+    if (url.searchParams.get("downloadMode") === "tg-attachment") url.searchParams.delete("tgVersion");
+    if (["tg-live", "tg-attachment"].includes(url.searchParams.get("downloadMode"))) url.searchParams.delete("downloadMode");
   }
 
   function telegramBatchTarget(input, transport) {
@@ -2683,6 +2701,13 @@
     var nativeDownloadHandoffs = new Map();
     var downloadBatchActive = false;
 
+    function rememberHandoff(href) {
+      nativeDownloadHandoffs.set(href, Date.now() + 1500);
+      setTimeout(function () {
+        if (nativeDownloadHandoffs.get(href) <= Date.now()) nativeDownloadHandoffs.delete(href);
+      }, 1550);
+    }
+
     async function scheduleOne(input, batch, remaining, observation = downloadObservation(input)) {
       var left = remaining || 0;
       var fileName = input.fileName || "download";
@@ -2749,11 +2774,7 @@
           }
           observation?.begin(reviewRoute ? "正在打开下载检查" : "正在交给浏览器");
           handOffDownload(url.href, fileName, reviewRoute);
-          nativeDownloadHandoffs.set(url.href, now + 1500);
-          var recentUrl = url.href;
-          setTimeout(function () {
-            if (nativeDownloadHandoffs.get(recentUrl) <= Date.now()) nativeDownloadHandoffs.delete(recentUrl);
-          }, 1550);
+          rememberHandoff(url.href);
           if (fileRoute && input.onMissing) {
             fetch(url.href, { method: "HEAD", credentials: "include", cache: "no-store" }).then(function (response) {
               if (response.status === 404 || response.status === 410) input.onMissing();
@@ -2777,16 +2798,21 @@
         live = !batch && input.liveTelegram === true && input.source === "direct" &&
           fileRoute && new URL(window.location.href).pathname === url.pathname && transport === "telegram" &&
           !input.useBrowserStorage && !input.writable && input.autoSave !== false;
+        var attachment = live && input.liveAttachment === true;
+        if (attachment && nativeDownloadHandoffs.get(key) > Date.now()) return result("duplicate");
         observation?.begin("正在准备下载");
         input.onPrepare?.(size);
-        if (live && !canOfferTelegramLive()) {
-          /** @type {DownloadFault} */
-          var unsupported = new Error("实时流不可用");
-          unsupported.code = "LIVE_STREAM_UNAVAILABLE";
-          unsupported.attachmentAttempted = false;
-          throw unsupported;
+        if (live && !canOfferTelegramLive(attachment)) {
+          throw liveUnavailable("实时流不可用", "capability");
         }
-        if (live) {
+        if (attachment) {
+          // The new URL is visible to the OS. Never copy share parameters, credentials or fragments.
+          if (input.headers || input.credentials || url.searchParams.has("password") || url.searchParams.has("b")) {
+            throw liveUnavailable("无法向系统下载器提供受保护的链接。", "capability");
+          }
+          url.hash = "";
+          url.search = "?dl=1&downloadMode=tg-attachment";
+        } else if (live) {
           url.searchParams.set("downloadSource", "direct");
           url.searchParams.set("downloadMode", "tg-live");
         }
@@ -2798,7 +2824,7 @@
         var options = {
           fileName: fileName,
           writable: writable,
-          ...(live ? { liveTelegram: true, headers: input.headers, credentials: input.credentials } : {}),
+          ...(live ? { liveTelegram: true, liveAttachment: attachment, headers: input.headers, credentials: input.credentials } : {}),
           maxConcurrency: input.maxConcurrency,
           requireTelegramChunks: transport === "telegram",
           reportSaving: true,
@@ -2827,6 +2853,13 @@
 
         var answer = await job.promise;
         if (live) {
+          if (attachment) {
+            if (!answer?.liveAttachment || !strongDownloadTag(answer.etag)) throw liveUnavailable("未确认文件版本。", "metadata");
+            url.searchParams.set("tgVersion", answer.etag);
+            handOffDownload(url.href, fileName, false);
+            rememberHandoff(key);
+            return result("handed-off", { method: "telegram-attachment", size: answer.size });
+          }
           // Never hand off the source URL, reopen the picker or silently start
           // a second attachment, including when a navigation's result is unknown.
           if (answer?.liveStream !== true) {

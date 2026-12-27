@@ -45,6 +45,7 @@ html[data-theme="dark"] .download-kicker { color: var(--primary-light); }
   gap: var(--sp-1) var(--sp-2);
 }
 #download-percent { flex: none; }
+.download-card[data-state="handed-off"] :is(#download-percent, #download-progress, .kv-transfer-progress, .download-meter-footer) { display: none; }
 #download-detail:empty { display: none; }
 .download-card[data-state="paused"] :is(#download-status, #download-percent) { color: var(--c-warn); }
 .download-card[data-state="done"] :is(#download-status, #download-percent) { color: var(--c-success-text); }

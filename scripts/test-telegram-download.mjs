@@ -1055,7 +1055,7 @@ function assertDownloadNavigationCache(response) {
   for (const header of ['accept', 'sec-fetch-dest', 'user-agent']) assert.ok(vary.includes(header), header);
 }
 
-test('only enabled Telegram landing pages advertise live downloads; a stale page cannot start after rollback', async t => {
+function liveDownloadEnv(t) {
   const records = new Map();
   const env = {
     ...makeMigratedEnv(), TG_BOT_TOKEN: '12345:LOCAL_TEST',
@@ -1069,6 +1069,72 @@ test('only enabled Telegram landing pages advertise live downloads; a stale page
     },
   };
   t.after(() => env._db.close());
+  return env;
+}
+
+test('Android download manager can reopen a bounded, version-pinned HTTP attachment outside the service worker', async t => {
+  const env = liveDownloadEnv(t);
+  await saveRuntimeConfig(env, 'download', { telegramLiveEnabled: true });
+  const key = 'telegram:android.mp4', url = new URL('/file/' + encodeURIComponent(key), 'https://vault.test');
+  const chunks = [4, 4, 4, 4, 2].map((size, i) => ({ i, size, fileId: 'mobile-' + i }));
+  const metadata = { fileName: '演讲.mp4', fileSize: 18, storageType: 'telegram', telegramChunked: true, telegramChunks: chunks };
+  await registerFileRecord(env, key, metadata);
+  const opened = [];
+  t.mock.method(globalThis, 'fetch', async input => {
+    const target = new URL(input);
+    if (target.pathname.endsWith('/getFile')) {
+      return Response.json({ ok: true, result: { file_path: target.searchParams.get('file_id') } });
+    }
+    const i = Number(target.pathname.split('mobile-').pop());
+    opened.push(i);
+    return new Response(Uint8Array.from({ length: chunks[i].size }, (_, j) => i * 4 + j));
+  });
+  const request = (method, headers = {}) => onRequest({ env, params: { path: key }, request: new Request(url, { method, headers }) });
+  const via = { 'User-Agent': 'Mozilla/5.0 (Linux; Android 14) Chrome/125 Mobile Safari/537.36 Via/5.0' };
+  for (const headers of [via, { 'User-Agent': 'Mozilla/5.0 Chrome/125', 'X-Requested-With': 'mark.via.gp' }]) {
+    const html = await (await request('GET', headers)).text();
+    assert.match(html, /data-live-attachment="true"/);
+    assert.doesNotMatch(html, /telegram-live-session\.js/);
+  }
+  url.search = '?dl=1&downloadMode=tg-attachment';
+  const head = await request('HEAD');
+  assert.equal(head.headers.get('X-KVault-Telegram-Attachment'), '1');
+  assert.equal((await request('GET')).status, 412, 'no unversioned attachment');
+  url.searchParams.set('tgVersion', head.headers.get('ETag'));
+  assert.equal((await request('GET', { Range: 'bytes=0-', 'If-Range': '"stale"' })).status, 412);
+  assert.deepEqual(opened, []);
+  const attachment = await request('GET', via);
+  assert.equal(attachment.status, 200);
+  assert.match(attachment.headers.get('Content-Disposition'), /^attachment;/);
+  assert.match(attachment.headers.get('Cache-Control'), /no-store/);
+  assert.equal(attachment.headers.get('Content-Length'), '18');
+  assert.deepEqual(opened, [0], 'later parts wait for the reader');
+  await attachment.body.cancel();
+  const manager = await request('GET', { 'User-Agent': 'AndroidDownloadManager' });
+  assert.deepEqual([...new Uint8Array(await manager.arrayBuffer())], Array.from({ length: 18 }, (_, i) => i));
+  const resume = await request('GET', { Range: 'bytes=7-' });
+  assert.equal(resume.status, 206);
+  assert.equal(resume.headers.get('Content-Range'), 'bytes 7-17/18');
+  assert.deepEqual([...new Uint8Array(await resume.arrayBuffer())], Array.from({ length: 11 }, (_, i) => i + 7));
+  const count = opened.length;
+  await saveRuntimeConfig(env, 'download', { telegramLiveEnabled: false });
+  assert.equal((await request('GET')).status, 409);
+  await saveRuntimeConfig(env, 'download', { telegramLiveEnabled: true });
+  url.searchParams.set('tgVersion', '"stale"');
+  assert.equal((await request('GET')).status, 412);
+  await registerFileRecord(env, key, { ...metadata, ...await buildPasswordFields('test-only') });
+  assert.equal((await request('GET')).status, 401);
+  url.searchParams.set('password', 'test-only');
+  assert.equal((await request('HEAD')).status, 422, 'protected links cannot be delegated');
+  await registerFileRecord(env, key, { ...metadata, fileSize: 36,
+    telegramChunks: Array.from({ length: 9 }, (_, i) => ({ i, size: 4, fileId: 'mobile-' + i })) });
+  url.searchParams.delete('password');
+  assert.equal((await request('HEAD')).status, 422, 'over budget before opening Telegram');
+  assert.equal(opened.length, count);
+});
+
+test('only enabled Telegram landing pages advertise live downloads; a stale page cannot start after rollback', async t => {
+  const env = liveDownloadEnv(t);
   const origin = t.mock.method(globalThis, 'fetch', async url => new URL(url).pathname.endsWith('/getFile')
     ? Response.json({ ok: true, result: { file_path: 'fixture.bin' } })
     : new Response(Uint8Array.of(0, 1, 2, 3)));
@@ -1342,6 +1408,7 @@ test('the live landing offers manual actions only after cancellation, rollback, 
     assert.equal(ui('start').disabled, false, 'old mode requires a fresh click');
     if (attempted) {
       assert.match(ui('feedback-title').textContent, /下载列表/);
+      if (kind === 'cancelled') assert.match(ui('feedback-message').textContent, /HTTP Data Error.*常规下载/);
       assert.equal(ui('live').hidden, false, 'user may choose a fresh live session');
     } else {
       assert.equal(ui('live').hidden, true);

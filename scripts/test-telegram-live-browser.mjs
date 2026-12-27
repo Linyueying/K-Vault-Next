@@ -7,9 +7,12 @@ import { mkdtemp, readFile, rm, stat, statfs } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { extname, join } from 'node:path';
+import { pipeline } from 'node:stream/promises';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { telegramDownloadPage } from '../functions/file/[[path]].js';
+import { onRequest, telegramDownloadPage } from '../functions/file/[[path]].js';
+import { registerFileRecord } from '../functions/utils/file-record.js';
+import { makeMigratedEnv } from './test-utils.mjs';
 
 const MiB = 2 ** 20, block = Buffer.alloc(64 * 1024), key = Buffer.alloc(16);
 // Fixed independent SHA-256 vectors: OpenSSL aes-128-ctr of N zero bytes, key=IV=0 (see docs).
@@ -38,6 +41,14 @@ async function diskSha(file) {
   return hash.digest('hex');
 }
 
+async function serveAsset(path, res) {
+  if (!/^\/assets\/[a-z\d_./-]+$/i.test(path) || path.includes('..')) { res.writeHead(404).end(); return; }
+  try {
+    const data = await readFile(join(assets, path.slice('/assets/'.length)));
+    res.writeHead(200, { 'Content-Type': mime[extname(path)] || 'application/octet-stream', 'Cache-Control': 'no-store' }).end(data);
+  } catch { res.writeHead(404).end(); }
+}
+
 function fixture(vector, mode) {
   const { size, part } = vector;
   const lengths = [];
@@ -56,14 +67,7 @@ function fixture(vector, mode) {
   const seen = { attempts: new Map(), requests: 0, aborted: 0, active: 0, heads: 0, lastSent: false, errors: [] };
   async function serve(req, res) {
     const path = new URL(req.url, 'http://127.0.0.1').pathname;
-    if (path !== '/file/synthetic') {
-      if (!/^\/assets\/[a-z\d_./-]+$/i.test(path) || path.includes('..')) { res.writeHead(404).end(); return; }
-      try {
-        const data = await readFile(join(assets, path.slice('/assets/'.length)));
-        res.writeHead(200, { 'Content-Type': mime[extname(path)] || 'application/octet-stream', 'Cache-Control': 'no-store' }).end(data);
-      } catch { res.writeHead(404).end(); }
-      return;
-    }
+    if (path !== '/file/synthetic') return serveAsset(path, res);
     if (req.method === 'HEAD') { seen.heads++; res.writeHead(200, { ...headers, 'Content-Length': size }).end(); return; }
     if (req.method === 'GET' && !req.headers.range && req.headers['sec-fetch-dest'] === 'document') {
       const page = telegramDownloadPage(name, size, { telegramLiveEnabled: true });
@@ -307,6 +311,65 @@ async function runCase(chromium, vector, mode, t) {
     }
   }
 }
+
+test('Android landing: 81.9 MiB via a real HTTP attachment without Service Worker interception',
+  { skip: !enabled || comparison, timeout: 60_000 }, async t => {
+    const { chromium } = await import(process.env.KVAULT_PLAYWRIGHT_MODULE || 'playwright-core');
+    const env = { ...makeMigratedEnv(), TG_BOT_TOKEN: '12345:LOCAL_TEST',
+      img_url: { async get(k) { return k === 'config:download' ? { telegramLiveEnabled: true } : null; } } };
+    t.after(() => env._db.close());
+    const fileSize = 81 * MiB + 15 * block.length, fileName = '分片演讲.mp4', id = 'telegram:android.mp4';
+    const telegramChunks = Array.from({ length: 5 }, (_, i) => ({
+      i, fileId: 'part-' + i, size: Math.min(18 * MiB, fileSize - i * 18 * MiB),
+    }));
+    await registerFileRecord(env, id, { storageType: 'telegram', telegramChunked: true, fileName, fileSize, telegramChunks });
+    const parts = [];
+    t.mock.method(globalThis, 'fetch', async input => {
+      const url = new URL(input);
+      if (url.pathname.endsWith('/getFile')) return Response.json({ ok: true, result: { file_path: url.searchParams.get('file_id') } });
+      const index = Number(url.pathname.split('part-').pop());
+      let left = telegramChunks[index].size;
+      parts.push(index);
+      return new Response(new ReadableStream({ pull(controller) {
+        controller.enqueue(Buffer.alloc(block.length, index));
+        if ((left -= block.length) === 0) controller.close();
+      } }), { headers: { 'Content-Length': String(left) } });
+    });
+    const requests = [], errors = [], downloads = [];
+    const server = createServer(async (req, res) => {
+      const url = new URL(req.url, 'http://127.0.0.1');
+      if (!url.pathname.startsWith('/file/')) return serveAsset(url.pathname, res);
+      requests.push([req.method, url.searchParams.get('downloadMode')]);
+      try {
+        const request = new Request(url, { method: req.method, headers: req.headers });
+        const response = await onRequest({ env, request, params: { path: id } });
+        res.writeHead(response.status, Object.fromEntries(response.headers));
+        if (response.body) await pipeline(response.body, res);
+        else res.end();
+      } catch (error) { errors.push(String(error)); res.destroy(); }
+    });
+    server.listen(0, '127.0.0.1'); await once(server, 'listening');
+    t.after(() => { server.closeAllConnections(); server.close(); });
+    const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH, args: ['--no-sandbox', '--disable-dev-shm-usage'] });
+    t.after(() => browser.close());
+    const page = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, serviceWorkers: 'block',
+      userAgent: 'Mozilla/5.0 (Linux; Android 14) Chrome/125.0 Mobile Safari/537.36 Via/5.0' });
+    page.on('download', d => downloads.push(d)); page.on('pageerror', e => errors.push(e.message));
+    await page.goto(`http://127.0.0.1:${server.address().port}/file/${encodeURIComponent(id)}`);
+    const [download] = await Promise.all([page.waitForEvent('download'), page.locator('#download-live').click()]);
+    assert.equal(download.suggestedFilename(), fileName);
+    assert.equal(await download.failure(), null);
+    const path = await download.path();
+    assert.equal((await stat(path)).size, fileSize);
+    assert.equal(await diskSha(path), '11d4dafae3bbfcaeccd820665ad63f5efcdfda322b4df4ace89dbda701be3224');
+    assert.equal(downloads.length, 1);
+    assert.deepEqual(parts, [0, 1, 2, 3, 4]);
+    assert.deepEqual(requests, [['GET', null], ['HEAD', 'tg-attachment'], ['GET', 'tg-attachment']]);
+    assert.deepEqual(errors, []);
+    assert.match(await page.locator('#download-status').textContent(), /系统下载/);
+    assert.equal(await page.locator('#download-percent').isVisible(), false);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
+  });
 
 test('Telegram live: real service worker, native download manager, exact disk SHA-256 and cancellation',
   { skip: !enabled, timeout: extended ? 720_000 : 160_000 }, async t => {

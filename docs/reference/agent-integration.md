@@ -23,6 +23,8 @@ curl -X POST "https://your-kvault-domain/api/admin/tokens" \
 
 Telegram 实验下载属于站点管理设置，不属于 REST v1 Token 或 MCP 的权限。管理员通过 `GET /api/manage/settings` 查看 `download.telegramLiveEnabled`；向同一路径 POST `{"download":{"telegramLiveEnabled":true}}` 开放可选入口，传 `false` 关闭。只接受 JSON 布尔值，`DELETE /api/manage/settings?group=download` 恢复默认关闭。客户端的普通文件下载不需要读管理设置。
 
+同一开关控制单文件下载页的 [Android 系统下载器兼容方式](../telegram-download-verification.md#android-系统下载器)。仅公开、无访问限制的 2 至 8 片 Telegram 文件可通过网页协商 HTTP 附件。REST v1 和 MCP 仍按原有的分片 Range 规则下载。
+
 ### 工作台文件列表（仅管理员）
 
 `GET /api/manage/list` 和 `GET /api/manage/folders` 的 `X-KVault-List` 只控制工作台的返回字段与读取方式，不能授予管理权限。已有管理客户端省略该头即可保持兼容。机器客户端继续使用 REST v1 或 MCP 的 `kvault_list_files`。详见[工作台文件列表协议](../development.md#工作台文件列表的空页合并)。

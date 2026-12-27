@@ -35,9 +35,35 @@ export async function telegramLiveEnabled(env) {
   catch { return false; } // A settings outage must leave the existing download available.
 }
 
-export function telegramDownloadPage(fileName, totalSize, { adminReview = false, telegramLiveEnabled = false } = {}) {
+/**
+ * Android browsers may pass the URL to a separate process which cannot see
+ * a Service Worker response. Via can also send a desktop UA and its package ID.
+ * @param {Request} request
+ * @param {boolean} eligible Whether this file can use a bounded HTTP attachment.
+ * @returns {{telegramLiveEnabled:boolean, liveAttachment:boolean}}
+ */
+export function telegramLivePageOptions(request, eligible) {
+  const ua = request.headers.get('User-Agent') || '';
+  const external = /\bVia\b|;\s*wv\)/i.test(ua) ||
+    /^mark\.via(?:\.gp)?$/i.test(request.headers.get('X-Requested-With') || '');
+  return {
+    telegramLiveEnabled: !external || eligible,
+    liveAttachment: eligible && (external || /\bAndroid\b/i.test(ua)),
+  };
+}
+
+/**
+ * @param {string} fileName
+ * @param {number} totalSize
+ * @param {{adminReview?:boolean, telegramLiveEnabled?:boolean, liveAttachment?:boolean}} [options]
+ * @returns {Response}
+ */
+export function telegramDownloadPage(fileName, totalSize, { adminReview = false, telegramLiveEnabled = false, liveAttachment = false } = {}) {
   // The collect review handler does not supply the /file route's strong validators.
   const offerLive = telegramLiveEnabled === true && !adminReview;
+  const liveNote = liveAttachment
+    ? '流式下载由系统下载器接收。请在下载列表查看进度、暂停或取消下载。'
+    : '流式下载不需要暂存整份文件。下载期间请保持此页面打开，最终保存结果以浏览器下载列表为准。';
   const name = String(fileName).replace(/[&<>"']/g, character => ({
     '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
   })[character]);
@@ -75,13 +101,13 @@ export function telegramDownloadPage(fileName, totalSize, { adminReview = false,
 <script src="/assets/js/theme.js"></script>
 <script defer src="/assets/js/app-core.js"></script>
 ${adminReview ? '<script defer src="/assets/js/transfer-center.js"></script>' : ''}
-${offerLive ? '<script defer src="/assets/js/telegram-live-session.js"></script>' : ''}
+${offerLive && !liveAttachment ? '<script defer src="/assets/js/telegram-live-session.js"></script>' : ''}
 <script defer src="/assets/js/download-engine.js"></script>
 <script defer src="/assets/js/direct-download.js"></script>
 <script type="module" src="/assets/js/product-corner-path.js"></script>
 </head>
 <body>
-<main class="card download-card" data-direct-download data-file-size="${totalSize}"${adminReview ? ' data-admin-review="authenticated"' : ''}>
+<main class="card download-card" data-direct-download data-file-size="${totalSize}"${adminReview ? ' data-admin-review="authenticated"' : ''}${offerLive && liveAttachment ? ' data-live-attachment="true"' : ''}>
   <div class="download-topline">
     <p class="download-brand"><span aria-hidden="true">K</span> K-Vault</p>
     <span class="download-kicker">文件下载</span>
@@ -153,7 +179,7 @@ ${offerLive ? '<script defer src="/assets/js/telegram-live-session.js"></script>
     <button class="btn" id="download-cancel" aria-describedby="download-session-note"
       type="button" hidden disabled>取消下载</button>
   </div>
-  ${offerLive ? '<p class="download-session-note" id="download-live-note" hidden>流式下载不需要暂存整份文件。下载期间请保持此页面打开，最终保存结果以浏览器下载列表为准。</p>' : ''}
+  ${offerLive ? '<p class="download-session-note" id="download-live-note" hidden>' + liveNote + '</p>' : ''}
   <p class="download-session-note" id="download-session-note">可在本页暂停、继续。取消、刷新或关闭此页后，需重新下载。</p>
   <noscript><p class="download-session-note">请启用 JavaScript 以分段下载此文件。</p></noscript>
 </main>

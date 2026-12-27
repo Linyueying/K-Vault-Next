@@ -47,8 +47,8 @@
   const offerBrowserSave = !inApp && needsStorage && canChooseFile && canStageFile;
   const canSave = !needsStorage || canChooseFile || canStageFile;
   // The server only renders this control on eligible, operator-enabled pages.
-  // Do not confuse a lack of picker/OPFS with a lack of transferable streams.
-  let offerLive = Boolean(live && !inApp && KVault.canOfferTelegramLive?.() === true);
+  const liveAttachment = panel.dataset.liveAttachment === "true";
+  let offerLive = Boolean(live && !inApp && KVault.canOfferTelegramLive?.(liveAttachment) === true);
   const startText = !canChooseFile && canStageFile ? "由浏览器保存" : "开始下载";
   let job = null;
   let phase = "idle";
@@ -138,7 +138,7 @@
     if (live) {
       live.hidden = !offerLive || working;
       live.disabled = live.hidden || next === "preparing";
-      if (liveNote) liveNote.hidden = !offerLive || (working && !usingLive) || next === "done";
+      if (liveNote) liveNote.hidden = !offerLive || (working && !usingLive) || next === "done" || next === "handed-off";
     }
     if (pause) {
       pause.hidden = !working || next === "connecting";
@@ -161,6 +161,12 @@
   function updateProgress(update) {
     if (phase === "cancelling") return;
     if (usingLive) {
+      if (liveAttachment) {
+        setPhase("connecting");
+        showStatus(update.status === "offline" ? "等待网络恢复…" : update.status === "retrying" || update.status === "cooldown"
+          ? "等待重试…" : "正在准备流式下载…");
+        return;
+      }
       showLiveProgress(update);
       if (update.status === "preparing") {
         setPhase("connecting");
@@ -268,12 +274,13 @@
       }
       const outcome = await KVault.scheduleDownload({
         url: window.location.href, guideUrl: window.location.href, fileName, size: fileSize,
-        source: "direct", telegram: true, quiet: true, useBrowserStorage, liveTelegram, trackTransfer: adminReview,
+        source: "direct", telegram: true, quiet: true, useBrowserStorage, liveTelegram,
+        liveAttachment: liveTelegram && liveAttachment, trackTransfer: adminReview,
         onPrepare: () => {
           setPhase("preparing");
           feedback.hidden = true;
-          if (liveCounts) liveCounts.hidden = !liveTelegram;
-          if (liveTelegram) showLiveProgress({ emittedBytes: 0, total: fileSize });
+          if (liveCounts) liveCounts.hidden = !liveTelegram || liveAttachment;
+          if (liveTelegram && !liveAttachment) showLiveProgress({ emittedBytes: 0, total: fileSize });
           else showProgress(0, fileSize);
           showStatus(liveTelegram ? "正在准备流式下载…" : "正在准备…");
         },
@@ -286,6 +293,14 @@
         onProgress: updateProgress,
       });
       if (outcome.kind === "guided") return;
+      if (liveTelegram && liveAttachment && (outcome.kind === "duplicate" ||
+          (outcome.kind === "handed-off" && outcome.method === "telegram-attachment"))) {
+        resultPhase = "handed-off";
+        showStatus("已请求系统下载");
+        showFeedback("notice", "请在弹窗中确认保存", "进度和最终保存结果请查看系统下载列表。");
+        setText(live, "重新流式下载（实验）");
+        return;
+      }
       if ("method" in outcome && outcome.method === "telegram-live") {
         /** @type {Partial<KVaultDownloadFeedback>} */
         const feedback = ("feedback" in outcome && outcome.feedback) || {};
@@ -300,14 +315,17 @@
           showFeedback("notice", "浏览器已接收全部文件内容", "此页无法确认最终是否写入磁盘，现在可以关闭此页。");
         } else if (outcome.kind === "live-unavailable") {
           resultPhase = "unavailable";
-          if (outcome.error && typeof outcome.error === "object" && "reason" in outcome.error && outcome.error.reason === "disabled") offerLive = false;
+          if (liveAttachment || (outcome.error && typeof outcome.error === "object" && "reason" in outcome.error && outcome.error.reason === "disabled")) offerLive = false;
           showStatus(feedback.message || "流式下载不可用");
           showFeedback("notice", "未启动浏览器下载", otherMethod, { offerCopy: !canSave });
         } else if (outcome.kind === "cancelled") {
           resultPhase = "cancelled";
-          showStatus("已取消流式下载");
+          // Some browsers conceal that a separate manager will reopen the URL.
+          const stoppedEarly = outcome.attachmentAttempted && phase !== "cancelling" && !deliveredBytes;
+          showStatus(stoppedEarly ? "浏览器已停止接收流式下载" : "已取消流式下载");
           showFeedback("notice", outcome.attachmentAttempted ? "请检查浏览器下载列表" : "下载已取消",
-            "未自动重新开始。再次下载将从头开始。");
+            stoppedEarly ? "若下载器提示 HTTP Data Error，请使用常规下载或更换浏览器。未自动重新开始。"
+              : "未自动重新开始。再次下载将从头开始。");
         } else {
           resultPhase = "error";
           const title = outcome.attachmentAttempted ? "本次下载已中断，请检查浏览器下载列表" : "未能启动流式下载";

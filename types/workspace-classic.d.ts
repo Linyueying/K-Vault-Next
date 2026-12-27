@@ -20,7 +20,7 @@ interface KVaultClassicApi {
     debounce<A extends unknown[]>(fn: (...args: A) => unknown, wait: number): (...args: A) => void;
     clearToasts(): void;
     downloadBlobBudget: number;
-    canOfferTelegramLive(): boolean;
+    canOfferTelegramLive(attachment?: boolean): boolean;
     canStageTelegramDownload(): boolean;
     detectInAppBrowser(): {
         key: string;

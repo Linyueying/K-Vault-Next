@@ -136,6 +136,39 @@ test('explicit live single-file handoff skips legacy prepare/OPFS, deduplicates 
   assert.equal(page.scheduler.getState().activeCount, 0);
 });
 
+test('Android handoff probes once and submits a clean HTTP URL only after the server confirms support', async () => {
+  const path = '/file/sample.bin';
+  const input = { url: origin + path + '?dl=1&preview=1&unrelated=private#fragment', source: 'direct',
+    telegram: true, liveTelegram: true, liveAttachment: true, fileName: '演讲.mp4', size: totalBytes };
+  for (const supported of [true, false]) {
+    const page = testPage({ path, navigator: { userAgent: 'Android; wv) Via/5.0' }, respond(call) {
+      assert.equal(call.method, 'HEAD');
+      assert.equal(call.url.searchParams.get('downloadMode'), 'tg-attachment');
+      const response = telegramResponse(call);
+      if (supported) response.headers.set('X-KVault-Telegram-Attachment', '1');
+      return response;
+    } });
+    page.window.isSecureContext = true;
+    const result = await page.run(input);
+    assert.equal(page.calls.length, 1);
+    if (!supported) {
+      assert.equal(result.kind, 'live-unavailable');
+      assert.deepEqual(page.anchors, []);
+      continue;
+    }
+    assert.deepEqual([result.kind, result.method], ['handed-off', 'telegram-attachment']);
+    const [anchor] = page.anchors;
+    const url = new URL(anchor.href);
+    assert.equal(url.origin + url.pathname, origin + path);
+    assert.equal(url.hash, '');
+    assert.deepEqual(Object.fromEntries(url.searchParams), { dl: '1', downloadMode: 'tg-attachment', tgVersion: etag });
+    assert.equal(anchor.download, input.fileName);
+    assert.equal((await page.run(input)).kind, 'duplicate');
+    assert.equal(page.anchors.length, 1);
+    assert.equal(page.calls.length, 1);
+  }
+});
+
 test('live unsupported, aborted and uncertain attempts never automatically choose another method', async () => {
   const id = '12345678-1234-1234-1234-123456789abc';
   for (const [error, kind, attempted] of [

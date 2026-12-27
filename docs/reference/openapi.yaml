@@ -1061,7 +1061,7 @@ paths:
       tags: [Admin]
       security: [{siteSession: []}, {siteBasic: []}]
       summary: Save one or more site settings groups
-      description: Enabling the download experiment offers an explicit choice for new Telegram chunked single-file downloads. It does not change the default strategy.
+      description: Enabling the download experiment offers an explicit choice for new Telegram chunked single-file downloads. This includes HTTP attachments for eligible public files with 2 to 8 parts on Android or Via. The default strategy and REST v1 Range limits stay unchanged.
       requestBody:
         required: true
         content:

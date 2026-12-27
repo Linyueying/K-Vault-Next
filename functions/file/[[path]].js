@@ -48,12 +48,13 @@ import {
   isolateDownload,
   stripBodyForHead,
 } from '../utils/file-delivery/responses.js';
-import { TG_DOWNLOAD_MAX_CHUNKS } from '../utils/file-delivery/telegram-chunks.js';
+import { fitsTelegramAttachment, TG_DOWNLOAD_MAX_CHUNKS } from '../utils/file-delivery/telegram-chunks.js';
 import { isTelegramSubrequestLimit } from '../utils/file-delivery/telegram-origin.js';
 import {
   isBrowserFileNavigation,
   telegramDownloadPage,
   telegramLiveEnabled,
+  telegramLivePageOptions,
 } from '../utils/file-delivery/telegram-page.js';
 import { handleSignedTelegramFile, handleTelegramFile } from '../utils/file-delivery/telegram.js';
 
@@ -151,8 +152,9 @@ async function handleRequest(context,bundleMember) {
     if (bundleAccess?.slug) context.__kvBundleAccess = true;
 
     context.__kvByteCache = 'BYPASS';
-    const previewDescription = request.method === 'HEAD' &&
-      new URL(request.url).searchParams.get('preview') === '1' && !isExplicitDownload(request);
+    const fileUrl = new URL(request.url);
+    const query = fileUrl.searchParams;
+    const previewDescription = request.method === 'HEAD' && query.get('preview') === '1' && !isExplicitDownload(request);
     const metadataStarted = Date.now();
     const signedTelegramMeta = bundleMember ? null : await parseSignedTelegramFileId(fileId, env);
     if (signedTelegramMeta) {
@@ -226,22 +228,31 @@ async function handleRequest(context,bundleMember) {
       }
     }
 
-    // An already-open page may predate an operator rollback. Check only the
-    // live session's authenticated HEAD, never the GETs of a running download.
-    if (request.method === 'HEAD' && record?.metadata?.telegramChunked === true &&
-        new URL(request.url).searchParams.get('downloadMode') === 'tg-live' &&
-        !(await telegramLiveEnabled(env))) {
+    const mode = query.get('downloadMode');
+    const attachment = mode === 'tg-attachment' && fileUrl.pathname.startsWith('/file/');
+    const liveProbe = request.method === 'HEAD' && record?.metadata?.telegramChunked === true && mode === 'tg-live';
+    // An external manager may re-open the URL in a fresh process. Every new
+    // HTTP attachment request passes the same gates. Existing SW ranges are unaffected.
+    if ((liveProbe || attachment) && !(await telegramLiveEnabled(env))) {
       return errorResponse('Experimental streaming download is disabled', 409, {
         'X-KVault-Download-Error': 'live-disabled',
       });
     }
 
-    if (downloadPage) {
+    const canAttach = (attachment || downloadPage) && !context.__kvBundleAccess &&
+      !query.has('password') && !query.has('b') && isImmutablePublic(record?.metadata) &&
+      record.metadata.telegramChunked === true && inferStorageType(fileId, record.metadata) === 'telegram' &&
+      fitsTelegramAttachment(record.metadata.telegramChunks);
+    if (attachment) {
+      if (!isExplicitDownload(request) || !canAttach) {
+        return errorResponse('HTTP streaming unavailable for this file', 422);
+      }
+      context.__kvTelegramAttachment = true;
+    } else if (downloadPage) {
       try {
         const { totalSize } = readTelegramManifest(record.metadata);
-        const response = telegramDownloadPage(record.metadata.fileName || 'download', totalSize, {
-          telegramLiveEnabled: await telegramLiveEnabled(env),
-        });
+        const options = await telegramLiveEnabled(env) ? telegramLivePageOptions(request, canAttach) : {};
+        const response = telegramDownloadPage(record.metadata.fileName || 'download', totalSize, options);
         context.__kvDownloadPage = true;
         return response;
       } catch {
@@ -282,6 +293,9 @@ async function handleRequest(context,bundleMember) {
     const requestMethod = String(request.method || '').toUpperCase();
     if (record?.metadata && (requestMethod === 'GET' || requestMethod === 'HEAD')) {
       const entityTag = await entityTagFor(record.metadata, kvKey);
+      if (attachment && (requestMethod === 'GET' || query.has('tgVersion')) && query.get('tgVersion') !== entityTag) {
+        return errorResponse('File version changed', 412, { 'X-KVault-Download-Error': 'version-changed' });
+      }
       const lastModifiedMs = deriveLastModifiedMs(record.metadata);
       context.__kvEntityTag = entityTag;
       if (lastModifiedMs > 0) context.__kvLastModifiedMs = lastModifiedMs;
