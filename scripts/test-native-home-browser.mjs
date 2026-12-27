@@ -3886,3 +3886,83 @@ test('browser: incomplete password login receipts can be checked without resendi
     }
   }finally{await browser.close();}
 });
+
+test('browser: local history removal confirmation is keyboard reachable and restores focus',
+  {skip:!enabled,timeout:45_000},async t=>{
+  const browser=await createBrowser();
+  try {
+    for(const width of [390,1440])await t.test(String(width),async()=>{
+      const {page,ctx,errors}=await pageFixture(browser,{width,theme:'light'});
+      try {
+        page.setDefaultTimeout(5000);
+        await page.emulateMedia({reducedMotion:width===390?'reduce':'no-preference'});
+        const source=Array.from({length:12},(_,i)=>({id:'local-'+i,name:'ordinary-'+i+'.txt',url:'/file/ordinary-'+i,size:4,uploadTime:1700000000000+i,folderPath:'docs',storageMode:'r2'}));
+        await page.addInitScript(rows=>localStorage.setItem('uploadHistory',JSON.stringify(rows)),source);
+        await page.goto(origin+'/?view=transfers');
+        await page.locator('.ntx-drop').waitFor();
+        await page.getByRole('tab',{name:'本机历史',exact:true}).click();
+        const history=page.locator('.ntx-history'), rows=history.locator('.ntx-history-card');
+        await rows.first().waitFor();
+        assert.equal(await rows.count(),12);
+        const nonReadRequests=[];
+        page.on('request',r=>{if(!['GET','HEAD'].includes(r.method()))nonReadRequests.push(r.method()+' '+new URL(r.url()).pathname);});
+        const first=rows.first(), opening=first.getByRole('button',{name:'移除本机记录',exact:true});
+        const confirmation=history.getByRole('group',{name:'确认移除本机记录',exact:true});
+        const keep=confirmation.getByRole('button',{name:'保留',exact:true}), remove=confirmation.getByRole('button',{name:'确认移除',exact:true});
+        const savedRows=()=>page.evaluate(()=>JSON.parse(localStorage.getItem('uploadHistory')));
+        const focused=loc=>loc.evaluate(el=>document.activeElement===el);
+        await opening.focus(); await page.keyboard.press('Enter'); await keep.waitFor();
+        await page.evaluate(()=>window.Vue.nextTick());
+        const opensOnKeep=await focused(keep), openLabel=await page.evaluate(()=>document.activeElement?.textContent?.trim());
+        assert.deepEqual(await savedRows(),source,'opening does not remove local records');
+        await keep.focus(); await page.keyboard.press('Enter'); await confirmation.waitFor({state:'detached'});
+        await page.evaluate(()=>window.Vue.nextTick());
+        const staysOnOrigin=await focused(opening), cancelLabel=await page.evaluate(()=>document.activeElement?.tagName);
+        assert.deepEqual(await savedRows(),source,'cancel leaves local records untouched');
+        // Filtering dismisses the review without pulling focus away from the search field.
+        await opening.focus();await page.keyboard.press('Enter');await keep.waitFor();
+        const search=history.getByPlaceholder('文件名或链接');
+        await search.focus();await search.fill('ordinary-');await confirmation.waitFor({state:'detached'});
+        await page.evaluate(()=>window.Vue.nextTick());assert.ok(await focused(search));
+        assert.deepEqual(await savedRows(),source);
+        await search.fill('');
+        await opening.focus(); await page.keyboard.press('Enter'); await remove.waitFor();
+        await remove.focus(); await page.keyboard.press('Enter'); await confirmation.waitFor({state:'detached'});
+        await page.waitForFunction(()=>document.querySelectorAll('.ntx-history-card').length===11);
+        await page.evaluate(()=>window.Vue.nextTick());
+        const confirmedOnTitle=await focused(history.getByRole('heading',{name:'上传记录',exact:true})), confirmLabel=await page.evaluate(()=>document.activeElement?.tagName);
+        assert.deepEqual(await savedRows(),source.slice(0,-1),'only the confirmed local row is removed');
+        assert.deepEqual({opensOnKeep,staysOnOrigin,confirmedOnTitle},{opensOnKeep:true,staysOnOrigin:true,confirmedOnTitle:true},JSON.stringify({openLabel,cancelLabel,confirmLabel}));
+        // All explicit history removal entry points share the same focus contract.
+        await rows.nth(0).getByRole('checkbox').check();
+        await rows.nth(1).getByRole('checkbox').check();
+        const batch=history.getByRole('button',{name:'移除所选本机记录',exact:true});
+        await batch.focus();await page.keyboard.press('Enter');await keep.waitFor();
+        await page.evaluate(()=>window.Vue.nextTick());assert.ok(await focused(keep));
+        await page.keyboard.press('Escape'); await confirmation.waitFor({state:'detached'});
+        await page.evaluate(()=>window.Vue.nextTick());assert.ok(await focused(batch));
+        assert.deepEqual(await savedRows(),source.slice(0,-1));
+        assert.equal(await rows.locator('input:checked').count(),2);
+        await batch.focus();await page.keyboard.press('Enter');await remove.waitFor();
+        await remove.focus();await page.keyboard.press('Enter');await confirmation.waitFor({state:'detached'});
+        await page.waitForFunction(()=>document.querySelectorAll('.ntx-history-card').length===9);
+        await page.evaluate(()=>window.Vue.nextTick());assert.ok(await focused(history.getByRole('heading',{name:'上传记录',exact:true})));
+        assert.deepEqual(await savedRows(),source.slice(0,-3));
+        await history.getByText('维护本机记录',{exact:true}).click();
+        const clear=history.getByRole('button',{name:'清空本机历史…',exact:true});
+        await clear.focus();await page.keyboard.press('Enter');await keep.waitFor();
+        await page.evaluate(()=>window.Vue.nextTick());assert.ok(await focused(keep));
+        await page.keyboard.press('Escape');await confirmation.waitFor({state:'detached'});
+        await page.evaluate(()=>window.Vue.nextTick());assert.ok(await focused(clear));
+        assert.deepEqual(await savedRows(),source.slice(0,-3));
+        await clear.focus();await page.keyboard.press('Enter');await remove.waitFor();
+        await remove.focus();await page.keyboard.press('Enter');
+        await history.getByText('还没有本机上传记录。',{exact:true}).waitFor();
+        await page.evaluate(()=>window.Vue.nextTick());assert.ok(await focused(history.getByRole('heading',{name:'上传记录',exact:true})));
+        assert.deepEqual(await savedRows(),[]);
+        assert.deepEqual(nonReadRequests,[],'local history removal never performs a network mutation');
+        assert.deepEqual(errors,[]);
+      }finally{await ctx.close();}
+    });
+  }finally{await browser.close();}
+});
