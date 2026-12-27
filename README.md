@@ -61,6 +61,8 @@
 
 生产部署跟随 `main`，`dev` 用于开发和隔离预览。稳定版本及其变更见 [GitHub Releases](https://github.com/Linyueying/K-Vault-Next/releases)。已有站点可以使用原 Pages 项目升级，不必重建。
 
+**从 v1.3.0 起有不兼容变更：** 不再支持纯 KV 运行。旧站须先备份，保留原 KV（`img_url`）并配置 D1（`DB`）；新站同样需要双绑定。所有实例都须确认 D1 接管完成后才可使用普通业务。升级请按 [D1 迁移清单](docs/guides/d1-migration-checklist.md) 操作。
+
 部署包含此功能的代码后，「系统设置 → 版本更新」按当前部署频道比较上游：`main` 对 `main`，`dev` 对 `dev`。若需要此卡片但它显示版本未知，可为 Git 集成部署启用可选的版本标记：构建命令 `npm run build`、输出目录 `.`。该命令不编译前端，更新检查也不会自动合并、部署或迁移数据。
 
 升级前先备份并记录旧部署和绑定；确认上线后仍能打开旧链接、目录及回收站。应用代码回退不会撤销 D1 迁移或恢复数据。详见[部署、升级与恢复手册](docs/guides/pages-deployment.md)和 [D1 迁移清单](docs/guides/d1-migration-checklist.md)。
