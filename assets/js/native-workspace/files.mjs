@@ -328,15 +328,10 @@ export const FilesView = {
       await reload(keep);
       if(epoch===workspace.auth.epoch&&version===tools.fence.version&&io.current()&&state.listReady&&!state.listError)visibleProtection.value=version;
     }
-    let downloadJob = null, batchDownload = null, downloadToast = null;
-    function dismissDownloadToast() {
-      downloadToast?.dismiss();
-      downloadToast = null;
-    }
+    let downloadJob = null, batchDownload = null;
     const endDownload = () => {
       const job = downloadJob, queued = batchDownload;
       downloadJob = batchDownload = null;
-      dismissDownloadToast();
       queued?.stop(); job?.cancel?.();
     };
     const specialties=useFileSpecialties(workspace,{
@@ -512,33 +507,25 @@ export const FilesView = {
     const change = (patch) => { if (active()) workspace.navigate('files',patch); };
     const openFolder = (path) => { treeOpen.value=false; if (isFolderPath(path)) change(directoryLink(path)); };
     const notify = (message,type,options=undefined) => kv?.showToast?.(message,type,options);
-    function showDownloadToast(name, batch=false) {
-      dismissDownloadToast();
-      if (previewCovered() || !active()) return;
-      notify((batch ? '准备批量下载…' : '准备下载…') + ' ' + name, 'info', {
-        duration:12000, actionLabel:'取消下载', action:endDownload,
-        onProgressReady:controls => { downloadToast = controls; },
-      });
-    }
-    const downloadStatus = {
-      preparing:'准备下载…', cooldown:'等待限流冷却…', retrying:'正在重试…', offline:'等待网络恢复…',
-      paused:'已暂停', saving:'正在保存…', done:'正在确认保存结果…',
-    };
-    function updateDownloadToast(name, p) {
-      if (!downloadToast) return;
-      const status = downloadStatus[p.status] ||
-        '正在下载 ' + kv.formatBytes(p.loaded) + (p.total > 0 ? ' / ' + kv.formatBytes(p.total) : '');
-      downloadToast.update(status + ' · ' + name);
-    }
-    function reportDownload(result, batch=false) {
-      const outcomes=result?.kind==='batch'?result.outcomes:[result];
-      if(!outcomes?.length)return;
-      const saved=outcomes.filter(o=>o?.kind==='saved').length;
-      const handed=outcomes.filter(o=>o?.kind==='handed-off').length;
-      if(!saved&&!handed)return;
-      if(!batch)workspace.feedback?.(saved?'下载完成。':'已交给浏览器，请查看下载记录。',saved?'success':'info');
-      else workspace.feedback?.([saved&&saved+' 项下载完成',handed&&handed+' 项已交给浏览器',
-        saved+handed<outcomes.length+(result?.notStarted||0)&&'其余请查看传输队列'].filter(Boolean).join('，')+'。','info');
+    // One notice per selection. The transfer queue owns progress, controls and results.
+    function downloadFeedback(allowStart) {
+      let started=false;
+      const guarded=action=>()=>{if(allowStart())action();};
+      return {
+        onStart(){
+          if(started)return;
+          started=true;
+          if(!allowStart()||!active())return;
+          notify('下载已开始','info',{
+            duration:4000,actionLabel:'查看传输',
+            action:guarded(()=>workspace.navigate('transfers',{transferTab:'queue'})),
+          });
+        },
+        notify(message,type,options){
+          if(!allowStart() || started && !options?.action && (type==='success'||type==='info'))return;
+          notify(message,type,options?.action?{...options,action:guarded(options.action)}:options);
+        },
+      };
     }
     const download = (row) => {
       if (!mayRead(row)) return;
@@ -546,15 +533,13 @@ export const FilesView = {
       if (downloadJob || batchDownload) return notify('已有文件正在下载。','info');
       const job = {cancel:null}, epoch = workspace.auth.epoch, name = displayName(row);
       const sameUser = () => workspace.auth.status === 'admin' && workspace.auth.epoch === epoch;
-      let noticed=false;
+      const allowStart = () => sameUser() && !previewCovered();
       return kv.scheduleDownload({url:new URL(fileHref(row),location.origin).href,fileName:name,file:row,source:'admin',
-        allowStart:()=>sameUser()&&!previewCovered(),observeNativeAdmin:workspace.transfers?.observeDownload,
-        notify:(msg,type,options) => { if (sameUser()) { noticed=true;notify(msg,type,options?.action ? {...options,action:() => { if (sameUser()) options.action(); }} : options); } },
-        onPrepare:() => { if (sameUser()) { downloadJob = job; showDownloadToast(name); } },
+        allowStart,observeNativeAdmin:workspace.transfers?.observeDownload,...downloadFeedback(allowStart),
+        onPrepare:() => { if (sameUser()) downloadJob = job; },
         onJob:handle => { if (!sameUser() || downloadJob !== job) handle.cancel(); else job.cancel = handle.cancel; },
-        onProgress:p => { if (sameUser() && downloadJob === job) updateDownloadToast(name,p); },
-        onSettled:() => { if (downloadJob === job) { downloadJob = null; dismissDownloadToast(); } },
-      })?.then(result=>{if(sameUser()&&!noticed)reportDownload(result);return result;});
+        onSettled:() => { if (downloadJob === job) downloadJob = null; },
+      });
     };
     const preview = (row,event) => {
       if (previewCovered() || !mayRead(row)) { event.preventDefault(); return; }
@@ -590,17 +575,16 @@ export const FilesView = {
       let stopped=false;
       const allowStart=()=>!stopped && workspace.auth.epoch===epoch && !previewCovered();
       const action={stop(){stopped=true;for(const handle of handles)handle.cancel();handles.clear();}};
-      batchDownload=action;let noticed=false;
+      const feedback=downloadFeedback(allowStart);
+      batchDownload=action;
       return kv.scheduleDownload(rows.map(row=>{
         let job;
         return {url:new URL(fileHref(row),location.origin).href,fileName:displayName(row),file:row,source:'admin',allowStart,observeNativeAdmin:workspace.transfers?.observeDownload,
-          onPrepare:()=>{if(batchDownload===action&&allowStart())showDownloadToast(displayName(row),rows.length>1);},
-          onProgress:p=>{if(batchDownload===action&&allowStart())updateDownloadToast(displayName(row),p);},
+          ...feedback,
           onJob:handle=>{if(!allowStart())handle.cancel();else{job=handle;handles.add(handle);}},
-          onSettled:()=>{if(job)handles.delete(job);if(batchDownload===action)dismissDownloadToast();},
-          notify:(message,type,options)=>{if(allowStart()){if(type==='success'||type==='info')noticed=true;notify(message,type,options?.action?{...options,action:()=>{if(allowStart())options.action();}}:options);}},
+          onSettled:()=>{if(job)handles.delete(job);},
         };
-      })).then(result=>{if(allowStart()&&!noticed)reportDownload(result,rows.length>1);return result;}).finally(()=>{if(batchDownload===action){batchDownload=null;dismissDownloadToast();}});
+      })).finally(()=>{if(batchDownload===action)batchDownload=null;});
     }
     const button = (label,action,other={}) => h('button',{type:'button',onClick:action,...other},label);
     const glyphs={
