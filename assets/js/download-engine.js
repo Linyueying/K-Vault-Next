@@ -136,6 +136,8 @@
   var DL_MAX_CONCURRENCY = 6;
   var DL_DEFAULT_MAX_BLOB_BYTES = 256 * 1024 * 1024;
   var TELEGRAM_WRITE_BYTES = 1024 * 1024;
+  var TELEGRAM_BATCH_BYTES = 4 * TELEGRAM_WRITE_BYTES;
+  var TELEGRAM_PART_BYTES = 18 * 1024 * 1024; // Scheduling only. HEAD defines actual part boundaries.
   var DL_MIN_SEGMENT_BYTES = 4 * 1024 * 1024;
   var MAX_TELEGRAM_SLICE_BYTES = 32 * 1024 * 1024;
 
@@ -1107,8 +1109,7 @@
     }
   }
 
-  // Only browser storage takes this path. A BYOB reader gives each read back
-  // the backing buffer it detached, including the prefix filled by earlier reads.
+  // A BYOB reader returns the detached buffer, including the prefix filled by earlier reads.
   function tryByteReader(body) {
     if (!body?.getReader) return null;
     try { return body.getReader({ mode: "byob" }); }
@@ -1118,7 +1119,7 @@
     }
   }
 
-  async function readSpoolBatches(reader, remaining, touch, check, signal, record, write, buffers) {
+  async function readTelegramBatches(reader, remaining, touch, check, signal, record, write, buffers) {
     var finished = false;
     function stop() { reader.cancel().catch(function () {}); }
     signal.addEventListener("abort", stop, { once: true });
@@ -1171,6 +1172,7 @@
   // tail only after EOF and drain pending writes before retrying a Range.
   async function readTelegramToDisk(ctx, seg, res, remaining, reservation, io) {
     var { touch, check, signal, abort, record } = io;
+    var buffers = io.nativeWriter ? [] : ctx.spool?.buffers;
     var pending = null, failure = null, writeMs = 0, waitMs = 0;
 
     async function drain() {
@@ -1192,6 +1194,10 @@
         ctx.metrics.writeMs += elapsed;
         writeMs += elapsed;
         seg.committed += length;
+        // Reuse native buffers only after write() has released the bytes.
+        // The dedicated OPFS worker returns its own transfers separately.
+        if (io.nativeWriter && batch.buffer?.byteLength === TELEGRAM_WRITE_BYTES) buffers.push(batch.buffer);
+        io.onBatch?.(seg.committed, writeMs, waitMs);
       }, function (err) {
         failure = err;
         abort(); // Wake a stalled read now. drain() preserves the disk error.
@@ -1199,9 +1205,9 @@
     }
 
     try {
-      var reader = ctx.spool ? tryByteReader(res.body) : null;
+      var reader = ctx.spool || io.nativeWriter ? tryByteReader(res.body) : null;
       if (reader) {
-        await readSpoolBatches(reader, remaining, touch, check, signal, record, submit, ctx.spool.buffers);
+        await readTelegramBatches(reader, remaining, touch, check, signal, record, submit, buffers);
       } else {
         var chunks = [], buffered = 0, received = 0;
         await readResponseBody(res, touch, check, signal, async function (bytes) {
@@ -1461,11 +1467,18 @@
   }
 
   function requestDownloadHead(ctx) {
-    var target = new URL(ctx.url, window.location.href);
+    var page = new URL(window.location.href);
+    var target = new URL(ctx.url, page);
     var probeHeaders = ctx.baseHeaders;
-    if (ctx.opts.requireTelegramChunks && target.origin === new URL(window.location.href).origin &&
-        target.pathname.startsWith("/file/")) {
+    var sameOriginFile = ctx.opts.requireTelegramChunks && target.origin === page.origin && target.pathname.startsWith("/file/");
+    var direct = sameOriginFile && target.pathname === page.pathname && !ctx.liveMode && !ctx.batch && !ctx.openingLimit &&
+      typeof ReadableStream === "function";
+    if (sameOriginFile) {
       probeHeaders = Object.assign({}, ctx.baseHeaders, { "X-KVault-Download-Start": "1" });
+      if (direct && ctx.maxConcurrency > 1 && !ctx.pauseEpoch && !ctx.metrics.retries) {
+        // Only servers with optional path prefetch enabled use this startup width.
+        probeHeaders["X-KVault-Path-Prefetch"] = String(Math.min(ctx.maxConcurrency, isConstrainedMemoryDevice() ? 2 : 3));
+      }
     }
     return ctx.request("HEAD", probeHeaders, 20000, function (res) {
       if (ctx.liveMode && res.status === 409 && res.headers.get("X-KVault-Download-Error") === "live-disabled") {
@@ -1488,6 +1501,7 @@
         contentType: headers.get("Content-Type") || "application/octet-stream",
         storageHint: (headers.get("X-KVault-Storage") || "").toLowerCase(),
         liveAttachment: headers.get("X-KVault-Telegram-Attachment") === "1",
+        direct: direct,
         pathPrefetch: headers.get("X-KVault-Path-Prefetch") === "1",
         lengths: headers.get("X-KVault-Chunk-Lengths"),
         chunkSize: headers.get("X-KVault-Chunk-Size"),
@@ -1596,15 +1610,26 @@
 
   async function runSegmentedRangeTransfer(ctx, meta, telegram, lengths, chunkSize) {
     var count = lengths ? lengths.length : Math.ceil(ctx.total / chunkSize);
-    var lanes = Math.min(count, telegram ? telegramConcurrency(ctx) : ctx.maxConcurrency);
+    var constrained = isConstrainedMemoryDevice();
+    var direct = telegram && meta.direct && meta.etag && !ctx.batch && !ctx.openingLimit &&
+      ctx.total > TELEGRAM_PART_BYTES && count > 1;
+    var baseLanes = Math.min(count, telegram ? telegramConcurrency(ctx) : ctx.maxConcurrency);
+    var lanes = direct && !constrained ? Math.min(count, ctx.maxConcurrency) : baseLanes;
     var recovering = telegram && (ctx.rateHits || ctx.batch?.recovery);
-    var limit = ctx.spool || recovering ? 1 : lanes;
-    var fastSpool = ctx.spool && meta.etag && !recovering && !isConstrainedMemoryDevice();
+    var fastSpool = ctx.spool && meta.etag && !recovering && !constrained;
+    var limit = ctx.spool || recovering ? 1 : baseLanes;
+    if (direct && fastSpool && ctx.spool.buffers) limit = baseLanes;
     var streamToDisk = telegram && Boolean(ctx.writable);
+    var nativeWriter = direct && typeof FileSystemWritableFileStream === "function" &&
+      ctx.writable instanceof FileSystemWritableFileStream;
     function reservation(length) {
       return rangeReservation(length, streamToDisk);
     }
-    var budget = (isConstrainedMemoryDevice() ? 32 : 64) * 1024 * 1024;
+    var baseBudget = (constrained ? 32 : 64) * 1024 * 1024;
+    // Count the full distance from the first hole, including completed later parts.
+    // Keep the total Blob cap, seal in 4 MiB batches and fit two normal parts on mobile.
+    var budget = direct && !streamToDisk && !recovering
+      ? Math.max(baseBudget, TELEGRAM_PART_BYTES * (constrained ? 2 : lanes)) : baseBudget;
     var reserved = 0;
     var parts = ctx.writable ? null : [];
     var prefix = 0;
@@ -1630,6 +1655,11 @@
 
     function scheduleRetry(seg, error, generation, discardedBytes) {
       ctx.batch?.discard();
+      if (direct) {
+        // Existing work will drain. Further dispatches follow the original recovery policy.
+        limit = Math.min(limit, baseLanes);
+        budget = baseBudget;
+      }
       if (!planSegmentRetry(ctx, seg, error, telegram)) {
         retries.push(seg);
         if (discardedBytes) {
@@ -1659,10 +1689,26 @@
       var bytesRead = 0;
       var diskMs = 0, diskWaitMs = 0;
       var started = Date.now();
+      var bodyStarted = 0, expanded = false;
+      // One healthy body may admit one sibling while it is still streaming.
+      // Sample actual writes, excluding the header round trip and writer stalls.
+      function expand(bytes, writtenMs, waitedMs) {
+        if (expanded || limit >= lanes || bytes < Math.min(remaining, TELEGRAM_BATCH_BYTES) ||
+            fatal || ctx.cancelled || ctx.pauseEpoch || ctx.metrics.retries || ctx.offline() ||
+            ctx.cooldownUntil() > Date.now() || writtenMs * limit > Date.now() - bodyStarted - waitedMs) return;
+        expanded = true;
+        limit++;
+        ctx.notify();
+      }
       var end = seg.start + seg.length - 1;
       ctx.active++;
       var reservedBytes = reservation(remaining);
       reserved += reservedBytes;
+      if (direct) {
+        ctx.metrics.peakLanes = Math.max(ctx.metrics.peakLanes || 0, ctx.active);
+        var windowSize = parts ? seg.start + seg.length - prefixBytes : reserved;
+        ctx.metrics.peakWindowBytes = Math.max(ctx.metrics.peakWindowBytes || 0, windowSize);
+      }
       try {
         var blob;
         try {
@@ -1690,6 +1736,7 @@
             validateExpectedLength(downloadLength(res.headers), remaining);
             function record(bytes) {
               if (bytesRead === 0) {
+                bodyStarted = Date.now();
                 if (receivingBodies++ === 0 && lastBodyEnd !== null) {
                   ctx.metrics.betweenBodiesMs += Date.now() - lastBodyEnd;
                 }
@@ -1701,6 +1748,7 @@
             if (streamToDisk) {
               var timing = await readTelegramToDisk(ctx, seg, res, remaining, reservedBytes, {
                 touch: touch, check: check, signal: signal, abort: abort, record: record,
+                nativeWriter: nativeWriter, onBatch: direct ? expand : null,
               });
               diskMs = timing.writeMs;
               diskWaitMs = timing.waitMs;
@@ -1715,10 +1763,11 @@
               chunks.push(bytes);
               if (sealed) {
                 batchBytes += bytes.byteLength;
-                if (batchBytes >= 4 * TELEGRAM_WRITE_BYTES && bytesRead < remaining) {
+                if (batchBytes >= TELEGRAM_BATCH_BYTES && bytesRead < remaining) {
                   sealed.push(new Blob(chunks));
                   chunks = [];
                   batchBytes = 0;
+                  if (direct) expand(bytesRead, 0, 0);
                 }
               }
             }, false, reservedBytes);
@@ -1743,13 +1792,14 @@
         } else if (parts) {
           parts[seg.index] = blob;
           while (parts[prefix]) prefixBytes += parts[prefix++].size;
+          if (direct) expand(bytesRead, 0, 0);
         }
         completed += seg.length;
         consecutiveErrors = 0;
         if (telegram && ctx.batch?.recovery && generation === epoch && ctx.cooldownUntil() <= Date.now()) {
           ctx.batch.recovery--;
         }
-        if (generation === epoch && limit < lanes && diskMs * limit <= networkMs) {
+        if (generation === epoch && limit < baseLanes && diskMs * limit <= networkMs) {
           windowBytes += remaining;
           // One full part already samples many 1 MiB writes. On a healthy
           // desktop spool, let the second lane start without waiting for four.

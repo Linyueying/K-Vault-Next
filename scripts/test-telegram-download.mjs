@@ -131,6 +131,85 @@ test('Telegram memory lanes seal bounded Blob batches and discard sealed bytes o
   assert.ok(rawSizes.every(n => n <= 4 * MiB), 'do not materialize a complete streamed memory lane all at once');
 });
 
+test('large Telegram direct links expand during healthy bodies, bound the window and abort all lanes', async () => {
+  const MiB = 1024 ** 2, span = 18 * MiB, size = 12 * span + 37;
+  const url = 'https://vault.test/file/large?downloadSource=direct';
+  for (const [deviceMemory, maxConcurrency, expected] of [[8, 6, 6], [4, 6, 2], [8, 4, 4], [8, 1, 1]]) {
+    const requests = [], streams = [];
+    let width;
+    const download = loadDownloader(async (_, init) => {
+      const headers = { ETag: '"large"', 'Accept-Ranges': 'bytes', 'X-KVault-Storage': 'telegram-chunked' };
+      if (init.method === 'HEAD') {
+        width = init.headers['X-KVault-Path-Prefetch'];
+        return new Response(null, { headers: {
+          ...headers, 'Content-Length': String(size), 'X-KVault-Chunk-Size': String(span),
+        } });
+      }
+      const start = requests.length * span;
+      requests.push(init);
+      return new Response(new ReadableStream({ start(c) { streams.push(c); } }), { status: 206, headers: {
+        ...headers, 'Content-Range': `bytes ${start}-${start + span - 1}/${size}`,
+      } });
+    }, { navigator: { deviceMemory }, window: { location: new URL(url) } });
+    const job = download(url, { autoSave: false, requireTelegramChunks: true, maxConcurrency });
+    await new Promise(setImmediate);
+    const initial = streams.length;
+    // Keep every body open. More slots should become available without waiting for EOF.
+    for (const stream of streams.slice()) stream.enqueue(new Uint8Array(4 * MiB));
+    await new Promise(setImmediate);
+    job.cancel();
+    await assert.rejects(job.promise, /__CANCELLED__/);
+    assert.equal(initial, Math.min(3, expected));
+    assert.equal(width, initial === 1 ? undefined : String(initial));
+    assert.equal(requests.length, expected);
+    for (const [i, init] of requests.entries()) {
+      assert.equal(init.headers.Range, `bytes=${i * span}-${(i + 1) * span - 1}`);
+      assert.equal(init.headers['If-Range'], '"large"');
+      assert.ok(init.signal.aborted);
+    }
+  }
+});
+
+test('direct native file writes wait for the disk before adding lanes and retain exact BYOB bytes', async () => {
+  const MiB = 1024 ** 2, span = 5 * MiB, size = 5 * span + 37;
+  const url = 'https://vault.test/file/direct', gate = Promise.withResolvers(), saved = Buffer.alloc(size);
+  const requests = [], writes = [];
+  class NativeWriter {
+    async write({ position, data }) {
+      assert.ok(ArrayBuffer.isView(data) && data.byteLength <= MiB);
+      writes.push(position);
+      await gate.promise;
+      saved.set(data, position);
+    }
+  }
+  const download = loadDownloader(async (_, init) => {
+    const headers = { ETag: '"disk"', 'Accept-Ranges': 'bytes', 'X-KVault-Storage': 'telegram-chunked' };
+    if (init.method === 'HEAD') return new Response(null, { headers: {
+      ...headers, 'Content-Length': String(size), 'X-KVault-Chunk-Size': String(span),
+    } });
+    const [, start, end] = /^bytes=(\d+)-(\d+)$/.exec(init.headers.Range).map(Number);
+    requests.push(start);
+    const part = new Uint8Array(end - start + 1);
+    for (let i = 0; i < part.length; i += MiB) part.fill(1 + (start + i) / MiB, i, i + MiB);
+    return new Response(spoolTestStream(part, true), { status: 206, headers: {
+      ...headers, 'Content-Range': `bytes ${start}-${end}/${size}`,
+    } });
+  }, { window: { location: new URL(url) }, FileSystemWritableFileStream: NativeWriter });
+  const job = download(url, { requireTelegramChunks: true, writable: new NativeWriter() });
+  await new Promise(setImmediate);
+  const stalled = [requests.length, writes.length];
+  gate.resolve();
+  const result = await job.promise;
+  assert.deepEqual(stalled, [3, 3]);
+  assert.equal(result.metrics.receivedBytes, size);
+  assert.ok(result.metrics.peakWindowBytes <= 2 * MiB * result.metrics.peakLanes);
+  assert.equal(requests.length, 6);
+  assert.equal(writes.length, 26);
+  for (let i = 0; i < size; i += MiB) {
+    assert.ok(saved.subarray(i, i + MiB).equals(Buffer.alloc(Math.min(MiB, size - i), 1 + i / MiB)));
+  }
+});
+
 test('oversize Telegram downloads without disk support do not issue an unbounded GET', async () => {
   const download = loadDownloader(async (_url, options) => {
     assert.equal(options.method, 'HEAD');
@@ -854,6 +933,49 @@ test('parallel Telegram lanes warm one future path each without speculative body
   assert.deepEqual(hints, ['3', '3', '3', '3', null, null, null]);
   assert.deepEqual(paths.sort(), metadata.telegramChunks.map(c => c.fileId));
   assert.deepEqual([...new Uint8Array(await blob.arrayBuffer())], Array.from({ length: 28 }, (_, i) => i >> 2));
+});
+
+test('direct startup warms only the requested first lanes with opt-in, then accepts one bounded path six parts ahead', async t => {
+  clearTgFilePathMemoryCache();
+  t.after(clearTgFilePathMemoryCache);
+  const span = 18 * 1024 ** 2, url = 'https://vault.test/file/sample?downloadSource=direct';
+  const metadata = { telegramChunked: true, fileSize: 8 * span,
+    telegramChunks: Array.from({ length: 8 }, (_, i) => ({ i, size: span, fileId: 'direct-' + i })),
+  };
+  const paths = [], bodies = [], jobs = [];
+  t.mock.method(console, 'info', () => {});
+  t.mock.method(globalThis, 'fetch', async url => {
+    const address = new URL(url);
+    const id = address.searchParams.get('file_id');
+    if (id) {
+      paths.push(id);
+      return Response.json({ ok: true, result: { file_path: id } });
+    }
+    bodies.push(address.pathname.split('/').pop());
+    return new Response(new ReadableStream(), { headers: { 'Content-Length': String(span) } });
+  });
+  async function request(method, headers, enabled = true) {
+    const response = await handleTelegramFile({
+      env: { TG_BOT_TOKEN: 'fixture', TG_DOWNLOAD_PATH_PREFETCH: enabled ? '1' : '0' },
+      request: new Request(url, { method, headers }), waitUntil(p) { jobs.push(p); },
+    }, 'sample', { metadata });
+    await Promise.all(jobs);
+    return response;
+  }
+  const hints = { 'X-KVault-Download-Start': '1', 'X-KVault-Path-Prefetch': '3' };
+  await request('HEAD', hints, false);
+  await request('HEAD', { ...hints, 'X-KVault-Path-Prefetch': '6' });
+  assert.deepEqual(paths, ['direct-0']);
+  await request('HEAD', hints);
+  assert.deepEqual(paths, ['direct-0', 'direct-1', 'direct-2']);
+  assert.deepEqual(bodies, []);
+  for (const distance of ['6', '7']) {
+    const response = await request('GET', { Range: `bytes=0-${span - 1}`, 'X-KVault-Path-Prefetch': distance });
+    assert.equal(response.status, 206);
+    await response.body.cancel();
+  }
+  assert.deepEqual(paths, ['direct-0', 'direct-1', 'direct-2', 'direct-6']);
+  assert.deepEqual(bodies, ['direct-0', 'direct-0']);
 });
 
 test('a Telegram 429 suppresses subsequent speculative getFile calls without denying other foreground paths', async t => {
@@ -1915,6 +2037,46 @@ test('legacy KV shares and D1 bundles remain downloadable after their historical
 
 const fastRetryTimers = { setInterval: (callback) => setInterval(callback, 1) };
 const diagnosticId = '41e06ffa-487c-42cd-84f5-47fbd6eaffa0';
+
+test('a 503 in an expanded direct window retries only that part and retires the extra lanes', async () => {
+  const span = 1024 ** 2, size = 22 * span, url = 'https://vault.test/file/busy';
+  const requests = [], active = [], hints = [], wave = Promise.withResolvers();
+  let running = 0;
+  const download = loadDownloader(async (_, init) => {
+    const headers = { ETag: '"busy"', 'Accept-Ranges': 'bytes', 'X-KVault-Storage': 'telegram-chunked' };
+    if (init.method === 'HEAD') return new Response(null, { headers: {
+      ...headers, 'Content-Length': String(size), 'X-KVault-Chunk-Size': String(span), 'X-KVault-Path-Prefetch': '1',
+    } });
+    const [, start, end] = /^bytes=(\d+)-(\d+)$/.exec(init.headers.Range).map(Number);
+    const request = requests.push(start / span);
+    hints.push(init.headers['X-KVault-Path-Prefetch']);
+    active.push(++running);
+    // Let the first three finish together, then hold the new wave until the test releases it.
+    if (request > 3 && request <= 9) await wave.promise;
+    else if (request > 9) await new Promise(setImmediate);
+    running--;
+    if (request === 4) return new Response(null, { status: 503 });
+    return new Response(new Uint8Array(span).fill(start / span), { status: 206, headers: {
+      ...headers, 'Content-Range': `bytes ${start}-${end}/${size}`,
+    } });
+  }, { window: { location: new URL(url) } });
+  const job = download(url, { requireTelegramChunks: true, autoSave: false });
+  await new Promise(setImmediate);
+  const peak = running;
+  wave.resolve();
+  const result = await job.promise;
+  assert.equal(peak, 6);
+  assert.equal(result.metrics.peakLanes, 6);
+  assert.equal(result.metrics.retries, 1);
+  assert.equal(requests.length, 23);
+  assert.equal(requests[9], requests[3]);
+  assert.deepEqual(active.slice(9, 13), [1, 1, 1, 1]);
+  assert.ok(Math.max(...active.slice(9)) <= 3);
+  assert.ok(hints.includes('6'));
+  assert.ok(hints.slice(9).every(value => !value));
+  const bytes = Buffer.from(await result.blob.arrayBuffer());
+  for (let i = 0; i < 22; i++) assert.ok(bytes.subarray(i * span, (i + 1) * span).equals(Buffer.alloc(span, i)));
+});
 
 test('a 503 slows Telegram to one lane and recovers after four clean transfers', async () => {
   const size = 68;

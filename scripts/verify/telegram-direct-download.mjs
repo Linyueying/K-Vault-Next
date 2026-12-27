@@ -1,0 +1,177 @@
+// @ts-check
+// Real /file handler and landing page with SQLite, a paced loopback Bot API and Chromium.
+// --writer substitutes a private file for the OS picker, using the browser's actual createWritable().
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { once } from 'node:events';
+import { createReadStream } from 'node:fs';
+import { readFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import { setTimeout as delay } from 'node:timers/promises';
+import { clearTgFilePathMemoryCache, onRequest } from '../../functions/file/[[path]].js';
+import { registerFileRecord } from '../../functions/utils/file-record.js';
+import { makeMigratedEnv } from '../test-utils.mjs';
+import { findChrome, loadPlaywright } from './_playwright.mjs';
+
+const narrow = process.argv.includes('--narrow'), opfs = process.argv.includes('--opfs');
+const writer = process.argv.includes('--writer');
+const prefetch = process.argv.includes('--prefetch');
+assert.ok(!opfs || !writer, 'choose --opfs or --writer');
+const blockMs = process.argv.includes('--fast') ? 25 : 100;
+const MiB = 1024 ** 2, span = 18 * MiB, size = (opfs || writer ? 256 : 180) * MiB + 37;
+const chunks = Array.from({ length: Math.ceil(size / span) }, (_, i) => ({
+  i, size: Math.min(size - i * span, span), fileId: 'part-' + i,
+}));
+const key = 'telegram:fixture.bin', route = '/file/' + encodeURIComponent(key);
+const root = new URL('../../', import.meta.url);
+const current = await readFile(new URL('assets/js/download-engine.js', root));
+const basePath = process.argv.find(arg => arg.startsWith('--baseline='))?.slice('--baseline='.length);
+const baseline = basePath ? await readFile(basePath) : null;
+const mime = { css: 'text/css', js: 'text/javascript', woff2: 'font/woff2' };
+const expected = createHash('sha256');
+for (const { i, size } of chunks) expected.update(Buffer.alloc(size, i + 1));
+const sha256 = expected.digest('hex');
+
+async function measure(browser, version, engine) {
+  const env = { ...makeMigratedEnv(), TG_BOT_TOKEN: 'fixture', CUSTOM_BOT_API_URL: '',
+    TG_DOWNLOAD_PATH_PREFETCH: prefetch ? '1' : '0' };
+  await registerFileRecord(env, key, {
+    fileName: 'fixture.bin', storageType: 'telegram', telegramChunked: true, fileSize: size, telegramChunks: chunks,
+  });
+  clearTgFilePathMemoryCache();
+  const stats = { version, heads: 0, ranges: 0, peak: 0, paths: 0, bodies: 0 };
+  const errors = [], background = [], seen = new Set();
+  let active = 0, tag;
+  async function serve(req, res) {
+    const url = new URL(req.url, env.CUSTOM_BOT_API_URL), path = url.pathname;
+    res.setHeader('Cache-Control', 'no-store');
+    if (path.startsWith('/assets/')) {
+      const data = path === '/assets/js/download-engine.js' ? engine :
+        await readFile(new URL(path.slice(1), root)).catch(() => null);
+      if (!data) return res.writeHead(404).end();
+      res.setHeader('Content-Type', mime[path.split('.').pop()] || 'application/octet-stream');
+      return res.end(data);
+    }
+    // One cold getFile per part. Pace each independent origin body and respect TCP backpressure.
+    if (path === '/botfixture/getFile') {
+      stats.paths++;
+      await delay(120);
+      return res.end(JSON.stringify({ ok: true, result: { file_path: url.searchParams.get('file_id') } }));
+    }
+    if (path.startsWith('/file/botfixture/part-')) {
+      const part = chunks[Number(path.split('-').pop())];
+      stats.bodies++;
+      await delay(60);
+      res.writeHead(200, { 'Content-Length': part.size });
+      const block = Buffer.alloc(MiB, part.i + 1);
+      for (let pos = 0; pos < part.size; pos += MiB) {
+        await delay(blockMs);
+        if (!res.write(block.subarray(0, part.size - pos))) await once(res, 'drain');
+      }
+      return res.end();
+    }
+    if (path !== route) return res.writeHead(404).end();
+    if (req.headers.range) {
+      const range = req.headers.range;
+      assert.equal(req.headers['if-range'], tag);
+      assert.ok(!seen.has(range));
+      seen.add(range);
+      stats.ranges++;
+      stats.peak = Math.max(stats.peak, ++active);
+      res.once('close', () => { active--; });
+    }
+    const response = await onRequest({ env, params: { path: key }, waitUntil(p) { background.push(p); },
+      request: new Request(url, { method: req.method, headers: req.headers }) });
+    if (req.method === 'HEAD') {
+      stats.heads++;
+      tag = response.headers.get('ETag');
+      assert.ok(tag);
+    }
+    if (req.headers.range) assert.equal(response.status, 206);
+    res.writeHead(response.status, Object.fromEntries(response.headers));
+    if (response.body) await pipeline(Readable.fromWeb(response.body), res);
+    else res.end();
+  }
+  const server = createServer((req, res) => serve(req, res).catch(err => { errors.push(err); res.destroy(); }));
+  const context = await browser.newContext({ viewport: { width: narrow ? 390 : 1440, height: 900 }, acceptDownloads: true });
+  try {
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const address = server.address();
+    assert.ok(address && typeof address !== 'string');
+    env.CUSTOM_BOT_API_URL = 'http://127.0.0.1:' + address.port;
+    const page = await context.newPage();
+    page.on('pageerror', e => errors.push(e));
+    await page.addInitScript(memory => Object.defineProperty(navigator, 'deviceMemory', { value: memory }), narrow ? 4 : 8);
+    if (writer) await page.addInitScript(() => {
+      Reflect.set(window, 'showSaveFilePicker', async () =>
+        (await navigator.storage.getDirectory()).getFileHandle('picked.bin', { create: true }));
+    });
+    await page.goto(env.CUSTOM_BOT_API_URL + route);
+    assert.equal(stats.paths + stats.bodies + stats.heads, 0);
+    await page.evaluate(() => {
+      const scope = /** @type {any} */ (window);
+      const original = scope.KVault.scheduleDownload;
+      scope.KVault.scheduleDownload = async options => {
+        const result = await original(options);
+        scope.outcome = { kind: result.kind, metrics: result.details?.metrics };
+        return result;
+      };
+    });
+    const button = page.locator(opfs ? '#download-browser-save:visible, #download-start:visible' : '#download-start').last();
+    const start = performance.now();
+    const event = writer ? null : page.waitForEvent('download', { timeout: 90000 });
+    await button.click();
+    const download = event ? { path: await (await event).path(), at: performance.now() } : null;
+    const outcome = await (await page.waitForFunction(() => Reflect.get(window, 'outcome'), null, { timeout: 90000 })).jsonValue();
+    const diskMs = Math.round((download?.at ?? performance.now()) - start);
+    await Promise.all(background);
+    assert.deepEqual(errors, []);
+    assert.equal(outcome.kind, 'saved');
+    assert.equal(stats.heads, 1);
+    for (const n of [stats.paths, stats.bodies, stats.ranges]) assert.equal(n, chunks.length);
+    for (const { i, size } of chunks) assert.ok(seen.has(`bytes=${i * span}-${i * span + size - 1}`));
+    assert.equal(outcome.metrics.receivedBytes, size);
+    assert.equal(outcome.metrics.retries, 0);
+    if (version === 'current') {
+      const { peakLanes, peakWindowBytes } = outcome.metrics;
+      assert.ok(peakLanes > 0 && peakLanes <= (narrow ? 3 : 6));
+      const cap = opfs || writer ? 2 * peakLanes : narrow ? 36 : 108;
+      assert.ok(peakWindowBytes > 0 && peakWindowBytes <= cap * MiB);
+    }
+    if (writer) {
+      const digest = await page.evaluate(async () => {
+        const handle = await (await navigator.storage.getDirectory()).getFileHandle('picked.bin');
+        const bytes = await (await handle.getFile()).arrayBuffer();
+        const hash = await crypto.subtle.digest('SHA-256', bytes);
+        return Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2, '0')).join('');
+      });
+      assert.equal(digest, sha256);
+    } else {
+      assert.ok(download?.path);
+      const hash = createHash('sha256');
+      for await (const block of createReadStream(download.path)) hash.update(block);
+      assert.equal(hash.digest('hex'), sha256);
+    }
+    console.log(JSON.stringify({ ...stats, ...outcome.metrics, diskMs, MiBps: +(size / MiB * 1000 / diskMs).toFixed(2) }));
+  } finally {
+    await context.close();
+    server.closeAllConnections();
+    server.close();
+    env._db.close();
+  }
+}
+
+const { chromium } = await loadPlaywright();
+const browser = await chromium.launch({ executablePath: findChrome(), headless: true });
+try {
+  console.log(JSON.stringify({ browser: browser.version(), opfs, writer, narrow, prefetch, size, blockMs, sha256 }));
+  for (let i = 0; i < (baseline ? 3 : 1); i++) {
+    if (baseline) await measure(browser, 'baseline', baseline);
+    await measure(browser, 'current', current);
+  }
+} finally {
+  await browser.close();
+}

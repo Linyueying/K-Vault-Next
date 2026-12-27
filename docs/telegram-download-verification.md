@@ -10,7 +10,7 @@ Cloudflare Workers Free 每次调用允许 50 个外部子请求。Cache API 与
 
 ## 首片启动
 
-网页下载引擎对已识别的同源 Telegram 分片文件，在开始下载的 `/file/` HEAD 请求上发送 `X-KVault-Download-Start: 1`。通过权限、条件请求和清单校验后，服务端在后台准备首片路径。缓存未命中时最多调用一次 `getFile`，不会请求文件字节或等待路径返回。普通 HEAD、仅打开落地页、鉴权失败和 304 响应均不触发预取。旧客户端和旧服务端仍可按原流程下载。
+网页下载引擎对已识别的同源 Telegram 分片文件，在开始下载的 `/file/` HEAD 请求上发送 `X-KVault-Download-Start: 1`。通过权限、条件请求和清单校验后，服务端默认仅在后台准备首片路径。开启 `TG_DOWNLOAD_PATH_PREFETCH=1` 后，超过 18 MiB 的普通单文件直链可同时用 `X-KVault-Path-Prefetch: 2` 或 `3` 指定首批路径总数。每条路径冷启动最多调用一次 `getFile`，不预读字节，也不等待路径返回。普通 HEAD、仅打开落地页、鉴权失败和 304 响应均不触发预取。旧客户端和旧服务端仍可按原流程下载。
 
 首个有界 Range 仍会独立鉴权、验证版本和区间。同一 Worker 实例会直接复用正在进行的 `getFile`，省去再次查询边缘缓存的等待。相同路径的预取如遇 429，前台会收到剩余冷却时间。同一节点的其他实例可以使用已写入边缘缓存的路径，写入前仍可能重复查询。首片启动与 `TG_DOWNLOAD_PATH_PREFETCH` 控制的后续分片预取相互独立。
 
@@ -20,9 +20,44 @@ Cloudflare Workers Free 每次调用允许 50 个外部子请求。Cache API 与
 
 含多个分片的单文件直链在浏览器导航时显示下载页。点击开始后按分片下载。脚本和下载工具的完整 GET 在接触 Telegram 前返回 `422` 和 `X-KVault-Download-Error: range-required`。有效的开放式或过宽 Range 在起始分片末尾截断，并返回实际区间的 `206`、`Content-Range` 和 `Content-Length`。客户端以实际区间末尾加一作为续拉起点。文件版本变化且整份重取会超限时返回 `412`，页面重新探测版本。
 
+## 超过 18 MiB 的单文件直链
+
+在浏览器打开 `/file/…` 后点击普通下载，HEAD 确认强 ETag、总大小超过 18 MiB 和多片布局时，支持流式读取的浏览器自动启用以下调度。仍以实际清单划分每个 Range，适用于旧的不等长分片，无需重新上传。
+
+- 桌面 Blob 和用户选择的文件以最多 3 路启动。专用 OPFS 写入器就绪后可从 2 路启动，普通 OPFS 写入器先用 1 路。每片封装或写完首批 4 MiB 后可增加一路，较短分片在完成后判断。写盘路径还要求累计写入时间乘当前并发数不超过可用于接收数据的时间。上限为 6 路，并服从调用方更低的 `maxConcurrency`。
+- Blob 从最早未完成分片起，连同后面已完成的分片，桌面窗口由 64 MiB 增至最多 108 MiB。移动端和报告内存不超过 4 GB 的设备由 32 MiB 增至 36 MiB，足够并行两片 18 MiB，保持原有最多 3 路、OPFS 最多 2 路。整文件 Blob 预算仍为 256 MiB。写盘每路仅预留两批各 1 MiB，六路合计最多 12 MiB。浏览器内部缓冲和进程内存另计。
+- 暂停、断网中断或重试后停止快速增加并发，恢复原窗口。收到 429 或 503 后等在途请求结束，按单路恢复，429 还遵循同源冷却和 `Retry-After`。连续成功后逐步恢复到常规上限。批量下载、实验流式下载、收件检查和其他后端保持原有调度。
+- 成功结果的 `metrics.peakLanes` 记录实际同时在途的 Range 峰值，`metrics.peakWindowBytes` 记录 Blob 窗口或写盘预留峰值。每个 Range 仍独立鉴权，验证版本、字节区间、长度与 EOF。回退时一并恢复原下载引擎和 Telegram 分片交付模块，既有数据、链接和配置均无需迁移。
+
+### 单文件直链测速
+
+在同一台 Linux 机器上用 Chromium 156.0.8078.79 点击实际直链页面。每组交替运行 `72244b8` 和新下载引擎各三次，以下为中位时间。两版都用同一 `/file/` 处理器、SQLite 模拟 D1、默认并发设置和关闭后续路径预取的配置。每轮清空路径缓存。回环 Bot API 每片模拟 120 ms 的 `getFile` 和 60 ms 的文件打开延迟，每条连接独立按表中节奏传输，每块最多 1 MiB。公网共享带宽、设备写入速度和 Telegram 限流都会影响实际结果。
+
+| 保存方式 | 每块等待 | 旧版 | 新版 | 耗时减少 |
+| --- | ---: | ---: | ---: | ---: |
+| 桌面 Blob，180 MiB + 37 B | 100 ms | 8.972 s | 5.264 s | 41.3% |
+| 390 px 窄屏 Blob，模拟 4 GB 内存，同一文件 | 100 ms | 21.173 s | 11.116 s | 47.5% |
+| 原生写入接口，256 MiB + 37 B | 100 ms | 10.814 s | 6.459 s | 40.3% |
+| 浏览器 OPFS 暂存，256 MiB + 37 B | 100 ms | 18.116 s | 7.541 s | 58.4% |
+| 桌面 Blob，180 MiB + 37 B | 25 ms | 3.637 s | 2.372 s | 34.8% |
+| 浏览器 OPFS 暂存，256 MiB + 37 B | 25 ms | 8.123 s | 6.600 s | 18.7% |
+
+Blob 和浏览器暂存从点击计到浏览器附件落盘可读。原生写入组用站点私有文件句柄替代系统选择框，调用真实 `createWritable()`，计到写入器关闭、任务成功。每轮校验最终文件的 SHA-256，两个文件分别只发 11 和 15 个 Range，每片各一次 `getFile` 和正文 GET，无重试或限流。100 ms 组的桌面 Blob 下载，片间等待中位数从 643 ms 降到 0，首字节从 337 ms 变为 335 ms。桌面只有两三片的文件本来就能同时请求全部分片，不能套用表中的提速幅度。
+
+使用项目开发依赖和 Chromium 复测。省略 `--baseline` 时仅跑当前引擎一次。追加 `--fast` 可改为每块等待 25 ms，追加 `--prefetch` 可在本地处理器上启用路径预取并核对总回源次数。
+
+```sh
+baseline=$(mktemp)
+git show 72244b8:assets/js/download-engine.js > "$baseline"
+node scripts/verify/telegram-direct-download.mjs --baseline="$baseline"
+node scripts/verify/telegram-direct-download.mjs --baseline="$baseline" --narrow
+node scripts/verify/telegram-direct-download.mjs --baseline="$baseline" --writer
+node scripts/verify/telegram-direct-download.mjs --baseline="$baseline" --opfs
+```
+
 ## 写盘与恢复
 
-普通 Telegram 分片下载时，每路同时最多写入一批数据，每批不超过 1 MiB。写入期间可接收下一批。最后一批在确认响应长度和 EOF 后才写入。暂停、网络中断或重试时先等待已提交的写入结束。有强 ETag 时从已成功写入的位置续传，未写入的预读数据会丢弃。没有强 ETag 时仍从原分片起点重取。Blob 下载和实验流式下载仍按整片校验。
+普通 Telegram 分片下载时，每路同时最多写入一批数据，每批不超过 1 MiB。写入期间可接收下一批。上述大文件直链使用浏览器原生文件写入器时，可通过 BYOB 直接读入缓冲区，写入完成后复用。最后一批在确认响应长度和 EOF 后才写入。暂停、网络中断或重试时先等待已提交的写入结束。有强 ETag 时从已成功写入的位置续传，未写入的预读数据会丢弃。没有强 ETag 时仍从原分片起点重取。Blob 下载和实验流式下载仍按整片校验。
 
 选择「由浏览器保存」且需要 OPFS 暂存时，桌面浏览器可用专用 Worker 打开临时文件的 `FileSystemSyncAccessHandle`。页面把批次的缓冲区转交给 Worker，写完交还复用。页面只发送临时文件句柄、写入位置、数据和控制指令。Worker 确认长度、刷新并释放独占句柄后，原 Service Worker 才接收附件任务。仍需预留整份文件的暂存空间。
 
@@ -159,7 +194,7 @@ head -c 2147483648 /dev/zero | openssl enc -aes-128-ctr -nosalt \
 - 在同一浏览器、网络和并发上限下对比冷下载、重复下载、片尾短读和临时限流。记录成功文件数、SHA-256、完成时间中位数和 P95。用已校验文件大小除以下载至保存完成的时间计算有效吞吐。OPFS 的完成时间计至应用完成附件交付，系统下载管理器的最终写盘时间需另行记录。
 - `KVault.downloadResumable(...).promise` 的成功结果和最后一次进度回调均含 `metrics`。其中 `firstByteMs` 从任务启动计到首次收到字节，`betweenBodiesMs` 累计分片间没有响应体在消费的等待时间，`writeMs` 累计 Telegram 分批写入耗时（多路写入可重叠），`elapsedMs` 包含重试等待和保存。单版本成功任务可用 `receivedBytes - size` 计算浏览器额外接收的字节。限流次数见 `rateLimits`，重试计数见 `retries`。
 - 成功的分片响应在 `Server-Timing` 中报告路径解析耗时 `tgPath` 和打开字节流耗时 `tgOpen`。`X-KVault-TgPath` 给出路径来源，`X-KVault-Tg-Open-Requests` 是发出响应头前消耗的 Telegram 请求数。默认上游从物理片头取数据，客户端的片内恢复可节省浏览器重复接收的字节。支持精确 Range 的上游可设置 `TG_FILE_RANGE=1`，并通过上游日志验证其实际返回了对应区间的 206。
-- 后续路径预取默认关闭。设置 `TG_DOWNLOAD_PATH_PREFETCH=1` 后，HEAD 响应以 `X-KVault-Path-Prefetch: 1` 表示可用。同源 `/file/` 普通分片下载会在整片 Range 上发送同名请求头，值 1、2、3 分别表示向后数一、二、三片。三路并发时第 1 片可准备第 4 片的路径。旧客户端仍可发送 1，旧服务端会忽略 2 和 3。每个符合条件的请求至多额外调用一次 `getFile`，目标只从已鉴权文件的清单中选取，共用当前请求预算，不预读文件内容。
+- 后续路径预取默认关闭。设置 `TG_DOWNLOAD_PATH_PREFETCH=1` 后，HEAD 响应以 `X-KVault-Path-Prefetch: 1` 表示可用。同源 `/file/` 普通分片下载会在整片 Range 上发送同名请求头，值 1 至 6 表示相对当前分片向后的距离。六路并发时第 1 片可准备第 7 片的路径。旧服务端会忽略不支持的距离。每个符合条件的 Range 至多额外调用一次 `getFile`，目标只从已鉴权文件的清单中选取，共用当前请求预算，不预读文件内容。
 - 暂停或重试后，网页停止发送后续预取提示。`getFile` 返回 429 后，当前实例在冷却期内停止发起新的后台路径查询，已发出的查询可能完成。用日志 `Telegram download path prefetch` 合并统计预取与前台回源次数，分别固定单路和多路对比片间等待、总耗时及 429 频率。限流增多时移除该变量或设为 `0` 后重新部署。
 
 ## 纯 Telegram 的边界

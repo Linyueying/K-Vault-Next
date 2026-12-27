@@ -1,6 +1,7 @@
 // @ts-check
 // Bounded Telegram manifest reads, first-slice negotiation, zero-copy delivery and cancellation.
 import { parseByteLength } from '../download-length.js';
+import { CHUNK_SIZE_TELEGRAM } from '../chunk-limits.js';
 import { buildTelegramFileUrl, readTelegramManifest } from '../telegram.js';
 import { matchesIfRange, parseSimpleRange, rangeNotSatisfiableResponse } from './conditions.js';
 import { background, readDownloadRay } from './context.js';
@@ -294,8 +295,8 @@ export async function handleChunkedTelegramFile(context, fileId, record, env) {
     if (uniformChunks) targetHeaders.set('X-KVault-Chunk-Size', String(nominalChunkSize));
   };
 
-  // A normal HEAD is metadata-only. An explicit download can overlap one
-  // manifest-owned getFile with the HEAD response and the first Range request.
+  // An explicit start may overlap path resolution with HEAD delivery. Only
+  // opt-in deployments warm siblings, never more than the initial three lanes.
   if (isHeadRequest(request)) {
     const headResp = headOnlyResponse(fileName, mimeType, totalSize);
     attachChunkedHeaders(headResp.headers);
@@ -304,11 +305,16 @@ export async function handleChunkedTelegramFile(context, fileId, record, env) {
       headResp.headers.set('X-KVault-Chunk-Lengths', chunks.map((chunk) => chunk.size).join(','));
     }
     if (request.headers.get('X-KVault-Download-Start') === '1' && !request.headers.has('Range') && canWarmPath(context)) {
-      const warmContext = { request, waitUntil: task => context.waitUntil(task) };
-      background(context, resolveTelegramFilePathDetailed(env, chunks[0].fileId, warmContext, {
-        ...TG_CHUNK_PATH_CACHE_OPTS, prefetch: true,
-        budget: { take: () => !request.signal?.aborted },
-      }));
+      const width = request.headers.get('X-KVault-Path-Prefetch');
+      const lanes = env.TG_DOWNLOAD_PATH_PREFETCH === '1' && totalSize > CHUNK_SIZE_TELEGRAM &&
+        /^[23]$/.test(width) ? Number(width) : 1;
+      for (const chunk of chunks.slice(0, lanes)) {
+        const warmContext = { request, waitUntil: task => context.waitUntil(task) };
+        background(context, resolveTelegramFilePathDetailed(env, chunk.fileId, warmContext, {
+          ...TG_CHUNK_PATH_CACHE_OPTS, prefetch: true,
+          budget: { take: () => !request.signal?.aborted },
+        }));
+      }
     }
     return headResp;
   }
@@ -428,7 +434,7 @@ export async function handleChunkedTelegramFile(context, fileId, record, env) {
     // Only accept a small relative distance. The authorized manifest owns the
     // file ID, never the caller. Old single-lane clients still send "1".
     const distance = request.headers.get('X-KVault-Path-Prefetch');
-    const next = /^[123]$/.test(distance) && chunks[current.chunkIndex + Number(distance)];
+    const next = /^[1-6]$/.test(distance) && chunks[current.chunkIndex + Number(distance)];
     if (env.TG_DOWNLOAD_PATH_PREFETCH === '1' && isPartial && next && !firstSlice.retried &&
         current.sliceLen === current.chunkSize && current.budget.used <= 2 && canWarmPath(context)) {
       // Resolve one manifest-owned path after opening the current body. Never fetch speculative bytes.
