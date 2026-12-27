@@ -61,6 +61,8 @@ First install? **Cloudflare Pages + R2 is the simplest setup.** You don't need a
 
 Deploy `main` to production. Use `dev` for development and previews with isolated resources. See [GitHub Releases](https://github.com/Linyueying/K-Vault-Next/releases) for tagged releases and release notes. An existing site can upgrade in place without a new Pages project.
 
+**Breaking change since v1.3.0:** KV-only operation is no longer supported. Back up existing sites, retain their KV binding (`img_url`), and configure D1 (`DB`); new sites also need both bindings. Every site must complete verified D1 cutover before normal use. Follow the [D1 migration checklist (Chinese)](docs/guides/d1-migration-checklist.md) when upgrading.
+
 On deployments that include this feature, **System Settings → Version updates** checks the same branch upstream: `main` against `main`, and `dev` against `dev`. If you want the card to identify a Git-integrated deployment that shows an unknown version, enable the optional stamp: **Build command** `npm run build`, **Build output directory** `.`. This does not compile the front end. Checking for updates does not merge, deploy, or migrate data.
 
 Before upgrading, back up the data and record the current deployment and bindings. After upgrading, check existing links, folders, and trash. Rolling back code does not undo a D1 migration or restore data. See the [deployment, upgrade, and recovery guide (Chinese)](docs/guides/pages-deployment.md) and the [D1 migration checklist (Chinese)](docs/guides/d1-migration-checklist.md).
