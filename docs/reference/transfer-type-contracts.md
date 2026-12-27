@@ -10,6 +10,6 @@
 | Telegram | [清单写入](../../functions/utils/upload-completion/telegram-manifest.js)、[虚拟分片读取](../../functions/utils/file-delivery/telegram-chunks.js) | D1 中的 etag 是编码后的消息定位信息，不是 S3/R2 的对象 ETag。清单使用从 0 开始的序号；旧回执可缺大小，末片按总长度校验。虚拟文件发布不重新下载各片。 |
 | 公共下载边界 | [入口](../../functions/file/%5B%5Bpath%5D%5D.js)、[HTTP 条件与范围](../../functions/utils/file-delivery/conditions.js)、[响应](../../functions/utils/file-delivery/responses.js) | 三种后端都交付 HTTP Response，不保证成功或带 body。未给定长度时后缀/开放区间不能当成已解析的字节偏移；已知长度时无效请求、明确越界和有效闭区间应分别处理。HEAD 不应取代 GET 或破坏权限、缓存与取消边界。 |
 
-[共享字段](../../functions/utils/core-contracts.js)不把历史文件元数据当成已验证清单；[模拟协议断言](../../types/transfer-contracts.test.ts)从实现导出推导类型，随 `npm run check:types` 检查。严格根另由 `npm run check:types:core` 验证，不代表被导入的全部旧实现或真实云服务已验证。
+[共享字段](../../functions/utils/core-contracts.js)不把历史文件元数据当成已验证清单；[模拟协议断言](../../types/transfer-contracts.test.d.ts)从实现导出推导类型，随 `npm run check:types` 检查。严格根另由 `npm run check:types:core` 验证，不代表被导入的全部旧实现或真实云服务已验证。
 
 在基准 `3ba55a6` 上，未过滤的严格检查得到 187 条间接诊断：`runtime-config.js` 119 条（隐式参数 111、属性 5、动态索引 3），`schema.js` 65 条（隐式参数 35、动态索引 11、空值/赋值/属性/迭代 19），`public-request-limits.js` 3 条（隐式参数 2、迭代器可能为空 1）。这不是三个存储后端各自的错误数。重算用 `tsc --noEmit -p tsconfig.core.json`；不要删旧根、放宽配置或重置架构基线来减少数字。
