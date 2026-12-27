@@ -348,7 +348,10 @@ export async function onRequestGet(context) {
     response.headers.set('Cache-Control', 'no-store, max-age=0');
     return response;
   };
-  const d1Stats = await listFolderStats(env, { storage: storageFilter, requireConfirmed: required, includeConfirmedMarkers: required }).catch(error => {
+  const workspace = required && !storageFilter && request.headers.get('X-KVault-List') === 'workspace';
+  const d1Stats = await listFolderStats(env, {
+    storage: storageFilter, requireConfirmed: required, includeConfirmedMarkers: required, batchMarkers: workspace,
+  }).catch(error => {
     if (!required) throw error;
     return { folders: {}, disabled: true, error: 'Folder counts unavailable' };
   });
@@ -356,6 +359,11 @@ export async function onRequestGet(context) {
   if (!d1Stats.disabled && !d1Stats.error) {
     if (required) {
       if (!('confirmedMarkers' in d1Stats) || !Array.isArray(d1Stats.confirmedMarkers)) return unavailable();
+      // Unfiltered counts already include the confirmed empty markers and
+      // their parents. Files groups/sorts siblings locally and derives labels.
+      if (workspace) {
+        return baseResponse(Object.entries(d1Stats.folders).map(([path,entry])=>({path,fileCount:entry.count})));
+      }
       return baseResponse(nodesFromFolderMap(d1Stats.folders, d1Stats.confirmedMarkers));
     }
     const markers = await listMarkers(env, { requireConfirmed: required }).catch(error => {

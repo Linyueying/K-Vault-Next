@@ -7,8 +7,8 @@ import {handoffCheck,validCheckTarget} from './settings-consistency.mjs';
 import {useFileOrganizer} from './files4-organize.mjs';
 import {useFileSpecialties} from './files4-specialty-view.mjs';
 import {useNativeFileTools} from './files3-tools-view.mjs';
-import {createFileReceipts} from './files3-receipts.mjs';
-import { createFilesBrowser, fileCategories, fileStorages, fileSorts, fileHref, filesQuery, clearedSearch, filesState, isFolderPath, readStorage } from './files2-controller.mjs';
+import {createReceiptShelf} from './files3-receipts.mjs';
+import { takeFilesBrowser, fileCategories, fileStorages, fileSorts, fileHref, filesQuery, clearedSearch, isFolderPath, readStorage } from './files2-controller.mjs';
 
 /** @typedef {import('./files2-controller.mjs').FilesWorkspace & {href:(section:string,patch?:object)=>string,canUploadHere?:(()=>boolean)|null,onUploadReceipt?:((value:unknown)=>boolean)|null,onUploadFolders?:((path?:string)=>void)|null,transfers?:{observeDownload?:()=>boolean}}} Workspace */
 /** @typedef {import('./files2-controller.mjs').FilesRoute} Route */
@@ -32,7 +32,7 @@ export function createFileCheckLinks(workspace,io) {
 }
 
 /** A bounded, expandable slice of the folder tree; no recursive render or offscreen subtree mounting.
- * @param {Map<string,FolderEntry[]>} children @param {Set<string>} expanded @param {number} cap */
+ * @param {Pick<Map<string,FolderEntry[]>,'get'|'has'>} children @param {Set<string>} expanded @param {number} cap */
 function treeSlice(children, expanded, cap) {
   const result = [];
   const stack = [{list:children.get('') || [], n:0}];
@@ -46,7 +46,7 @@ function treeSlice(children, expanded, cap) {
 }
 
 /** Directory navigation is distinct from the row's disclosure action.
- * @param {{path:string,children:Map<string,FolderEntry[]>,expanded:Set<string>,cap:number,enter:(path:string,event:MouseEvent)=>void,toggle:(path:string)=>void,more:(event:MouseEvent)=>void}} props */
+ * @param {{path:string,children:Pick<Map<string,FolderEntry[]>,'get'|'has'>,expanded:Set<string>,cap:number,enter:(path:string,event:MouseEvent)=>void,toggle:(path:string)=>void,more:(event:MouseEvent)=>void}} props */
 function FolderTreePanel(props) {
   const {h,TransitionGroup} = (/** @type {any} */ (globalThis)).Vue;
   const marks = {
@@ -124,10 +124,10 @@ function filePresentation(Vue,workspace,state,route,entries,cap,pending) {
     retained.value=null;
     pending.value=false;
   };
-  function navigate(next) {
+  function navigate(next,initial) {
     const prior=route.value;
     if(next.tool){clear();return batch;}
-    if(prior.path!==next.path&&ordinary(prior)&&!pending.value&&state.listReady&&state.folderReady&&
+    if(!initial&&prior.path!==next.path&&ordinary(prior)&&!pending.value&&state.listReady&&state.folderReady&&
         !state.listError&&!state.folderError&&!state.busy&&!state.folderBusy&&cap.value<=400){
       const rows=entries.value.slice(0,cap.value);
       recent.delete(prior.path);
@@ -136,7 +136,7 @@ function filePresentation(Vue,workspace,state,route,entries,cap,pending) {
     }
     const saved=ordinary(next)?recent.get(next.path):null;
     // Preserve keyed matches while a filter on the same directory is pending.
-    const same=prior.path===next.path&&!prior.tool&&!prior.locate&&!next.locate;
+    const same=!initial&&prior.path===next.path&&!prior.tool&&!prior.locate&&!next.locate;
     begin(same&&state.listReady?entries.value.slice(0,cap.value):saved);
     const position=positions.get(positionKey(next));
     const changed=prior.path!==next.path;
@@ -222,14 +222,14 @@ function fileSkeleton(Vue,mode) {
 
 /** Native file browser. It never starts a Vue app or owns site navigation, auth or transfer scheduling. */
 export const FilesView = {
-  name:'FilesView', props:{workspace:{type:Object,required:true},compact:Boolean,airdrop:Object},
-  /** @param {{workspace:Workspace,compact:boolean,airdrop?:ReturnType<typeof import('./airdrop.mjs').createWorkspaceAirdrop>}} props */
+  name:'FilesView', props:{workspace:{type:Object,required:true},compact:Boolean,airdrop:Object,shelf:Object},
+  /** @param {{workspace:Workspace,compact:boolean,shelf?:ReturnType<typeof createReceiptShelf>,airdrop?:ReturnType<typeof import('./airdrop.mjs').createWorkspaceAirdrop>}} props */
   setup(props) {
     const {workspace,airdrop}=props;
     const browser = /** @type {any} */ (globalThis);
     const {Vue, KVault:kv} = browser;
     const {h, ref, shallowRef, shallowReactive, computed, watch, onBeforeUnmount, Transition, TransitionGroup, withDirectives, resolveDirective} = Vue;
-    const state = shallowReactive(filesState()); const io = createFilesBrowser(workspace,state);
+    const {state,io} = takeFilesBrowser(workspace,Vue);
     const located=shallowReactive({phase:'idle',row:null}), bookmark=createBookmarkLocator(workspace,located);
     const pendingRead=ref(false);
     const directoryReady=()=>!pendingRead.value&&io.current()&&state.folderReady&&!state.folderBusy&&!state.folderError;
@@ -248,8 +248,7 @@ export const FilesView = {
       children:p=>children.value.get(p)||[],crumbs:(p,enter)=>crumbs(p,enter,'目标路径'),
       ready:directoryReady,load:io.retryFolders,refresh:reload,
       listReady:()=>io.current()&&state.listReady&&!state.listError});
-    const received = shallowRef([]);
-    const receipts = createFileReceipts(workspace,location.origin,rows => { received.value = rows; });
+    const {received,receipts}=props.shelf||createReceiptShelf(workspace,location.origin,Vue);
     const allowDrop = () => io.mayUpload();
     const onReceipt = entry => receipts.add(entry,state.rows,path=>{
       presentation.invalidate();
@@ -364,8 +363,19 @@ export const FilesView = {
     const children = computed(() => {
       /** @type {Map<string,FolderEntry[]>} */ const groups = new Map();
       for (const node of state.folders) { if (!groups.has(node.parent)) groups.set(node.parent,[]); groups.get(node.parent).push(node); }
-      for (const list of groups.values()) list.sort((a,b) => byName(a.name,b.name));
-      return groups;
+      // Sorting a collapsed subtree is unnecessary just to show its child count.
+      const sorted=new Set();
+      return {
+        has:path=>groups.has(path),
+        count:path=>groups.get(path)?.length||0,
+        get(path){
+          const list=groups.get(path);
+          if(list&&list.length>1&&!sorted.has(path)){
+            list.sort((a,b)=>byName(a.name,b.name));sorted.add(path);
+          }
+          return list;
+        },
+      };
     });
     const cross = computed(() => Boolean(filesQuery(route.value)?.cross));
     // Never mutate the live index or selection authority for an optimistic
@@ -402,20 +412,30 @@ export const FilesView = {
       const folders=new Set(confirmed.flatMap(t=>t.kind==='folder'?[t.path]:[]));
       staleFolders.value=new Set(state.folders.filter(node=>folders.has(node.path)));
     },{flush:'sync'});
+    // Directory and receipt updates leave the sorted file page intact.
+    const sortedFiles = computed(() => {
+      const order=sort.value,field=order.startsWith('size')?'fileSize':'TimeStamp';
+      const numeric=!order.startsWith('name'),direction=order.endsWith('Desc')?-1:1;
+      return state.rows.slice().sort((a,b) => {
+        if(numeric){
+          const delta=(Number(a.metadata[field])||0)-(Number(b.metadata[field])||0);
+          if(delta)return direction*delta;
+        }
+        const n=byName(displayName(a),displayName(b));
+        return (order==='nameDesc'?-n:n)||byName(a.name,b.name);
+      });
+    });
     const entries = computed(() => {
       const term = route.value.q.trim().toLowerCase();
       const dirs = !showsFolders(route.value,cross.value) || !state.folderReady ? [] : (children.value.get(route.value.path) || []).filter(node => !term || node.name.toLowerCase().includes(term));
       // Name descending applies to the displayed directories too, not the shared navigation tree.
       if(sort.value==='nameDesc')dirs.sort((a,b)=>byName(b.name,a.name));
-      const files = state.rows.slice().sort((a,b) => {
-        const order=sort.value,field=order.startsWith('size')?'fileSize':'TimeStamp';
-        const delta=order.startsWith('name')?0:(Number(a.metadata[field])||0)-(Number(b.metadata[field])||0);
-        const n=byName(displayName(a),displayName(b));return (order.endsWith('Desc')?-delta:delta)||(order==='nameDesc'?-n:n)||byName(a.name,b.name);
-      });
+      let files = sortedFiles.value;
       let pin=null;
       if (bookmark.has(located.row)) {
         const idx=files.findIndex(it=>it.name===located.row.name);
-        pin=idx<0?located.row:files.splice(idx,1)[0];
+        pin=idx<0?located.row:files[idx];
+        if(idx>=0)files=files.filter(it=>it!==pin);
       }
       const hidden=new Set(recyclePreview.value.map(it=>it.kind==='file'?it.row:it.path));
       const list=[...(pin?[pin]:[]),...received.value.filter(row => (!pin||row.name!==pin.name)&&receipts.matches(row,route.value)), ...dirs, ...files];
@@ -443,7 +463,7 @@ export const FilesView = {
         }
         if (!seen.value || next.q !== route.value.q || next.scope !== route.value.scope || next.path !== route.value.path || next.category !== route.value.category || next.favorite !== route.value.favorite || next.storage !== route.value.storage || next.tool !== route.value.tool) {
           if(wasFiles)presentation.remember();
-          const limit=presentation.navigate(next);
+          const limit=presentation.navigate(next,!seen.value);
           cleanControls(); draft.value = next.q; scope.value = next.category || next.scope === 'all' ? 'all' : 'folder';
           cap.value=limit;
           route.value = {...next};
@@ -708,7 +728,7 @@ export const FilesView = {
     };
     const folderRow = (node) => {
       const active=selectionKeys.value.has('dir:'+node.path), menuKey='folder:'+node.path;
-      const folders=children.value.get(node.path)?.length||0;
+      const folders=children.value.count(node.path);
       const summary=[
         folders ? folders+' 个文件夹' : '',
         node.count!==null&&(!folders||node.count) ? node.count+' 个文件' : ''
@@ -725,17 +745,20 @@ export const FilesView = {
     };
     let focused='';
     watch(()=>[workspace.auth.epoch,workspace.route.section,workspace.route.locate],()=>{focused='';});
+    // Rendering can reuse one membership check per list snapshot. Commands
+    // still check the live route and row identity at the moment of action.
+    const renderedRows=computed(()=>state.listReady&&io.current()?new Set(state.rows):null);
     const fileRow = (row) => {
       const isReceipt = receipts.matches(row,route.value);
       const name = displayName(row); const meta = row.metadata; const size = meta.fileSize == null ? '—' : kv?.formatBytes?.(meta.fileSize) || '—';
-      const storage=fileStorages[readStorage(meta.storageType)]||'—', time=timeText(meta.TimeStamp);
+      const storage=fileStorages[readStorage(meta.storageType)]||'—';
       const dir = isFolderPath(meta.folderPath) ? meta.folderPath : null;
       const context=[isReceipt?'索引待确认':'',cross.value&&dir!==null?dir||'根目录':''].filter(Boolean).join(' · ');
       const details=mode.value==='grid'
         ? (context?'':size)
         : [size,storage].filter(text=>text!=='—').join(' · ');
       const href = '/preview.html?' + new URLSearchParams({url:fileHref(row),title:name,...(meta.fileSize > 0 ? {size:String(meta.fileSize)} : {})});
-      const managed=!isReceipt && io.mayOpen(row);
+      const managed=!isReceipt && renderedRows.value?.has(row);
       const target=workspace.route.locate===row.name && located.phase==='found' && dir===workspace.route.path;
       const chosen=selectionKeys.value.has('file:'+row.name);
       return h('li',{'data-corner-profile':'round',class:['nf-entry',chosen&&'is-selected'],'data-ql-key':row.name,'data-liked':meta.liked?'':null,key:'file:'+row.name,...(target&&{tabindex:-1,'data-native-located':'',
@@ -749,7 +772,7 @@ export const FilesView = {
           h('strong',name),
           (context||details)&&h('small',{class:context?'nf-caption nf-caption--always':'nf-caption',title:context||undefined},
             [context,details&&h('span',{class:'nf-inline-meta'},(context?' · ':'')+details)])])]),
-        mode.value==='list'?[dataCell(time,'time'),dataCell(size,'size'),dataCell(storage,'storage')]:null,
+        mode.value==='list'?[dataCell(timeText(meta.TimeStamp),'time'),dataCell(size,'size'),dataCell(storage,'storage')]:null,
         (selecting.value||chosen)&&managed&&specialties.selection(row,'file'),
         ...menu.render('file:'+row.name,'文件操作：'+name,()=>mayRead(row),()=>{
           const [rename,move]=managed?organizer.fileButtons(row):[];

@@ -54,6 +54,7 @@ import { inferFileType } from './file-type.js';
  * @property {number} share_max_downloads
  * @property {string|null} [share_title] - SELECT * from a pre-0006 table omits this column.
  * @property {string|null} [share_description] - Added by migration 0007.
+ * @property {number|null} [updated_at] - Retain the revision when reconciling workspace rows.
  * @property {number|null} [trashed_at] - Display-only projections need not select this column.
  */
 
@@ -1180,6 +1181,37 @@ export function folderMarkerId(path) {
   return `folder:${path}`;
 }
 
+/** @param {any} db @param {string} prefix @param {boolean} [ordered] */
+function folderMarkerStatement(db, prefix, ordered = true) {
+  const where = ["is_folder = 1", "trashed_at IS NULL", "folder_path IS NOT NULL AND folder_path != ''"];
+  /** @type {(string|null)[]} */
+  const params = [];
+  addRecordKeyPrefix(where, params, prefix);
+  const statement = db.prepare(
+    `SELECT id, folder_path, kv_key FROM files
+      WHERE ${where.join(' AND ')}
+      ${ordered ? 'ORDER BY folder_path ASC' : ''}`
+  );
+  return prefix ? statement.bind(...params) : statement;
+}
+
+/** @param {any} rows @param {string} prefix @param {boolean} mustConfirm
+ * @returns {Awaited<ReturnType<typeof listFolderMarkers>>} */
+function readFolderMarkers(rows, prefix, mustConfirm) {
+  if (mustConfirm && (rows?.success !== true || !Array.isArray(rows.results) ||
+      rows.results.some(row => !hasProjectedPrefix(row, prefix) ||
+        typeof row.folder_path !== 'string' || !row.folder_path))) {
+    return { folders: [], error: 'Folder marker receipt unavailable' };
+  }
+  return {
+    folders: (rows?.results || []).map((row) => ({
+      id: row.id,
+      path: row.folder_path,
+      kvKey: row.kv_key || row.id,
+    })),
+  };
+}
+
 /**
  * 列出全部文件夹标记。
  * @param {any} env
@@ -1193,29 +1225,8 @@ export async function listFolderMarkers(env, { prefix = '', requireConfirmed = f
   const mustConfirm = Boolean(prefix || requireConfirmed);
   if (mustConfirm && !schema.ok) return { folders: [], error: 'Folder index unavailable' };
   try {
-    const where = ["is_folder = 1", "trashed_at IS NULL", "folder_path IS NOT NULL AND folder_path != ''"];
-    /** @type {(string|null)[]} */
-    const params = [];
-    addRecordKeyPrefix(where, params, prefix);
-    const statement = env.DB.prepare(
-      `SELECT id, folder_path, kv_key FROM files
-        WHERE ${where.join(' AND ')}
-        ORDER BY folder_path ASC`
-    );
-    const rows = await (prefix ? statement.bind(...params) : statement).all();
-    if (mustConfirm && (rows?.success !== true || !Array.isArray(rows.results) ||
-        rows.results.some(row => !hasProjectedPrefix(row, prefix) ||
-          typeof row.folder_path !== 'string' || !row.folder_path))) {
-      return { folders: [], error: 'Folder marker receipt unavailable' };
-    }
-
-    return {
-      folders: (rows?.results || []).map((row) => ({
-        id: row.id,
-        path: row.folder_path,
-        kvKey: row.kv_key || row.id,
-      })),
-    };
+    const rows = await folderMarkerStatement(env.DB, prefix).all();
+    return readFolderMarkers(rows, prefix, mustConfirm);
   } catch (error) {
     console.warn('D1 listFolderMarkers failed:', error?.message || error);
     return { folders: [], error: mustConfirm ? 'Folder marker receipt unavailable' : error?.message };
@@ -1247,7 +1258,7 @@ export function normalizeStorageFilter(value) {
  * 差别是这里由 SQL GROUP BY 一次算完，不再全量扫 KV。
  *
  * @param {any} env
- * @param {{storage?: string, prefix?:string, requireConfirmed?:boolean, includeConfirmedMarkers?:boolean}} [options] - 可选存储筛选及普通管理读取的成功回执；非前缀确认读取可同时返回同次完整标记
+ * @param {{storage?: string, prefix?:string, requireConfirmed?:boolean, includeConfirmedMarkers?:boolean, batchMarkers?:boolean}} [options] - 工作台可批量读取未筛选的分组计数和完整标记，分别校验成功回执
  * @returns {Promise<{folders: Record<string, {count: number, marker: boolean}>, confirmedMarkers?: Array<{id:string,path:string,kvKey:string}>, disabled?: boolean, error?: string}>}
  */
 export async function folderFileCounts(env, options = {}) {
@@ -1275,12 +1286,22 @@ export async function folderFileCounts(env, options = {}) {
       where.push("file_name IS NOT NULL AND file_name != ''");
       addRecordKeyPrefix(where, params, options.prefix);
     }
-    const rows = await env.DB.prepare(
+    const counts = env.DB.prepare(
       `SELECT folder_path AS path, COUNT(*) AS n
          FROM files
         WHERE ${where.join(' AND ')}
         GROUP BY folder_path`
-    ).bind(...params).all();
+    ).bind(...params);
+
+    // The workspace needs both results. One D1 batch saves a round trip
+    // without allowing either half of an unconfirmed tree to reach the UI.
+    const batch = options.batchMarkers && options.requireConfirmed && !options.prefix && !storage
+      && typeof env.DB.batch === 'function';
+    const result = batch ? await env.DB.batch([counts, folderMarkerStatement(env.DB, '', false)]) : null;
+    if (batch && (!Array.isArray(result) || result.length !== 2)) {
+      return { folders: {}, error: 'Folder batch unavailable' };
+    }
+    const rows = batch ? result[0] : await counts.all();
 
     if (mustConfirm && (rows?.success !== true || !Array.isArray(rows.results) ||
           rows.results.some(row => typeof row?.path !== 'string' || !row.path ||
@@ -1288,7 +1309,7 @@ export async function folderFileCounts(env, options = {}) {
       return { folders: {}, error: 'Folder counts unavailable' };
     }
     /** @type {Record<string, {count: number, marker: boolean}>} */
-    const folders = options.prefix ? Object.create(null) : {};
+    const folders = mustConfirm ? Object.create(null) : {};
     const touch = (path) => {
       if (!path) return null;
       if (!folders[path]) folders[path] = { count: 0, marker: false };
@@ -1296,6 +1317,7 @@ export async function folderFileCounts(env, options = {}) {
     };
     // 自身 + 所有父路径都要入表（父路径 count 可能为 0，但需作为节点出现）
     const includeAll = (path) => {
+      if (!path.includes('/')) return; // The caller touches the leaf.
       const parts = String(path).split('/').filter(Boolean);
       for (let i = 1; i <= parts.length; i += 1) touch(parts.slice(0, i).join('/'));
     };
@@ -1308,7 +1330,8 @@ export async function folderFileCounts(env, options = {}) {
       if (entry) entry.count += Number(row.n) || 0;
     }
 
-    const markers = await listFolderMarkers(env, { prefix: options.prefix, requireConfirmed: options.requireConfirmed });
+    const markers = batch ? readFolderMarkers(result[1], '', true)
+      : await listFolderMarkers(env, { prefix: options.prefix, requireConfirmed: options.requireConfirmed });
     if (mustConfirm && (markers.disabled || markers.error !== undefined)) return { folders: {}, error: 'Folder markers unavailable' };
     for (const marker of markers.folders || []) {
       const path = String(marker.path || '');

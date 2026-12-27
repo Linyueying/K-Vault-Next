@@ -6,7 +6,7 @@ import { FILE_TYPES } from './file-type.js';
 import { d1FileToKey } from './file-record.js';
 import { isD1Required } from './d1-authority.js';
 import { isD1Enabled } from './metadata-d1.js';
-import { ensureSchema } from './schema.js';
+import { browserLegacyWhere, ensureSchema } from './schema.js';
 import { normalizeFolderPath, normalizeKey, shouldIncludeKey } from './file-list.js';
 
 const PAGE_SIZE = 200;
@@ -40,13 +40,59 @@ function matchEntry(entry, {type, term, folder, favorite, storage}) {
     && (!term || String(data.fileName || entry.name).toLowerCase().includes(term) || entry.name.toLowerCase().includes(term));
 }
 
+// Merge narrow, ordered ID streams before fetching any full records. NULL
+// and '' are both root. Legacy rows may normalize into a different folder
+// (including via storage_extra), so still run matchEntry on every candidate.
+const activeIds = "SELECT id FROM files WHERE id > ? AND trashed_at IS NULL AND is_folder = 0 AND file_name != ''";
+/** @param {any} db @param {string} folder @param {string} id */
+function folderPage(db,folder,id) {
+  const root = folder === '';
+  return db.prepare(`WITH candidates AS (
+      ${activeIds} AND folder_path = ?
+      ${root ? 'UNION ' + activeIds + ' AND folder_path IS NULL' : ''}
+      UNION SELECT id FROM files ${browserLegacyWhere} AND id > ? AND file_name != ''
+      ORDER BY id LIMIT ?
+    )
+    SELECT f.* FROM candidates c JOIN files f ON f.id = c.id ORDER BY c.id`)
+    .bind(id,folder,...(root ? [id] : []),id,PAGE_SIZE+1).all();
+}
+
+// Keep protection flags and edit fields. Provider locators, password material
+// and multipart manifests are unnecessary on a workspace list or thumbnail.
+/** @param {any} m */
+function displayMetadata(m) {
+  const {fileName,fileSize,TimeStamp,storageType,fileType,folderPath,liked,ListType,mime,mimeType,
+    shareSlug,shareTitle,shareDescription,shareExpiresAt,shareMaxDownloads,trashedAt,folderMarker}=m;
+  return {fileName,fileSize,TimeStamp,storageType,fileType,folderPath,liked,ListType,mime,mimeType,
+    shareSlug,shareTitle,shareDescription,shareExpiresAt,shareMaxDownloads,trashedAt,folderMarker,
+    ...(m.sharePasswordHash?{sharePasswordHash:true}:{}),...(m.sharePasswordSalt?{sharePasswordSalt:true}:{})};
+}
+
+/** Confirm the identity and display fields shared by both workspace reads.
+ * Never let tolerant legacy defaults turn a partial D1 response into a file.
+ * @param {any} page @param {number} limit @returns {any[]} */
+export function workspaceRows(page,limit) {
+  if (page?.success !== true || !Array.isArray(page.results) || page.results.length > limit) throw Error();
+  const seen = new Set();
+  for (const row of page.results) {
+    if (typeof row?.id !== 'string' || !row.id || seen.has(row.id) ||
+        (row.kv_key !== null && typeof row.kv_key !== 'string') ||
+        typeof row.file_name !== 'string' || !row.file_name || !Number.isSafeInteger(row.uploaded_at) ||
+        (row.folder_path !== null && typeof row.folder_path !== 'string') ||
+        (row.storage_extra !== null && typeof row.storage_extra !== 'string')) throw Error();
+    seen.add(row.id);
+  }
+  return page.results;
+}
+
 /** Return one bounded result page, never a global count. A sparse query may return zero
  * matches alongside a continuation; clients must not mistake it for a complete result.
  * @param {any} env @param {FileQuery} query @param {string} after
  * @param {boolean} [skipEmpty] For native Files, advance across at most two empty D1 pages.
- * @param {{requireD1?:boolean}} [options] A bound ordinary route must not restart on KV.
+ * @param {{requireD1?:boolean,workspace?:boolean}} [options] A bound ordinary route must not restart on KV.
+ * The native workspace opts into folder keysets and display-only metadata.
  * @returns {Promise<Response>} */
-export async function listBrowserQuery(env, query, after, skipEmpty = false, { requireD1 = false } = {}) {
+export async function listBrowserQuery(env, query, after, skipEmpty = false, { requireD1 = false, workspace = false } = {}) {
   /** @param {object} data @param {number} [status] */
   const json = (data, status = 200) => Response.json(data, {status, headers:noStore});
   if ((query.type && query.type !== 'all' && !FILE_TYPES.some(value => value === query.type))
@@ -69,15 +115,16 @@ export async function listBrowserQuery(env, query, after, skipEmpty = false, { r
   }
   /** @param {string} cursor */
   const scan = async cursor => {
-    // Bound the inspected candidate rows as well as the response. Using the existing
-    // ID keyset and the shared matcher avoids COUNT(*) or changing the D1 schema.
-    const rows = (await env.DB.prepare(
+    const result = workspace && query.folder !== null ? await folderPage(env.DB, query.folder, cursor.slice(2)) : await env.DB.prepare(
       'SELECT * FROM files WHERE id > ? AND trashed_at IS NULL AND is_folder = 0 AND file_name != \'\' ORDER BY id LIMIT ?'
-    ).bind(cursor.slice(2), PAGE_SIZE + 1).all()).results || [];
+    ).bind(cursor.slice(2), PAGE_SIZE + 1).all();
+    const rows = workspace ? workspaceRows(result,PAGE_SIZE+1) : result.results || [];
     const keys = rows.slice(0,PAGE_SIZE).flatMap((/** @type {import('./metadata-d1.js').D1FileRow} */ row) => {
       const item=normalizeKey(d1FileToKey(row));if(!matchEntry(item,query))return [];
       const version=['image','video'].includes(item.metadata.fileType)?nativeShowVersion(row):null;
-      return [{...item,id:row.id,...(version!==null?{showVersion:version}:{}),...(hasTelegramMigrationLocator(row)?{r2MoveSource:true}:{})}];
+      return [{name:item.name,metadata:workspace?displayMetadata(item.metadata):item.metadata,id:row.id,
+        ...(workspace && row.updated_at != null ? {updatedAt:row.updated_at} : {}),
+        ...(version!==null?{showVersion:version}:{}),...(hasTelegramMigrationLocator(row)?{r2MoveSource:true}:{})}];
     });
     return {keys, after:rows.length > PAGE_SIZE ? 'd:' + rows[PAGE_SIZE - 1].id : null};
   };

@@ -71,6 +71,40 @@ function readFolders(body) {
   return [...unique.values()];
 }
 
+/** @param {FilesWorkspace} workspace @param {import('./state.mjs').NativeVue} vue */
+function browserFor(workspace,vue) {
+  const state=vue.shallowReactive(filesState());
+  return {state,io:createFilesBrowser(workspace,state)};
+}
+/** @type {WeakMap<FilesWorkspace,ReturnType<typeof browserFor> & {stop:()=>void}>} */
+const starting=new WeakMap();
+
+/** Overlap a direct Files visit with the remaining static assets, using the
+ * same controller, timeouts, verifiedFetch and page budget as the mounted view.
+ * @param {FilesWorkspace} workspace @param {import('./state.mjs').NativeVue} vue
+ * @returns {void} */
+export function prepareFilesBrowser(workspace,vue) {
+  const {auth,route}=workspace;
+  if(auth.status!=='admin'||auth.checking||auth.covered||route.section!=='files'||route.tool||route.locate||
+      !filesQuery(route)||starting.has(workspace))return;
+  const {state,io}=browserFor(workspace,vue);
+  const stop=vue.watch(()=>[auth.epoch,auth.status,auth.covered,auth.checking,route.section,route.tool,route.locate,filesQuery(route)?.query],()=>{
+    stop();starting.delete(workspace);io.dispose();
+  },{flush:'sync'});
+  starting.set(workspace,{state,io,stop});
+  void io.sync();
+}
+
+/** Take over the in-flight browser exactly once. The view now owns cleanup.
+ * @param {FilesWorkspace} workspace @param {import('./state.mjs').NativeVue} vue
+ * @returns {ReturnType<typeof browserFor>} */
+export function takeFilesBrowser(workspace,vue) {
+  const early=starting.get(workspace);
+  if(!early)return browserFor(workspace,vue);
+  starting.delete(workspace);early.stop();
+  return early;
+}
+
 /** Private data stays only in the live instance. Views can hide without replaying reads.
  * File and folder reads start independently; late/aborted responses are never committed, even before Vue's next tick.
  * @param {FilesWorkspace} workspace @param {ReturnType<typeof filesState>} state */
@@ -139,7 +173,7 @@ export function createFilesBrowser(workspace, state) {
     // the existing error and retry paths can release the other half of the view.
     const timer = setTimeout(() => job.abort(), 15000);
     try {
-      const headers = {Accept:'application/json',...(skipEmpty ? {'X-KVault-Skip-Empty':'1'} : {})};
+      const headers = {Accept:'application/json','X-KVault-List':'workspace',...(skipEmpty ? {'X-KVault-Skip-Empty':'1'} : {})};
       const res = await workspace.verifiedFetch(url,{signal:job.signal,cache:'no-store',headers});
       if (!res.ok) throw Error();
       return await res.json();

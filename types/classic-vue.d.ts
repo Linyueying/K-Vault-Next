@@ -24,6 +24,7 @@ interface ClassicVue {
   computed<T>(read:()=>T):{readonly value:T};
   watchSyncEffect(fn:()=>void):()=>void;
   reactive<T extends object>(value:T):T;
+  shallowReactive<T extends object>(value:T):T;
   ref<T>(value:T):{value:T};
   shallowRef<T>(value:T):{value:T};
   markRaw<T extends object>(value:T):T;

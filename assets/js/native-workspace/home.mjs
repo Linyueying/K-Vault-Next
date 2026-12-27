@@ -5,7 +5,7 @@ import {uploadRole, publicUploadNodes} from './transfer-state.mjs';
 
 /** @typedef {{name:string,label:string,path:string,date:string,iso:string,icon:string}} RecentFile */
 const recentLimit = 3;
-const date = new Intl.DateTimeFormat('zh-CN',{month:'numeric',day:'numeric'});
+let date;
 const fileKey = key => typeof key==='string' && key!=='' && key!=='.' && key!=='..' &&
   !/[\\\x00-\x1f\x7f]/u.test(key) && key.length<=2048 && key.trim()===key;
 
@@ -17,7 +17,7 @@ const fileKey = key => typeof key==='string' && key!=='' && key!=='.' && key!=='
  * @param {(name:string,mime:string)=>string} icon
  * @returns {Promise<RecentFile[]>} */
 async function readRecentFiles(read,signal,icon) {
-  const response=await read('/api/manage/list?limit='+recentLimit,{signal,headers:{Accept:'application/json'}});
+  const response=await read('/api/manage/list?limit='+recentLimit,{signal,headers:{Accept:'application/json','X-KVault-List':'recent'}});
   if(!response.ok)throw Error('RECENT_FILES_UNAVAILABLE');
   const body=await response.json();
   if(body?.success===false || !Array.isArray(body?.keys) || body.keys.length>recentLimit)throw Error('RECENT_FILES_INVALID');
@@ -29,8 +29,59 @@ async function readRecentFiles(read,signal,icon) {
     seen.add(key);
     const timestamp=Number(meta.TimeStamp);
     const time=Number.isFinite(timestamp)&&timestamp>0&&timestamp<=8640000000000000 ? new Date(timestamp) : null;
-    return [{name:key,label,path,icon:icon(label,meta.mimeType),date:time?date.format(time):'',iso:time?time.toISOString():''}];
+    return [{name:key,label,path,icon:icon(label,meta.mimeType),date:time?(date??=new Intl.DateTimeFormat('zh-CN',{month:'numeric',day:'numeric'})).format(time):'',iso:time?time.toISOString():''}];
   });
+}
+
+// The summary has one owner across the head start and the mounted view.
+// A change of route, admission, breakpoint or privacy preference aborts it.
+/** @param {import('./files2-controller.mjs').FilesWorkspace} w
+ * @param {HomeWindow} win @param {{value:boolean}} compact
+ * @returns {{summary:object,dispose:()=>void}} */
+export function createHomeRecent(w,win,compact) {
+  const {computed,ref,watch}=win.Vue;
+  const recentAllowed=computed(()=>compact.value&&w.auth.status==='admin'&&w.route.section==='home'&&!w.auth.covered&&!w.auth.checking);
+  const recentPreference='kvault:home-recent-hidden';
+  const recentHidden=ref(false);
+  /** @param {StorageEvent} [event] */
+  function readRecentPreference(event) {
+    if(event && event.key!==recentPreference && event.key!==null)return;
+    try {
+      const prefs=win.localStorage;
+      if(!event||event.storageArea===prefs)recentHidden.value=prefs.getItem(recentPreference)==='1';
+    } catch { /* Keep the tab's choice if storage is unavailable. */ }
+  }
+  readRecentPreference();
+  win.addEventListener('storage',readRecentPreference);
+  function toggleRecent() {
+    recentHidden.value=!recentHidden.value;
+    try {win.localStorage.setItem(recentPreference,recentHidden.value?'1':'0');} catch { /* Still usable without storage. */ }
+  }
+  const recentReadAllowed=computed(()=>recentAllowed.value&&!recentHidden.value);
+  const recent=ref(/** @type {RecentFile[]} */([]));
+  const recentPhase=ref('loading'),recentRevision=ref(0);
+  const stop=watch(()=>/** @type {[boolean,number,number]} */([recentReadAllowed.value,w.auth.epoch,recentRevision.value]),async ([allowed,epoch],_,cleanup)=>{
+    recent.value=[];
+    recentPhase.value='loading';
+    if(!allowed)return;
+    const job=new AbortController();
+    let current=true;
+    const live=()=>current&&recentReadAllowed.value&&w.auth.epoch===epoch;
+    const deadline=setTimeout(()=>job.abort(),12000);
+    cleanup(()=>{current=false;clearTimeout(deadline);job.abort();});
+    try {
+      const rows=await readRecentFiles(w.verifiedFetch,job.signal,(name,mime)=>
+        (/** @type {any} */(win)).KVault?.fileIconClass?.(name,mime)||'kv-file-icon kv-file-icon--file');
+      if(live()&&!job.signal.aborted){recent.value=rows;recentPhase.value='ready';}
+      else if(live())recentPhase.value='error';
+    } catch {
+      if(live())recentPhase.value='error';
+    } finally {clearTimeout(deadline);}
+  },{immediate:true,flush:'sync'});
+  return {
+    summary:{recentAllowed,recentHidden,toggleRecent,recent,recentPhase,retryRecent:()=>{recentRevision.value++;}},
+    dispose(){stop();win.removeEventListener('storage',readRecentPreference);},
+  };
 }
 
 const categories = [
@@ -73,7 +124,7 @@ const FolderArt = {
 /** The root owns file picking, receipt delivery and Airdrop. Mobile Home only reads
  * a bounded summary; Files and Transfers still own their full lists. */
 export const HomeView = {
-  name:'HomeView', props:{compact:Boolean,workspace:{type:Object,required:true},airdrop:{type:Object,default:null}},
+  name:'HomeView', props:{compact:Boolean,summary:{type:Object,required:true},workspace:{type:Object,required:true},airdrop:{type:Object,default:null}},
   components:{FolderArt},
   setup(props) {
     const win=/** @type {HomeWindow} */(window);
@@ -91,50 +142,7 @@ export const HomeView = {
     const loadingAir=computed(()=>props.airdrop?.loading?.value===true);
     const canOpenAir=computed(()=>props.airdrop?.canOpen.value===true);
     const categoryRoute=(key,favorite=false)=>({path:'',q:'',category:key,scope:'all',storage:'',favorite,tool:''});
-    const recentAllowed=computed(()=>props.compact&&admin.value&&w.route.section==='home'&&!w.auth.covered&&!w.auth.checking);
-    const recentPreference='kvault:home-recent-hidden';
-    const recentHidden=ref(false);
-    /** @param {StorageEvent} [event] */
-    function readRecentPreference(event) {
-      if(event && event.key!==recentPreference && event.key!==null)return;
-      try {
-        const prefs=win.localStorage;
-        if(!event||event.storageArea===prefs)recentHidden.value=prefs.getItem(recentPreference)==='1';
-      } catch { /* Keep the tab's choice if storage is unavailable. */ }
-    }
-    readRecentPreference();
-    win.addEventListener('storage',readRecentPreference);
-    win.Vue.onBeforeUnmount(()=>win.removeEventListener('storage',readRecentPreference));
-    function toggleRecent() {
-      recentHidden.value=!recentHidden.value;
-      try {win.localStorage.setItem(recentPreference,recentHidden.value?'1':'0');} catch { /* Still usable without storage. */ }
-    }
-    const recentReadAllowed=computed(()=>recentAllowed.value&&!recentHidden.value);
-    const recent=ref(/** @type {RecentFile[]} */([]));
-    const recentPhase=ref('loading'),recentRevision=ref(0);
     const recentRoute=row=>({...categoryRoute(''),path:row.path,scope:'folder',sort:'dateDesc',locate:row.name});
-    watch(()=>/** @type {[boolean,number,number]} */([recentReadAllowed.value,w.auth.epoch,recentRevision.value]),([allowed,epoch],_,cleanup)=>{
-      recent.value=[];
-      recentPhase.value='loading';
-      if(!allowed)return;
-      const job=new AbortController();
-      let current=true;
-      const live=()=>current&&recentReadAllowed.value&&w.auth.epoch===epoch;
-      let deadline;
-      // Start after the initial visible update; never make the shell wait on the index.
-      const start=setTimeout(async()=>{
-        deadline=setTimeout(()=>job.abort(),12000);
-        try {
-          const rows=await readRecentFiles(w.verifiedFetch,job.signal,(name,mime)=>
-            (/** @type {any} */(win)).KVault?.fileIconClass?.(name,mime)||'kv-file-icon kv-file-icon--file');
-          if(live()&&!job.signal.aborted){recent.value=rows;recentPhase.value='ready';}
-          else if(live()&&job.signal.aborted)recentPhase.value='error';
-        } catch {
-          if(live())recentPhase.value='error';
-        } finally {clearTimeout(deadline);}
-      },0);
-      cleanup(()=>{current=false;clearTimeout(start);clearTimeout(deadline);job.abort();});
-    },{immediate:true,flush:'sync'});
     // Feedback only: do not consume drop/paste or start any work here.
     const dragged=ref(false);
     function drag(event) {
@@ -142,7 +150,7 @@ export const HomeView = {
     }
     watch(()=>[w.auth.checking,w.auth.covered,w.route.section],()=>{dragged.value=false;});
     return {w,admin,completed,canUpload,canReceive,canOpenAir,loadingAir,categories,categoryRoute,drag,dragged,
-      recentAllowed,recentHidden,toggleRecent,recent,recentPhase,recentRoute,retryRecent:()=>{recentRevision.value++;},receive:()=>props.airdrop?.open(true)};
+      ...props.summary,recentRoute,receive:()=>props.airdrop?.open(true)};
   },
   template:`
     <article class="nv-home" aria-labelledby="nv-home-title">
