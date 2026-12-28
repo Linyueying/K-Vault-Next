@@ -897,3 +897,60 @@ test('browser: mobile swipes and browser Back return through file folders', {
   await expectFolder('根目录');
   assert.deepEqual(errors, []);
 });
+
+test('browser: removing the final native file-type chip retains keyboard focus', {
+  skip: !process.env.KVAULT_FIRST_PAINT_BROWSER, timeout: 30_000,
+}, async t => {
+  const { chromium } = await import(process.env.KVAULT_PLAYWRIGHT_MODULE || 'playwright-core');
+  const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH,
+    args: ['--no-sandbox', '--disable-dev-shm-usage'] });
+  t.after(() => browser.close());
+  const origin='https://file-filter-fixture.invalid';
+  const html=readFileSync(new URL('../index.html',import.meta.url));
+  const mime={js:'application/javascript',mjs:'application/javascript',css:'text/css',woff2:'font/woff2',svg:'image/svg+xml'};
+  for(const width of [390,1280])await t.test(String(width),async()=>{
+    const page=await browser.newPage({viewport:{width,height:800},reducedMotion:'reduce'});
+    try{
+      const errors=[],reads=[];
+      page.setDefaultTimeout(5000);
+      page.on('pageerror',e=>errors.push(e.message));
+      await page.route('**/*',async route=>{
+        const url=new URL(route.request().url());
+        if(url.origin!==origin)return route.abort();
+        if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:html});
+        if(url.pathname==='/api/auth/check')return route.fulfill({json:authenticated});
+        if(url.pathname==='/api/site-branding')return route.fulfill({json:{siteName:'合成文件页'}});
+        if(url.pathname==='/api/manage/folders')return route.fulfill({json:{folders:[]}});
+        if(url.pathname==='/api/manage/list'){
+          reads.push([url.searchParams.get('type'),url.searchParams.get('scope')]);
+          const keys=[{name:'picture.jpg',metadata:{fileName:'样本照片.jpg',folderPath:'',storageType:'r2',TimeStamp:1000,fileSize:10}}];
+          if(!url.searchParams.get('type'))keys.push({name:'note.txt',metadata:{fileName:'样本文档.txt',folderPath:'',storageType:'r2',TimeStamp:1001,fileSize:10}});
+          return route.fulfill({json:{keys,after:null}});
+        }
+        if(url.pathname.startsWith('/api/'))return route.fulfill({json:{}});
+        if(/^\/assets\/[A-Za-z0-9_.\/-]+$/.test(url.pathname)&&!url.pathname.includes('..')){
+          try{return route.fulfill({contentType:mime[url.pathname.split('.').pop()]||'application/octet-stream',body:readFileSync(new URL('..'+url.pathname,import.meta.url))});}
+          catch{return route.fulfill({status:404});}
+        }
+        return route.fulfill({status:404});
+      });
+      const initial=origin+'/?view=files&type=image&scope=all';
+      await page.goto(initial);
+      const files=page.locator('.nf-browser'),chip=files.getByRole('button',{name:'移除筛选：图片'});
+      const trigger=files.locator(width<960?'.nf-directory-more':'.nf-filter-trigger');
+      await files.getByText('样本照片.jpg',{exact:true}).waitFor();
+      await chip.press('Enter');
+      await chip.waitFor({state:'detached'});
+      await files.getByText('样本文档.txt',{exact:true}).waitFor();
+      assert.equal(new URL(page.url()).searchParams.has('type'),false);
+      assert.equal(await trigger.evaluate(el=>el===document.activeElement),true,'the remaining filter entry must retain keyboard focus');
+      assert.deepEqual(reads,[['image','all'],[null,'folder']]);
+      await page.goto(initial);
+      await files.getByText('样本照片.jpg',{exact:true}).waitFor();
+      await chip.click();
+      await files.getByText('样本文档.txt',{exact:true}).waitFor();
+      assert.equal(await trigger.evaluate(el=>el===document.activeElement),false,'pointer removal must not force keyboard focus');
+      assert.deepEqual(errors,[]);
+    }finally{await page.close();}
+  });
+});
