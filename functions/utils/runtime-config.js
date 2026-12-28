@@ -492,6 +492,7 @@ const GROUPS = {
       siteName: String(env?.SITE_NAME ?? '').trim() || 'K-Vault-NEXT',
       siteTitle: String(env?.SITE_TITLE ?? '').trim() || 'K-Vault-NEXT'
     }),
+    /** @param {unknown} raw @param {BrandingDisplayConfig|null} [base] @returns {BrandingDisplayConfig} */
     normalize: (raw, base) => normalizeBrandingConfig(raw, base)
   },
   airdrop: {
@@ -548,6 +549,7 @@ const GROUPS = {
       quality: normalizeThumbQuality(env?.THUMB_QUALITY, DEFAULT_THUMB_QUALITY),
       backend: normalizeThumbBackend(env?.THUMB_BACKEND)
     }),
+    /** @param {unknown} raw @param {ThumbConfig} [base] @returns {ThumbConfig} */
     normalize: (raw, base) => normalizeThumbConfig(raw, base)
   },
   office: {
@@ -700,6 +702,7 @@ export function normalizeStorageConfig(raw, fallback) {
 
 /** @typedef {Readonly<{SITE_NAME?: unknown, SITE_TITLE?: unknown}>} BrandingBaselineEnv */
 /** @typedef {{siteName: string, siteTitle: string}} BrandingDisplayConfig */
+/** @typedef {Partial<Record<keyof BrandingDisplayConfig, unknown>>} RawBrandingConfig */
 
 /**
  * 归一化站点品牌配置。
@@ -709,6 +712,9 @@ export function normalizeStorageConfig(raw, fallback) {
  *   · 空串 / 纯空白 / 非字符串 → 回落 base（环境变量基线，缺省 K-Vault-NEXT）。
  *     这样后台把输入框清空 = "恢复默认"，而不是写进一个空名字。
  *   · 超长会被截断到 120 字符，避免把异常长字符串塞进 KV 与页面 <title>。
+ * @param {unknown} raw
+ * @param {BrandingDisplayConfig|null} [fallback] 已归一化的显示基线
+ * @returns {BrandingDisplayConfig}
  */
 export function normalizeBrandingConfig(raw, fallback) {
   const base = fallback || { siteName: 'K-Vault-NEXT', siteTitle: 'K-Vault-NEXT' };
@@ -719,8 +725,8 @@ export function normalizeBrandingConfig(raw, fallback) {
     return s ? s.slice(0, 120) : (typeof d === 'string' && d.trim() ? d : 'K-Vault-NEXT');
   };
   return {
-    siteName: clean(raw.siteName, base.siteName),
-    siteTitle: clean(raw.siteTitle, base.siteTitle)
+    siteName: clean((/** @type {RawBrandingConfig} */ (raw)).siteName, base.siteName),
+    siteTitle: clean((/** @type {RawBrandingConfig} */ (raw)).siteTitle, base.siteTitle)
   };
 }
 
