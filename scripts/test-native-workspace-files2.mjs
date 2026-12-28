@@ -3,7 +3,7 @@ import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { createFilesBrowser, fileHref, filesQuery, clearedSearch, filesState, isFolderPath, prepareFilesBrowser, takeFilesBrowser } from '../assets/js/native-workspace/files2-controller.mjs';
-import { FilesView } from '../assets/js/native-workspace/files.mjs';
+import { FilesView, createEntryLongPress } from '../assets/js/native-workspace/files.mjs';
 import { onRequest as manage } from '../functions/api/manage/_middleware.js';
 import { onRequest as listHandler } from '../functions/api/manage/list.js';
 import { onRequestGet as foldersHandler } from '../functions/api/manage/folders.js';
@@ -496,4 +496,165 @@ test('a revalidated upload landing on a formerly empty page preserves the loaded
   requests[2].reply(page(fresh,'d:200'));await tick();
   assert.deepEqual(state.rows.map(r=>r.name),[...fresh,...old,item('tail.jpg')].map(r=>r.name));
   assert.equal(state.after,null);
+});
+
+test('createEntryLongPress activates on hold, suppresses trailing click/touch contextmenu, and cancels on move or interruption', t => {
+  t.mock.timers.enable({apis:['setTimeout']});
+  const activated=[], vibrated=[];
+  const lp=createEntryLongPress({
+    delay:380,
+    tolerance:14,
+    suppressMs:500,
+    canActivate:(_k,target)=>Boolean(target?.ok),
+    activate:(key,target)=>{activated.push([key,target.id]);return true;},
+    vibrate:type=>vibrated.push(type),
+  });
+  t.after(()=>lp.dispose());
+  const entryEl={isConnected:true,closest:()=>null};
+  const plainTarget={closest:()=>null};
+  const moreTarget={closest:sel=>sel.includes('.nf-more')?{}:null};
+  const handlers=lp.bind('file:a',{id:'a',ok:true});
+
+  // Excluded child (.nf-more), secondary button, and modifier keys never arm.
+  handlers.onPointerdown({isPrimary:true,button:0,pointerId:1,pointerType:'touch',clientX:10,clientY:10,target:moreTarget,currentTarget:entryEl});
+  t.mock.timers.tick(400);
+  assert.deepEqual(activated,[]);
+  handlers.onPointerdown({isPrimary:true,button:2,pointerId:1,pointerType:'mouse',clientX:10,clientY:10,target:plainTarget,currentTarget:entryEl});
+  handlers.onPointerdown({isPrimary:true,button:0,ctrlKey:true,pointerId:1,pointerType:'mouse',clientX:10,clientY:10,target:plainTarget,currentTarget:entryEl});
+  t.mock.timers.tick(400);
+  assert.deepEqual(activated,[]);
+
+  // Movement past tolerance cancels before threshold.
+  handlers.onPointerdown({isPrimary:true,button:0,pointerId:2,pointerType:'touch',clientX:20,clientY:20,target:plainTarget,currentTarget:entryEl});
+  handlers.onPointermove({pointerId:2,clientX:20,clientY:35});
+  t.mock.timers.tick(400);
+  assert.deepEqual(activated,[]);
+
+  // Multi-touch cancels an armed hold.
+  handlers.onPointerdown({isPrimary:true,button:0,pointerId:3,pointerType:'touch',clientX:20,clientY:20,target:plainTarget,currentTarget:entryEl});
+  handlers.onPointerdown({isPrimary:false,button:0,pointerId:4,pointerType:'touch',clientX:40,clientY:40,target:plainTarget,currentTarget:entryEl});
+  t.mock.timers.tick(400);
+  assert.deepEqual(activated,[]);
+
+  // Touch hold triggers at 380ms, vibrates, prevents touch contextmenu, and consumes trailing click once.
+  handlers.onPointerdown({isPrimary:true,button:0,pointerId:5,pointerType:'touch',clientX:30,clientY:30,target:plainTarget,currentTarget:entryEl});
+  handlers.onPointermove({pointerId:5,clientX:38,clientY:36}); // within 14px tolerance
+  t.mock.timers.tick(379);
+  assert.deepEqual(activated,[]);
+  t.mock.timers.tick(1);
+  assert.deepEqual(activated,[['file:a','a']]);
+  assert.deepEqual(vibrated,['touch']);
+
+  let touchCtxPrevented=false;
+  handlers.onContextmenu({target:plainTarget,preventDefault(){touchCtxPrevented=true;}});
+  assert.equal(touchCtxPrevented,true,'touch long-press suppresses fallback MouseEvent contextmenu');
+
+  handlers.onPointerup({pointerId:5});
+  let clickPrevented=false, clickStopped=false;
+  assert.equal(lp.consumeClick('file:a',{preventDefault(){clickPrevented=true;},stopPropagation(){clickStopped=true;}}),true);
+  assert.equal(clickPrevented,true);
+  assert.equal(clickStopped,true);
+  assert.equal(lp.consumeClick('file:a',{}),false,'suppression consumes only the trailing click');
+
+  // Mouse long-press works, skips touch-only contextmenu suppression, and fallback clears suppression when no click arrives.
+  handlers.onPointerdown({isPrimary:true,button:0,pointerId:6,pointerType:'mouse',clientX:50,clientY:50,target:plainTarget,currentTarget:entryEl});
+  t.mock.timers.tick(380);
+  assert.equal(activated.length,2);
+  let mouseCtxPrevented=false;
+  handlers.onContextmenu({pointerType:'mouse',target:plainTarget,preventDefault(){mouseCtxPrevented=true;}});
+  assert.equal(mouseCtxPrevented,false,'desktop mouse contextmenu stays intact');
+  handlers.onPointerup({pointerId:6});
+  t.mock.timers.tick(500);
+  assert.equal(lp.consumeClick('file:a',{}),false,'fallback timer clears unconsumed suppression after release');
+
+  // Keydown clears suppression before keyboard activation.
+  handlers.onPointerdown({isPrimary:true,button:0,pointerId:7,pointerType:'touch',clientX:10,clientY:10,target:plainTarget,currentTarget:entryEl});
+  t.mock.timers.tick(380);
+  handlers.onPointerup({pointerId:7});
+  handlers.onKeydown({});
+  assert.equal(lp.consumeClick('file:a',{}),false);
+});
+
+test('vendored Vue render: long-pressing a file or folder enters multi-select, toggles others, and skips receipts', async t => {
+  t.mock.timers.enable({apis:['setTimeout']});
+  const sandbox={}; runInNewContext(readFileSync(new URL('../assets/vendor/vue.runtime.global.prod.js',import.meta.url),'utf8'),sandbox);
+  const {Vue}=sandbox; const registry={preview:0};
+  const globals={Vue,KVault:{fileIconClass:()=>'kv-file-icon',formatBytes:n=>n+' B',showToast(){}},
+    KVaultQuickLook:{open(){registry.preview++;},close(){}},location:new URL('https://kv.test/')};
+  for(const [key,value] of Object.entries(globals)){
+    const old=Object.getOwnPropertyDescriptor(globalThis,key); Object.defineProperty(globalThis,key,{configurable:true,value});
+    t.after(()=>old?Object.defineProperty(globalThis,key,old):delete globalThis[key]);
+  }
+  const files=[item('alpha.txt'),item('beta.txt')];
+  const folders={success:true,folders:[{path:'资料',fileCount:1}]};
+  const ws=Vue.reactive({route:home(),auth:{status:'admin',epoch:1},
+    verifiedFetch:async url=>response(url.includes('/folders')?folders:page(files)),
+    href(section,patch){return '/?'+new URLSearchParams({view:section,...patch});},
+    navigate(section,patch){Object.assign(this.route,patch,{section});},uploadTo(){}});
+  const effect=Vue.effectScope(); t.after(()=>effect.stop());
+  const render=effect.run(()=>FilesView.setup({workspace:ws,compact:true}));
+  function nodes(root=render()){const out=[];const visit=n=>{if(!n||typeof n!=='object')return;if(Array.isArray(n))return n.forEach(visit);
+    out.push(n);if(typeof n.children?.default==='function')visit(n.children.default());else visit(n.children);};visit(root);return out;}
+  const entry=key=>nodes().find(n=>n.type==='li'&&n.key===key);
+  const checkbox=label=>nodes().find(n=>n.type==='input'&&n.props?.['aria-label']===label);
+  const main=li=>nodes(li).find(n=>n.props?.class==='nf-main');
+  await Vue.nextTick(); await tick();
+
+  // Long-press alpha.txt to enter selection mode.
+  const alphaLi=entry('file:alpha.txt');
+  const target={closest:()=>null}, el={isConnected:true,closest:()=>null};
+  alphaLi.props.onPointerdown({isPrimary:true,button:0,pointerId:1,pointerType:'touch',clientX:10,clientY:10,target,currentTarget:el});
+  t.mock.timers.tick(380);
+  alphaLi.props.onPointerup({pointerId:1});
+  let prevented=false;
+  main(entry('file:alpha.txt')).props.onClick({preventDefault(){prevented=true;},stopPropagation(){},currentTarget:{}});
+  assert.equal(prevented,true,'trailing click after long-press is prevented');
+  assert.equal(registry.preview,0,'long-press release must not open preview');
+  assert.equal(checkbox('批量选择：alpha.txt')?.props.checked,true);
+
+  // Tapping beta.txt and folder 资料 adds them to multi-selection without opening or navigating.
+  main(entry('file:beta.txt')).props.onClick({preventDefault(){},currentTarget:{}});
+  main(entry('dir:资料')).props.onClick({preventDefault(){},currentTarget:{}});
+  assert.equal(checkbox('批量选择：beta.txt')?.props.checked,true);
+  assert.equal(checkbox('批量选择：资料')?.props.checked,true);
+  assert.equal(ws.route.path,'','folder click in selection mode must not navigate');
+  assert.equal(registry.preview,0);
+
+  // Long-pressing an already-selected item in selection mode toggles it off without opening.
+  const betaLi=entry('file:beta.txt');
+  betaLi.props.onPointerdown({isPrimary:true,button:0,pointerId:2,pointerType:'touch',clientX:10,clientY:10,target,currentTarget:el});
+  t.mock.timers.tick(380);
+  betaLi.props.onPointerup({pointerId:2});
+  main(entry('file:beta.txt')).props.onClick({preventDefault(){},stopPropagation(){},currentTarget:{}});
+  assert.equal(checkbox('批量选择：beta.txt')?.props.checked,false);
+  assert.equal(checkbox('批量选择：alpha.txt')?.props.checked,true);
+
+  // Exit selection mode, then long-press a folder directly to enter selection mode.
+  const done=nodes().find(n=>n.type==='button'&&n.props?.['aria-label']==='退出选择');
+  done.props.onClick();
+  assert.equal(checkbox('批量选择：alpha.txt'),undefined);
+  const folderLi=entry('dir:资料');
+  folderLi.props.onPointerdown({isPrimary:true,button:0,pointerId:3,pointerType:'touch',clientX:15,clientY:15,target,currentTarget:el});
+  t.mock.timers.tick(380);
+  folderLi.props.onPointerup({pointerId:3});
+  main(entry('dir:资料')).props.onClick({preventDefault(){},stopPropagation(){},currentTarget:{}});
+  assert.equal(ws.route.path,'','folder long-press must not open folder');
+  assert.equal(checkbox('批量选择：资料')?.props.checked,true);
+
+  // An unconfirmed upload receipt cannot trigger long-press selection.
+  nodes().find(n=>n.type==='button'&&n.props?.['aria-label']==='退出选择').props.onClick();
+  assert.equal(ws.onUploadReceipt({epoch:1,key:'receipt.png',url:'https://kv.test/file/receipt.png',fileName:'receipt.png',nameKnown:true,folderPath:'',size:99}),true);
+  await Vue.nextTick();
+  const receiptLi=entry('file:receipt.png');
+  assert.equal(receiptLi.props['data-file-origin'],'receipt');
+  receiptLi.props.onPointerdown({isPrimary:true,button:0,pointerId:4,pointerType:'touch',clientX:10,clientY:10,target,currentTarget:el});
+  t.mock.timers.tick(400);
+  assert.equal(nodes().find(n=>n.type==='button'&&n.props?.['aria-label']==='退出选择'),undefined);
+
+  // Covering auth cancels an armed long-press before it fires.
+  entry('file:alpha.txt').props.onPointerdown({isPrimary:true,button:0,pointerId:5,pointerType:'touch',clientX:10,clientY:10,target,currentTarget:el});
+  ws.auth.covered=true;
+  await Vue.nextTick();
+  t.mock.timers.tick(400);
+  assert.equal(nodes().find(n=>n.type==='button'&&n.props?.['aria-label']==='退出选择'),undefined);
 });

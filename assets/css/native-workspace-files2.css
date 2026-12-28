@@ -23,6 +23,7 @@ html[data-theme="dark"] :is(.nf-view,.nf-file-rows) { --nf-accent-ink: var(--pri
 .nf-toolbar h3 { font-size: 1.03rem; }
 .nf-view .nf-list { list-style: none; padding: 0; }
 .nf-entry { position: relative; min-width: 0; display: flex; align-items: start; flex-wrap: wrap; }
+.nf-browser .nf-entry { user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
 .nf-list--list .nf-entry { border: 0; border-radius: 0; background: transparent; }
 .nf-view .nf-main { flex: 1; min-width: 0; border-radius: var(--r-sm); display: flex; align-items: center; text-align: start; text-decoration: none; color: var(--text-main); }
 .nf-list--grid .nf-main { flex-direction: column; align-items: start; }

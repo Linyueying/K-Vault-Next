@@ -31,6 +31,227 @@ export function createFileCheckLinks(workspace,io) {
   return {file,folder,openFile:row=>handoffCheck(workspace,file(row)),openFolder:path=>handoffCheck(workspace,folder(path))};
 }
 
+const LONG_PRESS_MS = 380;
+const LONG_PRESS_MOVE_PX = 14;
+const LONG_PRESS_SUPPRESS_MS = 500;
+const LONG_PRESS_EXCLUDED = '.nf-more, .nf4-check, dialog, input, select, textarea';
+
+/**
+ * Long-press coordinator for file and folder list entries.
+ * Arms on primary pointer press (touch, pen, or unmodified primary mouse button),
+ * cancels on movement, multi-touch, scroll, drag, blur or reset, and suppresses
+ * the trailing click and touch context menu once triggered.
+ * @param {{
+ *   delay?: number,
+ *   tolerance?: number,
+ *   suppressMs?: number,
+ *   canActivate: (key: string, target: any) => boolean,
+ *   activate: (key: string, target: any) => boolean,
+ *   vibrate?: (pointerType: string) => void,
+ * }} options
+ * @returns {{
+ *   bind: (key: string, target: any) => Record<string, (event: any) => void>,
+ *   consumeClick: (key: string, event?: any) => boolean,
+ *   cancel: () => void,
+ *   reset: () => void,
+ *   dispose: () => void,
+ * }}
+ */
+export function createEntryLongPress(options) {
+  const delay = options.delay ?? LONG_PRESS_MS;
+  const tolerance = options.tolerance ?? LONG_PRESS_MOVE_PX;
+  const suppressMs = options.suppressMs ?? LONG_PRESS_SUPPRESS_MS;
+  const vibrate = options.vibrate || (type => {
+    if (type !== 'mouse') {
+      try { globalThis.navigator?.vibrate?.(12); } catch { /* vibration optional */ }
+    }
+  });
+  /** @type {ReturnType<typeof setTimeout>|null} */ let timer = null;
+  /** @type {ReturnType<typeof setTimeout>|null} */ let clearTimer = null;
+  /** @type {{key:string,target:any,pointerId:number,pointerType:string,x:number,y:number,el:Element|null}|null} */
+  let pending = null;
+  /** @type {number|null} */ let firedPointerId = null;
+  let firedPointerType = '';
+  /** @type {string|null} */ let suppressedKey = null;
+  let suppressedPointerType = '';
+  let globalArmed = false;
+  let releaseListening = false;
+
+  const isExcluded = (/** @type {any} */ event) =>
+    Boolean(event?.target?.closest?.(LONG_PRESS_EXCLUDED));
+
+  const clearSuppressed = () => {
+    if (clearTimer !== null) { clearTimeout(clearTimer); clearTimer = null; }
+    suppressedKey = null;
+    suppressedPointerType = '';
+  };
+
+  const onOtherPointerDown = (/** @type {any} */ event) => {
+    if (pending && event?.pointerId !== undefined && event.pointerId !== pending.pointerId) cancel();
+  };
+
+  const detachGlobal = () => {
+    if (!globalArmed) return;
+    globalArmed = false;
+    globalThis.removeEventListener?.('pointerdown', onOtherPointerDown, true);
+    globalThis.removeEventListener?.('pointermove', move, true);
+    globalThis.removeEventListener?.('pointerup', end, true);
+    globalThis.removeEventListener?.('pointercancel', end, true);
+    globalThis.removeEventListener?.('scroll', cancel, true);
+    globalThis.removeEventListener?.('blur', cancel);
+    globalThis.document?.removeEventListener?.('visibilitychange', onVisibility);
+  };
+
+  const attachGlobal = () => {
+    if (globalArmed) return;
+    globalArmed = true;
+    globalThis.addEventListener?.('pointerdown', onOtherPointerDown, { capture: true, passive: true });
+    globalThis.addEventListener?.('pointermove', move, { capture: true, passive: true });
+    globalThis.addEventListener?.('pointerup', end, { capture: true, passive: true });
+    globalThis.addEventListener?.('pointercancel', end, { capture: true, passive: true });
+    globalThis.addEventListener?.('scroll', cancel, { capture: true, passive: true });
+    globalThis.addEventListener?.('blur', cancel);
+    globalThis.document?.addEventListener?.('visibilitychange', onVisibility);
+  };
+
+  const detachRelease = () => {
+    if (!releaseListening) return;
+    releaseListening = false;
+    globalThis.removeEventListener?.('pointerup', onRelease, true);
+    globalThis.removeEventListener?.('pointercancel', onRelease, true);
+  };
+
+  const attachRelease = () => {
+    if (releaseListening) return;
+    releaseListening = true;
+    globalThis.addEventListener?.('pointerup', onRelease, { capture: true, passive: true });
+    globalThis.addEventListener?.('pointercancel', onRelease, { capture: true, passive: true });
+  };
+
+  function onVisibility() {
+    if (globalThis.document?.visibilityState === 'hidden') cancel();
+  }
+
+  function cancel() {
+    if (timer !== null) { clearTimeout(timer); timer = null; }
+    pending = null;
+    detachGlobal();
+  }
+
+  function finishFired() {
+    firedPointerId = null;
+    firedPointerType = '';
+    detachRelease();
+    if (suppressedKey !== null) {
+      if (clearTimer !== null) clearTimeout(clearTimer);
+      clearTimer = setTimeout(() => { clearTimer = null; suppressedKey = null; suppressedPointerType = ''; }, suppressMs);
+    }
+  }
+
+  function onRelease(/** @type {any} */ event) {
+    if (firedPointerId === null) return;
+    if (event?.pointerId !== undefined && event.pointerId !== firedPointerId) return;
+    finishFired();
+  }
+
+  function reset() {
+    cancel();
+    firedPointerId = null;
+    firedPointerType = '';
+    detachRelease();
+    clearSuppressed();
+  }
+
+  function start(/** @type {string} */ key, /** @type {any} */ target, /** @type {any} */ event) {
+    if (pending !== null) { cancel(); return; }
+    if (firedPointerId !== null) finishFired();
+    clearSuppressed();
+    if (!event || event.isPrimary === false) return;
+    if (event.button !== undefined && event.button !== 0) return;
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    if (isExcluded(event)) return;
+    if (!options.canActivate(key, target)) return;
+    const pointerType = typeof event.pointerType === 'string' ? event.pointerType : '';
+    const pointerId = typeof event.pointerId === 'number' ? event.pointerId : 0;
+    pending = {
+      key,
+      target,
+      pointerId,
+      pointerType,
+      x: Number(event.clientX) || 0,
+      y: Number(event.clientY) || 0,
+      el: event.currentTarget || null,
+    };
+    attachGlobal();
+    timer = setTimeout(() => {
+      timer = null;
+      const current = pending;
+      pending = null;
+      detachGlobal();
+      if (!current) return;
+      if (current.el && current.el.isConnected === false) return;
+      if (current.el?.closest?.('[inert]')) return;
+      if (!options.canActivate(current.key, current.target)) return;
+      if (!options.activate(current.key, current.target)) return;
+      suppressedKey = current.key;
+      suppressedPointerType = current.pointerType;
+      firedPointerId = current.pointerId;
+      firedPointerType = current.pointerType;
+      attachRelease();
+      vibrate(current.pointerType);
+    }, delay);
+  }
+
+  function move(/** @type {any} */ event) {
+    if (!pending) return;
+    if (event?.pointerId !== undefined && event.pointerId !== pending.pointerId) return;
+    const dx = (Number(event?.clientX) || 0) - pending.x;
+    const dy = (Number(event?.clientY) || 0) - pending.y;
+    if (Math.abs(dx) > tolerance || Math.abs(dy) > tolerance) cancel();
+  }
+
+  function end(/** @type {any} */ event) {
+    if (pending && (event?.pointerId === undefined || event.pointerId === pending.pointerId)) cancel();
+    if (firedPointerId !== null && (event?.pointerId === undefined || event.pointerId === firedPointerId)) finishFired();
+  }
+
+  function onContextMenu(/** @type {string} */ key, /** @type {any} */ target, /** @type {any} */ event) {
+    if (!event || isExcluded(event)) return;
+    const type = event.pointerType || (pending?.key === key ? pending.pointerType : firedPointerId !== null ? firedPointerType : suppressedKey === key ? suppressedPointerType : '');
+    if (type !== 'touch' && type !== 'pen') return;
+    if (pending?.key === key || firedPointerId !== null || suppressedKey === key || options.canActivate(key, target)) {
+      event.preventDefault?.();
+    }
+  }
+
+  function consumeClick(/** @type {string} */ key, /** @type {any} */ event) {
+    if (suppressedKey !== key) return false;
+    clearSuppressed();
+    event?.preventDefault?.();
+    event?.stopPropagation?.();
+    return true;
+  }
+
+  return {
+    bind(key, target) {
+      return {
+        onPointerdown: event => start(key, target, event),
+        onPointermove: move,
+        onPointerup: end,
+        onPointercancel: end,
+        onDragstart: () => { cancel(); if (firedPointerId !== null) finishFired(); },
+        onContextmenu: event => onContextMenu(key, target, event),
+        onKeydown: () => { if (suppressedKey === key) clearSuppressed(); },
+        onClick: event => { consumeClick(key, event); },
+      };
+    },
+    consumeClick,
+    cancel,
+    reset,
+    dispose: reset,
+  };
+}
+
 /** A bounded, expandable slice of the folder tree; no recursive render or offscreen subtree mounting.
  * @param {Pick<Map<string,FolderEntry[]>,'get'|'has'>} children @param {Set<string>} expanded @param {number} cap */
 function treeSlice(children, expanded, cap) {
@@ -284,7 +505,7 @@ export const FilesView = {
       void Vue.nextTick(()=>{if(!previewCovered()&&workspace.route.section==='files')
         (selecting.value?finishButton.value:selectionStart())?.focus({preventScroll:true});});
     };
-    const finishSelection=()=>{selecting.value=false;clearBatch();};
+    const finishSelection=()=>{longPress.reset();selecting.value=false;clearBatch();};
     const productChoice=browser.KVaultControls ? resolveDirective('product-choice') : null;
     const selected = shallowRef(new Map());
     const mayFile=row => io.mayOpen(row) || (io.current() && Number.isFinite(row.metadata.TimeStamp) && state.rows.some(hit=>
@@ -348,10 +569,27 @@ export const FilesView = {
     const closePreview = () => { if (ownsPreview) { browser.KVaultQuickLook?.close(); ownsPreview = false; } };
     const previewCovered = () => workspace.auth.checking || workspace.auth.covered || workspace.auth.status !== 'admin';
     const menu=useFileCommandMenu(Vue,()=>!previewCovered()&&workspace.route.section==='files'&&!workspace.route.tool);
-    watch(previewCovered, covered => { if (covered) {treeOpen.value=false;menu.close();closePreview();} else io.scheduleUploads(); },{flush:'sync'});
-    watch(()=>[workspace.route.section,workspace.route.tool,mode.value,state.rows,state.folders],()=>menu.close(),{flush:'sync'});
-    watch(()=>props.compact,()=>{menu.close();treeOpen.value=false;});
-    const cleanControls = () => { searchOpen.value=false; selecting.value=false; selected.value = new Map(); menu.close(); treeOpen.value = false; expanded.value = new Set(); treeCap.value = cap.value = batch; closePreview(); };
+    const canLongPress=(/** @type {{kind:'file',row:FileEntry}|{kind:'folder',path:string}} */ target)=>{
+      if(!active()||previewCovered()||presentation.pending.value||workspace.route.tool)return false;
+      if(target.kind==='file')return !receipts.matches(target.row,route.value)&&Boolean(renderedRows.value?.has(target.row))&&io.mayOpen(target.row);
+      return directoryReady()&&io.hasFolder(target.path);
+    };
+    const longPress=createEntryLongPress({
+      canActivate:(_key,target)=>canLongPress(target),
+      activate:(entryKey,target)=>{
+        if(!canLongPress(target))return false;
+        menu.close();treeOpen.value=false;
+        const wasSelecting=selecting.value, alreadySelected=selectionKeys.value.has(entryKey);
+        selecting.value=true;
+        if(!wasSelecting&&alreadySelected)return true;
+        specialties.toggle(target.kind==='file'?target.row:target.path,target.kind);
+        return true;
+      },
+    });
+    watch(previewCovered, covered => { if (covered) {longPress.reset();treeOpen.value=false;menu.close();closePreview();} else io.scheduleUploads(); },{flush:'sync'});
+    watch(()=>[workspace.route.section,workspace.route.tool,mode.value,state.rows,state.folders],()=>{longPress.cancel();menu.close();},{flush:'sync'});
+    watch(()=>props.compact,()=>{longPress.cancel();menu.close();treeOpen.value=false;});
+    const cleanControls = () => { longPress.reset(); searchOpen.value=false; selecting.value=false; selected.value = new Map(); menu.close(); treeOpen.value = false; expanded.value = new Set(); treeCap.value = cap.value = batch; closePreview(); };
     // Reuse one collator only after Files is actually browsed, not on the Home bootstrap.
     let collator;
     const byName = (a,b) => (collator ||= new Intl.Collator('zh-CN',{numeric:true})).compare(a,b);
@@ -466,7 +704,7 @@ export const FilesView = {
         seen.value = true;
       } else {
         if(wasFiles)presentation.remember();
-        treeOpen.value=false; menu.close(); filterOpen.value=false; closePreview();
+        longPress.reset(); treeOpen.value=false; menu.close(); filterOpen.value=false; closePreview();
       }
       if(workspace.route.section==='files'&&workspace.auth.status==='admin'&&visibleProtection.value!==tools.fence.version)void refreshProtectedIndex();else void io.sync();
     }, {immediate:true});
@@ -474,7 +712,7 @@ export const FilesView = {
       if (workspace.canUploadHere === allowDrop) workspace.canUploadHere = null;
       if (workspace.onUploadReceipt === onReceipt) workspace.onUploadReceipt = null;
       if (workspace.onUploadFolders === io.foldersChanged) workspace.onUploadFolders = null;
-      closePreview(); endDownload(); receipts.clear(); bookmark.reset(); presentation.clear(); io.dispose();
+      longPress.dispose(); closePreview(); endDownload(); receipts.clear(); bookmark.reset(); presentation.clear(); io.dispose();
     });
     const motion=useFilesMotion(Vue,workspace,{mode,route,cap,presentation,received,state,preview:()=>recyclePreview.value});
     const dialogView=child=>h(Transition,{css:false,onLeave:motion.leaveDialog},
@@ -711,15 +949,15 @@ export const FilesView = {
       ]);
     };
     const folderRow = (node) => {
-      const active=selectionKeys.value.has('dir:'+node.path), menuKey='folder:'+node.path;
+      const entryKey='dir:'+node.path, active=selectionKeys.value.has(entryKey), menuKey='folder:'+node.path;
       const folders=children.value.count(node.path);
       const summary=[
         folders ? folders+' 个文件夹' : '',
         node.count!==null&&(!folders||node.count) ? node.count+' 个文件' : ''
       ].filter(Boolean).join(' · ');
-      return h('li',{'data-corner-profile':'round',class:['nf-entry nf-dir',active&&'is-selected'],key:'dir:'+node.path},[
+      return h('li',{'data-corner-profile':'round',class:['nf-entry nf-dir',active&&'is-selected'],key:entryKey,...longPress.bind(entryKey,{kind:'folder',path:node.path})},[
         button([icon(node,true),h('span',{class:'nf-identity'},[h('strong',node.name),summary&&h('small',summary)])],
-          () => selecting.value?specialties.toggle(node.path,'folder'):openFolder(node.path),{class:'nf-main',title:'打开 '+node.path,'aria-label':'打开文件夹 '+node.name}),
+          e => {if(longPress.consumeClick(entryKey,e))return;if(selecting.value)specialties.toggle(node.path,'folder');else openFolder(node.path);},{class:'nf-main',title:'打开 '+node.path,'aria-label':'打开文件夹 '+node.name}),
         mode.value==='list'&&[dataCell('—','time'),dataCell('—','size'),dataCell('—','storage')],
         (selecting.value||active)&&specialties.selection(node.path,'folder'),
         ...menu.render(menuKey,'目录操作：'+node.name,()=>io.current()&&state.folderReady&&!state.folderBusy&&!state.folderError&&io.hasFolder(node.path),()=>{
@@ -744,12 +982,13 @@ export const FilesView = {
       const href = '/preview.html?' + new URLSearchParams({url:fileHref(row),title:name,...(meta.fileSize > 0 ? {size:String(meta.fileSize)} : {})});
       const managed=!isReceipt && renderedRows.value?.has(row);
       const target=workspace.route.locate===row.name && located.phase==='found' && dir===workspace.route.path;
-      const chosen=selectionKeys.value.has('file:'+row.name);
-      return h('li',{'data-corner-profile':'round',class:['nf-entry',chosen&&'is-selected'],'data-ql-key':row.name,'data-liked':meta.liked?'':null,key:'file:'+row.name,...(target&&{tabindex:-1,'data-native-located':'',
+      const entryKey='file:'+row.name, chosen=selectionKeys.value.has(entryKey);
+      return h('li',{'data-corner-profile':'round',class:['nf-entry',chosen&&'is-selected'],'data-ql-key':row.name,'data-liked':meta.liked?'':null,key:entryKey,...longPress.bind(entryKey,{kind:'file',row}),...(target&&{tabindex:-1,'data-native-located':'',
         ref:el=>{if(el && focused!==row.name && !workspace.auth.covered) {focused=row.name;Vue.nextTick(()=>{
           if(el.isConnected && workspace.route.locate===row.name && workspace.route.section==='files' && !workspace.auth.covered)el.focus();
         });}}}),'data-file-origin':isReceipt ? 'receipt' : 'index'},[
         h('a',{class:'nf-main',href,title:name,onClick:e=>{
+          if(longPress.consumeClick(entryKey,e))return;
           if(selecting.value&&managed&&!e.metaKey&&!e.ctrlKey&&!e.shiftKey&&!e.altKey){e.preventDefault();specialties.toggle(row,'file');}
           else preview(row,e);
         }},[icon(row,false,(managed||presentation.pending.value&&!isReceipt)&&!previewCovered()),h('span',{class:'nf-identity'},[

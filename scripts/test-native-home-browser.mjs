@@ -4060,3 +4060,87 @@ test('browser: local history removal confirmation is keyboard reachable and rest
     });
   }finally{await browser.close();}
 });
+
+test('browser: long-pressing file or folder entries enters multi-select without opening, while drag cancels',
+  {skip:!enabled,timeout:45_000},async t=>{
+  const browser=await createBrowser();
+  try {
+    for(const [width,view,pointerType] of [[390,'list','touch'],[1440,'grid','mouse']])await t.test(`${width} ${view} ${pointerType}`,async()=>{
+      const {page,ctx,errors}=await pageFixture(browser,{width,theme:width<960?'dark':'light',hasTouch:pointerType==='touch'});
+      try {
+        page.setDefaultTimeout(5000);
+        await page.addInitScript(mode=>{
+          localStorage.setItem('adminViewMode',mode);
+          window.__openedQuickLook=0;
+          Object.defineProperty(window,'KVaultQuickLook',{
+            configurable:true,
+            get(){return {open(){window.__openedQuickLook++;},close(){}};},
+            set(){},
+          });
+        },view);
+        await page.route('**/api/manage/folders*',r=>r.fulfill({json:{folders:[{path:'资料',fileCount:1}]}}));
+        await page.route('**/api/manage/list?*',r=>r.fulfill({json:{success:true,keys:[
+          {name:'alpha.txt',metadata:{fileName:'alpha.txt',mimeType:'text/plain',folderPath:'',storageType:'r2',TimeStamp:2000,fileSize:12}},
+          {name:'beta.txt',metadata:{fileName:'beta.txt',mimeType:'text/plain',folderPath:'',storageType:'r2',TimeStamp:1000,fileSize:24}},
+        ],after:null}}));
+        await page.goto(origin+'/?view=files');
+        const shell=page.locator('.nf-browser');
+        const alpha=shell.locator('.nf-entry[data-ql-key="alpha.txt"]');
+        const beta=shell.locator('.nf-entry[data-ql-key="beta.txt"]');
+        const folder=shell.locator('.nf-entry.nf-dir');
+        const done=shell.getByRole('button',{name:'退出选择'});
+        const bar=shell.getByRole('group',{name:'批量操作',exact:true});
+        await alpha.waitFor();
+
+        // Dragging past tolerance cancels long-press and never enters selection mode.
+        await alpha.evaluate((el,type)=>{
+          const main=el.querySelector('.nf-main'), box=main.getBoundingClientRect();
+          const x=box.left+box.width/2, y=box.top+box.height/2;
+          main.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,cancelable:true,isPrimary:true,button:0,pointerId:1,pointerType:type,clientX:x,clientY:y}));
+          main.dispatchEvent(new PointerEvent('pointermove',{bubbles:true,cancelable:true,isPrimary:true,pointerId:1,pointerType:type,clientX:x,clientY:y+24}));
+        },pointerType);
+        await page.waitForTimeout(430);
+        await alpha.evaluate((el,type)=>{
+          el.querySelector('.nf-main').dispatchEvent(new PointerEvent('pointerup',{bubbles:true,cancelable:true,isPrimary:true,pointerId:1,pointerType:type}));
+        },pointerType);
+        assert.equal(await bar.count(),0,'moving beyond tolerance must cancel long-press');
+
+        // Holding still triggers multi-select, selects the pressed entry, and swallows the trailing click.
+        await alpha.evaluate((el,type)=>{
+          const main=el.querySelector('.nf-main'), box=main.getBoundingClientRect();
+          const x=box.left+box.width/2, y=box.top+box.height/2;
+          main.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,cancelable:true,isPrimary:true,button:0,pointerId:2,pointerType:type,clientX:x,clientY:y}));
+        },pointerType);
+        await done.waitFor();
+        await bar.waitFor();
+        const contextDefaultPrevented=await alpha.evaluate((el,type)=>{
+          const main=el.querySelector('.nf-main');
+          const menu=new MouseEvent('contextmenu',{bubbles:true,cancelable:true,button:type==='mouse'?2:0});
+          const notPrevented=main.dispatchEvent(menu);
+          main.dispatchEvent(new PointerEvent('pointerup',{bubbles:true,cancelable:true,isPrimary:true,pointerId:2,pointerType:type}));
+          main.dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true,detail:1}));
+          return !notPrevented;
+        },pointerType);
+        assert.equal(contextDefaultPrevented,pointerType==='touch','touch long-press suppresses native context menu while desktop mouse keeps it');
+        assert.equal(await page.evaluate(()=>window.__openedQuickLook),0,'trailing click after long-press must not open preview');
+        assert.ok(await shell.getByRole('checkbox',{name:'批量选择：alpha.txt'}).isChecked());
+        assert.equal(await shell.locator('.nf-selection-header [role=status] > span').first().innerText(),'已选 1 项');
+
+        // Tapping another file and a folder adds them to multi-selection.
+        await beta.locator('.nf-main').click();
+        await folder.locator('.nf-main').click();
+        assert.equal(await shell.locator('.nf-selection-header [role=status] > span').first().innerText(),'已选 3 项');
+        assert.ok(await shell.getByRole('checkbox',{name:'批量选择：beta.txt'}).isChecked());
+        assert.ok(await shell.getByRole('checkbox',{name:'批量选择：资料'}).isChecked());
+        assert.equal(await page.evaluate(()=>window.__openedQuickLook),0);
+
+        // Exiting selection mode restores normal click-to-preview behavior.
+        await done.click();
+        await bar.waitFor({state:'detached'});
+        await beta.locator('.nf-main').click();
+        assert.equal(await page.evaluate(()=>window.__openedQuickLook),1);
+        assert.deepEqual(errors,[]);
+      }finally{await ctx.close();}
+    });
+  }finally{await browser.close();}
+});
