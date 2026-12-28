@@ -21,4 +21,4 @@
 - 新增 JavaScript 文件、新增公开方法、改动公开方法签名时，为模块导出与跨模块调用补 JSDoc：写清参数和返回值（适用时用 `@param`、`@returns`；复用已有 `@typedef`）。不要为通过检查改变行为，不给生成文件加注解。新文件优先用 `// @ts-check`；旧文件按模块逐步开启，不打开全库 `checkJs`。
 - `npm run check:types` 单独运行，CI 必须通过；不并入 `npm run check`。PR 描述列出类型检查结果。优先修正类型；确实无法合理表达的例外用 `@ts-expect-error` 并写一行具体原因，每个 PR 最多新增 3 处，禁止裸 `@ts-ignore`。
 - 界面检查实际入口及窄屏；传输用模拟存储验证关键契约。保留已有断言，新增回归纳入 CI。报告通过、失败与跳过，分清本地模拟、真机、CI 和部署。性能结论要有同条件前后对照。
-- 常规改动开 PR 到 `dev`，按 [.node-version](.node-version) 的 GitHub CI 全量、静态及 Chromium 均通过后再合入。不要直接改 `main` 或部署配置；只改本次授权的范围。
+- 局部交互增强、小功能补齐、文档等常规改动完成必要本地验证后直接提交到 `dev`，无需开 PR；涉及功能完整性或架构大修的改动再开 PR 到 `dev`，按 [.node-version](.node-version) 的 GitHub CI 全量、静态及 Chromium 均通过后再合入。不要直接改 `main` 或部署配置；只改本次授权的范围。
