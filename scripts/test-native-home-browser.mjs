@@ -899,6 +899,90 @@ test('browser: file download announces only the start and links to progress and 
   } finally {await browser.close();}
 });
 
+test('browser: viewing a local download from its notice shows progress alongside an existing upload',
+  {skip:!enabled,timeout:30_000},async()=>{
+  const browser=await createBrowser();
+  try {
+    const {page,errors}=await pageFixture(browser,{width:390,theme:'light',hasTouch:true});
+    page.setDefaultTimeout(5000);
+    let uploaded=0;
+    await page.route('**/api/manage/upload/options',r=>r.fulfill({json:{options:[{
+      id:'r2',label:'R2',maxBytes:65536,directThreshold:65536,supportsChunkUpload:true}]}}));
+    await page.route('**/api/manage/upload/direct',r=>{uploaded++;return r.fulfill({json:[{src:'/file/uploaded.txt',fileName:'已上传.txt',size:1}]});});
+    await page.route('**/api/manage/list?*',r=>r.fulfill({json:{success:true,keys:[{
+      name:'download.pptx',metadata:{fileName:'下载演示.pptx',folderPath:'',storageType:'telegram',TimeStamp:1234,fileSize:8192}
+    }],after:null}}));
+    await page.goto(origin+'/?view=transfers');
+    const queue=page.getByRole('list',{name:'本次传输'});
+    const picking=page.waitForEvent('filechooser');
+    await page.getByRole('button',{name:'选择文件',exact:true}).click();
+    await (await picking).setFiles({name:'已上传.txt',mimeType:'text/plain',buffer:Buffer.from('x')});
+    const retained=queue.locator('li').filter({hasText:'已上传.txt'});
+    await retained.getByText('上传完成',{exact:true}).waitFor();assert.equal(uploaded,1);
+    await page.locator('.nv-dock [data-section=files]').tap();
+    const file=page.locator('.nf-entry').filter({hasText:'下载演示.pptx'});
+    await file.locator('.nf-more').waitFor();
+    await page.evaluate(()=>{
+      window.fixtureDownloadCalls={started:0,cancelled:0,cancelInvocations:0};
+      window.KVault.scheduleDownload=window.KVaultDownloadEngine.createScheduler({
+        prepareResumableDownload:async url=>({url,writable:null}),
+        downloadResumable:(_url,{onProgress})=>{
+          window.fixtureDownloadCalls.started++;
+          const {promise,reject}=Promise.withResolvers();let cancelled=false;
+          window.fixtureProgress=loaded=>onProgress({loaded,total:8192,percent:loaded/8192*100,status:'downloading'});
+          return {promise,cancel:()=>{
+            window.fixtureDownloadCalls.cancelInvocations++;
+            // As in the real job, both the user cancellation and scheduler's
+            // error cleanup may call this without cancelling a second task.
+            if(cancelled)return;cancelled=true;
+            window.fixtureDownloadCalls.cancelled++;reject(new Error('__CANCELLED__'));
+          }};
+        },
+      }).scheduleDownload;
+    });
+    await file.locator('.nf-more').tap();
+    await page.getByRole('dialog').getByRole('button',{name:'下载',exact:true}).tap();
+    const link=page.locator('.toast-stack .toast').getByRole('button',{name:'查看传输',exact:true});await link.waitFor();
+    await page.evaluate(()=>window.fixtureProgress(4096));
+    await link.tap();await retained.getByText('上传完成',{exact:true}).waitFor();
+    const observed=page.locator('ol[aria-label="下载与其他传输"]'),disclosure=page.locator('details.ntx-group').filter({has:observed});
+    const summary=disclosure.locator('summary'),card=observed.locator('li').filter({hasText:'下载演示.pptx'});
+    await card.waitFor({state:'attached'});
+    const initial=await disclosure.evaluate(el=>({open:el.open,progress:el.querySelector('progress')?.value,visible:el.querySelector('ol').getBoundingClientRect().height>0}));
+    console.log('mixed upload/download disclosure:',JSON.stringify(initial));
+    assert.equal(initial.open,true,'the ordinary download notice must reveal its progress even when an upload record is retained');
+    await card.getByText('已下载 4.0 KiB / 8.0 KiB',{exact:true}).waitFor();
+    assert.equal(await card.getByRole('progressbar').getAttribute('value'),'50');
+    assert.equal(await card.getByRole('button',{name:'取消',exact:true}).isVisible(),true);
+    await summary.tap();assert.equal(await disclosure.evaluate(el=>el.open),false);
+    await page.evaluate(()=>{window.fixtureProgress(5120);window.fixtureProgress(6144);});
+    await page.waitForFunction(()=>document.querySelector('ol[aria-label="下载与其他传输"] progress')?.value===75);
+    assert.equal(await disclosure.evaluate(el=>el.open),false,'ordinary progress cannot override an explicit collapse');
+    await page.locator('.nv-dock [data-section=files]').tap();await file.waitFor();
+    await page.locator('.nv-dock [data-section=transfers]').tap();await retained.waitFor();await card.waitFor({state:'attached'});
+    assert.equal(await disclosure.evaluate(el=>el.open),false,'ordinary navigation retains the original mixed-queue disclosure behavior');
+    await summary.tap();await card.getByText('已下载 6.0 KiB / 8.0 KiB',{exact:true}).waitFor();
+    await card.getByRole('button',{name:'取消',exact:true}).tap();
+    await page.waitForFunction(()=>window.KVaultTransferCenter.list().some(r=>r.kind==='download'&&r.status==='cancelled'));
+    assert.deepEqual(await page.evaluate(()=>window.fixtureDownloadCalls),{started:1,cancelled:1,cancelInvocations:2});
+    assert.equal(uploaded,1);await retained.getByText('上传完成',{exact:true}).waitFor();
+    await page.locator('.nv-dock [data-section=files]').tap();await file.locator('.nf-more').waitFor();
+    // Only another explicit Files download and its new notice may reveal
+    // the group again; the first cancelled task must not restart.
+    await file.locator('.nf-more').tap();
+    await page.getByRole('dialog').getByRole('button',{name:'下载',exact:true}).tap();
+    await link.waitFor();await page.evaluate(()=>window.fixtureProgress(2048));await link.tap();await retained.waitFor();
+    const next=observed.locator('li').filter({has:page.getByRole('button',{name:'取消',exact:true})});
+    await next.getByText('已下载 2.0 KiB / 8.0 KiB',{exact:true}).waitFor();
+    assert.equal(await disclosure.evaluate(el=>el.open),true);
+    assert.equal(await next.getByRole('progressbar').getAttribute('value'),'25');
+    await next.getByRole('button',{name:'取消',exact:true}).tap();
+    await page.waitForFunction(()=>window.KVaultTransferCenter.list().filter(r=>r.kind==='download'&&r.status==='cancelled').length===2);
+    assert.deepEqual(await page.evaluate(()=>window.fixtureDownloadCalls),{started:2,cancelled:2,cancelInvocations:4});
+    assert.equal(uploaded,1);await retained.getByText('上传完成',{exact:true}).waitFor();assert.deepEqual(errors,[]);
+  } finally {await browser.close();}
+});
+
 test('browser: batch download reaches the browser without a session check while hidden',
   {skip:!enabled,timeout:30_000},async()=>{
   const browser=await createBrowser();
