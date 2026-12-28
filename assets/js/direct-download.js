@@ -8,6 +8,10 @@
   if (!panel || !KVault) return;
 
   const element = (name) => document.getElementById("download-" + name);
+  const simple = panel.dataset.autoPage === "true";
+  // Keep the server-rendered manual link available if any required script did not load.
+  if (simple && (typeof KVault.detectInAppBrowser !== "function" ||
+      typeof KVault.scheduleDownload !== "function" || typeof KVault.canStageTelegramDownload !== "function")) return;
   const fileName = document.getElementById("file-name").textContent;
   const icon = element("file-icon");
   if (icon && KVault.fileIconClass) {
@@ -40,19 +44,21 @@
   const copy = element("copy");
   const copyStatus = element("copy-status");
   const autoCopy = element("auto-copy");
-  const autoTarget = autoCopy && window.location.search === "?autodownload=1"
+  const autoManual = element("auto-manual");
+  const autoTarget = simple && window.location.search === "?autodownload=1"
     ? window.location.origin + window.location.pathname : null;
   const inApp = KVault.detectInAppBrowser();
   const browserHint = "请用系统浏览器打开此链接，并确保设备存储空间充足。";
   const needsStorage = fileSize > KVault.downloadBlobBudget;
   const canChooseFile = typeof window.showSaveFilePicker === "function";
   const canStageFile = needsStorage && KVault.canStageTelegramDownload();
-  const offerBrowserSave = !inApp && needsStorage && canChooseFile && canStageFile;
+  const offerBrowserSave = !simple && !inApp && needsStorage && canChooseFile && canStageFile;
   const canSave = !needsStorage || canChooseFile || canStageFile;
   // The server only renders this control on eligible, operator-enabled pages.
   const liveAttachment = panel.dataset.liveAttachment === "true";
   let offerLive = Boolean(live && !inApp && KVault.canOfferTelegramLive?.(liveAttachment) === true);
-  const startText = !canChooseFile && canStageFile ? "由浏览器保存" : "开始下载";
+  const startText = simple && needsStorage && canChooseFile ? "选择保存位置"
+    : !canChooseFile && canStageFile ? "由浏览器保存" : "开始下载";
   let job = null;
   let phase = "idle";
   let focusControls = false;
@@ -69,6 +75,7 @@
   }
 
   function showProgress(loaded, total, complete = false) {
+    if (simple) return;
     const received = Math.max(0, Math.min(total, Number(loaded) || 0));
     const ratio = total > 0 ? received / total : 0;
     const percent = complete ? 100 : Math.min(99, Math.floor(ratio * 100));
@@ -132,7 +139,8 @@
     phase = next;
     panel.dataset.state = next;
     const working = ["connecting", "active", "paused", "saving", "cancelling"].includes(next);
-    start.hidden = working;
+    start.hidden = working || (simple && ["blocked", "preparing"].includes(next));
+    if (autoManual) autoManual.hidden = next !== "blocked";
     start.disabled = working || next === "preparing" || (!inApp && !canSave);
     if (browserSave) {
       browserSave.hidden = working || !offerBrowserSave;
@@ -144,12 +152,12 @@
       if (liveNote) liveNote.hidden = !offerLive || (working && !usingLive) || next === "done" || next === "handed-off";
     }
     if (pause) {
-      pause.hidden = !working || next === "connecting";
+      pause.hidden = simple || !working || next === "connecting";
       pause.disabled = !["active", "paused"].includes(next);
     }
     setText(pauseLabel, next === "paused" ? "继续下载" : "暂停");
-    cancel.hidden = !working;
     cancel.disabled = !["connecting", "active", "paused"].includes(next) && !(next === "saving" && canCancel);
+    cancel.hidden = !working || (simple && cancel.disabled);
   }
 
   function showConnection() {
@@ -217,7 +225,7 @@
     } else if (update.loaded >= total) {
       showStatus("正在保存到本地…");
     } else {
-      showStatus("正在下载…", [speedLabel(update.speedBps), etaLabel(update.etaSeconds)].filter(Boolean).join(" · "));
+      showStatus("正在下载…", simple ? "" : [speedLabel(update.speedBps), etaLabel(update.etaSeconds)].filter(Boolean).join(" · "));
     }
   }
 
@@ -272,7 +280,7 @@
     job.cancel();
   });
 
-  async function startDownload(trigger, useBrowserStorage = false, liveTelegram = false, fromLink = false) {
+  async function startDownload(trigger, useBrowserStorage = false, liveTelegram = false) {
     if (trigger.disabled || trigger.hidden) return;
     focusControls = document.activeElement === trigger;
     usingLive = liveTelegram;
@@ -301,7 +309,7 @@
           job = activeJob;
           setPhase(liveTelegram ? "connecting" : "active");
           if (!liveTelegram) showConnection();
-          if (focusControls && [document.body, trigger].includes(document.activeElement)) (liveTelegram ? cancel : pause || cancel).focus();
+          if (focusControls && [document.body, trigger].includes(document.activeElement)) (simple || liveTelegram ? cancel : pause || cancel).focus();
         },
         onProgress: updateProgress,
       });
@@ -357,15 +365,15 @@
       } else if (outcome.kind === "saved") {
         resultPhase = "done";
         showProgress(outcome.size || fileSize, outcome.size || fileSize, true);
-        if (fromLink) {
+        if (simple) {
           // A normal Blob save can be declined silently by the browser, even after all bytes arrived.
-          showStatus("文件已接收，请确认保存");
-          showFeedback("notice", "已请求浏览器保存", "请在下载列表确认。若没有文件，可点击「重新下载」手动开始。");
+          showStatus("文件已接收，请在浏览器下载列表确认保存。");
+          setText(startLabel, "未保存？重新下载");
         } else {
           showStatus("下载完成");
           showFeedback("success", "下载完成", "请在浏览器的下载记录或所选保存位置查看文件。");
+          setText(startLabel, "重新下载");
         }
-        setText(startLabel, "重新下载");
       } else if (outcome.kind === "save-cancelled" || outcome.kind === "cancelled") {
         showProgress(0, fileSize);
         const cancelled = outcome.kind === "cancelled";
@@ -382,6 +390,11 @@
           (needsStorage ? " " + browserHint : ""), { id: id?.[1] });
         setText(startLabel, "重新下载");
       }
+    } catch (err) {
+      if (!simple) throw err;
+      resultPhase = "error";
+      showStatus("无法启动或完成下载", "请检查浏览器下载列表后再手动重试。");
+      setText(startLabel, "重新下载");
     } finally {
       job = null;
       const target = document.activeElement;
@@ -400,12 +413,12 @@
   if (autoTarget && phase === "idle" && !inApp && canSave) {
     const navigation = /** @type {PerformanceNavigationTiming|undefined} */ (window.performance?.getEntriesByType?.("navigation")?.[0]);
     const needsPicker = needsStorage && canChooseFile;
-    showStatus(needsPicker ? "请点击「开始下载」选择保存位置" : "请点击下载按钮开始");
+    showStatus(needsPicker ? "请选择保存位置后下载。" : "未自动启动，请点击开始下载。");
     if (panel.dataset.autoStart !== "true" || window.top !== window || window.location.hash ||
         document.visibilityState !== "visible" || ("prerendering" in document && document.prerendering) ||
         navigation?.type !== "navigate" || needsPicker) return;
     // Consume this navigation's intent before the first byte request. Reload, Back and cancelled jobs stay manual.
     try { window.history.replaceState(window.history.state, "", window.location.pathname); } catch { return; }
-    void startDownload(start, false, false, true);
+    void startDownload(start);
   }
 })();
