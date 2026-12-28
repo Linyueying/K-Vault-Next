@@ -1320,3 +1320,87 @@ test('browser: ordinary upload progress updates do not recount the entire pendin
   assert.equal(await header.getByRole('status').count(),0,'replacing the displayed queues cannot retain a stale count');
   assert.deepEqual(unexpected,[]);assert.deepEqual(errors,[]);
 });
+
+test('browser: changing upload progress only recalculates the changed queue card',{
+  skip:!process.env.KVAULT_FIRST_PAINT_BROWSER,timeout:45_000,
+},async t=>{
+  const {chromium}=await import(process.env.KVAULT_PLAYWRIGHT_MODULE||'playwright-core');
+  const browser=await chromium.launch({executablePath:process.env.CHROME_PATH,args:['--no-sandbox','--disable-dev-shm-usage']});
+  t.after(()=>browser.close());
+  const page=await browser.newPage({viewport:{width:390,height:844},reducedMotion:'reduce'}),errors=[],unexpected=[];
+  page.on('pageerror',e=>errors.push(e.message));
+  const origin='http://127.0.0.1:49234';
+  const files=new Set(['/assets/vendor/vue.global.prod.min.js','/assets/js/transfer-records.js','/assets/js/upload-engine.js','/assets/js/index-url-transfer.js',
+    ...['transfer','transfer-state','transfer-url','transfer-observers','transfer-entry','transfer-history','panel-motion','file-dialog','files2-controller'].map(x=>'/assets/js/native-workspace/'+x+'.mjs')]);
+  const html=`<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"></head><body><div id="app"></div><script src="/assets/vendor/vue.global.prod.min.js"></script><script type="module">
+    import {TransferView} from '/assets/js/native-workspace/transfer.mjs';
+    let activeReads=0,otherReads=0;
+    const tasks=Array.from({length:500},(_,i)=>({id:'file-'+i,kind:'file',name:'普通文件'+i+'.txt',status:i<2?'running':'queued',path:'目录A',storage:'R2',sourceSize:1000,
+      get total(){if(i===0)activeReads++;else otherReads++;return this.sourceSize;},bytes:0,speedBps:100,detail:'等待传输',pauseable:true,retryable:false,cooldownUntil:0,driver:null}));
+    Object.assign(tasks[1],{kind:'url',name:'URL 转存',storage:'r2',driver:{phase:'transferring',fileName:'source.bin',storage:'r2',totalBytes:1000,receivedBytes:120,uploadedBytes:120,rangeChunked:true,chunkIndex:1,totalChunks:4,speedBps:100,etaSeconds:9}});
+    const s=Vue.reactive({open:true,tab:'queue',tasks,observed:[],nodes:[{id:'r2',label:'原节点',maxBytes:2048}],selected:'r2',entry:null,path:'',message:'',loading:false});
+    const actions=[],tx={state:s,count:500,bindSection(){},activateSection(){},bindPicker(){},clearableIds(){return [];},urlBatch(){return [];},pause(r){actions.push(['pause',r.id,s.tasks.includes(r)]);},cancel(r){actions.push(['cancel',r.id,s.tasks.includes(r)]);}};
+    const workspace={transfers:tx,route:{section:'transfers'},auth:{status:'admin',epoch:1}};
+    const app=Vue.createApp(TransferView,{workspace});app.directive('product-choice',{});app.mount('#app');window.fixture={s,actions,stats:()=>({activeReads,otherReads})};
+  </script></body></html>`;
+  await page.route('**/*',route=>{
+    const u=new URL(route.request().url());
+    if(u.origin===origin&&u.pathname==='/'&&route.request().method()==='GET')return route.fulfill({contentType:'text/html',body:html});
+    if(u.origin===origin&&files.has(u.pathname)&&route.request().method()==='GET')return route.fulfill({contentType:'text/javascript',body:fs.readFileSync(new URL('..'+u.pathname,import.meta.url),'utf8')});
+    unexpected.push(u.href);return route.abort();
+  });
+  await page.goto(origin);
+  const queue=page.getByRole('list',{name:'本次传输'}),more=page.getByRole('button',{name:'显示更多',exact:true});
+  const card=name=>queue.locator('li').filter({has:page.getByText(name,{exact:true})});
+  await queue.waitFor();await more.click();await queue.locator('li').nth(119).waitFor();await more.click();await queue.locator('li').nth(179).waitFor();
+  const metrics=await page.evaluate(async()=>{
+    const active=document.getElementById('ntx-queue-name-file-0').closest('li');
+    const stats=fixture.stats(),progress=[];const start=performance.now();
+    for(let i=1;i<=20;i++){fixture.s.tasks[0].bytes=i*10;await Vue.nextTick();progress.push(active.querySelector('progress').value);}
+    const after=fixture.stats();return {progress,activeReads:after.activeReads-stats.activeReads,otherReads:after.otherReads-stats.otherReads,elapsedMs:performance.now()-start};
+  });
+  assert.deepEqual(metrics.progress,Array.from({length:20},(_,i)=>i+1),'the same active upload renders all twenty progress changes');
+  console.log('queue card presentation measurement:',JSON.stringify(metrics));
+  assert.deepEqual({activeReads:metrics.activeReads,otherReads:metrics.otherReads},{activeReads:20,otherReads:0},'unchanged cards do not need to read their ordinary file totals again');
+  assert.match(await card('普通文件0.txt').innerText(),/已发送 200 B \/ 1000 B/);
+  assert.match(await card('普通文件0.txt').innerText(),/100 B\/s.*剩余约 8 秒/);
+  await page.evaluate(async()=>{
+    Object.assign(fixture.s.tasks[499],{name:'更新名称.txt',path:'新目录',storage:'S3',sourceSize:2048,detail:'排队等候'});
+    Object.assign(fixture.s.tasks[1].driver,{receivedBytes:450,uploadedBytes:450,chunkIndex:2,etaSeconds:6});
+    fixture.s.nodes[0].label='更新节点';await Vue.nextTick();
+  });
+  assert.match(await card('更新名称.txt').innerText(),/S3 · 新目录 · 2.0 KiB/);
+  assert.match(await card('更新名称.txt').innerText(),/排队等候/);
+  assert.match(await card('source.bin').innerText(),/更新节点 · 目录A · 已上传 450 B \/ 1000 B/);
+  assert.match(await card('source.bin').innerText(),/45%/);assert.match(await card('source.bin').innerText(),/分片 2\/4.*100 B\/s.*剩余约 6 秒/);
+  await page.evaluate(async()=>{
+    fixture.s.tasks[499]={...fixture.s.tasks[499],name:'替换名称.txt',path:'替换目录',detail:'新队列项'};
+    Object.assign(fixture.s.tasks[0],{status:'done',detail:'上传完成',link:'/file/finished'});
+    Object.assign(fixture.s.tasks[1],{status:'done',name:'saved-url.bin',driver:null,detail:'上传完成',link:'/file/url-finished'});
+    await Vue.nextTick();
+  });
+  assert.equal(await card('更新名称.txt').count(),0);
+  assert.match(await card('替换名称.txt').innerText(),/替换目录/);assert.match(await card('替换名称.txt').innerText(),/新队列项/);
+  // The two old running rows now follow the original ordering; use a fresh queued item
+  // and a changed off-page row to ensure re-pagination recreates the correct models.
+  await page.evaluate(async()=>{fixture.s.open=false;await Vue.nextTick();fixture.s.tasks[350].name='重新分页.txt';fixture.s.open=true;await Vue.nextTick();});
+  await queue.waitFor();assert.equal(await queue.locator('li').count(),60);assert.equal(await card('重新分页.txt').count(),0);
+  await more.click();await queue.locator('li').nth(119).waitFor();await more.click();await queue.locator('li').nth(179).waitFor();
+  assert.equal(await card('重新分页.txt').count(),1);
+  assert.deepEqual(await page.evaluate(()=>fixture.actions),[],'rendering, replacing, and paging never execute a control');
+  await card('替换名称.txt').getByRole('button',{name:'暂停',exact:true}).click();
+  await card('重新分页.txt').getByRole('button',{name:'取消',exact:true}).click();
+  assert.deepEqual(await page.evaluate(()=>fixture.actions),[['pause','file-499',true],['cancel','file-350',true]],'unchanged controls still receive the current row object');
+  await page.evaluate(async()=>{fixture.s.tasks=fixture.s.tasks.filter(r=>['file-0','file-1','file-499','file-350'].includes(r.id));await Vue.nextTick();});
+  assert.equal(await queue.locator('li').count(),4);
+  for(const name of ['普通文件0.txt','saved-url.bin']){
+    assert.match(await card(name).innerText(),/上传完成.*已保存到目录A/s);
+    assert.equal(await card(name).locator('progress').getAttribute('value'),'100');
+    assert.equal(await card(name).getByRole('link',{name:'打开文件'}).count(),1);
+  }
+  assert.equal(await card('source.bin').count(),0,'the completed URL row uses its ordinary receipt name');
+  await page.evaluate(async()=>{Object.assign(fixture.s.tasks.find(r=>r.id==='file-499'),{status:'running',bytes:512,detail:'上传中'});await Vue.nextTick();});
+  assert.match(await card('替换名称.txt').innerText(),/25%.*已发送 512 B \/ 2.0 KiB/s);
+  assert.equal(await card('替换名称.txt').locator('progress').getAttribute('value'),'25');
+  assert.deepEqual(unexpected,[]);assert.deepEqual(errors,[]);
+});

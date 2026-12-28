@@ -244,7 +244,8 @@ function transferSurface(inline){
           next.length===previous.length&&next.every((r,i)=>r.id===previous[i].id))return;
       /** @type {any} */(window).KVault?.animateListUpdate?.(taskList.value,nextTick,true);
     });
-    const cards=computed(()=>items.value.map(r=>{
+    // Keep a computed presentation for each visible row, so byte progress does not reformat unrelated cards.
+    const cardModels=computed(()=>items.value.map(r=>computed(()=>{
       const card=taskCard(r);
       if(r.kind==='url')card.storage=s.nodes.find(n=>n.id===card.storage)?.label || r.storage;
       const badge=r.status==='running' && card.percent!==null ? card.percent+'%' : card.status;
@@ -254,7 +255,8 @@ function transferSurface(inline){
         : [card.detail,card.rate,card.eta].filter(Boolean).join(' · ');
       const nameId=r.kind==='file' ? 'ntx-queue-name-'+r.id : undefined;
       return {r,card,badge,meta,foot,nameId};
-    }));
+    })));
+    const cards=computed(()=>cardModels.value.map(model=>model.value));
     const observed=computed(()=>pageRows(s.observed,observedLimit.value,true).map(r=>{
       const active=r.kind==='download' && (r.status==='running' || r.status==='paused');
       const amount=active && r.bytes!=null ? '已下载 '+downloadBytes(r.bytes)+(r.total>0?' / '+downloadBytes(r.total):'') : '';
