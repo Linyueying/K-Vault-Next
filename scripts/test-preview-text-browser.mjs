@@ -16,6 +16,7 @@ const files = new Map(Object.entries({
   'empty-full.txt': '',
   'whitespace.txt': ' \n\t',
   'notes.md': '# 笔记\r\n\r\n> `code` & <sample>\n\n- 第一项\n- 第二项\n\n```\n<tag>\n```',
+  'numbered.md': '5. 第一段续题\n6. 第二段续题\n\n1. 新清单第一项\n2. 新清单第二项\n\n- 普通无序项',
   'data.jsonc': '{\n// fixture\n"note": "<sample>",\n}',
   'bad.json': '{ not JSON }',
   'data.csv': 'a,b,c\r\n"one, two","quoted ""value""","two\nlines"',
@@ -168,6 +169,42 @@ test('ordinary empty text previews show a settled readable empty state', {
       assert.deepEqual(errors, []);
     } finally { await page.close(); }
   }
+});
+
+test('Markdown preview preserves the starting number of ordinary ordered lists', {
+  skip: !enabled && 'Set KVAULT_PREVIEW_BROWSER=1 or KVAULT_PLAYWRIGHT_MODULE to run Chromium',
+}, async t => {
+  const { chromium } = await import(process.env.KVAULT_PLAYWRIGHT_MODULE || 'playwright-core');
+  const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH,
+    args: ['--no-sandbox', '--disable-dev-shm-usage'] });
+  t.after(() => browser.close());
+  const { server, requests, origin } = await serveFixtures();
+  t.after(() => { server.closeAllConnections(); return new Promise(resolve => server.close(resolve)); });
+  for (const width of [390, 1280]) await t.test(String(width), async () => {
+    const page = await browser.newPage({ viewport: { width, height: 800 } });
+    const errors = [];
+    try {
+      page.on('pageerror', error => errors.push(error.message));
+      await page.route('**/*', route => {
+        if (new URL(route.request().url()).origin === origin) return route.continue();
+        errors.push('non-local request'); return route.abort();
+      });
+      requests.length = 0;
+      await page.goto(origin + '/preview.html?file=numbered.md');
+      const lists = page.locator('article.markdown-page ol');
+      await lists.first().waitFor();
+      assert.equal(await lists.count(), 2);
+      assert.deepEqual(await lists.evaluateAll(els => els.map(el => ({ start: el.start,
+        items: Array.from(el.children, li => li.textContent), marker: getComputedStyle(el.firstElementChild).listStyleType }))), [
+        { start: 5, items: ['第一段续题', '第二段续题'], marker: 'decimal' },
+        { start: 1, items: ['新清单第一项', '新清单第二项'], marker: 'decimal' },
+      ]);
+      assert.deepEqual(await page.locator('article.markdown-page ul li').allTextContents(), ['普通无序项']);
+      assert.deepEqual(requests.map(r => [r.method,r.preview,r.range]),
+        [['HEAD','1',undefined],['GET',null,'bytes=0-'+(initial-1)]]);
+      assert.deepEqual(errors, []);
+    } finally { await page.close(); }
+  });
 });
 
 test('standalone preview renders text using the real entry', {

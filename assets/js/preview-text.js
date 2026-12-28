@@ -161,7 +161,16 @@
       const bullet = line.match(/^\s*(?:[-*+]|\d+\.)\s+(.+)$/);
       if (bullet) {
         flushParagraph();
-        if (!list) list = /^\s*\d+\./.test(line) ? document.createElement("ol") : document.createElement("ul");
+        if (!list) {
+          const number = /^\s*(\d+)\./.exec(line);
+          if (number) {
+            const ordered = document.createElement("ol");
+            const start = Number(number[1]);
+            // HTMLOListElement.start is a signed long; do not wrap oversized source labels.
+            if (Number.isInteger(start) && start <= 0x7fffffff) ordered.start = start;
+            list = ordered;
+          } else list = document.createElement("ul");
+        }
         const item = document.createElement("li");
         appendInlineText(item, bullet[1].trim());
         list.appendChild(item);
