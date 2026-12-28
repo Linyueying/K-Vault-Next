@@ -73,11 +73,17 @@ export function useFileOrganizer(ws,ctx){
   const error=ref(''),reviewed=ref(false),dialog=ref(null),input=ref(null),head=ref(null);
   const report=shallowRef(null),setBusy=ref(false),setNeedsReview=ref(false);
   let opener=null,stamp=0,dirty=false,setJob=null,owner=0;
+  /** @type {{dismiss?:()=>void}|null} */ let singleProgress=null;
+  function dismissSingleProgress(progress=singleProgress){
+    if(!progress||singleProgress!==progress)return;
+    singleProgress=null;progress.dismiss?.();
+  }
   const admitted=()=>ws.route.section==='files'&&ws.route.tool!=='trash'&&ws.auth.status==='admin'&&!ws.auth.covered&&!ws.auth.checking;
   const validSelection=i=>i?.kind==='file'?ctx.mayFile(i.row):i?.kind==='folder'&&Boolean(i.path)&&ctx.ready()&&ctx.has(i.path);
   const writable=(cfg)=>admitted()&&(cfg.kind==='move-set'?cfg.items.every(validSelection):'row' in cfg?ctx.mayFile(cfg.row):ctx.ready()&&ctx.has(cfg.path));
   const setOps={valid:validSelection,has:ctx.has,command:(i,d)=>organizerCommand(i.kind==='file'?{kind:'move-file',row:i.row}:{kind:'move-folder',path:i.path},d,ctx.has)};
   const writes=createFileActions(ws,a,location.origin,async(cmd,res)=>{
+    dismissSingleProgress();
     dirty=true;if(!admitted())return;
     if(res.source&&under(ws.route.path,res.source)){
       const p=res.target+ws.route.path.slice(res.source.length);
@@ -95,12 +101,12 @@ export function useFileOrganizer(ws,ctx){
     if(setJob)setJob.stop=true;hideDialog(focus);writes.hide();
   }
   const forgetSet=()=>{owner++;if(setJob)setJob.stop=true;setJob=null;report.value=null;setBusy.value=setNeedsReview.value=false;};
-  watch(()=>[ws.auth.status,ws.auth.epoch],()=>{close(false);writes.invalidate();forgetSet();dirty=false;},{flush:'sync'});
+  watch(()=>[ws.auth.status,ws.auth.epoch],()=>{dismissSingleProgress();close(false);writes.invalidate();forgetSet();dirty=false;},{flush:'sync'});
   watch(()=>[ws.route.section,ws.route.path,ws.route.category,ws.route.q,ws.route.scope,ws.route.storage,ws.route.tool,ws.auth.checking,ws.auth.covered],()=>{
     if(setJob)setJob.stop=true;
     if(panel.value)close(false);if(dirty&&admitted()){dirty=false;void ctx.refresh();}
   },{flush:'sync'});
-  onBeforeUnmount(()=>{close(false);writes.invalidate();forgetSet();});
+  onBeforeUnmount(()=>{dismissSingleProgress();close(false);writes.invalidate();forgetSet();});
   const btn=(s,fn,extra={})=>h('button',{type:'button',onClick:fn,...extra},s),msg=s=>h('p',{class:'nf-note',role:'status'},s);
   function open(cfg,e){
     if(!admitted()||(cfg&&!writable(cfg)))return false;
@@ -178,8 +184,16 @@ export function useFileOrganizer(ws,ctx){
   }
   function confirmWrite(){
     if(!a.confirmation)return;
+    const title=titles[a.confirmation.kind];
     hideDialog();
-    void writes.confirm();
+    const done=writes.confirm();
+    // The modal is already gone. Keep the pending operation visible until
+    // its feedback arrives, without delaying or changing the write itself.
+    if(!a.busy)return;
+    /** @type {{dismiss?:()=>void}} */ const progress={};
+    singleProgress=progress;
+    ws.feedback?.('正在'+title+'…','info',{duration:300000,onProgressReady:c=>{progress.dismiss=c.dismiss;}});
+    void done.finally(()=>dismissSingleProgress(progress));
   }
   function stage(){
     const cfg=op.value;if(!cfg)return;if(!writable(cfg)){error.value='目标已变化，未提交。请重新读取并选择。';return;}error.value='';
@@ -198,7 +212,7 @@ export function useFileOrganizer(ws,ctx){
         }catch{return false;}
       };
       if(!writes.stage(command,valid)){error.value='无法提交，请先核对上次操作。';return;}
-      if(cfg.kind.startsWith('move-')){hideDialog();void writes.confirm();}
+      if(cfg.kind.startsWith('move-'))confirmWrite();
       else {
         // The editor and its focused control are replaced by the review. Focus the
         // existing heading, not the write button, so keyboard focus stays in the dialog.
