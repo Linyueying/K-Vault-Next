@@ -243,7 +243,8 @@ function transferSurface(inline){
       const foot=r.status==='done' && card.detail==='上传完成'
         ? '已保存到'+(r.path || '根目录')
         : [card.detail,card.rate,card.eta].filter(Boolean).join(' · ');
-      return {r,card,badge,meta,foot};
+      const nameId=r.kind==='file' ? 'ntx-queue-name-'+r.id : undefined;
+      return {r,card,badge,meta,foot,nameId};
     }));
     const observed=computed(()=>pageRows(s.observed).map(r=>{
       const active=r.kind==='download' && (r.status==='running' || r.status==='paused');
@@ -624,10 +625,10 @@ function transferContent(inline){
               </transition>
             </details>
             <p v-if="!s.tasks.length && !s.observed.length" class="ntx-empty nv-empty"><svg class="nv-empty-mark" aria-hidden="true"><use href="#nv-transfer"/></svg>队列为空。开始传输后，进度会显示在这里。</p>
-            <ol ref="taskList" v-show="s.tasks.length" class="ntx-list kv-reorder" aria-label="本次传输"><li v-for="{r,card,badge,meta,foot} in cards" :key="r.id" class="kv-transfer-card ntx-card">
+            <ol ref="taskList" v-show="s.tasks.length" class="ntx-list kv-reorder" aria-label="本次传输"><li v-for="{r,card,badge,meta,foot,nameId} in cards" :key="r.id" class="kv-transfer-card ntx-card">
               <span class="nf-icon ntx-card__icon" :data-family="family(r,card.name)" aria-hidden="true"><i :class="icon(r,card.name)"></i></span>
               <div class="kv-transfer-card__body" :class="{'ntx-url-task':r.kind==='url'}">
-              <div class="ntx-line ntx-card__head"><strong class="kv-transfer-card__name" :title="card.name">{{card.name}}</strong><span class="kv-transfer-card__status" :class="'kv-transfer-card__status--'+tone(r.status)">{{badge}}</span></div>
+              <div class="ntx-line ntx-card__head"><strong class="kv-transfer-card__name" :id="nameId" :title="card.name">{{card.name}}</strong><span class="kv-transfer-card__status" :class="'kv-transfer-card__status--'+tone(r.status)">{{badge}}</span></div>
               <p class="kv-transfer-card__meta ntx-card__meta">{{meta}}</p>
               <progress v-if="['running','done'].includes(r.status) || r.status==='paused' && card.percent!==null" class="kv-transfer-progress" :class="{'is-done':r.status==='done'}" max="100" :value="card.percent ?? undefined" :aria-label="card.name+'传输进度'"></progress>
               <div class="ntx-card__foot">
@@ -639,13 +640,13 @@ function transferContent(inline){
                 </details>
                 <p v-else class="kv-transfer-card__detail">{{foot}}</p>
                 <div v-if="r.status==='done' && r.link" class="ntx-card__actions" role="group" aria-label="文件操作">
-                  <a class="ntx-card__action" :href="r.link" target="_blank" rel="noopener noreferrer">打开文件</a>
-                  <button class="ntx-card__action" type="button" @click="copy(r.link)">复制链接</button>
+                  <a class="ntx-card__action" :aria-describedby="nameId" :href="r.link" target="_blank" rel="noopener noreferrer">打开文件</a>
+                  <button class="ntx-card__action" type="button" :aria-describedby="nameId" @click="copy(r.link)">复制链接</button>
                 </div>
                 <div v-else class="ntx-card__actions">
-                  <button class="ntx-card__action" v-if="mayPause(r)" type="button" @click="tx.pause(r)">暂停</button>
-                  <button class="ntx-card__action" v-if="mayRetry(r)" type="button" @click="tx.retry(r)">{{r.status==='paused'?'继续':'重试'}}</button>
-                  <button class="ntx-card__action" v-if="['queued','running','paused'].includes(r.status)" type="button" @click="tx.cancel(r)">取消</button>
+                  <button class="ntx-card__action" v-if="mayPause(r)" type="button" :aria-describedby="nameId" @click="tx.pause(r)">暂停</button>
+                  <button class="ntx-card__action" v-if="mayRetry(r)" type="button" :aria-describedby="nameId" @click="tx.retry(r)">{{r.status==='paused'?'继续':'重试'}}</button>
+                  <button class="ntx-card__action" v-if="['queued','running','paused'].includes(r.status)" type="button" :aria-describedby="nameId" @click="tx.cancel(r)">取消</button>
                   <button class="ntx-card__action" v-if="r.status==='unknown' && (r.checking || tx.canInspect(r))" :disabled="r.checking" type="button" @click="tx.inspect(r)">{{r.checking?'正在核对…':'向服务器核对原任务'}}</button>
                   <button class="ntx-card__action" v-if="r.status==='unknown' && isAdmin" type="button" @click="tx.close();ws.navigate('files',{path:r.path,scope:'folder',q:'',category:''})">核对目标目录</button>
                 </div>

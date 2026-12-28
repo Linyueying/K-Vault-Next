@@ -1166,3 +1166,65 @@ test('setDestination updates active upload path for admitted admins and rejects 
   assert.equal(f.tx.state.path,'');
 });
 
+
+// Mount only the shipped transfer view. The queue below contains synthetic
+// presentation rows; no upload, download, or provider request can be sent.
+test('browser: ordinary upload queue actions describe their own file at 390px',{
+  skip:!process.env.KVAULT_FIRST_PAINT_BROWSER,timeout:60_000,
+},async t=>{
+  const {chromium}=await import(process.env.KVAULT_PLAYWRIGHT_MODULE||'playwright-core');
+  const browser=await chromium.launch({executablePath:process.env.CHROME_PATH,args:['--no-sandbox','--disable-dev-shm-usage']});
+  t.after(()=>browser.close());
+  const context=await browser.newContext({viewport:{width:390,height:844},hasTouch:true,reducedMotion:'reduce'});
+  const page=await context.newPage(),errors=[],unexpected=[];
+  page.on('pageerror',e=>errors.push(e.message));
+  const origin='http://127.0.0.1:49231';
+  const files=new Set(['/assets/vendor/vue.global.prod.min.js','/assets/js/transfer-records.js','/assets/js/upload-engine.js','/assets/js/index-url-transfer.js',
+    ...['transfer','transfer-state','transfer-url','transfer-observers','transfer-entry','transfer-history','panel-motion','file-dialog','files2-controller'].map(x=>'/assets/js/native-workspace/'+x+'.mjs')]);
+  const html=`<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"></head><body><div id="app"></div><script src="/assets/vendor/vue.global.prod.min.js"></script><script type="module">
+    import {TransferView} from '/assets/js/native-workspace/transfer.mjs';
+    const row=(id,name,status,path,link='')=>({id,kind:'file',name,status,path,storage:'R2',total:4,bytes:status==='done'?4:0,detail:status==='done'?'上传完成':status==='cancelled'?'已取消，不会自动重启':status==='queued'?'等待传输':'存储拒绝了文件',link,retryable:['failed','cancelled'].includes(status),cooldownUntil:0,driver:null});
+    const tasks=[row('older-entry-01','同名.txt','done','旧目录','/file/older'),...Array.from({length:59},(_,i)=>row('filler-id-'+i,'示例'+i+'.txt','done','填充目录')),
+      row('queued-entry-1','等待样本.txt','queued','目录D'),row('cancelled-id-1','已取消样本.txt','cancelled','目录C'),row('failed-entry-1','明确失败样本.txt','failed','目录B'),row('done-entry-01','同名.txt','done','目录A','/file/done')];
+    const s=Vue.reactive({open:true,tab:'queue',tasks,observed:[],nodes:[],selected:'',entry:null,path:'',message:'',loading:false});
+    const actions=[],tx={state:s,count:0,bindSection(){},activateSection(){},bindPicker(){},clearableIds(){return [];},retry(r){actions.push(r.id);},pause(r){actions.push(r.id);},cancel(r){actions.push(r.id);},selectSurfaceTab(tab){s.tab=tab;}};
+    const workspace={transfers:tx,route:{section:'transfers'},auth:{status:'admin',epoch:1}};
+    const app=Vue.createApp(TransferView,{workspace});app.directive('product-choice',{});app.mount('#app');window.fixture={s,actions};
+  </script></body></html>`;
+  await page.route('**/*',route=>{
+    const u=new URL(route.request().url());
+    if(u.origin===origin&&u.pathname==='/'&&route.request().method()==='GET')return route.fulfill({contentType:'text/html',body:html});
+    if(u.origin===origin&&files.has(u.pathname)&&route.request().method()==='GET')return route.fulfill({contentType:'text/javascript',body:fs.readFileSync(new URL('..'+u.pathname,import.meta.url),'utf8')});
+    unexpected.push(u.href);return route.abort();
+  });
+  const queue='ol[aria-label="本次传输"] > li';
+  await page.goto(origin);await page.locator(queue).first().waitFor();
+  const cdp=await context.newCDPSession(page);await cdp.send('Accessibility.enable');
+  async function verify(count,controlCount){
+    assert.equal(await page.locator(queue).count(),count);
+    const facts=await page.evaluate(queue=>[...document.querySelectorAll(queue)].flatMap((card,i)=>{
+      const name=card.querySelector('.kv-transfer-card__name');return [...card.querySelectorAll('.ntx-card__actions a,.ntx-card__actions button')].map((el,k)=>({
+        i,k,text:el.textContent.trim(),name:name.textContent,id:name.id,refSameCard:!!el.getAttribute('aria-describedby')&&document.getElementById(el.getAttribute('aria-describedby'))===name,
+      }));
+    }),queue);
+    assert.equal(facts.length,controlCount);
+    const ids=new Map(),dom=await cdp.send('DOM.getDocument');
+    for(const {i,k,text,name,id,refSameCard} of facts){
+      const {nodeId}=await cdp.send('DOM.querySelector',{nodeId:dom.root.nodeId,selector:`${queue}:nth-child(${i+1}) .ntx-card__actions > :nth-child(${k+1})`});assert.ok(nodeId);
+      const {nodes}=await cdp.send('Accessibility.getPartialAXTree',{nodeId,fetchRelatives:false});
+      assert.equal(nodes[0]?.name?.value,text,'existing action name stays unchanged');
+      assert.equal(nodes[0]?.description?.value,name,'accessible description identifies the file');
+      assert.ok(refSameCard,'description must point into its own card');
+      if(ids.has(i))assert.equal(ids.get(i),id);else ids.set(i,id);
+    }
+    assert.equal(new Set(ids.values()).size,ids.size,'duplicate file names must not duplicate DOM IDs');
+  }
+  await verify(60,6);
+  await page.getByRole('button',{name:'显示更多',exact:true}).click();
+  await verify(64,8);
+  await page.evaluate(()=>{const row=fixture.s.tasks.find(r=>r.id==='failed-entry-1');row.status='done';row.detail='上传完成';row.link='/file/new';row.retryable=false;row.bytes=4;});
+  await page.locator(queue).nth(1).getByRole('link',{name:'打开文件',exact:true}).waitFor();
+  await verify(64,9);
+  assert.deepEqual(await page.evaluate(()=>fixture.actions),[]);
+  assert.deepEqual(unexpected,[]);assert.deepEqual(errors,[]);
+});
