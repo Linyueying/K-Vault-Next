@@ -1056,7 +1056,7 @@ test('upload capsules summarize bursts without private data and retire on cover 
   }
   await submit([]);
   t.mock.timers.tick(3000);
-  assert.deepEqual(messages.at(-1),['1 项结果待核对，请查看传输队列。','warn']);
+  assert.deepEqual(messages.at(-1),['1 项结果待核对，请查看传输队列','warn']);
   await submit([{src:'/file/secret-c',size:1}]);
   f.ws.auth.covered=true;f.tx.syncSession();
   f.ws.auth.covered=false;f.tx.syncSession();
@@ -1082,7 +1082,7 @@ for(const mixed of [true,false])test('ordinary local size refusals are included 
     assert.match(f.tx.state.tasks[0].detail,/超过所选存储节点的上限/);
     assert.deepEqual(messages,[]);
     t.mock.timers.tick(250);
-    assert.deepEqual(messages,mixed?[['上传成功，1 项上传失败，请查看传输队列。','error']]:[['2 项上传失败，请查看传输队列。','error']]);
+    assert.deepEqual(messages,mixed?[['上传成功，1 项上传失败，请查看传输队列','error']]:[['2 项上传失败，请查看传输队列','error']]);
   }finally{f.tx.dispose();}
 });
 
@@ -1132,3 +1132,37 @@ test('local files stay on the chosen node unless overflow is enabled and a large
   assert.equal((await send('123')).status,'failed');
   assert.equal(f.xhrs.length,2);
 });
+
+test('setDestination updates active upload path for admitted admins and rejects guests, covered sessions, invalid paths or pending entries',()=>{
+  const f=rig();
+  f.tx.bindSection(true);
+  f.ws.route.section='transfers';
+  f.tx.open('queue','');
+  assert.equal(f.tx.setDestination('notes/2026'),true);
+  assert.equal(f.tx.state.path,'notes/2026');
+  assert.equal(f.tx.destination(),'notes/2026');
+  assert.equal(f.tx.setDestination(''),true);
+  assert.equal(f.tx.state.path,'');
+  // Invalid paths and covered/guest states are refused without mutating state.path.
+  assert.equal(f.tx.setDestination('bad/../path'),false);
+  assert.equal(f.tx.setDestination('notes\\win'),false);
+  assert.equal(f.tx.state.path,'');
+  f.ws.auth.covered=true;
+  assert.equal(f.tx.setDestination('notes'),false);
+  assert.equal(f.tx.state.path,'');
+  f.ws.auth.covered=false;
+  // A ready folder deep-link entry yields to an explicit destination change, while a blocked entry stays fenced.
+  f.tx.state.entry={kind:'folder',path:'old',ready:true};
+  assert.equal(f.tx.setDestination('new/dir'),true);
+  assert.equal(f.tx.state.entry,null);
+  assert.equal(f.tx.state.path,'new/dir');
+  f.tx.state.entry={kind:'blocked',text:'blocked',ready:false};
+  assert.equal(f.tx.setDestination('other'),false);
+  assert.equal(f.tx.state.path,'new/dir');
+  f.tx.state.entry=null;
+  f.ws.auth=auth('guest',2);f.tx.syncSession();
+  f.tx.open('queue','');
+  assert.equal(f.tx.setDestination('private'),false);
+  assert.equal(f.tx.state.path,'');
+});
+

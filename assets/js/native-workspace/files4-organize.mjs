@@ -1,5 +1,5 @@
 // @ts-check
-import {fileDialog,dialogActions} from './file-dialog.mjs';
+import {fileDialog,dialogActions,folderPickerBody} from './file-dialog.mjs';
 import { isFolderPath } from './files2-controller.mjs';
 import { planOrganizerMove, runOrganizerMove } from './files4-move-set.mjs';
 import { actionsState, createFileActions } from './files3-actions.mjs';
@@ -46,7 +46,7 @@ export function organizerCommand(op,input,has){
       // Old handlers reject both shapes (no ids/files; no query-string newName). Never supply aliases or a display name as an ID.
       body:move?{exactFile:t,targetFolderPath:value}:{exactFile:t,displayName:value},
       success(b){insist(b?.success===true&&b.key===t.key&&(move?b.targetFolderPath===value&&b.requested===1&&b.moved===1&&Array.isArray(b.notFound)&&b.notFound.length===0:b.fileName===value));
-        return {toast:move?'文件已移动。':'文件已重命名。'};}};
+        return {toast:move?'文件已移动':'文件已重命名'};}};
   }
   const source=op.path;insist(path(source)&&has(source)&&(k==='create'||source!==''));
   let target;
@@ -61,7 +61,7 @@ export function organizerCommand(op,input,has){
     // rather than ignoring the absence requirement and merging directories.
     body:create?{path:target}:{requireAbsentTarget:true,exactFolder:{sourcePath:source,targetPath:target}},
     success(b){insist(b?.success===true&&(create?b.path===target:b.requireAbsentTarget===true&&b.sourcePath===source&&b.targetPath===target&&count(b.updatedFiles)&&count(b.updatedMarkers)&&b.updatedFiles+b.updatedMarkers>0));
-      return {toast:create?'文件夹已创建。':move?'文件夹已移动。':'文件夹已重命名。',...(!create?{source,target}:{})};}};
+      return {toast:create?'文件夹已创建':move?'文件夹已移动':'文件夹已重命名',...(!create?{source,target}:{})};}};
 }
 
 /** Native edit/confirm UI; independent of routes and legacy markup. No fetch or write occurs on mounting.
@@ -132,7 +132,7 @@ export function useFileOrganizer(ws,ctx){
   }
   async function confirmSet(plan){
     if(!plan||setBusy.value||setNeedsReview.value||!admitted()||!plan.items.every(i=>i.check())){
-      if(admitted())ws.feedback?.('所选项目已变化，未提交。','error');
+      if(admitted())ws.feedback?.('所选项目已变化，未提交','error');
       return;
     }
     setBusy.value=true;const job=setJob={stop:false},generation=owner;
@@ -152,7 +152,7 @@ export function useFileOrganizer(ws,ctx){
           if(!current())return;
           report.value={dest:plan.dest,names:plan.items.map(i=>i.label),states:marks,covered:plan.covered};
           const moved=marks.filter(x=>x==='已确认').length;
-          if(moved)note('正在移动… 已确认 '+moved+' 项。');
+          if(moved)note('正在移动… 已确认 '+moved+' 项');
         }});
       endProgress();
       if(!current())return;
@@ -160,12 +160,12 @@ export function useFileOrganizer(ws,ctx){
       if(allDone)report.value=null;
       if(admitted()&&allDone){
         const moved=states.filter(x=>x==='已确认').length;
-        if(moved)ws.feedback?.('已移动 '+moved+' 项。');
-        else ws.feedback?.('所选项目已在目标目录，未移动。','info');
+        if(moved)ws.feedback?.('已移动 '+moved+' 项');
+        else ws.feedback?.('所选项目已在目标目录，未移动','info');
       }else if(admitted()){
         const moved=states.filter(x=>x==='已确认').length;
-        if(job.stop)ws.feedback?.('已停止移动，已确认 '+moved+' 项。','warn');
-        else ws.feedback?.('移动未全部完成：已确认 '+moved+' 项，请核对。','error');
+        if(job.stop)ws.feedback?.('已停止移动，已确认 '+moved+' 项','warn');
+        else ws.feedback?.('移动未全部完成：已确认 '+moved+' 项，请核对','error');
       }
       setNeedsReview.value=states.some(x=>x==='回执不明'||x.startsWith('服务器拒绝')||x.startsWith('未能确认目标'));
       // Only refresh once the run has stopped, never between accepted members. This avoids invalidating the user's source row pointers mid-batch.
@@ -243,7 +243,8 @@ export function useFileOrganizer(ws,ctx){
   }
   const cancel=()=>close();
   function folderPicker(cfg){
-    if(!ctx.ready())return dialogActions(cancel,btn('重新读取目录',()=>ctx.load(),{class:'btn btn--primary'}));
+    if(!ctx.ready())return folderPickerBody({ready:false,here:'',term:'',limit:limit.value,matches:[],confirmLabel:'移动到此处',
+      onEnter:()=>{},onFilter:()=>{},onMore:()=>{},onReload:()=>ctx.load(),onCancel:cancel,onConfirm:stage});
     const here=dest.value,term=filter.value.trim().toLowerCase();
     const batch=cfg.kind==='move-set',folder=cfg.kind==='move-folder';
     const excluded=new Set(batch?cfg.items.filter(i=>i.kind==='folder').map(i=>i.path):folder?[cfg.path]:[]);
@@ -258,26 +259,12 @@ export function useFileOrganizer(ws,ctx){
     const target=folder?join(here,leaf(cfg.path)):here;
     const hint=same?'请选择其他位置':!ctx.has(here)?'目录已失效':!path(target)?'目标路径过长':
       folder&&ctx.has(target)?'此处已有同名文件夹':'';
-    return [
-      h('div',{class:'nf-folder-path'},[
-        here&&btn(h('i',{class:'fas fa-chevron-left','aria-hidden':'true'}),()=>enter(parent(here)),{'aria-label':'返回上级'}),
-        ctx.crumbs(here,enter),
-        hint&&h('small',{role:'status'},hint)
-      ]),
-      h('label',{class:'nf-folder-search'},[
-        h('i',{class:'fas fa-magnifying-glass','aria-hidden':'true'}),
-        h('input',{type:'search','aria-label':'筛选目标目录',placeholder:'搜索当前目录下的文件夹',value:filter.value,
-          onInput:e=>{filter.value=e.target.value;limit.value=40;}})
-      ]),
-      h('div',{class:'nf-folder-list',key:JSON.stringify([here,term]),role:'group','aria-label':'选择目标目录'},[
-        ...matches.slice(0,limit.value).map(node=>btn([
-          h('i',{class:'kv-file-icon kv-file-icon--folder','aria-hidden':'true'}),h('span',node.name),h('i',{class:'fas fa-chevron-right','aria-hidden':'true'})
-        ],()=>enter(node.path),{key:node.path,class:'kv-command-item'})),
-        matches.length>limit.value&&btn('显示更多目录',()=>{limit.value+=40;},{class:'btn btn--ghost btn--block'}),
-        !matches.length&&msg(term?'没有匹配的文件夹':'此处没有其他文件夹')
-      ]),
-      dialogActions(cancel,btn('移动到此处',stage,{class:'btn btn--primary',disabled:Boolean(hint)}))
-    ];
+    return folderPickerBody({
+      ready:true,here,term:filter.value,limit:limit.value,matches,hint,crumbs:ctx.crumbs(here,enter),
+      confirmLabel:'移动到此处',confirmDisabled:Boolean(hint),
+      onEnter:enter,onFilter:v=>{filter.value=v;limit.value=40;},onMore:()=>{limit.value+=40;},
+      onReload:()=>ctx.load(),onCancel:cancel,onConfirm:stage
+    });
   }
   function editor(cfg,move){
     const file=cfg.kind==='rename-file',create=cfg.kind==='create';

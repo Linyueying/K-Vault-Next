@@ -295,6 +295,15 @@ export function createWorkspaceTransfers(workspace, hooks = {}) {
     const value=key==='storageMode'?state.selected:key==='overflowFallback'?(state.overflow?'1':'0'):null;
     return value!==null && !!win.KVaultDevicePrefs?.set(key,value);
   }
+  /** Update the admitted admin's active upload destination after explicit folder confirmation.
+   * @param {string} path @returns {boolean} */
+  function setDestination(path){
+    if(!mayStart()||workspace.auth.covered||current?.role!=='admin'||!validPath(path))return false;
+    if(state.entry&&!(state.entry.kind==='folder'&&state.entry.ready))return false;
+    if(state.entry?.kind==='folder'&&state.entry.path!==path)clearEntry();
+    state.path=path;
+    return true;
+  }
 
   const blocksEntry=path=>state.entry && !(state.entry.kind==='folder'&&state.entry.ready&&state.entry.path===path);
   /** Old upload/transfer URL including retry, folder, and display-only tab.
@@ -368,7 +377,7 @@ export function createWorkspaceTransfers(workspace, hooks = {}) {
       const row=newRow('file',file.name,file.size,r.folderPath,r.mode,r.id);
       row.shareRequested=!!share || !!r.uploadId&&r.shareRequested!==false;
       internals.set(row.id,{owner,file,share,original:r,queued:performance.now()});
-      clearEntry();state.path=r.folderPath;state.tab='queue';state.message=workspace.feedback?.('已按原记录加入队列。','info')??'已按原记录加入队列。';void pump();return true;
+      clearEntry();state.path=r.folderPath;state.tab='queue';state.message=workspace.feedback?.('已按原记录加入队列','info')??'已按原记录加入队列';void pump();return true;
     }catch(error){if(seq===entrySeq&&owns(owner))e.text=error.message||'无法恢复这条传输。';return false;}
     finally{e.checking=false;}
   }
@@ -402,7 +411,7 @@ export function createWorkspaceTransfers(workspace, hooks = {}) {
       owner.nextFeedback=Date.now()+2600;
       const {done,failed,unknown}=totals;
       const summary=[done&&(done===1?'上传成功':done+' 项上传成功'),failed&&failed+' 项上传失败',unknown&&unknown+' 项结果待核对'].filter(Boolean);
-      workspace.feedback(summary.join('，')+(failed||unknown?'，请查看传输队列。':''),unknown?'warn':failed?'error':'success');
+      workspace.feedback(summary.join('，')+(failed||unknown?'，请查看传输队列':''),unknown?'warn':failed?'error':'success');
     },Math.max(240,(owner.nextFeedback||0)-Date.now()));
   }
   function publish(owner,row,receipt,storage) {
@@ -897,7 +906,7 @@ export function createWorkspaceTransfers(workspace, hooks = {}) {
   }
   win.addEventListener?.('storage',preference);win.addEventListener?.('kvault:device-preference',preference);
   function dispose() {stopWatching?.();win.removeEventListener?.('storage',preference);win.removeEventListener?.('kvault:device-preference',preference);dead=true;reset();pick=null;}
-  return {state,clearableIds,clearCompleted,downloadHistory,observeDownload,bindSection,activateSection,ordinaryQueue,selectSurfaceTab,savePreference,canInspect,inspect,urlBatch,applyUrlBatch,open,openEntry,reviewRecord,beginOriginalPick,pickedOriginal,refreshRecords:()=>{if(mayStart())listRecords(current);},removeLocalHistory,historyActive,close,syncSession,dispose,choose,picked,drop,addLinks,probe,cancelProbe,pause,retry,cancel,
+  return {state,clearableIds,clearCompleted,downloadHistory,observeDownload,bindSection,activateSection,ordinaryQueue,selectSurfaceTab,savePreference,setDestination,canInspect,inspect,urlBatch,applyUrlBatch,open,openEntry,reviewRecord,beginOriginalPick,pickedOriginal,refreshRecords:()=>{if(mayStart())listRecords(current);},removeLocalHistory,historyActive,close,syncSession,dispose,choose,picked,drop,addLinks,probe,cancelProbe,pause,retry,cancel,
     get count(){return state.tasks.filter(t=>!terminal.has(t.status)).length + state.observed.filter(t=>t.local && ['queued','running','paused'].includes(t.status)).length;},
     observedAction:(row,verb)=>current?.observer?.action(row,verb) || false,
     bindPicker:cb=>{pick=cb;}, idle:()=>pump(), destination,

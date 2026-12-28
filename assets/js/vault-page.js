@@ -534,7 +534,7 @@ setTimeout(function () {
         var seconds = this.doc?.settings.clipboardClearSeconds || (unlocked ? 0 : 1);
         if (!sensitive || !(seconds > 0) || this.clipboardRevision !== revision) return;
         if (!navigator.clipboard?.readText || !navigator.permissions) {
-          if (unlocked) this.showToast("已复制，浏览器无法保证自动清除剪贴板。", "info");
+          if (unlocked) this.showToast("已复制，浏览器无法保证自动清除剪贴板", "info");
           return;
         }
         var self = this;
@@ -543,14 +543,14 @@ setTimeout(function () {
             var permission = await navigator.permissions.query({ name: "clipboard-read" });
             if (self.clipboardRevision !== revision) return;
             if (permission.state !== "granted") {
-              if (self.phase === "unlocked") self.showToast("剪贴板权限未授予，请手动清除。", "info");
+              if (self.phase === "unlocked") self.showToast("剪贴板权限未授予，请手动清除", "info");
               return;
             }
             var current = await navigator.clipboard.readText();
             if (current === text && self.clipboardRevision === revision) await navigator.clipboard.writeText("");
           } catch (_) {
             if (self.phase === "unlocked" && self.clipboardRevision === revision) {
-              self.showToast("剪贴板权限未授予，请手动清除。", "info");
+              self.showToast("剪贴板权限未授予，请手动清除", "info");
             }
           }
         }, seconds * 1000);
@@ -765,7 +765,7 @@ setTimeout(function () {
 
           if (!detached) {
             if (hasNewConflicts) {
-              this.showToast("已保留双方修改。请检查带有「冲突副本」标记的条目。", "info");
+              this.showToast("已保留双方修改。请检查带有「冲突副本」标记的条目", "info");
             } else if (manual) {
               if (result.action === "pulled") this.showToast("已拉取云端最新记录（v" + this.syncRevision + "）", "success");
               else if (result.action === "merged") this.showToast("已与云端合并并同步（v" + this.syncRevision + "）", "success");
@@ -911,7 +911,7 @@ setTimeout(function () {
       useLocalVault: function () {
         var copy = SYNC.readLocalState();
         if (!copy.envelope) {
-          this.showToast("此设备没有已保存的副本。", "error");
+          this.showToast("此设备没有已保存的副本", "error");
           return;
         }
         this.pendingRemote = null;
@@ -1514,7 +1514,7 @@ setTimeout(function () {
         var content, filename;
         if (this.exportFormat === "encrypted") {
           if (this.backupPassword.length < 12) {
-            this.showToast("加密备份密码至少 12 位。", "error");
+            this.showToast("加密备份密码至少 12 位", "error");
             return;
           }
           var epoch = this.unlockEpoch;

@@ -1772,10 +1772,10 @@ setTimeout(function () {
           var probe = await fetch(url.pathname + '?preview=1',{method:'HEAD',credentials:'same-origin',cache:'no-store'});
           if (probe.ok) { file._memberUnlocked = true; return true; }
           if (probe.status !== 401 || probe.headers.get('X-KVault-Access-Required') !== 'file') {
-            this.toast('当前分享不可访问，请刷新后再试。','error');
+            this.toast('当前分享不可访问，请刷新后再试','error');
             return false;
           }
-        } catch { this.toast('未能连接，请稍后重试。','error'); return false; }
+        } catch { this.toast('未能连接，请稍后重试','error'); return false; }
         if (this.memberUnlock) return false;
         return new Promise(resolve => {
           this.memberUnlock = {file:file,path:url.pathname,password:'',error:'',busy:false,resolve:resolve};

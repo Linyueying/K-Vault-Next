@@ -69,7 +69,7 @@ const checks=await withNavigationFixture(repo,f=>f.withPages(async({origin,admin
     assert.equal((await accepted.json()).fileUrl,'/file/'+encodeURIComponent(key));
     await busy.waitFor({state:'hidden'});await close(dialog);await section('shares').click();
     const shareRow=primary.getByRole('listitem').filter({hasText:name});await shareRow.waitFor();
-    assert.equal(await receipt.count(),0);assert.equal(await primary.getByText('分享已保存。',{exact:true}).count(),0);
+    assert.equal(await receipt.count(),0);assert.equal(await primary.getByText('分享已保存',{exact:true}).count(),0);
     checks.push('confirmed password-protected single-file share maps to the exact D1 key; transient receipt cleared on reopen');
 
     // Browser receives no revoke acknowledgement until it has left the original panel.
@@ -88,7 +88,7 @@ const checks=await withNavigationFixture(repo,f=>f.withPages(async({origin,admin
     assert.equal(await confirmShare('撤销分享').count(),0);await section('files').click();await fileTab('回收站').click();
     await binPanel.getByRole('heading',{name:'回收站',exact:true}).waitFor();assert.equal(await binBusy.count(),0);assert.equal(await dialog.count(),0);
     const settled=waitWrite(writeShare);release.resolve();await settled;await binBusy.waitFor({state:'hidden'});
-    assert.equal(await binPanel.getByText('分享已撤销。',{exact:true}).count(),0);assert.equal(await receipt.count(),0);
+    assert.equal(await binPanel.getByText('分享已撤销',{exact:true}).count(),0);assert.equal(await receipt.count(),0);
     await section('shares').click();await primary.getByText('暂无文件分享',{exact:true}).waitFor();
     assert.equal(await shareRow.count(),0);await section('files').click();await fileTab('全部文件').click();
     checks.push('confirmed revoke really disables the public alias; its delayed real reply does not appear in a different panel');

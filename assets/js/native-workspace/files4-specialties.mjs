@@ -62,7 +62,7 @@ export function createFileSpecialties(ws,authority,state,transferCenter){
   function interrupt(){contextRevision++;if(state.preview.length)state.preview=[];}
   const available=()=>known()&&!running&&!['unknown','pending'].includes(state.status);
   const reviewed=()=>{if(known()&&!running&&['unknown','pending'].includes(state.status)){
-    Object.assign(state,specialtyState(),{status:'reviewed',message:ws.feedback?.('已结束核对；未自动重发或继续任何操作。','info')??'已结束核对；未自动重发或继续任何操作。'});return true;
+    Object.assign(state,specialtyState(),{status:'reviewed',message:ws.feedback?.('已结束核对；未自动重发或继续任何操作','info')??'已结束核对；未自动重发或继续任何操作'});return true;
   }return false;};
   async function send(url,body,same){
     let r,b;

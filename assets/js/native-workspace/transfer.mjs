@@ -1,4 +1,6 @@
 // @ts-check
+import {fileDialog,folderPickerBody} from './file-dialog.mjs';
+import {isFolderPath} from './files2-controller.mjs';
 import {watchPanel,watchTabs} from './panel-motion.mjs';
 import {TransferHistory} from './transfer-history.mjs';
 import {createWorkspaceTransfers} from './transfer-state.mjs';
@@ -166,6 +168,26 @@ export function taskCard(row) {
   return card;
 }
 
+/** Parse authenticated folder tree entries from /api/manage/folders.
+ * @param {any} body @returns {Array<{path:string,name:string,parent:string}>} */
+function parseFolderEntries(body){
+  if(!Array.isArray(body?.folders)||body.success===false)throw Error();
+  /** @type {Map<string,{path:string,name:string,parent:string}>} */
+  const unique=new Map();
+  for(const item of body.folders){
+    if(!isFolderPath(item?.path)||!item.path)throw Error();
+    const cut=item.path.lastIndexOf('/');
+    unique.set(item.path,{path:item.path,name:item.path.slice(cut+1),parent:cut<0?'':item.path.slice(0,cut)});
+  }
+  return [...unique.values()];
+}
+
+const TransferFolderDialog={
+  name:'TransferFolderDialog',
+  props:{renderDialog:{type:Function,required:true}},
+  setup(props){return ()=>props.renderDialog();},
+};
+
 /** One native view definition. The five-section host only instantiates its inline
  * version; older staged shells can retain the dialog while migrating. No nested
  * Vue app, duplicated picker, second queue or template fetch.
@@ -174,14 +196,14 @@ function transferSurface(inline){
   // Keep the picker and drop listeners mounted globally. Vue only compiles
   // the queue, history and URL forms when this surface actually opens.
   const TransferContent={
-    name:'TransferContent',components:{TransferHistory},props:{bindings:{type:Object,required:true}},
+    name:'TransferContent',components:{TransferHistory,TransferFolderDialog},props:{bindings:{type:Object,required:true}},
     setup:props=>props.bindings,
     template:transferContent(inline),
   };
   return {
   name:inline?'NativeTransferView':'NativeTransferPanel',components:{TransferHistory,TransferContent},props:{workspace:{type:Object,required:true}},
   setup(props) {
-    const {ref,computed,watch,onMounted,onBeforeUnmount,nextTick}=/** @type {any} */(window).Vue;
+    const {h,ref,shallowRef,computed,watch,onMounted,onBeforeUnmount,nextTick}=/** @type {any} */(window).Vue;
     const ws=props.workspace, tx=ws.transfers, s=tx.state;
     const feedback=ws.feedback??(message=>message);
     if(inline)tx.bindSection(true);
@@ -337,7 +359,7 @@ function transferSurface(inline){
       const epoch=ws.auth.epoch;let ok=false;
       try{await navigator.clipboard.writeText(new URL(url,location.origin).href);ok=true;}catch{}
       if(epoch!==ws.auth.epoch||ws.auth.checking||ws.auth.covered||!s.open||s.tab!=='queue')return;
-      s.message=ok?feedback('已复制链接。'):'浏览器未允许复制，请长按结果链接。';
+      s.message=ok?feedback('已复制链接'):'浏览器未允许复制，请长按结果链接。';
     }
     const exclusive=computed(()=>s.entry && !(s.entry.kind==='folder'&&s.entry.ready));
     async function pasteUrls(){
@@ -345,7 +367,7 @@ function transferSurface(inline){
       try{const text=await navigator.clipboard.readText();if(epoch!==ws.auth.epoch||ws.auth.checking||!s.open||s.tab!=='url')return;
         const urls=[];for(const token of text.split(/\s+/)){try{const u=new URL(token);if(['http:','https:'].includes(u.protocol)&&!u.username&&!u.password&&!urls.includes(u.href))urls.push(u.href);}catch{} if(urls.length===21)break;}
         if(!urls.length){s.message='剪贴板里没有 HTTP/HTTPS 文件链接。';return;}
-        tx.cancelProbe();s.urlText=urls.slice(0,20).join('\n');s.message=urls.length>20?'只填入前 20 个链接，尚未提交。':feedback('已填入 '+urls.length+' 个链接，尚未提交。','info');
+        tx.cancelProbe();s.urlText=urls.slice(0,20).join('\n');s.message=urls.length>20?'只填入前 20 个链接，尚未提交。':feedback('已填入 '+urls.length+' 个链接，尚未提交','info');
       }catch{if(epoch===ws.auth.epoch)s.message='未获剪贴板权限，请直接粘贴。';}
     }
     function bulk(verb){
@@ -369,7 +391,7 @@ function transferSurface(inline){
       if(b.verb==='clear'){
         closeClear(true);
         const count=tx.clearCompleted(b.ids,b.epoch);
-        clearNotice.value=count?feedback('已从本页移除 '+count+' 条记录。'):feedback('记录已变化，未清理。','info');
+        clearNotice.value=count?feedback('已从本页移除 '+count+' 条记录'):feedback('记录已变化，未清理','info');
       }else{
         batch.value=null;void tx.applyUrlBatch(b.verb,b.ids,b.epoch);
       }
@@ -378,8 +400,119 @@ function transferSurface(inline){
       batch.value=null;dragging.value=false;clearNotice.value='';
     },{flush:'sync'});
     watch(urlActions,available=>{if(!available&&batch.value?.verb==='cancel')batch.value=null;});
+
+    const folderOpen=ref(false),folderReady=ref(false),folderLoading=ref(false),folderError=ref('');
+    const folderDest=ref(''),folderFilter=ref(''),folderLimit=ref(40);
+    const folderDialog=ref(null),folderHead=ref(null);
+    /** @type {{value:Array<{path:string,name:string,parent:string}>}} */
+    const folderNodes=shallowRef([]);
+    /** @type {{value:Set<string>}} */
+    const folderKnown=shallowRef(new Set());
+    /** @type {AbortController|null} */ let folderJob=null;
+    /** @type {HTMLElement|null} */ let folderOpener=null;
+    /** @type {Intl.Collator|null} */ let folderCollator=null;
+    const mayPickFolder=()=>isAdmin.value&&!ws.auth.checking&&!ws.auth.covered&&s.open&&s.tab!=='history'&&!exclusive.value&&(!inline||ws.route.section==='transfers');
+    const hasFolder=p=>folderReady.value&&(p===''||folderKnown.value.has(p));
+    const folderChildren=computed(()=>{
+      /** @type {Map<string,Array<{path:string,name:string,parent:string}>>} */ const groups=new Map();
+      for(const item of folderNodes.value){
+        let list=groups.get(item.parent);
+        if(!list){list=[];groups.set(item.parent,list);}
+        list.push(item);
+      }
+      const sorted=new Set();
+      return p=>{
+        const list=groups.get(p);
+        if(list&&list.length>1&&!sorted.has(p)){
+          const collator=(folderCollator ||= new Intl.Collator('zh-CN',{numeric:true}));
+          list.sort((a,b)=>collator.compare(a.name,b.name));sorted.add(p);
+        }
+        return list||[];
+      };
+    });
+    async function loadFolders(){
+      if(!mayPickFolder()||!folderOpen.value)return;
+      folderJob?.abort();
+      const epoch=ws.auth.epoch,own=folderJob=new AbortController();
+      const timer=setTimeout(()=>own.abort(),15000);
+      folderLoading.value=true;folderError.value='';
+      try{
+        const res=await ws.verifiedFetch('/api/manage/folders',{
+          signal:own.signal,cache:'no-store',headers:{Accept:'application/json','X-KVault-List':'workspace'}
+        });
+        if(!res.ok)throw Error();
+        const data=await res.json();
+        if(folderJob!==own||!folderOpen.value||!mayPickFolder()||ws.auth.epoch!==epoch)return;
+        const nodes=parseFolderEntries(data);
+        folderNodes.value=nodes;
+        folderKnown.value=new Set(nodes.map(n=>n.path));
+        folderReady.value=true;
+      }catch{
+        if(folderJob===own&&folderOpen.value&&mayPickFolder()&&ws.auth.epoch===epoch){
+          folderReady.value=false;folderError.value='目录树未能读取，请重试。';
+        }
+      }finally{
+        clearTimeout(timer);
+        if(folderJob===own){folderJob=null;folderLoading.value=false;}
+      }
+    }
+    function closeFolderPicker(focus=true){
+      folderJob?.abort();folderJob=null;folderLoading.value=false;
+      folderOpen.value=false;folderFilter.value='';folderError.value='';
+      const el=folderDialog.value;if(el?.open)el.close();
+      const back=folderOpener;folderOpener=null;
+      if(focus)nextTick(()=>{if(mayPickFolder()&&back?.isConnected&&!back.closest('[inert]'))back.focus({preventScroll:true});});
+    }
+    function openFolderPicker(e){
+      if(!mayPickFolder()||folderOpen.value)return;
+      folderOpener=e?.currentTarget instanceof HTMLElement?e.currentTarget:null;
+      folderOpen.value=true;folderReady.value=false;folderError.value='';folderFilter.value='';folderLimit.value=40;
+      folderDest.value=typeof s.path==='string'&&isFolderPath(s.path)?s.path:'';
+      void loadFolders();
+      nextTick(()=>{
+        const el=folderDialog.value;if(!folderOpen.value||!el||!mayPickFolder())return;
+        if(!el.open){if(el.showModal)el.showModal();else el.setAttribute('open','');}
+        folderHead.value?.focus({preventScroll:true});
+      });
+    }
+    function enterFolder(p){
+      folderDest.value=p;folderFilter.value='';folderLimit.value=40;
+      nextTick(()=>folderDialog.value?.querySelector('[aria-current="location"]')?.focus({preventScroll:true}));
+    }
+    function confirmFolder(){
+      if(!mayPickFolder()||!hasFolder(folderDest.value))return;
+      if(tx.setDestination(folderDest.value))closeFolderPicker(true);
+    }
+    function renderFolderDialog(){
+      if(!folderOpen.value||!mayPickFolder())return null;
+      const here=folderDest.value,term=folderFilter.value.trim().toLowerCase();
+      const matches=folderReady.value?folderChildren.value(here).filter(item=>item.name.toLowerCase().includes(term)):[];
+      const hint=folderReady.value&&!hasFolder(here)?'目录已失效':'';
+      return fileDialog({
+        dialog:folderDialog,heading:folderHead,id:inline?'ntx-folder-title':'ntx-dialog-folder-title',
+        title:'选择上传目录',subject:'当前：'+(s.path===null?'未选择':s.path||'根目录'),
+        close:()=>closeFolderPicker(true),browsing:true
+      },[
+        h('div',{class:'nf-folder-editor'},folderPickerBody({
+          ready:folderReady.value,loading:folderLoading.value,error:folderError.value,
+          here,term:folderFilter.value,limit:folderLimit.value,matches,hint,
+          confirmLabel:'选择此目录',confirmDisabled:!hasFolder(here),
+          onEnter:enterFolder,onFilter:v=>{folderFilter.value=v;folderLimit.value=40;},
+          onMore:()=>{folderLimit.value+=40;},onReload:loadFolders,
+          onCancel:()=>closeFolderPicker(true),onConfirm:confirmFolder
+        }))
+      ]);
+    }
+    watch(()=>[ws.auth.epoch,ws.auth.status],()=>{
+      closeFolderPicker(false);folderReady.value=false;folderNodes.value=[];folderKnown.value=new Set();
+    },{flush:'sync'});
+    watch(()=>[ws.auth.checking,ws.auth.covered,ws.route.section,s.open,s.tab,exclusive.value],()=>{
+      if(folderOpen.value&&!mayPickFolder())closeFolderPicker(false);
+    },{flush:'sync'});
+    onBeforeUnmount(()=>closeFolderPicker(false));
+
     const bindings={tx,s,ws,inline,tabTrack,isAdmin,node,cards,taskList,observed,urlActions,dragging,drag,leave,dropClick,invalid,icon,family,tone,batch,bulk,doBatch,pasteUrls,exclusive,chooseOriginal,chooseFolder,tabFirst,phases,bytes,mayPause,mayRetry,copy,limit,pageSize,
-      queueTitle,clearButton,keepButton,clearable,clearing,clearNotice,reviewClear,closeClear,tab:name=>tx.selectSurfaceTab(name)};
+      queueTitle,clearButton,keepButton,clearable,clearing,clearNotice,reviewClear,closeClear,openFolderPicker,renderFolderDialog,tab:name=>tx.selectSurfaceTab(name)};
     return {bindings,tx,s,dialog,picker,picked};
   },
   template:`
@@ -436,9 +569,10 @@ function transferContent(inline){
           </form>
           <div v-if="s.tab!=='history'" class="ntx-config">
             <div class="ntx-setting ntx-dest"><span><svg aria-hidden="true" class="ntx-glyph"><use href="#nv-folder"/></svg> 目标目录</span>
-              <button v-if="inline && isAdmin" class="text-btn" type="button" @click="ws.navigate('files',{path:s.path || '',scope:'folder',q:'',category:''})"
-                :aria-label="'去文件区选择目录，当前：'+(s.path===null?'未选择':s.path || '根目录')">{{s.path===null?'选择目录':s.path || '根目录'}} <span aria-hidden="true">›</span></button>
-              <strong v-else>{{isAdmin?(s.path===null?'请先进入目标目录':s.path || '根目录'):'访客上传'}}</strong></div>
+              <button v-if="isAdmin" class="text-btn" type="button" @click="openFolderPicker($event)"
+                :aria-label="'选择上传目录，当前：'+(s.path===null?'未选择':s.path || '根目录')">{{s.path===null?'选择目录':s.path || '根目录'}} <span aria-hidden="true">›</span></button>
+              <strong v-else>访客上传</strong></div>
+            <transfer-folder-dialog :render-dialog="renderFolderDialog"/>
             <details class="ntx-options"><summary><span><svg aria-hidden="true" class="ntx-glyph"><use href="#nv-settings"/></svg> 传输选项</span><small>{{node?node.label+' · '+bytes(node.maxBytes):s.loading?'正在读取…':'选择节点'}}</small></summary>
               <div class="ntx-setting"><label for="ntx-node">存储节点</label><span class="kv-choice"><select id="ntx-node" aria-label="存储节点" v-model="s.selected" v-product-choice @change="tx.cancelProbe();tx.savePreference('storageMode')"><option disabled value="">请选择</option>
                 <option v-for="n in s.nodes" :key="n.id" :value="n.id">{{n.label}} · {{bytes(n.maxBytes)}}</option></select></span></div>

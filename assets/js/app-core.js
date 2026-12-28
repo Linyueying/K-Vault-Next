@@ -151,6 +151,11 @@
     return toastDuration(message);
   }
 
+  /** @param {unknown} message @returns {string} */
+  function normalizeToastText(message) {
+    return String(message == null ? "" : message).replace(/。+\s*$/, "");
+  }
+
   /**
    * 往一个数组型 toasts 队列里推进一条记录，并自动安排移除。
    * 兼容期同时写入 message 与 text 两个字段，让各页模板（{{t.message}} 或 {{t.text}}）都能渲染。
@@ -163,7 +168,7 @@
    */
   function pushToast(list, entry, onRemove, opts) {
     var options = opts || {};
-    var text = options.text == null ? "" : String(options.text);
+    var text = normalizeToastText(options.text);
     var record = Object.assign(
       { id: Date.now() + Math.random(), text: text, message: text, type: options.type || "info" },
       entry || {}
@@ -221,7 +226,7 @@
       stack = toastStack;
     }
     var tone = ["success", "error", "warn", "undo"].indexOf(type) === -1 ? "info" : type;
-    var text = String(message == null ? "" : message);
+    var text = normalizeToastText(message);
     var row = document.createElement("div");
     row.className = "toast-row";
     var inner = document.createElement("div");
@@ -281,9 +286,10 @@
     if (options.onProgressReady) {
       label.classList.add("toast__text--progress");
       options.onProgressReady({
-        update: function (message) {
+        update: function (nextMessage) {
+          var next = normalizeToastText(nextMessage);
           // Mutate the existing text so the additions-only live region stays quiet.
-          if (row.isConnected && !row.inert && content.data !== message) content.data = message;
+          if (row.isConnected && !row.inert && content.data !== next) content.data = next;
         },
         dismiss: dismiss,
       });

@@ -213,7 +213,7 @@ export const AdvancedSettings={
             const key=s.issued,epoch=ws.auth.epoch;let ok=false;
             try{await navigator.clipboard.writeText(key);ok=true;}catch{}
             if(key&&s.issued===key&&ws.auth.epoch===epoch&&!ws.auth.covered&&ws.route.section==='settings'&&ws.route.group===props.group)
-              s.message=ok?(ws.feedback?.('已复制。')??'已复制。'):'未复制。可显示密钥并手动复制。';}),
+              s.message=ok?(ws.feedback?.('已复制')??'已复制'):'未复制。可显示密钥并手动复制。';}),
           btn('已保存，清除显示',clearSensitive)])]);
     }
     return ()=>{

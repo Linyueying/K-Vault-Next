@@ -338,7 +338,7 @@ export function createAdvancedSettings(ws,group,{reactive=x=>x,passkey=()=>globa
         assertActive(rev);valid(visible()&&serial===viewSerial);
         const rows=connectionReport(await json(rev,'/api/status'));
         if(serial!==viewSerial||!visible())return {feedback:'已离开检测页，未保留结果。',skipRefresh:true};
-        s.data={rows};return {toast:'连接检测完成。',skipRefresh:true};
+        s.data={rows};return {toast:'连接检测完成',skipRefresh:true};
       }};
     }
     if(s.panel==='tokens'){
@@ -440,7 +440,7 @@ export function createAdvancedSettings(ws,group,{reactive=x=>x,passkey=()=>globa
         assertActive(rev);valid(visible()&&publication===selected);publication=null;
         const d=await json(rev,'/api/manage/show','POST',{action:'publish-indexed',entries:[{key:selected.key,title:patch.title}],tag:patch.tag,ifMatch:m});
         if(d?.rejected!==0||!((d.added===1&&d.existing===0)||(d.added===0&&d.existing===1)))throw Error('NO_RECEIPT');
-        return d.added?{toast:'作品已发布。',skipRefresh:true,finished:true}:{feedback:'这项作品已在影像展中，本次没有修改原作品。',skipRefresh:true,finished:true};
+        return d.added?{toast:'作品已发布',skipRefresh:true,finished:true}:{feedback:'这项作品已在影像展中，本次没有修改原作品。',skipRefresh:true,finished:true};
       }};
     }
     if(s.panel==='show'){
@@ -523,8 +523,8 @@ export function createAdvancedSettings(ws,group,{reactive=x=>x,passkey=()=>globa
       if(result?.failed){s.failed=true;s.loaded=false;}
       if(result?.feedback)s.message=result.feedback;
       else if(result?.issued) {
-        if(seen===viewSerial&&visible()&&s.issued)ws.feedback?.('密钥已生成。');
-      }else if(seen===viewSerial&&visible()){const message=result?.toast||'已收到服务器回执。';s.message=ws.feedback?.(message)??message;}
+        if(seen===viewSerial&&visible()&&s.issued)ws.feedback?.('密钥已生成');
+      }else if(seen===viewSerial&&visible()){const message=result?.toast||'已收到服务器回执';s.message=ws.feedback?.(message)??message;}
       if(result?.skipRefresh)return;
       try{const data=await dataFor(rev,s.panel);if(current(rev))s.data=data;}catch{if(current(rev)){s.loaded=false;s.message=[s.message,'列表尚未刷新，请重新读取。'].filter(Boolean).join(' ');}}
     }catch(e){if(current(rev)){s.failed=true;s.message=settledError(e,true);s.loaded=false;}}
