@@ -189,7 +189,7 @@ try {
   await page.getByTitle('复制密码', { exact: true }).click();
   await page.getByText('密码已复制', { exact: true }).waitFor();
   await page.clock.fastForward(31_000);
-  await page.getByText('剪贴板权限未授予，请手动清除。', { exact: true }).waitFor();
+  await page.getByText('剪贴板权限未授予，请手动清除', { exact: true }).waitFor();
   await page.clock.resume();
 
   // A second tab shares the session but must unlock independently.
