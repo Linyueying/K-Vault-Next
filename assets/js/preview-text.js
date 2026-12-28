@@ -231,7 +231,7 @@
 
     try {
       if (truncated) throw new Error("仅显示文件开头");
-      const parsed = JSON.parse(stripJsonComments(text));
+      const parsed = parseJsonForPreview(text);
       formatted = JSON.stringify(parsed, null, 2);
       summary = summarizeJsonValue(parsed);
       valid = true;
@@ -269,6 +269,21 @@
   }
 
   /**
+   * 解析用于预览的 JSON；超出安全整数或有限数值范围时，交由调用方保留原文。
+   * @param {string} text - JSON 文本
+   * @returns {unknown}
+   */
+  function parseJsonForPreview(text) {
+    return JSON.parse(stripJsonComments(text), (_key, value) => {
+      if (typeof value === "number" && (!Number.isFinite(value) ||
+          (Number.isInteger(value) && !Number.isSafeInteger(value)))) {
+        throw new Error("包含过大的数值，保留原文以免精度丢失");
+      }
+      return value;
+    });
+  }
+
+  /**
    * JSON 值的结构摘要（数组项数 / 对象键数 / null / 基础类型名）。
    * @param {any} value - JSON 值
    * @returns {string}
@@ -287,7 +302,7 @@
    */
   function tryFormatJson(text) {
     try {
-      return JSON.stringify(JSON.parse(stripJsonComments(text)), null, 2);
+      return JSON.stringify(parseJsonForPreview(text), null, 2);
     } catch {
       return text;
     }

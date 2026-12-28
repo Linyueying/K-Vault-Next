@@ -5,7 +5,7 @@ import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { extname } from 'node:path';
 import test from 'node:test';
-import { inflateSync } from 'node:zlib';
+import { gzipSync, inflateSync } from 'node:zlib';
 import { getMimeType, isolateDownload } from '../functions/utils/file-delivery/responses.js';
 
 const root = new URL('../', import.meta.url);
@@ -19,6 +19,9 @@ const files = new Map(Object.entries({
   'numbered.md': '5. 第一段续题\n6. 第二段续题\n\n1. 新清单第一项\n2. 新清单第二项\n\n- 普通无序项',
   'mixed-lists.md': '- 材料一\n- 材料二\n5. 步骤五\n6. 步骤六\n- 备注一\n- 备注二\n\n1. 新流程\n2. 新流程续\n- 结束',
   'data.jsonc': '{\n// fixture\n"note": "<sample>",\n}',
+  'precision.json': '{"id":9223372036854775807,"history":[-9223372036854775807],"note":"编号","small":10}\n',
+  'overflow.json': '{"magnitude":1e309}',
+  'safe-numbers.jsonc': '{\n// fixture\n"ids":[9007199254740991,-9007199254740991],\n"decimal":0.125,\n"as_text":"9223372036854775807",\n}',
   'bad.json': '{ not JSON }',
   'data.csv': 'a,b,c\r\n"one, two","quoted ""value""","two\nlines"',
   'data.tsv': 'a\tb\n1\t2',
@@ -35,6 +38,7 @@ const files = new Map(Object.entries({
 const types = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript',
   '.css': 'text/css', '.woff2': 'font/woff2', '.woff': 'font/woff', '.ico': 'image/x-icon', '.png': 'image/png' };
 
+const precisionGzip = gzipSync(files.get('precision.json'));
 const previewTar = Buffer.concat([
   ...[['folder', '5'], ['report.PDF', '0'], ['archive.zip', '0'], ['opaque', '0']].map(([name, type]) => {
     const header = Buffer.alloc(512);
@@ -80,6 +84,11 @@ async function serveFixtures() {
       if (pathname === '/file/message.eml') {
         return res.writeHead(200, { 'Content-Type': 'message/rfc822',
           'Content-Length': Buffer.byteLength(previewMail) }).end(req.method === 'HEAD' ? undefined : previewMail);
+      }
+      if (pathname === '/file/precision.json.gz') {
+        requests.push({ method: req.method, range: req.headers.range, preview: searchParams.get('preview') });
+        return res.writeHead(200, { 'Content-Type': 'application/gzip', 'Content-Length': precisionGzip.length })
+          .end(req.method === 'HEAD' ? undefined : precisionGzip);
       }
       if (pathname === '/file/archive.tar') {
         return res.writeHead(200, { 'Content-Type': 'application/x-tar',
@@ -248,6 +257,55 @@ test('Markdown preview starts a new list when ordinary bullet type changes', {
       assert.deepEqual(errors, []);
     } finally { await page.close(); }
   });
+});
+
+test('JSON preview keeps the original text when numeric precision cannot be retained', {
+  skip: !enabled && 'Set KVAULT_PREVIEW_BROWSER=1 or KVAULT_PLAYWRIGHT_MODULE to run Chromium',
+}, async t => {
+  const { chromium } = await import(process.env.KVAULT_PLAYWRIGHT_MODULE || 'playwright-core');
+  const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH,
+    args: ['--no-sandbox', '--disable-dev-shm-usage'] });
+  t.after(() => browser.close());
+  const { server, requests, origin } = await serveFixtures();
+  t.after(() => { server.closeAllConnections(); return new Promise(resolve => server.close(resolve)); });
+  const openPage = async (width, callback) => {
+    const page = await browser.newPage({ viewport: { width, height: 800 } });
+    const errors = [];
+    try {
+      page.on('pageerror', error => errors.push(error.message));
+      await page.route('**/*', route => {
+        if (new URL(route.request().url()).origin === origin) return route.continue();
+        errors.push('non-local request'); return route.abort();
+      });
+      await callback(page);
+      assert.deepEqual(errors, []);
+    } finally { await page.close(); }
+  };
+  for (const width of [390, 1280]) await t.test(String(width), () => openPage(width, async page => {
+    requests.length = 0;
+    await page.goto(origin + '/preview.html?file=safe-numbers.jsonc');
+    assert.equal(await page.locator('.data-page h2').textContent(), 'JSON 结构预览');
+    assert.equal(await page.locator('pre.data-code').textContent(), JSON.stringify({
+      ids: [9007199254740991, -9007199254740991], decimal: 0.125, as_text: '9223372036854775807',
+    }, null, 2));
+    for (const name of ['precision.json', 'overflow.json']) {
+      requests.length = 0;
+      await page.goto(origin + '/preview.html?file=' + name);
+      assert.equal(await page.locator('pre.data-code').textContent(), files.get(name));
+      assert.equal(await page.locator('.data-page h2').textContent(), 'JSON 源码预览');
+      assert.equal(await page.getByText('包含过大的数值，保留原文以免精度丢失', {exact:true}).count(), 1);
+      assert.deepEqual(requests.map(r => [r.method,r.preview,r.range]),
+        [['HEAD','1',undefined],['GET',null,'bytes=0-'+(initial-1)]]);
+      assert.equal(await page.locator('#downloadBtn').isEnabled(), true);
+    }
+  }));
+  await t.test('JSON inside GZIP', () => openPage(390, async page => {
+    requests.length = 0;
+    await page.goto(origin + '/preview.html?file=precision.json.gz');
+    await page.locator('.archive-row button').click();
+    assert.equal(await page.locator('.archive-entry-preview pre').textContent(), files.get('precision.json'));
+    assert.deepEqual(requests.map(r => r.method), ['HEAD','GET']);
+  }));
 });
 
 test('CSV preview visually preserves quoted cell line breaks', {
