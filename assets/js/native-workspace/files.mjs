@@ -88,11 +88,33 @@ export function createEntryLongPress(options) {
   let firedPointerType = '';
   /** @type {string|null} */ let suppressedKey = null;
   let suppressedPointerType = '';
+  /** @type {string|null} */ let lastTouchKey = null;
+  let lastTouchAt = 0;
+  /** @type {{el: any, href: string}|null} */ let suspendedLink = null;
   let globalArmed = false;
   let releaseListening = false;
 
   const isExcluded = (/** @type {Pick<PressPointer, 'target'>} */ event) =>
     Boolean(event?.target?.closest?.(LONG_PRESS_EXCLUDED));
+
+  const restoreLink = () => {
+    if (!suspendedLink) return;
+    const { el, href } = suspendedLink;
+    suspendedLink = null;
+    if (el && typeof el.getAttribute === 'function' && el.getAttribute('href') === null) {
+      el.setAttribute?.('href', href);
+    }
+  };
+
+  const suspendLink = (/** @type {Pick<PressPointer, 'target'>} */ event) => {
+    restoreLink();
+    const anchor = /** @type {any} */ (event?.target?.closest?.('a[href]'));
+    if (!anchor || typeof anchor.getAttribute !== 'function' || typeof anchor.removeAttribute !== 'function') return;
+    const href = anchor.getAttribute('href');
+    if (href === null) return;
+    anchor.removeAttribute('href');
+    suspendedLink = { el: anchor, href };
+  };
 
   const clearSuppressed = () => {
     if (clearTimer !== null) { clearTimeout(clearTimer); clearTimer = null; }
@@ -150,12 +172,14 @@ export function createEntryLongPress(options) {
     if (timer !== null) { clearTimeout(timer); timer = null; }
     pending = null;
     detachGlobal();
+    if (firedPointerId === null) restoreLink();
   }
 
   function finishFired() {
     firedPointerId = null;
     firedPointerType = '';
     detachRelease();
+    restoreLink();
     if (suppressedKey !== null) {
       if (clearTimer !== null) clearTimeout(clearTimer);
       clearTimer = setTimeout(() => { clearTimer = null; suppressedKey = null; suppressedPointerType = ''; }, suppressMs);
@@ -172,7 +196,10 @@ export function createEntryLongPress(options) {
     cancel();
     firedPointerId = null;
     firedPointerType = '';
+    lastTouchKey = null;
+    lastTouchAt = 0;
     detachRelease();
+    restoreLink();
     clearSuppressed();
   }
 
@@ -187,6 +214,11 @@ export function createEntryLongPress(options) {
     if (!options.canActivate(key, target)) return;
     const pointerType = typeof event.pointerType === 'string' ? event.pointerType : '';
     const pointerId = typeof event.pointerId === 'number' ? event.pointerId : 0;
+    if (pointerType === 'touch' || pointerType === 'pen') {
+      lastTouchKey = key;
+      lastTouchAt = Date.now();
+      suspendLink(event);
+    }
     pending = {
       key,
       target,
@@ -202,11 +234,11 @@ export function createEntryLongPress(options) {
       const current = pending;
       pending = null;
       detachGlobal();
-      if (!current) return;
-      if (current.el && current.el.isConnected === false) return;
-      if (current.el?.closest?.('[inert]')) return;
-      if (!options.canActivate(current.key, current.target)) return;
-      if (!options.activate(current.key, current.target)) return;
+      if (!current) { restoreLink(); return; }
+      if (current.el && current.el.isConnected === false) { restoreLink(); return; }
+      if (current.el?.closest?.('[inert]')) { restoreLink(); return; }
+      if (!options.canActivate(current.key, current.target)) { restoreLink(); return; }
+      if (!options.activate(current.key, current.target)) { restoreLink(); return; }
       suppressedKey = current.key;
       suppressedPointerType = current.pointerType;
       firedPointerId = current.pointerId;
@@ -231,14 +263,16 @@ export function createEntryLongPress(options) {
 
   function onContextMenu(/** @type {string} */ key, /** @type {T} */ target, /** @type {PressMenu} */ event) {
     if (!event || isExcluded(event)) return;
-    const type = event.pointerType || (pending?.key === key ? pending.pointerType : firedPointerId !== null ? firedPointerType : suppressedKey === key ? suppressedPointerType : '');
+    const recentTouch = lastTouchKey === key && (Date.now() - lastTouchAt) < 1500;
+    const type = event.pointerType || (pending?.key === key ? pending.pointerType : firedPointerId !== null ? firedPointerType : suppressedKey === key ? suppressedPointerType : recentTouch ? 'touch' : '');
     if (type !== 'touch' && type !== 'pen') return;
-    if (pending?.key === key || firedPointerId !== null || suppressedKey === key || options.canActivate(key, target)) {
+    if (pending?.key === key || firedPointerId !== null || suppressedKey === key || recentTouch || options.canActivate(key, target)) {
       event.preventDefault?.();
     }
   }
 
   function consumeClick(/** @type {string} */ key, /** @type {PressClick | undefined} */ event) {
+    restoreLink();
     if (suppressedKey !== key) return false;
     clearSuppressed();
     event?.preventDefault?.();
@@ -600,6 +634,10 @@ export const FilesView = {
     const closePreview = () => { if (ownsPreview) { browser.KVaultQuickLook?.close(); ownsPreview = false; } };
     const previewCovered = () => workspace.auth.checking || workspace.auth.covered || workspace.auth.status !== 'admin';
     const menu=useFileCommandMenu(Vue,()=>!previewCovered()&&workspace.route.section==='files'&&!workspace.route.tool);
+    const touchQuery=browser.matchMedia?.('(pointer: coarse), (hover: none)');
+    const touchPrimary=ref(Boolean(touchQuery?.matches));
+    const syncTouch=()=>{touchPrimary.value=Boolean(touchQuery?.matches);};
+    touchQuery?.addEventListener?.('change',syncTouch);
     const canLongPress=(/** @type {{kind:'file',row:FileEntry}|{kind:'folder',path:string}} */ target)=>{
       if(!active()||previewCovered()||presentation.pending.value||workspace.route.tool)return false;
       if(target.kind==='file')return !receipts.matches(target.row,route.value)&&Boolean(renderedRows.value?.has(target.row))&&io.mayOpen(target.row);
@@ -743,6 +781,7 @@ export const FilesView = {
       if (workspace.canUploadHere === allowDrop) workspace.canUploadHere = null;
       if (workspace.onUploadReceipt === onReceipt) workspace.onUploadReceipt = null;
       if (workspace.onUploadFolders === io.foldersChanged) workspace.onUploadFolders = null;
+      touchQuery?.removeEventListener?.('change',syncTouch);
       longPress.dispose(); closePreview(); endDownload(); receipts.clear(); bookmark.reset(); presentation.clear(); io.dispose();
     });
     const motion=useFilesMotion(Vue,workspace,{mode,route,cap,presentation,received,state,preview:()=>recyclePreview.value});
@@ -810,10 +849,16 @@ export const FilesView = {
         onSettled:() => { if (downloadJob === job) downloadJob = null; },
       });
     };
-    const preview = (row,event) => {
+    const preview = (row,event,href='') => {
       if (previewCovered() || !mayRead(row)) { event.preventDefault(); return; }
       const quick = browser.KVaultQuickLook;
-      if (!quick || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return; // Native standalone preview link is the fallback.
+      if (!quick || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
+        if (href && event.currentTarget?.tagName === 'BUTTON') {
+          if (event.metaKey || event.ctrlKey || event.shiftKey) browser.open?.(href,'_blank','noopener');
+          else browser.location?.assign?.(href);
+        }
+        return; // Native standalone preview link is the fallback.
+      }
       event.preventDefault(); const files = entries.value.slice(0,cap.value).filter(item => 'metadata' in item);
       ownsPreview = true;
       quick.open(files,files.indexOf(row),event.currentTarget,item => {
@@ -1014,18 +1059,22 @@ export const FilesView = {
       const managed=!isReceipt && renderedRows.value?.has(row);
       const target=workspace.route.locate===row.name && located.phase==='found' && dir===workspace.route.path;
       const entryKey='file:'+row.name, chosen=selectionKeys.value.has(entryKey);
+      const openMain=e=>{
+        if(longPress.consumeClick(entryKey,e))return;
+        if(selecting.value&&managed&&!e.metaKey&&!e.ctrlKey&&!e.shiftKey&&!e.altKey){e.preventDefault();specialties.toggle(row,'file');}
+        else preview(row,e,href);
+      };
+      const mainBody=[icon(row,false,(managed||presentation.pending.value&&!isReceipt)&&!previewCovered()),h('span',{class:'nf-identity'},[
+        h('strong',name),
+        (context||details)&&h('small',{class:context?'nf-caption nf-caption--always':'nf-caption',title:context||undefined},
+          [context,details&&h('span',{class:'nf-inline-meta'},(context?' · ':'')+details)])])];
       return h('li',{'data-corner-profile':'round',class:['nf-entry',chosen&&'is-selected'],'data-ql-key':row.name,'data-liked':meta.liked?'':null,key:entryKey,...longPress.bind(entryKey,{kind:'file',row}),...(target&&{tabindex:-1,'data-native-located':'',
         ref:el=>{if(el && focused!==row.name && !workspace.auth.covered) {focused=row.name;Vue.nextTick(()=>{
           if(el.isConnected && workspace.route.locate===row.name && workspace.route.section==='files' && !workspace.auth.covered)el.focus();
         });}}}),'data-file-origin':isReceipt ? 'receipt' : 'index'},[
-        h('a',{class:'nf-main',href,title:name,onClick:e=>{
-          if(longPress.consumeClick(entryKey,e))return;
-          if(selecting.value&&managed&&!e.metaKey&&!e.ctrlKey&&!e.shiftKey&&!e.altKey){e.preventDefault();specialties.toggle(row,'file');}
-          else preview(row,e);
-        }},[icon(row,false,(managed||presentation.pending.value&&!isReceipt)&&!previewCovered()),h('span',{class:'nf-identity'},[
-          h('strong',name),
-          (context||details)&&h('small',{class:context?'nf-caption nf-caption--always':'nf-caption',title:context||undefined},
-            [context,details&&h('span',{class:'nf-inline-meta'},(context?' · ':'')+details)])])]),
+        touchPrimary.value
+          ? button(mainBody,openMain,{class:'nf-main',title:name})
+          : h('a',{class:'nf-main',href,title:name,draggable:false,onClick:openMain},mainBody),
         mode.value==='list'?[dataCell(timeText(meta.TimeStamp),'time'),dataCell(size,'size'),dataCell(storage,'storage')]:null,
         (selecting.value||chosen)&&managed&&specialties.selection(row,'file'),
         ...menu.render('file:'+row.name,'文件操作：'+name,()=>mayRead(row),()=>{
