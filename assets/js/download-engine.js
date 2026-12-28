@@ -99,6 +99,7 @@
  * @property {number} [maxConcurrency]
  * @property {() => boolean} [allowStart] - Guard each queued download or retry.
  * @property {(size: number) => void} [onPrepare]
+ * @property {() => void} [onStart] - A URL download has a foreground job or was handed directly to the browser.
  * @property {(job: KVaultDownloadJob) => void} [onJob]
  * @property {(update: KVaultDownloadProgress) => void} [onProgress]
  * @property {() => void} [onMissing]
@@ -2801,6 +2802,10 @@
         }
       }
 
+      function started() {
+        try { input.onStart?.(); } catch (ignored) { /* presentation only */ }
+      }
+
       try {
         if (input.allowStart && input.allowStart() !== true) return result("cancelled");
         if (input.blob != null || typeof input.loadBlob === "function") {
@@ -2844,6 +2849,7 @@
           observation?.begin(reviewRoute ? "正在打开下载检查" : "正在交给浏览器");
           handOffDownload(url.href, fileName, reviewRoute);
           rememberHandoff(url.href);
+          started();
           if (fileRoute && input.onMissing) {
             fetch(url.href, { method: "HEAD", credentials: "include", cache: "no-store" }).then(function (response) {
               if (response.status === 404 || response.status === 410) input.onMissing();
@@ -2911,6 +2917,7 @@
           ? batch.adopt(prepared.url, options) || startResumableDownload(prepared.url, options, batch)
           : engine(prepared.url, options);
         observation?.started(job);
+        started();
         if (input.onJob) {
           input.onJob(job);
         } else {
