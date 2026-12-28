@@ -770,7 +770,7 @@ test('browser: overlapping individual deletes and undo are processed once in ord
   await page.locator('.is-trashing[data-entry-key="file:a.txt"]').waitFor();
   assert.deepEqual(calls, [['trash', 'a.txt']]);
   await moveToTrash('b.txt');
-  const queued = await page.getByText('已排队，上一项完成后移入回收站。', { exact: true }).isVisible();
+  const queued = await page.getByText('已排队，上一项完成后移入回收站', { exact: true }).isVisible();
   await moveToTrash('b.txt');
   assert.deepEqual(calls, [['trash', 'a.txt']], 'the second item must wait, not start another operation');
 
