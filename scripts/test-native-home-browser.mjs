@@ -1991,14 +1991,14 @@ test('browser: Files commands float above list and grid, restore focus and retir
           const move=panel.getByRole('button',{name:'移动到此处'});
           assert.ok(await move.isDisabled());
           await panel.getByRole('button',{name:'目录',exact:true}).click();
-          // No second confirmation: choosing the destination executes the move
-          // and the result surfaces as a top capsule.
+          // No second confirmation: choosing the destination closes the dialog,
+          // executes the move and surfaces the result only as a top capsule.
           await page.route('**/api/manage/files/move-folder',r=>r.fulfill({json:{
             success:true,key:'item-1',targetFolderPath:'目录',requested:1,moved:1,notFound:[]}}));
           await move.click();
+          await panel.waitFor({state:'detached'});
           await page.locator('.toast.success').filter({hasText:'文件已移动。'}).waitFor();
-          assert.equal(await panel.getByRole('button',{name:'确认移动'}).count(),0);
-          await page.keyboard.press('Escape');
+          assert.equal(await panel.count(),0);
         }
         if(width<960){
           assert.equal(await file.evaluate(el=>getComputedStyle(el).webkitTapHighlightColor),'rgba(0, 0, 0, 0)');
@@ -3253,11 +3253,9 @@ test('browser: native file dialogs, sharing and site settings use one capsule pe
         await folder.getByRole('button',{name:'下一步',exact:true}).click();
         const submit=folder.getByRole('button',{name:'确认新建',exact:true});
         await submit.click();
+        await folder.waitFor({state:'detached'});
         await onlyCapsule('文件夹已创建。');
-        const stack=folder.locator('.toast-stack[data-dialog-toast]');
-        assert.ok(await stack.evaluate(el=>el.matches(':popover-open')&&getComputedStyle(el).pointerEvents==='none'));
-        await folder.getByRole('button',{name:'关闭',exact:true}).click();
-        await stack.waitFor({state:'detached'});
+        assert.equal(await page.locator('dialog.nf-folder-dialog[open]').count(),0);
 
         await page.locator(layout+' a[data-section=shares]').click();
         if(width<=680)await page.getByRole('button',{name:'更多操作',exact:true}).click();
@@ -3756,24 +3754,22 @@ test('browser: a single recycle previews only the confirmed row, preserves undo 
         await confirm.waitFor();
         assert.ok(await target.isVisible());assert.equal(posts.length,0);
         const snapshot=await confirm.evaluate(async(button,id)=>{
-          const node=document.querySelector('[data-ql-key="'+id+'"]'),box=node.getBoundingClientRect();
+          const node=document.querySelector('[data-ql-key="'+id+'"]');
           const dialog=button.closest('dialog');
           button.click();button.click();await window.Vue.nextTick();
-          const receipt=dialog.getBoundingClientRect();
           const anim=node.getAnimations().find(a=>a.id==='nf-remove');
           return {inert:node.inert,hidden:node.getAttribute('aria-hidden'),exits:document.getAnimations().filter(a=>a.id==='nf-remove').length,
             blur:anim?.effect.getKeyframes().some(k=>/blur\([1-9]/.test(k.filter)),
-            focused:dialog.contains(document.activeElement),clear:box.bottom<=receipt.top||box.top>=receipt.bottom,
+            dialogOpen:dialog.open,dialogModal:dialog.matches(':modal'),
             live:[...document.querySelectorAll('.nf-entry:not([inert])')].map(e=>e.dataset.qlKey)};
         },key);
-        assert.deepEqual(snapshot,{inert:true,hidden:'true',exits:1,blur:true,focused:true,clear:true,live:keys.map(r=>r.name).filter(id=>id!==key)});
+        assert.deepEqual(snapshot,{inert:true,hidden:'true',exits:1,blur:true,dialogOpen:false,dialogModal:false,live:keys.map(r=>r.name).filter(id=>id!==key)});
+        await dialog.waitFor({state:'detached'});
         await sent.promise;
         assert.deepEqual(posts,[{action:'trash',kind:'file',id:key}]);
         assert.equal(await page.getByText('目录为空',{exact:true}).count(),0);
         assert.equal(await page.getByText('已移入回收站。',{exact:true}).count(),0);
         if(outcome==='newer'){
-          await page.keyboard.press('Escape');
-          await dialog.waitFor({state:'detached'});
           assert.ok(await page.locator(width<960?'.nf-directory-more':'.nf-select-mode').evaluate(el=>document.activeElement===el));
           const newer={name:key,metadata:{...keys[index].metadata,fileName:'新版本',TimeStamp:999}};
           await page.route('**/api/manage/list?*',r=>r.fulfill({json:{keys:[newer],after:null}}));
@@ -3787,17 +3783,23 @@ test('browser: a single recycle previews only the confirmed row, preserves undo 
           assert.equal(posts.length,1);
         }else if(outcome==='last'){
           await page.getByText('目录为空',{exact:true}).waitFor();
-          await dialog.getByRole('button',{name:'撤销回收：文件 0'}).click();
+          const toast=page.locator('.toast.success').filter({hasText:'已移入回收站。'});
+          await toast.waitFor();
+          assert.equal(await dialog.count(),0);
+          await toast.getByRole('button',{name:'撤销',exact:true}).click();
           const restore=dialog.getByRole('button',{name:'确认：恢复'});
           await restore.waitFor();assert.equal(posts.length,1);
-          await restore.click();await target.waitFor();
+          await restore.click();
+          await dialog.waitFor({state:'detached'});
+          await target.waitFor();
+          await page.locator('.toast.success').filter({hasText:'已恢复。'}).waitFor();
           assert.deepEqual(posts[1],{action:'restore',kind:'file',id:key,trashedAt:123});
         }else{
-          await dialog.getByText(outcome==='denied'?/已冲突/:/未收到可信/).waitFor();
+          await page.locator('.toast.error').filter({hasText:outcome==='denied'?/已冲突/:/未收到可信/}).waitFor();
+          assert.equal(await dialog.count(),0);
           await target.waitFor();assert.equal(posts.length,1);
         }
-        await page.keyboard.press('Escape');
-        await dialog.waitFor({state:'detached'});
+        assert.equal(await dialog.count(),0);
         assert.deepEqual(errors,[]);
       }finally{gate.resolve();await ctx.close();}
     }

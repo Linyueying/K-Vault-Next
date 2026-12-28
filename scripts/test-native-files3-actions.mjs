@@ -131,16 +131,25 @@ test('pending folder operation is not success or a blind resend; wiping/changing
   writer.stage(make(),()=>true);p=writer.confirm();calls.at(-1).reply({id:'a'.repeat(32),url:'https://elsewhere.test/collect.html#'+'b'.repeat(64)});await p;assert.ok(a.needsReview);assert.equal(a.secret,'');
 });
 
-test('vendored native Vue action UI shows the exact record and requires a separate confirmation button',async t=>{
+test('vendored native Vue action UI shows the exact record, closes on confirm, and exposes undo via capsule',async t=>{
   const sandbox={};runInNewContext(readFileSync(new URL('../assets/vendor/vue.runtime.global.prod.js',import.meta.url),'utf8'),sandbox);
   for(const [k,v] of Object.entries({Vue:sandbox.Vue,KVault:{formatBytes:n=>String(n)},location:new URL(origin)})) {const old=Object.getOwnPropertyDescriptor(globalThis,k);Object.defineProperty(globalThis,k,{value:v,configurable:true});t.after(()=>old?Object.defineProperty(globalThis,k,old):delete globalThis[k]);}
-  const {Vue}=sandbox,req=[];const ws=Vue.reactive({auth:{status:'admin',epoch:1},route:{section:'files',path:'',scope:'folder',q:'',category:''},verifiedFetch:async(url,init={})=>{
-    req.push({url,init});return Response.json(init.method==='POST'?{success:true,entry:{id:'r2:test',trashedAt:100}}:{success:true,entries:[],next:null});}});
+  const {Vue}=sandbox,req=[],capsules=[];const ws=Vue.reactive({auth:{status:'admin',epoch:1},route:{section:'files',path:'',scope:'folder',q:'',category:''},
+    feedback:(text,tone='success',opts)=>{capsules.push([text,tone,opts]);return '';},
+    verifiedFetch:async(url,init={})=>{
+    req.push({url,init});const body=init.body?JSON.parse(init.body):null;return Response.json(init.method==='POST'?(body?.action==='restore'?{success:true}:{success:true,entry:{id:'r2:test',trashedAt:100}}):{success:true,entries:[],next:null});}});
   const x={name:'r2:test',metadata:{fileName:'not HTML <test>'}};const effect=Vue.effectScope();t.after(()=>effect.stop());const view=effect.run(()=>useNativeFileTools(ws,{mayFile:r=>r===x,mayFolder:()=>true,folder:()=>'',selected:()=>[],refresh:async()=>{},committed:()=>{}}));
   const visit=(node,out=[])=>{if(Array.isArray(node))node.forEach(v=>visit(v,out));else if(node&&typeof node==='object'){out.push(node);visit(node.children,out);}return out;};
   view.trashFile({name:'r2:test',metadata:{}},{});assert.equal(view.render(),null);view.trashFile(x,{});await tick();let rows=visit(view.render());assert.equal(req.filter(v=>v.init.method==='POST').length,0);
-  assert.ok(rows.some(v=>v.type==='strong'&&v.children==='not HTML <test>'));const action=rows.find(v=>v.type==='button'&&v.children==='确认：移入回收站');assert.ok(action);await action.props.onClick();await action.props.onClick();
-  assert.equal(req.filter(v=>v.init.method==='POST').length,1);assert.ok(visit(view.render()).some(v=>v.children==='撤销回收：not HTML <test>'));ws.auth.epoch++;assert.equal(view.render(),null);
+  assert.ok(rows.some(v=>v.type==='strong'&&v.children==='not HTML <test>'));const action=rows.find(v=>v.type==='button'&&v.children==='确认：移入回收站');assert.ok(action);const done=action.props.onClick();await action.props.onClick();
+  assert.equal(view.render(),null,'trash confirmation dialog closes immediately on confirm');
+  await done;assert.equal(req.filter(v=>v.init.method==='POST').length,1);assert.equal(view.render(),null);
+  assert.equal(capsules.at(-1)[0],'已移入回收站。');assert.equal(capsules.at(-1)[2]?.actionLabel,'撤销');
+  capsules.at(-1)[2].action();await tick();rows=visit(view.render());
+  const restore=rows.find(v=>v.type==='button'&&v.children==='确认：恢复');assert.ok(restore);
+  const restored=restore.props.onClick();assert.equal(view.render(),null,'restore confirmation dialog closes immediately on confirm');
+  await restored;assert.equal(capsules.at(-1)[0],'已恢复。');assert.equal(view.render(),null);
+  ws.auth.epoch++;assert.equal(view.render(),null);
 });
 
 test('real folder bundle follows newly registered members without a new snapshot; file aliases stay explicit',async t=>{
@@ -169,8 +178,8 @@ test('deletion result surfaces in the top capsule on success and failure, inline
   assert.match(a.feedback,/冲突/);
 });
 
-test('move result surfaces in the top capsule on success and failure',async()=>{
-  const {organizerCommand}=await import('../assets/js/native-workspace/files4-organize.mjs');
+test('move, create and rename dialogs close on selection/confirmation and report status only via capsule',async t=>{
+  const {organizerCommand,useFileOrganizer}=await import('../assets/js/native-workspace/files4-organize.mjs');
   const capsules=[];
   const row={name:'item-1',metadata:{fileName:'菜单回归.pdf',folderPath:'',TimeStamp:1728359869440,storageType:'r2'}};
   const make=(reply)=>{const ws={auth:{status:'admin',epoch:1},route:{section:'files'},
@@ -183,4 +192,68 @@ test('move result surfaces in the top capsule on success and failure',async()=>{
   const failCase=make(Response.json({success:false},{status:409}));
   assert.ok(failCase.writer.stage(command(),()=>true));await failCase.writer.confirm();
   assert.equal(capsules.at(-1)[1],'error');assert.match(capsules.at(-1)[0],/冲突/);assert.equal(failCase.a.feedback,'');
+  const createFail=make(Response.json({success:false},{status:409}));
+  assert.ok(createFail.writer.stage(organizerCommand({kind:'create',path:''},'重复目录',p=>p===''),()=>true));
+  await createFail.writer.confirm();
+  assert.equal(capsules.at(-1)[1],'error');assert.match(capsules.at(-1)[0],/冲突/);assert.equal(createFail.a.feedback,'');
+
+  const sandbox={};runInNewContext(readFileSync(new URL('../assets/vendor/vue.runtime.global.prod.js',import.meta.url),'utf8'),sandbox);
+  for(const [k,v] of Object.entries({Vue:sandbox.Vue,KVault:{},location:new URL(origin)})) {const old=Object.getOwnPropertyDescriptor(globalThis,k);Object.defineProperty(globalThis,k,{value:v,configurable:true});t.after(()=>old?Object.defineProperty(globalThis,k,old):delete globalThis[k]);}
+  const {Vue}=sandbox,events=[];
+  const folders=new Set(['','目录','子目录']);
+  const ws=Vue.reactive({auth:{status:'admin',epoch:1,covered:false,checking:false},route:{section:'files',path:'',tool:''},
+    feedback:(text,tone='success',opts)=>{events.push([text,tone]);opts?.onProgressReady?.({update:m=>events.push(['update',m]),dismiss:()=>events.push(['dismiss'])});return '';},
+    verifiedFetch:async(url,init={})=>{
+      const body=JSON.parse(init.body);
+      if(url==='/api/manage/files/move-folder')return Response.json({success:true,key:body.exactFile.key,targetFolderPath:body.targetFolderPath,requested:1,moved:1,notFound:[]});
+      if(url.startsWith('/api/manage/editName/'))return Response.json({success:true,key:body.exactFile.key,fileName:body.displayName});
+      if(url==='/api/manage/folders'&&init.method==='POST')return Response.json({success:true,path:body.path});
+      return Response.json({success:true,requireAbsentTarget:true,sourcePath:body.exactFolder.sourcePath,targetPath:body.exactFolder.targetPath,updatedFiles:0,updatedMarkers:1});
+    },navigate:()=>{}});
+  const visit=(node,out=[])=>{if(Array.isArray(node))node.forEach(v=>visit(v,out));else if(node&&typeof node==='object'){out.push(node);visit(node.children,out);}return out;};
+  const ctx={mayFile:r=>r===row,has:p=>folders.has(p),children:p=>p===''?[{path:'目录',name:'目录',parent:'',count:0},{path:'子目录',name:'子目录',parent:'',count:0}]:[],
+    crumbs:()=>null,ready:()=>true,load:async()=>{},refresh:async()=>{},listReady:()=>true};
+  const effect=Vue.effectScope();t.after(()=>effect.stop());
+  const org=effect.run(()=>useFileOrganizer(ws,ctx));
+
+  // 1) move-file closes immediately on choosing destination.
+  org.fileButtons(row)[1].props.onClick({});await tick();
+  let nodes=visit(org.render());
+  nodes.find(n=>n.type==='button'&&Array.isArray(n.children)&&n.children.some(c=>c?.children==='目录')).props.onClick();
+  await tick();nodes=visit(org.render());
+  nodes.find(n=>n.type==='button'&&n.children==='移动到此处').props.onClick();
+  assert.equal(org.render(),null,'move-file dialog closes immediately on submit');
+  await tick();await tick();
+  assert.deepEqual(events.at(-1),['文件已移动。','success']);assert.equal(org.render(),null);
+
+  // 2) rename-file closes immediately on confirm.
+  org.fileButtons(row)[0].props.onClick({});await tick();
+  nodes=visit(org.render());
+  nodes.find(n=>n.type==='input').props.onInput({target:{value:'改名.pdf'}});await tick();
+  visit(org.render()).find(n=>n.type==='form').props.onSubmit({preventDefault(){}});await tick();
+  visit(org.render()).find(n=>n.type==='button'&&n.children==='确认重命名').props.onClick();
+  assert.equal(org.render(),null,'rename-file dialog closes immediately on confirm');
+  await tick();await tick();
+  assert.deepEqual(events.at(-1),['文件已重命名。','success']);assert.equal(org.render(),null);
+
+  // 3) create folder closes immediately on confirm.
+  org.header('',true,true)[0].props.onClick({});await tick();
+  visit(org.render()).find(n=>n.type==='input').props.onInput({target:{value:'新目录'}});await tick();
+  visit(org.render()).find(n=>n.type==='form').props.onSubmit({preventDefault(){}});await tick();
+  visit(org.render()).find(n=>n.type==='button'&&n.children==='确认新建').props.onClick();
+  assert.equal(org.render(),null,'create-folder dialog closes immediately on confirm');
+  await tick();await tick();
+  assert.deepEqual(events.at(-1),['文件夹已创建。','success']);assert.equal(org.render(),null);
+
+  // 4) move-set closes immediately on choosing destination and clears review state on full success.
+  org.moveSelected([{kind:'file',row},{kind:'folder',path:'子目录'}],{});await tick();
+  nodes=visit(org.render());
+  nodes.find(n=>n.type==='button'&&Array.isArray(n.children)&&n.children.some(c=>c?.children==='目录')).props.onClick();
+  await tick();nodes=visit(org.render());
+  nodes.find(n=>n.type==='button'&&n.children==='移动到此处').props.onClick();
+  assert.equal(org.render(),null,'batch move dialog closes immediately on submit');
+  await tick();await tick();await tick();
+  assert.deepEqual(events.at(-1),['已移动 2 项。','success']);
+  assert.equal(org.render(),null);
+  assert.equal(org.header('',true,true).filter(Boolean).length,1,'successful batch move leaves no stale review button');
 });

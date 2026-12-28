@@ -104,7 +104,7 @@ export function fileAction(kind,target,form={}) {
       if(what==='trash'){const r=b.entry;insist(r&&(r.kind||'file')===entryKind&&safeKey(r.id)&&finite(r.trashedAt,1,Number.MAX_SAFE_INTEGER));
         if(entryKind==='file')insist(r.id===id);if(kind==='trash-folder')insist(r.folderPath===id);
         return {toast:'已移入回收站。',undo:{kind:r.kind||'file',id:r.id,name:label,trashedAt:r.trashedAt}};}
-      if(what==='restore')return {toast:'已恢复。',message:b.restoredPath||b.restoredFilePath?'实际位置：'+(b.restoredPath||b.restoredFilePath):''};
+      if(what==='restore'){const at=b.restoredPath||b.restoredFilePath;return {toast:at?'已恢复，实际位置：'+at:'已恢复。'};}
       const tg=b.telegramCleanup;
       const detail=tg ? ` Telegram：已确认 ${Number(tg.confirmed)||0}，未确认 ${Number(tg.unconfirmed)||0}，共享引用跳过 ${Number(tg.shared)||0}，定位不完整 ${Number(tg.incomplete)||0}。` : ['telegram','kv'].includes(target.storage)?' 未收到 Telegram 原频道清理回执。':'';
       return detail?{toast:'已永久删除。',message:'服务器已确认永久删除操作。'+detail}:{toast:'已永久删除。'};}};
@@ -120,9 +120,11 @@ export function shareFence(ws,reactive=v=>v){
   if(f.epoch!==ws.auth.epoch)Object.assign(f,{epoch:ws.auth.epoch,busy:false,review:'',version:0});return f;
 }
 const shareGroup=cmd=>cmd.url==='/api/manage/share-bundle'?'bundles':cmd.url.startsWith('/api/manage/share/')?'shares':'';
+const capsuleKinds=new Set(['trash-file','trash-folder','purge','restore','move-file','move-folder','create','rename-file','rename-folder']);
 /** Each explicitly confirmed action is accepted once, serialized, identity-checked again immediately before the write and never auto-replayed.
- * @param {Admin} ws @param {ReturnType<typeof actionsState>} state @param {string} origin @param {(command:Command,result:any)=>Promise<unknown>|unknown} applied @param {'files'|'shares'} [owner] @param {any} [fence] */
-export function createFileActions(ws,state,origin,applied,owner='files',fence=null) {
+ * @param {Admin} ws @param {ReturnType<typeof actionsState>} state @param {string} origin @param {(command:Command,result:any)=>Promise<unknown>|unknown} applied @param {'files'|'shares'} [owner] @param {any} [fence]
+ * @param {(command:Command,result:any)=>{action?:()=>void,actionLabel?:string,duration?:number}|undefined} [toastOpts] */
+export function createFileActions(ws,state,origin,applied,owner='files',fence=null,toastOpts=null) {
   let pending=null,worker=false,epoch=ws.auth.epoch,revision=0;
   const keys=new Set(), waiting=new Map(), queue=[];
   const held=cmd=>cmd.kind!=='resume'&&waiting.has(cmd.lock);
@@ -138,7 +140,10 @@ export function createFileActions(ws,state,origin,applied,owner='files',fence=nu
     try {while(queue.length){const item=queue.shift(),{command,valid}=item;const same=()=>item.epoch===ws.auth.epoch&&ws.auth.status==='admin'&&epoch===item.epoch;
       const show=()=>same()&&item.revision===revision&&ws.route.section===owner;let sent=false,receipt=false;
       try {
-        if(!admitted()||!same()||!valid()||state.needsReview){if(show())state.feedback='目标或状态已变，本次操作未提交。';continue;}
+        if(!admitted()||!same()||!valid()||state.needsReview){
+          if(show()){const msg='目标或状态已变，本次操作未提交。';state.feedback=capsuleKinds.has(command.kind)?(ws.feedback?.(msg,'error')??msg):msg;}
+          continue;
+        }
         const body=JSON.stringify(command.body);delete command.body.password;command.body={}; // Do not keep a second editable copy of a password after dispatch.
         sent=true;const res=await ws.verifiedFetch(command.url,{method:command.method||'POST',headers:{'Content-Type':'application/json',Accept:'application/json'},body,cache:'no-store'});
         if(!same())continue;
@@ -153,23 +158,32 @@ export function createFileActions(ws,state,origin,applied,owner='files',fence=nu
         if(command.kind==='resume'&&!result.pending)for(const [key,job] of waiting)if(job?.id===command.target)waiting.delete(key);
         if(show()){state.feedback=result.message||'';state.secret=result.secret||'';state.link=result.link||'';if(result.undo)state.undo=result.undo;else if(command.kind==='restore'||command.kind==='purge')state.undo=null;}
         if(result.toast&&show()&&!(result.source&&typeof ws.route.path==='string'&&(ws.route.path===result.source||ws.route.path.startsWith(result.source+'/')))){
-          const fallback=ws.feedback?.(result.toast)??result.toast;
+          const opts=toastOpts?.(command,result);
+          const fallback=(opts?ws.feedback?.(result.toast,'success',opts):ws.feedback?.(result.toast))??result.toast;
           if(fallback&&show())state.feedback=[fallback,state.feedback].filter(Boolean).join(' ');
+        }
+        if(result.pending&&show()&&state.feedback){
+          const opts=toastOpts?.(command,result);
+          state.feedback=(opts?ws.feedback?.(state.feedback,'warn',opts):ws.feedback?.(state.feedback,'warn'))??state.feedback;
         }
         try {await applied(command,result);} catch {if(show())state.feedback=[state.feedback,'列表未能同步，请手动核对。'].filter(Boolean).join(' ');}
       } catch(err) {
         if(!same())continue;
         if(sent&&!receipt){if(fence&&shareGroup(command)){fence.review=shareGroup(command);fence.version++;}else state.needsReview=true;if(show())state.feedback='未收到可信的完成回执。请先核对实际列表，不会自动重发。';}
         else if(show())state.feedback=receipt?err.message:'操作未提交。';
-        // Deletion and move results always surface in the top capsule, success
-        // or failure; the inline line only remains as fallback if none was shown.
-        if(show()&&state.feedback&&['trash-file','trash-folder','purge','move-file','move-folder'].includes(command.kind)){
+        // File organization, creation, rename and recycle results always surface in the
+        // top capsule, success or failure; the inline line remains only as fallback.
+        if(show()&&state.feedback&&capsuleKinds.has(command.kind)){
           state.feedback=ws.feedback?.(state.feedback,'error')??state.feedback;
         }
       } finally {if(same()){if(fence&&shareGroup(command))fence.busy=false;keys.delete(command.lock);state.busy=keys.size;}item.resolve();}
     }}finally{worker=false;}}
   function confirm(){if(!pending)return Promise.resolve();const item=pending;discard();
-    if(!admitted()||item.epoch!==epoch||item.revision!==revision||!item.valid()||shareBlocked(item.command)||held(item.command)||keys.has(item.command.lock)||state.needsReview){state.feedback='目标或会话已变化，未提交。';return Promise.resolve();}
+    if(!admitted()||item.epoch!==epoch||item.revision!==revision||!item.valid()||shareBlocked(item.command)||held(item.command)||keys.has(item.command.lock)||state.needsReview){
+      const msg='目标或会话已变化，未提交。';
+      state.feedback=capsuleKinds.has(item.command.kind)?(ws.feedback?.(msg,'error')??msg):msg;
+      return Promise.resolve();
+    }
     if(fence&&shareGroup(item.command))fence.busy=true;keys.add(item.command.lock);state.busy=keys.size;const done=new Promise(resolve=>queue.push({...item,resolve}));void pump();return done;}
   return {stage,confirm,discard,hide,invalidate,reviewed:(seen='')=>{if(admitted()&&!state.busy){if(fence?.review&&fence.review===seen){fence.review='';fence.version++;}state.needsReview=false;state.feedback=ws.feedback?.('已结束核对；未自动重试任何操作。','info')??'已结束核对；未自动重试任何操作。';}},pending:lock=>keys.has(lock)||waiting.has(lock),
     /** Explicitly observed the same version in its completed, non-purging state. An absent row in an eventually consistent list proves nothing. */
