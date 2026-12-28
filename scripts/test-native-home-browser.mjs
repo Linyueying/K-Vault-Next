@@ -388,6 +388,59 @@ test('browser: mobile Home reads recent uploads across folders and links to thei
   } finally {await f.ctx.close();await browser.close();}
 });
 
+test('browser: a keyboard retry keeps recent-file focus in place without stealing later focus',
+  {skip:!enabled,timeout:25_000},async()=>{
+  const browser=await createBrowser();
+  const {page,ctx,errors}=await pageFixture(browser,{width:390,theme:'light'});
+  let unblock=()=>{};
+  try {
+    page.setDefaultTimeout(5000);
+    let reads=0;
+    const pending=new Promise(resolve=>{unblock=resolve;});
+    await page.route('**/api/manage/list?*',async route=>{
+      ++reads;
+      if(reads<3)return route.fulfill({status:500,json:{}});
+      await pending;
+      return route.fulfill({json:{keys:[{name:'sample.txt',metadata:{fileName:'本地示例.txt',folderPath:'',TimeStamp:1700000000000}}]}});
+    });
+    await page.goto(origin+'/');
+    const card=page.getByRole('region',{name:'最近文件'}),content=page.locator('#nv-recent-content');
+    const retry=card.getByRole('button',{name:'重试'});
+    await retry.waitFor();
+    await retry.focus();
+    const response=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/manage/list' && r.status()===500);
+    await page.keyboard.press('Enter');
+    await response;
+    await retry.waitFor();
+    assert.equal(reads,2);
+    assert.equal(await content.evaluate(el=>el===document.activeElement),true,'retry must keep keyboard focus within the card');
+    await page.keyboard.press('Tab');
+    assert.equal(await retry.evaluate(el=>el===document.activeElement),true,'Tab should reach the renewed retry action');
+    await page.keyboard.press('Enter');
+    await card.getByText('正在读取最近文件…').waitFor();
+    assert.equal(await content.evaluate(el=>el===document.activeElement),true);
+    const files=card.getByRole('link',{name:/前往文件/});
+    await files.focus();
+    unblock();
+    const row=card.getByRole('link',{name:/本地示例/});
+    await row.waitFor();
+    assert.equal(await files.evaluate(el=>el===document.activeElement),true,'a later response must not steal manually moved focus');
+    await page.keyboard.press('Tab');
+    assert.equal(await row.evaluate(el=>el===document.activeElement),true,'the refreshed row remains reachable');
+    assert.equal(reads,3);
+    reads=0;
+    await page.reload();
+    await retry.waitFor();
+    const pointerResponse=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/manage/list' && r.status()===500);
+    await retry.click();
+    await pointerResponse;
+    await retry.waitFor();
+    assert.equal(reads,2);
+    assert.equal(await content.evaluate(el=>el===document.activeElement),false,'pointer retry must not force keyboard focus');
+    assert.deepEqual(errors,[]);
+  }finally{unblock();await ctx.close();await browser.close();}
+});
+
 test('browser: mobile Home eye collapses recent files and remembers it without a hidden read',
   {skip:!enabled,timeout:30_000},async()=>{
   const browser=await createBrowser();

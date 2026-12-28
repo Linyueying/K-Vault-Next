@@ -142,6 +142,13 @@ export const HomeView = {
     const loadingAir=computed(()=>props.airdrop?.loading?.value===true);
     const canOpenAir=computed(()=>props.airdrop?.canOpen.value===true);
     const categoryRoute=(key,favorite=false)=>({path:'',q:'',category:key,scope:'all',storage:'',favorite,tool:''});
+    const recentContent=ref(/** @type {HTMLElement|null} */(null));
+    /** @param {MouseEvent} event */
+    function retryRecent(event) {
+      // Keep keyboard focus before the retry button is replaced by loading/status content.
+      if(event.detail===0&&event.currentTarget===win.document.activeElement)recentContent.value?.focus({preventScroll:true});
+      props.summary.retryRecent();
+    }
     const recentRoute=row=>({...categoryRoute(''),path:row.path,scope:'folder',sort:'dateDesc',locate:row.name});
     // Feedback only: do not consume drop/paste or start any work here.
     const dragged=ref(false);
@@ -150,7 +157,7 @@ export const HomeView = {
     }
     watch(()=>[w.auth.checking,w.auth.covered,w.route.section],()=>{dragged.value=false;});
     return {w,admin,completed,canUpload,canReceive,canOpenAir,loadingAir,categories,categoryRoute,drag,dragged,
-      ...props.summary,recentRoute,receive:()=>props.airdrop?.open(true)};
+      ...props.summary,recentRoute,recentContent,retryRecent,receive:()=>props.airdrop?.open(true)};
   },
   template:`
     <article class="nv-home" aria-labelledby="nv-home-title">
@@ -192,7 +199,7 @@ export const HomeView = {
                 <path v-if="recentHidden" d="m4 3 16 18"/></svg>
             </button></div>
             <a :href="w.href('files',{...categoryRoute(''),sort:'dateDesc'})" @click.left.exact.prevent="w.navigate('files',{...categoryRoute(''),sort:'dateDesc'})">前往文件<span aria-hidden="true"> ›</span></a></div>
-          <div id="nv-recent-content" :hidden="recentHidden"><template v-if="!recentHidden">
+          <div id="nv-recent-content" ref="recentContent" tabindex="-1" role="group" aria-labelledby="nv-recent-heading" :hidden="recentHidden"><template v-if="!recentHidden">
             <p v-if="recentPhase==='loading'" class="nv-recent-status" role="status">正在读取最近文件…</p>
             <div v-else-if="recentPhase==='error'" class="nv-recent-status nv-recent-error"><p role="status">暂时无法读取最近文件</p><button class="btn btn--ghost" type="button" @click="retryRecent">重试</button></div>
             <p v-else-if="!recent.length" class="nv-recent-status">还没有文件，上传后会显示在这里。</p>
