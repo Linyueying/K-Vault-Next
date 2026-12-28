@@ -212,7 +212,7 @@ export function createSettingsStore(workspace,reactive=x=>x) {
       if(!owns(id,rec)) return;
       const updated=projectCard(key,data);
       if(data.success!==true || !updated || !confirms(key,patch,data,rec.meta)) throw Error('未收到与提交一致的回执。请重新读取核对，勿重复提交。');
-      rec.cards[key]={...updated,status:'saved',message:feedback(id,'站点设置已保存。')};
+      rec.cards[key]={...updated,status:'saved',message:feedback(id,'站点设置已保存')};
     } catch(e) {
       if(owns(id,rec)) { c.status='uncertain';c.message=e instanceof TypeError ? '连接中断，保存结果未知。请重新读取核对。' : '保存未确认。请重新读取核对，勿重复提交。'; }
     }
@@ -244,7 +244,7 @@ export function createSettingsStore(workspace,reactive=x=>x) {
       const data=await r.json(),next=projectCard(key,data);
       if(!owns(id,rec))return;
       if(data.success!==true || !next || next.source!=='env')throw Error();
-      rec.meta=projectMeta(id,data);rec.cards[key]={...next,status:'saved',message:feedback(id,'已恢复到部署配置。')};
+      rec.meta=projectMeta(id,data);rec.cards[key]={...next,status:'saved',message:feedback(id,'已恢复到部署配置')};
     } catch {if(owns(id,rec)){c.status='uncertain';c.message='恢复结果未确认。请重新读取此项，不要重复提交。';}}
   }
   async function reloadCard(id,key) {
@@ -257,7 +257,7 @@ export function createSettingsStore(workspace,reactive=x=>x) {
       const data=await response.json(), readback=projectCard(key,data);
       if(!owns(id,rec) || rec.cards[key]!==c || c.status!=='checking') return;
       if(!readback) throw Error();
-      rec.cards[key]={...readback,status:'',message:feedback(id,'已重新读取当前站点值。','info')};
+      rec.cards[key]={...readback,status:'',message:feedback(id,'已重新读取当前站点值','info')};
     } catch {if(owns(id,rec) && c.status==='checking') {c.status='uncertain';c.message='仍未能核对，未重新提交。';}}
   }
   return {state,load,sync,edit,reset,review,save,adopt,reviewRestore,restore,reloadCard,dispose(){ disposed=true;revoke(); }};

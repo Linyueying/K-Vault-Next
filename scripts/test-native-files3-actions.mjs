@@ -144,11 +144,11 @@ test('vendored native Vue action UI shows the exact record, closes on confirm, a
   assert.ok(rows.some(v=>v.type==='strong'&&v.children==='not HTML <test>'));const action=rows.find(v=>v.type==='button'&&v.children==='确认：移入回收站');assert.ok(action);const done=action.props.onClick();await action.props.onClick();
   assert.equal(view.render(),null,'trash confirmation dialog closes immediately on confirm');
   await done;assert.equal(req.filter(v=>v.init.method==='POST').length,1);assert.equal(view.render(),null);
-  assert.equal(capsules.at(-1)[0],'已移入回收站。');assert.equal(capsules.at(-1)[2]?.actionLabel,'撤销');
+  assert.equal(capsules.at(-1)[0],'已移入回收站');assert.equal(capsules.at(-1)[2]?.actionLabel,'撤销');
   capsules.at(-1)[2].action();await tick();rows=visit(view.render());
   const restore=rows.find(v=>v.type==='button'&&v.children==='确认：恢复');assert.ok(restore);
   const restored=restore.props.onClick();assert.equal(view.render(),null,'restore confirmation dialog closes immediately on confirm');
-  await restored;assert.equal(capsules.at(-1)[0],'已恢复。');assert.equal(view.render(),null);
+  await restored;assert.equal(capsules.at(-1)[0],'已恢复');assert.equal(view.render(),null);
   ws.auth.epoch++;assert.equal(view.render(),null);
 });
 
@@ -167,7 +167,7 @@ test('deletion result surfaces in the top capsule on success and failure, inline
   const target={kind:'file',id:'r2:gone.bin',label:'gone.bin'};
   const okCase=make(Response.json({success:true,entry:{id:target.id,trashedAt:200}}));
   assert.ok(okCase.writer.stage(fileAction('trash-file',target),()=>true));await okCase.writer.confirm();
-  assert.deepEqual(capsules.at(-1),['已移入回收站。','success']);assert.equal(okCase.a.feedback,'');
+  assert.deepEqual(capsules.at(-1),['已移入回收站','success']);assert.equal(okCase.a.feedback,'');
   const failCase=make(Response.json({success:false},{status:409}));
   assert.ok(failCase.writer.stage(fileAction('trash-file',target),()=>true));await failCase.writer.confirm();
   assert.deepEqual(capsules.at(-1),['状态或短链已冲突，请核对后重试。','error']);assert.equal(failCase.a.feedback,'');
@@ -188,7 +188,7 @@ test('move, create and rename dialogs close on selection/confirmation and report
   const command=()=>organizerCommand({kind:'move-file',row},'目录',p=>p===''||p==='目录');
   const okCase=make(Response.json({success:true,key:'item-1',targetFolderPath:'目录',requested:1,moved:1,notFound:[]}));
   assert.ok(okCase.writer.stage(command(),()=>true));await okCase.writer.confirm();
-  assert.deepEqual(capsules.at(-1),['文件已移动。','success']);assert.equal(okCase.a.feedback,'');
+  assert.deepEqual(capsules.at(-1),['文件已移动','success']);assert.equal(okCase.a.feedback,'');
   const failCase=make(Response.json({success:false},{status:409}));
   assert.ok(failCase.writer.stage(command(),()=>true));await failCase.writer.confirm();
   assert.equal(capsules.at(-1)[1],'error');assert.match(capsules.at(-1)[0],/冲突/);assert.equal(failCase.a.feedback,'');
@@ -225,7 +225,7 @@ test('move, create and rename dialogs close on selection/confirmation and report
   nodes.find(n=>n.type==='button'&&n.children==='移动到此处').props.onClick();
   assert.equal(org.render(),null,'move-file dialog closes immediately on submit');
   await tick();await tick();
-  assert.deepEqual(events.at(-1),['文件已移动。','success']);assert.equal(org.render(),null);
+  assert.deepEqual(events.at(-1),['文件已移动','success']);assert.equal(org.render(),null);
 
   // 2) rename-file closes immediately on confirm.
   delayRefresh=true;
@@ -245,7 +245,7 @@ test('move, create and rename dialogs close on selection/confirmation and report
   replyRename();
   await tick();
   assert.equal(typeof releaseRefresh,'function','the list refresh can still be pending after the receipt');
-  assert.deepEqual(events.at(-1),['文件已重命名。','success']);assert.equal(org.render(),null);
+  assert.deepEqual(events.at(-1),['文件已重命名','success']);assert.equal(org.render(),null);
   assert.equal(progressEvents.filter(e=>e[1]==='正在重命名文件…').length,1,'confirmed result replaces the pending capsule without waiting for list refresh');
   releaseRefresh();delayRefresh=false;
   await tick();
@@ -257,7 +257,7 @@ test('move, create and rename dialogs close on selection/confirmation and report
   visit(org.render()).find(n=>n.type==='button'&&n.children==='确认新建').props.onClick();
   assert.equal(org.render(),null,'create-folder dialog closes immediately on confirm');
   await tick();await tick();
-  assert.deepEqual(events.at(-1),['文件夹已创建。','success']);assert.equal(org.render(),null);
+  assert.deepEqual(events.at(-1),['文件夹已创建','success']);assert.equal(org.render(),null);
 
   // 4) move-set closes immediately on choosing destination and clears review state on full success.
   org.moveSelected([{kind:'file',row},{kind:'folder',path:'子目录'}],{});await tick();
@@ -267,7 +267,7 @@ test('move, create and rename dialogs close on selection/confirmation and report
   nodes.find(n=>n.type==='button'&&n.children==='移动到此处').props.onClick();
   assert.equal(org.render(),null,'batch move dialog closes immediately on submit');
   await tick();await tick();await tick();
-  assert.deepEqual(events.at(-1),['已移动 2 项。','success']);
+  assert.deepEqual(events.at(-1),['已移动 2 项','success']);
   assert.equal(org.render(),null);
   assert.equal(org.header('',true,true).filter(Boolean).length,1,'successful batch move leaves no stale review button');
 

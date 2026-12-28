@@ -2060,7 +2060,7 @@ test('browser: Files commands float above list and grid, restore focus and retir
             success:true,key:'item-1',targetFolderPath:'目录',requested:1,moved:1,notFound:[]}}));
           await move.click();
           await panel.waitFor({state:'detached'});
-          await page.locator('.toast.success').filter({hasText:'文件已移动。'}).waitFor();
+          await page.locator('.toast.success').filter({hasText:'文件已移动'}).waitFor();
           assert.equal(await panel.count(),0);
         }
         if(width<960){
@@ -3085,8 +3085,8 @@ test('browser: confirmed transfer actions share one surface and retain separate 
           await page.keyboard.press('Enter');
         }
         assert.equal(await page.evaluate(()=>window.copiedTransferFixture),origin+link);
-        await stack.locator('.toast.success').filter({hasText:'已复制链接。'}).waitFor();
-        assert.equal(await view.getByText('已复制链接。',{exact:true}).count(),0,'avoid duplicate announcements');
+        await stack.locator('.toast.success').filter({hasText:'已复制链接'}).waitFor();
+        assert.equal(await view.getByText('已复制链接',{exact:true}).count(),0,'avoid duplicate announcements');
         assert.equal(await stack.count(),1);
         assert.doesNotMatch(await stack.innerText(),/transfer-fixture|https:/);
         if(motion==='no-preference'&&!low){
@@ -3371,14 +3371,14 @@ test('browser: native file dialogs, sharing and site settings use one capsule pe
         const submit=folder.getByRole('button',{name:'确认新建',exact:true});
         await submit.click();
         await folder.waitFor({state:'detached'});
-        await onlyCapsule('文件夹已创建。');
+        await onlyCapsule('文件夹已创建');
         assert.equal(await page.locator('dialog.nf-folder-dialog[open]').count(),0);
 
         await page.locator(layout+' a[data-section=shares]').click();
         if(width<=680)await page.getByRole('button',{name:'更多操作',exact:true}).click();
         await page.getByRole('button',{name:'撤销分享',exact:true}).click();
         await page.getByRole('button',{name:/^确认/}).click();
-        await onlyCapsule('分享已撤销。');
+        await onlyCapsule('分享已撤销');
 
         await page.locator(layout+' a[data-section=settings]').click();
         await page.getByRole('link',{name:/站点与展示/}).click();
@@ -3386,7 +3386,7 @@ test('browser: native file dialogs, sharing and site settings use one capsule pe
         await input.fill('After');
         await page.getByRole('button',{name:'检查更改',exact:true}).click();
         await page.getByRole('button',{name:'确认保存',exact:true}).click();
-        await onlyCapsule('站点设置已保存。');
+        await onlyCapsule('站点设置已保存');
         const management=page.locator('.ns-management');
         await management.getByRole('button',{name:'影像展作品'}).click();
         assert.equal(await management.evaluate(el=>getComputedStyle(el).animationName!=='none'),width===1440);
@@ -3885,7 +3885,7 @@ test('browser: a single recycle previews only the confirmed row, preserves undo 
         await sent.promise;
         assert.deepEqual(posts,[{action:'trash',kind:'file',id:key}]);
         assert.equal(await page.getByText('目录为空',{exact:true}).count(),0);
-        assert.equal(await page.getByText('已移入回收站。',{exact:true}).count(),0);
+        assert.equal(await page.getByText('已移入回收站',{exact:true}).count(),0);
         if(outcome==='newer'){
           assert.ok(await page.locator(width<960?'.nf-directory-more':'.nf-select-mode').evaluate(el=>document.activeElement===el));
           const newer={name:key,metadata:{...keys[index].metadata,fileName:'新版本',TimeStamp:999}};
@@ -3900,7 +3900,7 @@ test('browser: a single recycle previews only the confirmed row, preserves undo 
           assert.equal(posts.length,1);
         }else if(outcome==='last'){
           await page.getByText('目录为空',{exact:true}).waitFor();
-          const toast=page.locator('.toast.success').filter({hasText:'已移入回收站。'});
+          const toast=page.locator('.toast.success').filter({hasText:'已移入回收站'});
           await toast.waitFor();
           assert.equal(await dialog.count(),0);
           await toast.getByRole('button',{name:'撤销',exact:true}).click();
@@ -3909,10 +3909,12 @@ test('browser: a single recycle previews only the confirmed row, preserves undo 
           await restore.click();
           await dialog.waitFor({state:'detached'});
           await target.waitFor();
-          await page.locator('.toast.success').filter({hasText:'已恢复。'}).waitFor();
+          await page.locator('.toast.success').filter({hasText:'已恢复'}).waitFor();
           assert.deepEqual(posts[1],{action:'restore',kind:'file',id:key,trashedAt:123});
         }else{
-          await page.locator('.toast.error').filter({hasText:outcome==='denied'?/已冲突/:/未收到可信/}).waitFor();
+          const errToast=page.locator('.toast.error').filter({hasText:outcome==='denied'?/已冲突/:/未收到可信/});
+          await errToast.waitFor();
+          assert.doesNotMatch(await errToast.locator('.toast__text').innerText(),/。\s*$/);
           assert.equal(await dialog.count(),0);
           await target.waitFor();assert.equal(posts.length,1);
         }

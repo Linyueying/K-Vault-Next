@@ -40,12 +40,12 @@ export function fileAction(kind,target,form={}) {
     const url=bundle?'/api/manage/share-bundle':'/api/manage/share/'+encodeURIComponent(locator);
     return {kind,target:locator,subject:name,warning:revoke?'撤销后，这条分享链接将不再可用。':kind==='share-folder'?'将实时分享此目录；后续放入的文件也可能被访问。':'能访问此分享链接的人将按所设条件查看文件。',lock:'share:'+locator,url,body,
       success(b,origin){insist(b?.success===true && b.action===body.action && (bundle ? typeof b.slug==='string'&&b.slug : b.kvKey===locator));
-        if(revoke){insist(bundle ? b.slug===locator : b.revoked===true&&b.active===false&&!b.sharePath);return {toast:'分享已撤销。'};}
+        if(revoke){insist(bundle ? b.slug===locator : b.revoked===true&&b.active===false&&!b.sharePath);return {toast:'分享已撤销'};}
         if(edit&&!bundle&&b.active===false&&!b.sharePath)return {message:'设置已保存；当前没有生效的分享链接。'};
         if(bundle&&body.slug)insist(b.slug===body.slug);if(!bundle)insist(b.active===true);
         const expected=bundle?b.slug:b.shareSlug||locator;const link=short(b.sharePath,origin);
         insist(link && b.sharePath==='/s/'+encodeURIComponent(expected),'没有可核对的分享链接。');
-        return {message:b.missing?.length?'分享已保存；部分选中的文件未加入。':'',toast:b.missing?.length?'':'分享已保存。',link};}};
+        return {message:b.missing?.length?'分享已保存；部分选中的文件未加入。':'',toast:b.missing?.length?'':'分享已保存',link};}};
   }
   if(kind.startsWith('collect-')) {
     const action=kind.slice(8), name=String(target?.label||'收件箱');
@@ -57,28 +57,28 @@ export function fileAction(kind,target,form={}) {
       Object.assign(body,{title,folderPath:path,storage:form.storage,days,maxFiles,maxFileBytes,maxTotalBytes});
       warning='新链接只在本次确认后显示一次。不要在收到并保存链接前关闭。';lock='collect:create';
     } else if(action==='set-default-storage') {
-      insist(['telegram','r2'].includes(form.storage));body.storage=form.storage;lock='collect:default';message='已更新默认收件存储，已有链接不变。';
+      insist(['telegram','r2'].includes(form.storage));body.storage=form.storage;lock='collect:default';message='已更新默认收件存储，已有链接不变';
     } else if(action==='cleanup') {lock='collect:cleanup';warning='分批清理所有收件链接中已失效的上传和拒收残留。不会清除收件记录，也不会把未确认的 Telegram 消息标成已删除。';}
     else {
       insist(collectId(target?.id));body.id=target.id;
-      if(action==='revoke'){insist(!target.revoked);warning='停止接收新文件，已经投递的文件仍保留。';message='收件链接已撤销。';}
+      if(action==='revoke'){insist(!target.revoked);warning='停止接收新文件，已经投递的文件仍保留。';message='收件链接已撤销';}
       else if(action==='clear-record'){
         insist(target.revoked===1||target.revoked===true,'只能清除已撤销的收件记录。');
         body.confirmed=true;
         warning='目标目录：'+(target.folder_path||'根目录')+'。此链接及其投递历史将从列表中移除，无法在此恢复。不会删除已接收的文件。';
-        message='收件记录已清除。';
+        message='收件记录已清除';
       }
       else {insist(Object.hasOwn(statuses,action)&&statuses[action].includes(target.state));
         if(action.includes('telegram'))insist(target.storage==='telegram');
-        if(action==='accept'){warning='接收到链接指定的目录。若目录已经分享，其他人也可能看见此文件。';message='服务器已确认接收。';}
-        if(action==='reject'){warning='拒收并清理内容，投递记录仍会保留。';message='拒收操作已确认。';}
-        if(action==='stop-telegram'){warning='停止本次投递，残留内容可能仍需原频道核对。';message='已停止投递，等待清理。';}
-        if(action==='confirm-telegram-cleanup'){insist(form.attested===true,'请先核对原频道并明确确认。');body.confirmed=true;warning='仅在已到原频道核对并删除残留后确认。这是人工登记，不是 Telegram 返回的删除回执。';message='已登记人工核对。';}
+        if(action==='accept'){warning='接收到链接指定的目录。若目录已经分享，其他人也可能看见此文件。';message='服务器已确认接收';}
+        if(action==='reject'){warning='拒收并清理内容，投递记录仍会保留。';message='拒收操作已确认';}
+        if(action==='stop-telegram'){warning='停止本次投递，残留内容可能仍需原频道核对。';message='已停止投递，等待清理';}
+        if(action==='confirm-telegram-cleanup'){insist(form.attested===true,'请先核对原频道并明确确认。');body.confirmed=true;warning='仅在已到原频道核对并删除残留后确认。这是人工登记，不是 Telegram 返回的删除回执。';message='已登记人工核对';}
       }
     }
     return {kind,subject:name,target:target?.id||'',warning,lock,url:'/api/manage/collect',body,success(b,origin){
-      if(action==='create'){insist(collectId(b.id));const url=new URL(b.url);insist(url.origin===origin && url.pathname==='/collect.html' && !url.search && !url.username && !url.password && /^#[a-f0-9]{64}$/u.test(url.hash));return {toast:'收件链接已创建。',secret:url.href};}
-      if(action==='cleanup'){insist(finite(b.examined,0,100000)&&finite(b.cleaned,0,100000));return {toast:`本次检查 ${b.examined} 项，清理 ${b.cleaned} 项。`};}
+      if(action==='create'){insist(collectId(b.id));const url=new URL(b.url);insist(url.origin===origin && url.pathname==='/collect.html' && !url.search && !url.username && !url.password && /^#[a-f0-9]{64}$/u.test(url.hash));return {toast:'收件链接已创建',secret:url.href};}
+      if(action==='cleanup'){insist(finite(b.examined,0,100000)&&finite(b.cleaned,0,100000));return {toast:`本次检查 ${b.examined} 项，清理 ${b.cleaned} 项`};}
       if(action==='clear-record')insist(b.cleared===true&&b.id===body.id);
       insist(b.ok===true);if(action==='set-default-storage')insist(b.defaultStorage===body.storage);if(action==='stop-telegram')insist(b.pendingCleanup===true);if(action==='confirm-telegram-cleanup')insist(b.manual===true);
       return b.pendingCleanup?{message:'操作已确认，清理仍待核对。'}:{toast:message};}};
@@ -103,11 +103,11 @@ export function fileAction(kind,target,form={}) {
       const what=kind==='resume'?b.completedAction:body.action;insist(['trash','restore','purge'].includes(what));
       if(what==='trash'){const r=b.entry;insist(r&&(r.kind||'file')===entryKind&&safeKey(r.id)&&finite(r.trashedAt,1,Number.MAX_SAFE_INTEGER));
         if(entryKind==='file')insist(r.id===id);if(kind==='trash-folder')insist(r.folderPath===id);
-        return {toast:'已移入回收站。',undo:{kind:r.kind||'file',id:r.id,name:label,trashedAt:r.trashedAt}};}
-      if(what==='restore'){const at=b.restoredPath||b.restoredFilePath;return {toast:at?'已恢复，实际位置：'+at:'已恢复。'};}
+        return {toast:'已移入回收站',undo:{kind:r.kind||'file',id:r.id,name:label,trashedAt:r.trashedAt}};}
+      if(what==='restore'){const at=b.restoredPath||b.restoredFilePath;return {toast:at?'已恢复，实际位置：'+at:'已恢复'};}
       const tg=b.telegramCleanup;
       const detail=tg ? ` Telegram：已确认 ${Number(tg.confirmed)||0}，未确认 ${Number(tg.unconfirmed)||0}，共享引用跳过 ${Number(tg.shared)||0}，定位不完整 ${Number(tg.incomplete)||0}。` : ['telegram','kv'].includes(target.storage)?' 未收到 Telegram 原频道清理回执。':'';
-      return detail?{toast:'已永久删除。',message:'服务器已确认永久删除操作。'+detail}:{toast:'已永久删除。'};}};
+      return detail?{toast:'已永久删除',message:'服务器已确认永久删除操作。'+detail}:{toast:'已永久删除'};}};
 }
 
 /** @returns {{confirmation:any, busy:number, feedback:string, needsReview:boolean, secret:string, link:string, undo:any}} */
@@ -185,7 +185,7 @@ export function createFileActions(ws,state,origin,applied,owner='files',fence=nu
       return Promise.resolve();
     }
     if(fence&&shareGroup(item.command))fence.busy=true;keys.add(item.command.lock);state.busy=keys.size;const done=new Promise(resolve=>queue.push({...item,resolve}));void pump();return done;}
-  return {stage,confirm,discard,hide,invalidate,reviewed:(seen='')=>{if(admitted()&&!state.busy){if(fence?.review&&fence.review===seen){fence.review='';fence.version++;}state.needsReview=false;state.feedback=ws.feedback?.('已结束核对；未自动重试任何操作。','info')??'已结束核对；未自动重试任何操作。';}},pending:lock=>keys.has(lock)||waiting.has(lock),
+  return {stage,confirm,discard,hide,invalidate,reviewed:(seen='')=>{if(admitted()&&!state.busy){if(fence?.review&&fence.review===seen){fence.review='';fence.version++;}state.needsReview=false;state.feedback=ws.feedback?.('已结束核对；未自动重试任何操作','info')??'已结束核对；未自动重试任何操作';}},pending:lock=>keys.has(lock)||waiting.has(lock),
     /** Explicitly observed the same version in its completed, non-purging state. An absent row in an eventually consistent list proves nothing. */
     reconcileJobs:rows=>{if(!admitted())return;for(const [key,job] of waiting)if(job&&rows.some(r=>r.id===job.id&&r.trashedAt===job.trashedAt&&r.processing===false&&!r.purging))waiting.delete(key);}};
 }

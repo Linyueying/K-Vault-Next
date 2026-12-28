@@ -131,9 +131,9 @@
         if (!this.shareEnabled) return null;
         const rawSlug = String(this.shareSlug || "").trim();
         const slug = this.normalizedShareSlug;
-        if (rawSlug && !slug) { this.showToast("短链只能包含字母、数字、下划线或短横线。", "error"); return null; }
+        if (rawSlug && !slug) { this.showToast("短链只能包含字母、数字、下划线或短横线", "error"); return null; }
         const password = String(this.sharePassword || "");
-        if (password.length > 200) { this.showToast("访问密码过长（最多 200 个字符）。", "error"); return null; }
+        if (password.length > 200) { this.showToast("访问密码过长（最多 200 个字符）", "error"); return null; }
         const expiresIn = Number(this.shareExpiresIn) || 0;
         if (!expiresIn && !slug && !password) return null;
         return { expires_in: expiresIn || undefined, slug: slug || undefined, password: password || undefined };

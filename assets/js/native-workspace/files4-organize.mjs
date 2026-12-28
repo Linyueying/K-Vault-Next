@@ -46,7 +46,7 @@ export function organizerCommand(op,input,has){
       // Old handlers reject both shapes (no ids/files; no query-string newName). Never supply aliases or a display name as an ID.
       body:move?{exactFile:t,targetFolderPath:value}:{exactFile:t,displayName:value},
       success(b){insist(b?.success===true&&b.key===t.key&&(move?b.targetFolderPath===value&&b.requested===1&&b.moved===1&&Array.isArray(b.notFound)&&b.notFound.length===0:b.fileName===value));
-        return {toast:move?'文件已移动。':'文件已重命名。'};}};
+        return {toast:move?'文件已移动':'文件已重命名'};}};
   }
   const source=op.path;insist(path(source)&&has(source)&&(k==='create'||source!==''));
   let target;
@@ -61,7 +61,7 @@ export function organizerCommand(op,input,has){
     // rather than ignoring the absence requirement and merging directories.
     body:create?{path:target}:{requireAbsentTarget:true,exactFolder:{sourcePath:source,targetPath:target}},
     success(b){insist(b?.success===true&&(create?b.path===target:b.requireAbsentTarget===true&&b.sourcePath===source&&b.targetPath===target&&count(b.updatedFiles)&&count(b.updatedMarkers)&&b.updatedFiles+b.updatedMarkers>0));
-      return {toast:create?'文件夹已创建。':move?'文件夹已移动。':'文件夹已重命名。',...(!create?{source,target}:{})};}};
+      return {toast:create?'文件夹已创建':move?'文件夹已移动':'文件夹已重命名',...(!create?{source,target}:{})};}};
 }
 
 /** Native edit/confirm UI; independent of routes and legacy markup. No fetch or write occurs on mounting.
@@ -132,7 +132,7 @@ export function useFileOrganizer(ws,ctx){
   }
   async function confirmSet(plan){
     if(!plan||setBusy.value||setNeedsReview.value||!admitted()||!plan.items.every(i=>i.check())){
-      if(admitted())ws.feedback?.('所选项目已变化，未提交。','error');
+      if(admitted())ws.feedback?.('所选项目已变化，未提交','error');
       return;
     }
     setBusy.value=true;const job=setJob={stop:false},generation=owner;
@@ -152,7 +152,7 @@ export function useFileOrganizer(ws,ctx){
           if(!current())return;
           report.value={dest:plan.dest,names:plan.items.map(i=>i.label),states:marks,covered:plan.covered};
           const moved=marks.filter(x=>x==='已确认').length;
-          if(moved)note('正在移动… 已确认 '+moved+' 项。');
+          if(moved)note('正在移动… 已确认 '+moved+' 项');
         }});
       endProgress();
       if(!current())return;
@@ -160,12 +160,12 @@ export function useFileOrganizer(ws,ctx){
       if(allDone)report.value=null;
       if(admitted()&&allDone){
         const moved=states.filter(x=>x==='已确认').length;
-        if(moved)ws.feedback?.('已移动 '+moved+' 项。');
-        else ws.feedback?.('所选项目已在目标目录，未移动。','info');
+        if(moved)ws.feedback?.('已移动 '+moved+' 项');
+        else ws.feedback?.('所选项目已在目标目录，未移动','info');
       }else if(admitted()){
         const moved=states.filter(x=>x==='已确认').length;
-        if(job.stop)ws.feedback?.('已停止移动，已确认 '+moved+' 项。','warn');
-        else ws.feedback?.('移动未全部完成：已确认 '+moved+' 项，请核对。','error');
+        if(job.stop)ws.feedback?.('已停止移动，已确认 '+moved+' 项','warn');
+        else ws.feedback?.('移动未全部完成：已确认 '+moved+' 项，请核对','error');
       }
       setNeedsReview.value=states.some(x=>x==='回执不明'||x.startsWith('服务器拒绝')||x.startsWith('未能确认目标'));
       // Only refresh once the run has stopped, never between accepted members. This avoids invalidating the user's source row pointers mid-batch.

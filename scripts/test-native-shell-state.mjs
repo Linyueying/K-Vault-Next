@@ -426,3 +426,50 @@ test('a changed or lost verified continuity tag retires old administrator state,
     assert.equal(ws.auth.session.auth.viewerTag,to||undefined);
   }
 });
+
+test('top toast capsules strip trailing Chinese periods without touching ellipses or inner periods',()=>{
+  const makeNode=(tag='')=>{
+    const attrs=new Map(),children=[],classes=new Set();
+    const node={
+      tagName:tag.toUpperCase(),className:'',isConnected:true,inert:false,children,
+      classList:{add:c=>classes.add(c),contains:c=>classes.has(c)},
+      setAttribute:(k,v)=>attrs.set(k,String(v)),
+      appendChild:c=>{children.push(c);return c;},
+      append:(...xs)=>{children.push(...xs);},
+      addEventListener(){},removeEventListener(){},remove(){node.isConnected=false;},
+    };
+    return node;
+  };
+  const body=makeNode('body');
+  const doc={readyState:'loading',body,documentElement:makeNode('html'),
+    createElement:tag=>makeNode(tag),createTextNode:data=>({data}),
+    addEventListener(){},querySelector:()=>null,querySelectorAll:()=>[]};
+  const win={document:doc,location:{origin,href:origin+'/'},navigator:{},
+    addEventListener(){},setTimeout:()=>1,clearTimeout(){}};
+  win.window=win;
+  vm.runInNewContext(readFileSync(new URL('../assets/js/app-core.js',import.meta.url),'utf8'),{
+    ...win,console,URL,Date,Math,Set,Map,Object,Array,String,Number,Boolean,RegExp,Promise,Error,
+  });
+  const kv=win.KVault;
+  const readLastText=()=>{
+    const stack=body.children.at(-1);
+    const capsule=stack.children.at(-1).children[0].children[0];
+    return capsule.children[1].children[0].data;
+  };
+  kv.showToast('已保存。','success');
+  assert.equal(readLastText(),'已保存');
+  kv.showToast('已保留双方修改。请检查冲突副本。  ','info');
+  assert.equal(readLastText(),'已保留双方修改。请检查冲突副本');
+  kv.showToast('正在读取文件夹...','info');
+  assert.equal(readLastText(),'正在读取文件夹...');
+  let progress=null;
+  kv.showToast('正在移动…','info',{onProgressReady:ctl=>{progress=ctl;}});
+  assert.equal(readLastText(),'正在移动…');
+  progress.update('已确认 2 项。');
+  assert.equal(readLastText(),'已确认 2 项');
+  const queue=[];
+  const rec=kv.pushToast(queue,{},null,{text:'已复制。'});
+  assert.equal(rec.text,'已复制');
+  assert.equal(rec.message,'已复制');
+});
+

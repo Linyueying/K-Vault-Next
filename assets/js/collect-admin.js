@@ -427,7 +427,7 @@
           c.savedDefault = next;
           c.defaultStorage = next;
           if (!c.storageEdited) c.draft.storage = next;
-          this.showToast('已保存新链接的默认存储。原链接不变。', 'success');
+          this.showToast('已保存新链接的默认存储。原链接不变', 'success');
         });
       },
       /**
@@ -450,7 +450,7 @@
             c.secret = typeof result.url === 'string' ? result.url : '';
             await this.$nextTick(() => { this.$refs.collectSecret?.focus(); this.$refs.collectSecret?.select(); });
           }
-          this.showToast('收文件链接已创建。', 'success');
+          this.showToast('收文件链接已创建', 'success');
           await this.loadCollectLinks();
         });
       },
@@ -464,10 +464,10 @@
         if (!url) return;
         let copied = false;
         try { copied = await KVault.copy(url); } catch { /* 手动复制仍可用。 */ }
-        if (copied) this.showToast('已复制收文件链接。', 'success');
+        if (copied) this.showToast('已复制收文件链接', 'success');
         else {
           this.$refs.collectSecret?.focus(); this.$refs.collectSecret?.select();
-          this.showToast('链接已选中，请手动复制。', 'info');
+          this.showToast('链接已选中，请手动复制', 'info');
         }
       },
       /**
@@ -481,7 +481,7 @@
         return this.runCollectAction(link.id, async () => {
           await this.collectRequest({action: 'revoke', id: link.id});
           this.clearCollectSecret();
-          this.showToast('收文件链接已撤销。', 'success');
+          this.showToast('收文件链接已撤销', 'success');
           await this.loadCollectLinks();
         });
       },
@@ -506,10 +506,10 @@
         return this.runCollectAction(entry.id, async () => {
           const result = await this.collectRequest({action, id: entry.id, ...(action === 'confirm-telegram-cleanup' ? {confirmed: true} : {})});
           c.locators = null;
-          const message = action === 'accept' ? '已接收，可在指定目录查看。'
-            : action === 'stop-telegram' ? '已停止投递，等待清理。'
-            : action === 'confirm-telegram-cleanup' ? '已记录手动核对，不是 Telegram 自动删除回执。'
-            : result.pendingCleanup ? '已拒收。Telegram 端仍待清理。' : '已拒收。';
+          const message = action === 'accept' ? '已接收，可在指定目录查看'
+            : action === 'stop-telegram' ? '已停止投递，等待清理'
+            : action === 'confirm-telegram-cleanup' ? '已记录手动核对，不是 Telegram 自动删除回执'
+            : result.pendingCleanup ? '已拒收。Telegram 端仍待清理' : '已拒收';
           this.showToast(message, 'success');
           await this.loadCollectEntries();
         });
@@ -535,7 +535,7 @@
       async cleanupCollectEntries() {
         return this.runCollectAction('cleanup', async () => {
           const result = await this.collectRequest({action: 'cleanup'});
-          this.showToast('本批已清理 ' + result.cleaned + ' / ' + result.examined + ' 条。', 'success');
+          this.showToast('本批已清理 ' + result.cleaned + ' / ' + result.examined + ' 条', 'success');
           await this.loadCollectEntries();
         });
       },

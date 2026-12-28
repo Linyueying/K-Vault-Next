@@ -712,7 +712,7 @@
     }
 
     function startQuickUpload(file) {
-      if (!state.storageKnown) return toast('请先重新读取存储状态。', 'info');
+      if (!state.storageKnown) return toast('请先重新读取存储状态', 'info');
       closeDrawer();
       showDrawer('fa-cloud-arrow-up', '快速上传',
         uploadDrawerTask(KVault.fileIconClass(file.name, file.type), file.name, '准备直传到 ' + (NODE_LABELS[state.defaultNode] || state.defaultNode) + '（' + formatSize(file.size) + '）…', 0)
@@ -776,7 +776,7 @@
 
     /* ================= URL 远程转存（NDJSON 流式进度） ================= */
     async function startUrlMirror(url) {
-      if (!state.storageKnown) return toast('请先重新读取存储状态。', 'info');
+      if (!state.storageKnown) return toast('请先重新读取存储状态', 'info');
       closeDrawer();
       var ctrl = new AbortController();
       var abort = function () { ctrl.abort(); };

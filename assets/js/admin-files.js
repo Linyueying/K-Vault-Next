@@ -2424,7 +2424,7 @@ const fragment = {
           this.trashPurgeResult = { deleted: changed.length, unconfirmed: errors.length, details: purgeDetails };
         } else if (errors.length) {
           if (sortedItems.some(item => item.kind === 'folder')) {
-            this.showToast(`${errors[0]}。若任务已启动，可在回收站继续。`, 'error');
+            this.showToast(`${errors[0]}。若任务已启动，可在回收站继续`, 'error');
           } else this.showToast(`${errors.length} 项操作未完成：${errors[0]}`, 'error');
         }
       } finally {
@@ -2495,7 +2495,7 @@ const fragment = {
       if (pending.has(id)) return;
       pending.add(id);
       try {
-        if (this.trashBusy) this.showToast('已排队，上一项完成后移入回收站。');
+        if (this.trashBusy) this.showToast('已排队，上一项完成后移入回收站');
         await this.applyTrash('trash', [{ id, name: item.metadata.fileName || id }]);
       } finally {
         pending.delete(id);

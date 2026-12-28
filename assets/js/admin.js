@@ -679,7 +679,7 @@ const __kvApp = /** @type {ClassicVueFactory<ClassicAdminRuntime>} */ (Vue.creat
           !this.folderTreeNodes.some(node => node.path === destination || node.path.startsWith(destination + '/')) &&
           !this.files.some(item => this.entryParent(item) === destination))) {
         this.fileUploadRouteState = 'missing';
-        this.showToast(key ? '暂未找到该文件，可刷新页面后再试。' : '暂未找到该文件夹。', 'info');
+        this.showToast(key ? '暂未找到该文件，可刷新页面后再试' : '暂未找到该文件夹', 'info');
         return;
       }
       this.folderPath = destination;
@@ -782,7 +782,7 @@ const __kvApp = /** @type {ClassicVueFactory<ClassicAdminRuntime>} */ (Vue.creat
 
     async runTransferAction(action, id) {
       const applied = await window.KVaultTransferCenter?.[action]?.(id);
-      if (applied === false) this.showToast('操作未执行，请查看任务的最新状态。', 'info');
+      if (applied === false) this.showToast('操作未执行，请查看任务的最新状态', 'info');
     },
     subscribeTransfers() {
       const center = window.KVaultTransferCenter;

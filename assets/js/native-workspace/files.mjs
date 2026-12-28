@@ -577,7 +577,7 @@ export const FilesView = {
       hit.name===row.name && hit.metadata.TimeStamp===row.metadata.TimeStamp && hit.metadata.folderPath===row.metadata.folderPath && hit.metadata.fileSize===row.metadata.fileSize && hit.metadata.storageType===row.metadata.storageType));
     const toggleSelected = row => {
       if(!io.mayOpen(row))return;const set=new Map(selected.value);
-      if(set.has(row.name))set.delete(row.name);else if(set.size<100)set.set(row.name,row);else {kv?.showToast?.('单个合集最多 100 个文件。','info');return;}
+      if(set.has(row.name))set.delete(row.name);else if(set.size<100)set.set(row.name,row);else {kv?.showToast?.('单个合集最多 100 个文件','info');return;}
       selected.value=set;
     };
     const singlePreview=shallowRef([]),trashSources=new WeakMap();
@@ -837,8 +837,8 @@ export const FilesView = {
     }
     const download = (row) => {
       if (!mayRead(row)) return;
-      if (typeof kv?.scheduleDownload !== 'function') return notify('下载引擎未就绪，请稍后重试。','error');
-      if (downloadJob || batchDownload) return notify('已有文件正在下载。','info');
+      if (typeof kv?.scheduleDownload !== 'function') return notify('下载引擎未就绪，请稍后重试','error');
+      if (downloadJob || batchDownload) return notify('已有文件正在下载','info');
       const job = {cancel:null}, epoch = workspace.auth.epoch, name = displayName(row);
       const sameUser = () => workspace.auth.status === 'admin' && workspace.auth.epoch === epoch;
       const allowStart = () => sameUser() && !previewCovered();
@@ -869,22 +869,22 @@ export const FilesView = {
     };
     const copy = async (row,trigger) => {
       if (!mayRead(row)) return;
-      const link=copyDestination(row); if (!link) return notify('尚未收到有效的分享链接，不提供替代直链。','info');
+      const link=copyDestination(row); if (!link) return notify('尚未收到有效的分享链接，不提供替代直链','info');
       const ok = await kv.copyText(link);
       if(ok&&mayRead(row)&&trigger?.isConnected)motion.copied(trigger);
-      if (mayRead(row)) notify(ok ? '已复制文件链接' : '未能复制，请重试。',ok ? 'success' : 'error');
+      if (mayRead(row)) notify(ok ? '已复制文件链接' : '未能复制，请重试',ok ? 'success' : 'error');
     };
     async function copyFiles(rows) {
       if (!rows.length || !rows.every(io.mayOpen) || previewCovered() || !tools.canCopy()) return false;
       const links=rows.map(copyDestination);
-      if (links.some(link=>!link)) { notify('部分分享链接尚未确认，本次没有复制。','info');return false; }
+      if (links.some(link=>!link)) { notify('部分分享链接尚未确认，本次没有复制','info');return false; }
       const epoch=workspace.auth.epoch, ok=await kv.copyText(links.join('\n'));
-      if (workspace.auth.epoch===epoch && !previewCovered()) notify(ok?'已复制 '+links.length+' 个链接':'未能复制，请重试。',ok?'success':'error');
+      if (workspace.auth.epoch===epoch && !previewCovered()) notify(ok?'已复制 '+links.length+' 个链接':'未能复制，请重试',ok?'success':'error');
       return ok;
     }
     function downloadFiles(rows) {
       if (!rows.length || !rows.every(io.mayOpen) || previewCovered() || downloadJob || batchDownload) return false;
-      if (typeof kv?.scheduleDownload!=='function') return notify('下载引擎未就绪，请稍后重试。','error');
+      if (typeof kv?.scheduleDownload!=='function') return notify('下载引擎未就绪，请稍后重试','error');
       const epoch=workspace.auth.epoch, handles=new Set();
       let stopped=false;
       const allowStart=()=>!stopped && workspace.auth.epoch===epoch && !previewCovered();

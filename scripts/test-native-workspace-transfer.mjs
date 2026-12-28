@@ -1056,7 +1056,7 @@ test('upload capsules summarize bursts without private data and retire on cover 
   }
   await submit([]);
   t.mock.timers.tick(3000);
-  assert.deepEqual(messages.at(-1),['1 项结果待核对，请查看传输队列。','warn']);
+  assert.deepEqual(messages.at(-1),['1 项结果待核对，请查看传输队列','warn']);
   await submit([{src:'/file/secret-c',size:1}]);
   f.ws.auth.covered=true;f.tx.syncSession();
   f.ws.auth.covered=false;f.tx.syncSession();
@@ -1082,7 +1082,7 @@ for(const mixed of [true,false])test('ordinary local size refusals are included 
     assert.match(f.tx.state.tasks[0].detail,/超过所选存储节点的上限/);
     assert.deepEqual(messages,[]);
     t.mock.timers.tick(250);
-    assert.deepEqual(messages,mixed?[['上传成功，1 项上传失败，请查看传输队列。','error']]:[['2 项上传失败，请查看传输队列。','error']]);
+    assert.deepEqual(messages,mixed?[['上传成功，1 项上传失败，请查看传输队列','error']]:[['2 项上传失败，请查看传输队列','error']]);
   }finally{f.tx.dispose();}
 });
 
