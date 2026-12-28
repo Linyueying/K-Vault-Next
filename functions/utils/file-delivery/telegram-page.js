@@ -35,13 +35,14 @@ export function isBrowserFileNavigation(request) {
  * noninteractive/prerender navigations never initiate a transfer. Never applies to byte requests.
  * @param {Request} request
  * @param {boolean} publicFile Whether this is an unscoped immutable public file.
- * @returns {{autoLink?:boolean, autoStart?:boolean}}
+ * @returns {{autoLink?:boolean, autoPage?:boolean, autoStart?:boolean}}
  */
 export function telegramAutoLinkOptions(request, publicFile) {
   const url = new URL(request.url), h = request.headers;
   if (!publicFile || !url.pathname.startsWith('/file/') || url.username || url.password ||
       h.has('Authorization') || !['', '?dl=1', '?autodownload=1'].includes(url.search)) return {};
-  return { autoLink: true, autoStart: url.search === '?autodownload=1' &&
+  const autoPage = url.search === '?autodownload=1';
+  return { autoLink: true, autoPage, autoStart: autoPage &&
     h.get('Sec-Fetch-Mode') === 'navigate' && h.get('Sec-Fetch-Dest') === 'document' &&
     h.get('Sec-Fetch-User') === '?1' && !h.has('Sec-Purpose') && !h.has('Purpose') };
 }
@@ -71,12 +72,13 @@ export function telegramLivePageOptions(request, eligible) {
 /**
  * @param {string} fileName
  * @param {number} totalSize
- * @param {{adminReview?:boolean, telegramLiveEnabled?:boolean, liveAttachment?:boolean, autoLink?:boolean, autoStart?:boolean}} [options]
+ * @param {{adminReview?:boolean, telegramLiveEnabled?:boolean, liveAttachment?:boolean, autoLink?:boolean, autoPage?:boolean, autoStart?:boolean}} [options]
  * @returns {Response}
  */
-export function telegramDownloadPage(fileName, totalSize, { adminReview = false, telegramLiveEnabled = false, liveAttachment = false, autoLink = false, autoStart = false } = {}) {
+export function telegramDownloadPage(fileName, totalSize, { adminReview = false, telegramLiveEnabled = false, liveAttachment = false, autoLink = false, autoPage = false, autoStart = false } = {}) {
   // The collect review handler does not supply the /file route's strong validators.
-  const offerLive = telegramLiveEnabled === true && !adminReview;
+  const simple = autoLink && autoPage && !adminReview;
+  const offerLive = telegramLiveEnabled === true && !adminReview && !simple;
   const liveNote = liveAttachment
     ? '流式下载由系统下载器接收。请在下载列表查看进度、暂停或取消下载。'
     : '流式下载不需要暂存整份文件。下载期间请保持此页面打开，最终保存结果以浏览器下载列表为准。';
@@ -123,7 +125,7 @@ ${offerLive && !liveAttachment ? '<script defer src="/assets/js/telegram-live-se
 <script type="module" src="/assets/js/product-corner-path.js"></script>
 </head>
 <body>
-<main class="card download-card" data-direct-download data-file-size="${totalSize}"${autoLink && autoStart && !adminReview ? ' data-auto-start="true"' : ''}${adminReview ? ' data-admin-review="authenticated"' : ''}${offerLive && liveAttachment ? ' data-live-attachment="true"' : ''}>
+<main class="card download-card" data-direct-download data-file-size="${totalSize}"${simple ? ' data-auto-page="true"' : ''}${simple && autoStart ? ' data-auto-start="true"' : ''}${adminReview ? ' data-admin-review="authenticated"' : ''}${offerLive && liveAttachment ? ' data-live-attachment="true"' : ''}>
   <div class="download-topline">
     <p class="download-brand"><span aria-hidden="true">K</span> K-Vault</p>
     <span class="download-kicker">文件下载</span>
@@ -144,7 +146,11 @@ ${offerLive && !liveAttachment ? '<script defer src="/assets/js/telegram-live-se
     </div>
   </header>
 
-  <div class="kv-transfer-card kv-transfer-card--stack download-meter">
+  ${simple ? `<div class="download-simple-status">
+    <p id="download-status" role="status">尚未启动下载。若无反应，请检查浏览器脚本或打开普通下载页。</p>
+    <p id="download-detail"></p>
+    <a id="download-auto-manual" class="btn" href="?">打开普通下载页</a>
+  </div>` : `<div class="kv-transfer-card kv-transfer-card--stack download-meter">
     <div class="download-meter-heading">
       <p class="kv-transfer-card__name" id="download-status" role="status">等待下载</p>
       <span class="kv-transfer-card__status kv-transfer-card__status--info" id="download-percent" aria-hidden="true">0%</span>
@@ -156,7 +162,7 @@ ${offerLive && !liveAttachment ? '<script defer src="/assets/js/telegram-live-se
       <p id="download-detail"></p>
     </div>
     ${offerLive ? '<p class="kv-transfer-card__meta" id="download-live-counts" hidden></p>' : ''}
-  </div>
+  </div>`}
 
   <div class="download-feedback" id="download-feedback" hidden>
     <svg class="download-feedback-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -174,7 +180,7 @@ ${offerLive && !liveAttachment ? '<script defer src="/assets/js/telegram-live-se
   </div>
 
   <div class="kv-transfer-card__actions download-actions">
-    <button class="btn btn--primary" id="download-start" type="button" disabled>
+    <button class="btn btn--primary" id="download-start" type="button"${simple ? ' hidden' : ''} disabled>
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
         <path d="M12 3v12m-5-5 5 5 5-5M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/>
       </svg>
@@ -196,8 +202,8 @@ ${offerLive && !liveAttachment ? '<script defer src="/assets/js/telegram-live-se
       type="button" hidden disabled>取消下载</button>
   </div>
   ${offerLive ? '<p class="download-session-note" id="download-live-note" hidden>' + liveNote + '</p>' : ''}
-  ${autoLink && !adminReview ? '<p class="download-session-note"><button class="btn btn--sm" type="button" id="download-auto-copy">复制自动下载链接</button> <span id="download-auto-copy-status" role="status"></span> <a href="?autodownload=1" id="download-auto-link" hidden>打开或长按复制自动下载链接</a></p>' : ''}
-  <p class="download-session-note" id="download-session-note">下载期间请保持此网页打开。可在本页暂停、继续。取消、刷新或关闭此页后，需重新下载。</p>
+  ${autoLink && !adminReview && !simple ? '<p class="download-session-note"><button class="btn btn--sm" type="button" id="download-auto-copy">复制自动下载链接</button> <span id="download-auto-copy-status" role="status"></span> <a href="?autodownload=1" id="download-auto-link" hidden>打开或长按复制自动下载链接</a></p>' : ''}
+  <p class="download-session-note" id="download-session-note">${simple ? '下载期间请保持此网页打开，不要刷新。' : '下载期间请保持此网页打开。可在本页暂停、继续。取消、刷新或关闭此页后，需重新下载。'}</p>
   <noscript><p class="download-session-note">请启用 JavaScript 以分段下载此文件。</p></noscript>
 </main>
 </body>

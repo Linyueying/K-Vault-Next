@@ -1528,7 +1528,7 @@ test('only enabled Telegram landing pages advertise live downloads; a stale page
     const html = await page.text();
     assert.equal(liveControl.test(html), enabled);
     assert.equal(html.includes('/assets/js/telegram-live-session.js'), enabled);
-    assert.doesNotMatch(html, /transfer-center\.js|data-admin-review|local-share-only|id="download-auto-copy"|data-auto-start/);
+    assert.doesNotMatch(html, /transfer-center\.js|data-admin-review|local-share-only|id="download-auto-copy"|data-auto-start|data-auto-page/);
     const head = await request('HEAD', { live: true });
     assert.equal(head.status, enabled ? 200 : 409);
     if (enabled) {
@@ -1643,15 +1643,21 @@ test('wide Telegram links serve HTML only for browser navigation and retain the 
   const interactive = { ...navigation, 'User-Agent': via, 'Sec-Fetch-User': '?1' };
   for (const [query, headers, start] of [
     ['', interactive, false],
+    ['?dl=1', interactive, false],
     ['?autodownload=1', interactive, true],
     ['?autodownload=1', { ...navigation, 'User-Agent': via }, false],
     ['?autodownload=1', { ...interactive, 'Sec-Purpose': 'prefetch;prerender' }, false],
     ['?autodownload=1', { ...interactive, 'Sec-Fetch-Dest': 'iframe' }, false],
     ['?autodownload=1&unused=flag', interactive, false],
   ]) {
-    const html = await (await request(headers, 'GET', key, query)).text();
+    const page = await request(headers, 'GET', key, query);
+    assertDownloadNavigationCache(page);
+    const html = await page.text();
     assert.equal(html.includes('data-auto-start="true"'), start);
-    assert.equal(html.includes('id="download-auto-copy"'), !query.includes('unused'));
+    const explicit = query === '?autodownload=1';
+    assert.equal(html.includes('data-auto-page="true"'), explicit);
+    assert.equal(html.includes('id="download-progress"'), !explicit);
+    assert.equal(html.includes('id="download-auto-copy"'), query === '' || query === '?dl=1');
   }
   const firstError = await request({ Accept: '*/*' });
   const secondError = await request({ Accept: '*/*' });

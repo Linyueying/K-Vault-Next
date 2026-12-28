@@ -65,7 +65,18 @@ html[data-theme="dark"] .download-kicker { color: var(--primary-light); }
 .download-resume-icon, .download-card[data-state="paused"] .download-pause-icon { display: none; }
 .download-card[data-state="paused"] .download-resume-icon { display: inline; }
 .download-card .download-session-note { margin-top: var(--sp-3); color: var(--text-muted); font-size: var(--fs-xs); text-align: center; }
-.download-card:not([data-state="active"]):not([data-state="paused"]):not([data-state="saving"]) > #download-session-note { display: none; }
+.download-card:not([data-auto-page]):not([data-state="active"]):not([data-state="paused"]):not([data-state="saving"]) > #download-session-note { display: none; }
+.download-card[data-auto-page] {
+  width: min(100%, 28rem);
+}
+.download-simple-status {
+  display: grid; gap: var(--sp-2);
+  margin-top: var(--sp-4); color: var(--text-sub); font-size: var(--fs-sm);
+  text-align: center; overflow-wrap: anywhere;
+}
+.download-simple-status #download-status { font-weight: 600; }
+.download-card[data-auto-page] .download-actions { grid-template-columns: minmax(0, 1fr); margin-top: var(--sp-3); }
+.download-card[data-auto-page]:not(:is([data-state="preparing"],[data-state="connecting"],[data-state="active"],[data-state="saving"],[data-state="paused"])) > #download-session-note { display: none; }
 .download-feedback {
   display: flex; align-items: flex-start; gap: var(--sp-2);
   margin-top: var(--sp-3); padding: var(--sp-3);

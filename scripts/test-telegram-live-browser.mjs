@@ -313,28 +313,46 @@ async function runCase(chromium, vector, mode, t) {
 }
 
 test('ordinary automatic link: explicit public navigation saves once, without starting on the original landing or refresh',
-  { skip: !enabled || comparison, timeout: 30_000 }, async t => {
+  { skip: !enabled || comparison, timeout: 45_000 }, async t => {
     const { chromium } = await import(process.env.KVAULT_PLAYWRIGHT_MODULE || 'playwright-core');
     const env = { ...makeMigratedEnv(), TG_BOT_TOKEN: '12345:LOCAL_TEST' };
     t.after(() => env._db.close());
     const id = 'telegram:auto-link.bin', fileName = '链接验证.bin';
     const data = [Buffer.alloc(18 * MiB, 42), Buffer.alloc(37, 7)], big = 'telegram:picker.bin';
-    const expected = createHash('sha256').update(data[0]).update(data[1]).digest('hex');
+    const movie = 'telegram:auto-movie.mp4', movieName = '短片.mp4';
+    const movieSize = 81 * MiB + 15 * block.length;
+    const movieParts = Array.from({ length: 5 }, (_, i) => Buffer.alloc(Math.min(18 * MiB, movieSize - i * 18 * MiB), i + 93));
+    const hash = chunks => { const h = createHash('sha256'); for (const chunk of chunks) h.update(chunk); return h.digest('hex'); };
     await registerFileRecord(env, id, { storageType: 'telegram', telegramChunked: true, fileName,
       fileSize: 18 * MiB + 37, telegramChunks: data.map((part, i) => ({ i, size: part.length, fileId: 'auto-' + i })) });
+    await registerFileRecord(env, movie, { storageType: 'telegram', telegramChunked: true, fileName: movieName,
+      fileSize: movieSize, telegramChunks: movieParts.map((part, i) => ({ i, size: part.length, fileId: 'movie-' + i })) });
     // Metadata only: a picker needs a fresh gesture and must not fetch the large contents first.
     await registerFileRecord(env, big, { storageType: 'telegram', telegramChunked: true, fileName,
       fileSize: 270 * MiB, telegramChunks: Array.from({ length: 15 }, (_, i) => ({ i, size: 18 * MiB, fileId: 'picker-' + i })) });
-    const parts = [], errors = [], downloads = [];
+    const parts = [], errors = [], downloads = [], navigations = [];
+    const gate = Promise.withResolvers(), movieStarted = Promise.withResolvers();
+    t.after(gate.resolve);
     t.mock.method(globalThis, 'fetch', async input => {
       const url = new URL(input);
       if (url.pathname.endsWith('/getFile')) return Response.json({ ok: true, result: { file_path: url.searchParams.get('file_id') } });
-      const i = Number(url.pathname.split('auto-').pop()); parts.push(i);
-      return new Response(data[i], { headers: { 'Content-Length': data[i].length } });
+      const part = url.pathname.split('/').at(-1);
+      parts.push(part);
+      const i = Number(part.split('-').at(-1));
+      const selected = part.startsWith('movie-') ? movieParts[i] : data[i];
+      if (part.startsWith('movie-')) { movieStarted.resolve(); await gate.promise; }
+      assert.ok(selected, 'no unsolicited large-file data request');
+      return new Response(selected, { headers: { 'Content-Length': selected.length } });
     });
     const server = createServer(async (req, res) => {
       const url = new URL(req.url, 'http://127.0.0.1');
+      if (url.pathname === '/script-navigation') {
+        res.writeHead(200, { 'Content-Type': 'text/html' });
+        res.end('<!doctype html><script>location.replace("/file/' + encodeURIComponent(movie) + '?autodownload=1")</script>');
+        return;
+      }
       if (!url.pathname.startsWith('/file/')) return serveAsset(url.pathname, res);
+      if (req.headers['sec-fetch-dest'] === 'document') navigations.push([url.search, req.headers['sec-fetch-user']]);
       try {
         const response = await onRequest({ env, request: new Request(url, { method: req.method, headers: req.headers }),
           params: { path: decodeURIComponent(url.pathname.slice('/file/'.length)) } });
@@ -348,9 +366,13 @@ test('ordinary automatic link: explicit public navigation saves once, without st
     t.after(() => browser.close());
     const page = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true });
     page.on('download', d => downloads.push(d)); page.on('pageerror', e => errors.push(e.message));
-    const base = `http://127.0.0.1:${server.address().port}/file/${encodeURIComponent(id)}`;
+    const origin = `http://127.0.0.1:${server.address().port}`;
+    const base = origin + '/file/' + encodeURIComponent(id);
+    const explicitMovie = origin + '/file/' + encodeURIComponent(movie) + '?autodownload=1';
+    // The original page remains unchanged; it must not fetch any bytes on its own.
     await page.goto(base);
     assert.equal(await page.locator('#download-auto-copy').count(), 1);
+    assert.equal(await page.locator('#download-progress').count(), 1);
     assert.deepEqual(parts, []);
     // Force the ordinary clipboard-denied path, then really follow the resulting link.
     await page.evaluate(() => { window.KVault.copy = async url => { window.__copied = url; return false; }; });
@@ -360,21 +382,86 @@ test('ordinary automatic link: explicit public navigation saves once, without st
     const [download] = await Promise.all([page.waitForEvent('download'), page.locator('#download-auto-link').click()]);
     assert.equal(download.suggestedFilename(), fileName);
     assert.equal(await download.failure(), null);
-    assert.equal(await diskSha(await download.path()), expected);
-    assert.deepEqual(parts.toSorted(), [0, 1]);
+    assert.equal(await diskSha(await download.path()), hash(data));
+    assert.deepEqual(parts.toSorted(), ['auto-0', 'auto-1']);
     assert.equal(page.url(), base, 'consumed navigation intent cannot re-trigger on reload');
+    assert.equal(await page.locator('[data-auto-page="true"]').count(), 1);
+    assert.equal(await page.locator('#download-progress').count(), 0);
+    assert.equal(await page.locator('#download-auto-copy').count(), 0);
     assert.match(await page.locator('#download-session-note').textContent(), /保持.*网页打开/);
-    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
     await page.reload();
     assert.equal(await page.locator('[data-direct-download]').getAttribute('data-state'), 'idle');
-    assert.deepEqual(parts.toSorted(), [0, 1]);
+    assert.deepEqual(parts.toSorted(), ['auto-0', 'auto-1']);
+
+    // Navigating via script is not an explicit user gesture; no automatic transfer.
+    await page.goto(origin + '/script-navigation');
+    await page.waitForURL(explicitMovie);
+    await page.locator('[data-direct-download][data-state="idle"]').waitFor();
+    assert.deepEqual(navigations.at(-1), ['?autodownload=1', undefined]);
+    assert.match(await page.locator('#download-status').textContent(), /点击.*下载/);
+    assert.equal(await page.locator('#download-start').isEnabled(), true);
+    assert.equal(await page.locator('#download-progress').count(), 0);
+    assert.deepEqual(parts.toSorted(), ['auto-0', 'auto-1']);
+
+    // If a required script cannot load, the server-rendered page never looks like a stuck transfer.
+    for (const asset of ['direct-download.js', 'download-engine.js']) {
+      const blocked = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true });
+      await blocked.route('**/assets/js/' + asset, route => route.abort());
+      await blocked.goto(explicitMovie);
+      assert.equal(await blocked.locator('#download-progress').count(), 0);
+      assert.equal(await blocked.locator('#download-start').isVisible(), false);
+      assert.match(await blocked.locator('#download-status').textContent(), /普通下载页/);
+      assert.equal(await blocked.locator('#download-auto-manual').getAttribute('href'), '?');
+      assert.equal(await blocked.locator('#download-auto-manual').isVisible(), true);
+      assert.deepEqual(parts.toSorted(), ['auto-0', 'auto-1']);
+      // Retry the now-available assets via the visible ordinary-page fallback. This is navigation,
+      // not a download command, so even though the browser reports ?1 it must not fetch file bytes.
+      await blocked.unroute('**/assets/js/' + asset);
+      await blocked.locator('#download-auto-manual').click();
+      await blocked.waitForURL(url => url.pathname === new URL(explicitMovie).pathname && !url.search);
+      await blocked.locator('[data-direct-download][data-state="idle"]').waitFor();
+      assert.equal(await blocked.locator('[data-auto-page]').count(), 0);
+      assert.equal(await blocked.locator('#download-progress').count(), 1);
+      assert.equal(await blocked.locator('#download-auto-copy').isVisible(), true);
+      assert.equal(await blocked.locator('#download-start').isEnabled(), true);
+      assert.deepEqual(parts.toSorted(), ['auto-0', 'auto-1']);
+      await blocked.close();
+    }
+
+    // A direct foreground address navigation works without an extra button, also for the reported size.
+    const direct = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true,
+      userAgent: 'Mozilla/5.0 (Linux; Android 13; Pixel 6) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/153.0.0.0 Mobile Safari/537.36' });
+    direct.on('download', d => downloads.push(d)); direct.on('pageerror', e => errors.push(e.message));
+    const done = direct.waitForEvent('download');
+    await direct.goto(explicitMovie);
+    await deadline(movieStarted.promise, 6000, 'expected direct address navigation to start the ordinary engine');
+    assert.deepEqual(navigations.at(-1), ['?autodownload=1', '?1']);
+    assert.equal(await direct.locator('#file-name').textContent(), movieName);
+    assert.match(await direct.locator('.download-file').textContent(), /81\.9 MB[\s\S]*MP4/);
+    assert.equal(await direct.locator('#download-progress').count(), 0);
+    assert.equal(await direct.locator('#download-auto-copy').count(), 0);
+    assert.equal(await direct.locator('#download-start').isVisible(), false);
+    assert.equal(await direct.locator('#download-cancel').isEnabled(), true);
+    assert.equal(await direct.locator('#download-cancel').isVisible(), true);
+    assert.equal(await direct.locator('#download-pause').isVisible(), false);
+    assert.match(await direct.locator('#download-status').textContent(), /正在下载/);
+    assert.equal(await direct.locator('#download-session-note').isVisible(), true);
+    assert.equal(await direct.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
+    gate.resolve();
+    const saved = await done;
+    assert.equal(saved.suggestedFilename(), movieName);
+    assert.equal(await saved.failure(), null);
+    assert.equal(await diskSha(await saved.path()), hash(movieParts));
+    assert.equal(parts.filter(part => part.startsWith('movie-')).length, 5);
+    assert.equal(downloads.length, 2);
+    assert.match(await direct.locator('#download-status').textContent(), /已接收|已请求|下载列表/);
+
     await page.goto(base.replace(encodeURIComponent(id), encodeURIComponent(big)) + '?autodownload=1');
     assert.equal(await page.evaluate(() => typeof window.showSaveFilePicker), 'function');
     assert.equal(await page.locator('[data-direct-download]').getAttribute('data-auto-start'), 'true');
-    assert.match(await page.locator('#download-status').textContent(), /点击.*选择保存位置/);
+    assert.match(await page.locator('#download-status').textContent(), /选择保存位置/);
     assert.equal(await page.locator('#download-start').isEnabled(), true);
-    assert.deepEqual(parts.toSorted(), [0, 1], 'no large-file transfer before picker confirmation');
-    assert.equal(downloads.length, 1);
+    assert.equal(parts.length, 7, 'no large-file transfer before picker confirmation');
     assert.deepEqual(errors, []);
   });
 
