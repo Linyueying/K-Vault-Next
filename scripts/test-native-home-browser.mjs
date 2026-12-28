@@ -4330,3 +4330,47 @@ test('browser: long-pressing file or folder entries enters multi-select without 
     });
   }finally{await browser.close();}
 });
+
+test('browser: upload directory pagination keeps keyboard focus in the new folders',
+  {skip:!enabled,timeout:45_000},async t=>{
+  const browser=await createBrowser();
+  try {
+    for(const width of [390,1440])await t.test(String(width),async()=>{
+      const {page,ctx,errors}=await pageFixture(browser,{width});
+      try {
+        page.setDefaultTimeout(5000);
+        const name=i=>'示例目录 '+String(i).padStart(2,'0');
+        const folders=Array.from({length:83},(_,i)=>({path:name(i+1)}));
+        let directoryReads=0;const writes=[];
+        page.on('request',r=>{if(!['GET','HEAD'].includes(r.method()))writes.push(new URL(r.url()).pathname);});
+        await page.route('**/api/manage/folders*',r=>{directoryReads++;return r.fulfill({json:{folders}});});
+        await page.route('**/api/manage/upload/options',r=>r.fulfill({json:{options:[{id:'r2',label:'R2',maxBytes:1048576,directThreshold:65536,supportsChunkUpload:true}]}}));
+        await page.goto(origin+'/?view=transfers');
+        const opener=page.getByRole('button',{name:'选择上传目录，当前：根目录',exact:true});
+        await opener.waitFor();await opener.focus();await page.keyboard.press('Enter');
+        const dialog=page.getByRole('dialog',{name:'选择上传目录',exact:true});
+        const list=dialog.getByRole('group',{name:'选择目标目录'}), more=list.getByRole('button',{name:'显示更多目录',exact:true});
+        const rows=list.locator('.kv-command-item');
+        await more.waitFor();assert.equal(await rows.count(),40);
+        const admittedReads=directoryReads;
+        const focusText=()=>page.evaluate(()=>document.activeElement===document.body?'BODY':document.activeElement?.textContent?.trim()||document.activeElement?.tagName||'');
+        await more.focus();await page.keyboard.press('Enter');
+        await list.getByRole('button',{name:name(80),exact:true}).waitFor();
+        assert.equal(await rows.count(),80);
+        const afterFirst=await focusText();await page.keyboard.press('Tab');const afterTab=await focusText();
+        await more.focus();await page.keyboard.press('Enter');
+        await list.getByRole('button',{name:name(83),exact:true}).waitFor();
+        assert.equal(await rows.count(),83);assert.equal(await more.count(),0);
+        const afterLast=await focusText();
+        assert.deepEqual({afterFirst,afterTab,afterLast},{afterFirst:name(41),afterTab:name(42),afterLast:name(81)},'the whole new page remains reachable in forward keyboard order');
+        assert.equal(await dialog.locator('[aria-current=location]').innerText(),'根目录','showing folders never selects one');
+        await page.keyboard.press('Enter');
+        await dialog.locator('[aria-current=location]').getByText(name(81),{exact:true}).waitFor();
+        await dialog.getByRole('button',{name:'选择此目录',exact:true}).click();
+        await page.getByRole('button',{name:'选择上传目录，当前：'+name(81),exact:true}).waitFor();
+        assert.equal(await dialog.count(),0);assert.equal(directoryReads,admittedReads,'paging and selecting a destination are local');
+        assert.deepEqual(writes,[]);assert.deepEqual(errors,[]);
+      }finally{await ctx.close();}
+    });
+  }finally{await browser.close();}
+});
