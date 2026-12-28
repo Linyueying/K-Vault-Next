@@ -21,6 +21,7 @@ const files = new Map(Object.entries({
   'bad.json': '{ not JSON }',
   'data.csv': 'a,b,c\r\n"one, two","quoted ""value""","two\nlines"',
   'data.tsv': 'a\tb\n1\t2',
+  'multiline.csv': '类型,备注\r\n样本,"上行\n下行"\r\n对照,同一行',
   'big.txt': 'a'.repeat(expanded + 3),
   'long.csv': 'x'.repeat(initial + 3),
   'wide.csv': Array(263).fill(Array(41).fill('ok').join(',')).join('\n'),
@@ -200,6 +201,48 @@ test('Markdown preview preserves the starting number of ordinary ordered lists',
         { start: 1, items: ['新清单第一项', '新清单第二项'], marker: 'decimal' },
       ]);
       assert.deepEqual(await page.locator('article.markdown-page ul li').allTextContents(), ['普通无序项']);
+      assert.deepEqual(requests.map(r => [r.method,r.preview,r.range]),
+        [['HEAD','1',undefined],['GET',null,'bytes=0-'+(initial-1)]]);
+      assert.deepEqual(errors, []);
+    } finally { await page.close(); }
+  });
+});
+
+test('CSV preview visually preserves quoted cell line breaks', {
+  skip: !enabled && 'Set KVAULT_PREVIEW_BROWSER=1 or KVAULT_PLAYWRIGHT_MODULE to run Chromium',
+}, async t => {
+  const { chromium } = await import(process.env.KVAULT_PLAYWRIGHT_MODULE || 'playwright-core');
+  const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH,
+    args: ['--no-sandbox', '--disable-dev-shm-usage'] });
+  t.after(() => browser.close());
+  const { server, requests, origin } = await serveFixtures();
+  t.after(() => { server.closeAllConnections(); return new Promise(resolve => server.close(resolve)); });
+  for (const width of [390, 1280]) await t.test(String(width), async () => {
+    const page = await browser.newPage({ viewport: { width, height: 800 } });
+    const errors = [];
+    try {
+      page.on('pageerror', error => errors.push(error.message));
+      await page.route('**/*', route => {
+        if (new URL(route.request().url()).origin === origin) return route.continue();
+        errors.push('non-local request'); return route.abort();
+      });
+      requests.length = 0;
+      await page.goto(origin + '/preview.html?file=multiline.csv');
+      const table = page.locator('table.table-preview');
+      await table.waitFor();
+      assert.deepEqual(await table.locator('tbody td').allTextContents(), ['样本','上行\n下行','对照','同一行']);
+      const geometry = await table.evaluate(el => {
+        const top = (cell,offset) => {
+          const range = document.createRange();
+          range.setStart(cell.firstChild,offset); range.setEnd(cell.firstChild,offset+1);
+          return range.getBoundingClientRect().top;
+        };
+        const data = el.querySelectorAll('tbody td');
+        return { break: top(data[1],3)-top(data[1],0), control: top(data[3],2)-top(data[3],0) };
+      });
+      assert.ok(geometry.break > 1, 'an explicit quoted line break must be visible, got delta '+geometry.break);
+      assert.ok(Math.abs(geometry.control)<1, 'ordinary short cells must stay on one line');
+      assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
       assert.deepEqual(requests.map(r => [r.method,r.preview,r.range]),
         [['HEAD','1',undefined],['GET',null,'bytes=0-'+(initial-1)]]);
       assert.deepEqual(errors, []);
