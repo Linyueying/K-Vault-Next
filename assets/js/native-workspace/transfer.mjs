@@ -480,6 +480,22 @@ function transferSurface(inline){
       folderDest.value=p;folderFilter.value='';folderLimit.value=40;
       nextTick(()=>folderDialog.value?.querySelector('[aria-current="location"]')?.focus({preventScroll:true}));
     }
+    function showMoreFolders(){
+      const start=folderLimit.value, el=folderDialog.value;
+      const more=el?.querySelector('.nf-folder-list > .btn--block');
+      const focused=more&&document.activeElement===more;
+      const here=folderDest.value, filter=folderFilter.value;
+      folderLimit.value+=40;
+      if(!focused)return;
+      // New folders precede the More button; its final removal also loses focus.
+      // Hand keyboard focus to the first new folder only in this same view.
+      nextTick(()=>{
+        if(!folderOpen.value||!mayPickFolder()||folderDialog.value!==el||!el.open||
+            folderDest.value!==here||folderFilter.value!==filter||folderLimit.value!==start+40||
+            (document.activeElement!==more&&(more.isConnected||document.activeElement!==document.body)))return;
+        el.querySelectorAll('.nf-folder-list > .kv-command-item')[start]?.focus();
+      });
+    }
     function confirmFolder(){
       if(!mayPickFolder()||!hasFolder(folderDest.value))return;
       if(tx.setDestination(folderDest.value))closeFolderPicker(true);
@@ -499,7 +515,7 @@ function transferSurface(inline){
           here,term:folderFilter.value,limit:folderLimit.value,matches,hint,
           confirmLabel:'选择此目录',confirmDisabled:!hasFolder(here),
           onEnter:enterFolder,onFilter:v=>{folderFilter.value=v;folderLimit.value=40;},
-          onMore:()=>{folderLimit.value+=40;},onReload:loadFolders,
+          onMore:showMoreFolders,onReload:loadFolders,
           onCancel:()=>closeFolderPicker(true),onConfirm:confirmFolder
         }))
       ]);
