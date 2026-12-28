@@ -17,6 +17,7 @@ const files = new Map(Object.entries({
   'whitespace.txt': ' \n\t',
   'notes.md': '# 笔记\r\n\r\n> `code` & <sample>\n\n- 第一项\n- 第二项\n\n```\n<tag>\n```',
   'numbered.md': '5. 第一段续题\n6. 第二段续题\n\n1. 新清单第一项\n2. 新清单第二项\n\n- 普通无序项',
+  'mixed-lists.md': '- 材料一\n- 材料二\n5. 步骤五\n6. 步骤六\n- 备注一\n- 备注二\n\n1. 新流程\n2. 新流程续\n- 结束',
   'data.jsonc': '{\n// fixture\n"note": "<sample>",\n}',
   'bad.json': '{ not JSON }',
   'data.csv': 'a,b,c\r\n"one, two","quoted ""value""","two\nlines"',
@@ -204,6 +205,46 @@ test('Markdown preview preserves the starting number of ordinary ordered lists',
       assert.deepEqual(await page.locator('article.markdown-page ul li').allTextContents(), ['普通无序项']);
       assert.deepEqual(requests.map(r => [r.method,r.preview,r.range]),
         [['HEAD','1',undefined],['GET',null,'bytes=0-'+(initial-1)]]);
+      assert.deepEqual(errors, []);
+    } finally { await page.close(); }
+  });
+});
+
+test('Markdown preview starts a new list when ordinary bullet type changes', {
+  skip: !enabled && 'Set KVAULT_PREVIEW_BROWSER=1 or KVAULT_PLAYWRIGHT_MODULE to run Chromium',
+}, async t => {
+  const { chromium } = await import(process.env.KVAULT_PLAYWRIGHT_MODULE || 'playwright-core');
+  const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH,
+    args: ['--no-sandbox', '--disable-dev-shm-usage'] });
+  t.after(() => browser.close());
+  const { server, requests, origin } = await serveFixtures();
+  t.after(() => { server.closeAllConnections(); return new Promise(resolve => server.close(resolve)); });
+  for (const width of [390, 1280]) await t.test(String(width), async () => {
+    const page = await browser.newPage({ viewport: { width, height: 800 } });
+    const errors = [];
+    try {
+      page.on('pageerror', error => errors.push(error.message));
+      await page.route('**/*', route => {
+        if (new URL(route.request().url()).origin === origin) return route.continue();
+        errors.push('non-local request'); return route.abort();
+      });
+      requests.length = 0;
+      await page.goto(origin + '/preview.html?file=mixed-lists.md');
+      const lists = page.locator('article.markdown-page > :is(ul,ol)');
+      await lists.first().waitFor();
+      assert.deepEqual(await lists.evaluateAll(els => els.map(el => ({
+        tag: el.tagName, start: el.tagName === 'OL' ? el.start : null,
+        items: Array.from(el.children, li => li.textContent),
+        marker: getComputedStyle(el.firstElementChild).listStyleType,
+      }))), [
+        { tag: 'UL', start: null, items: ['材料一', '材料二'], marker: 'disc' },
+        { tag: 'OL', start: 5, items: ['步骤五', '步骤六'], marker: 'decimal' },
+        { tag: 'UL', start: null, items: ['备注一', '备注二'], marker: 'disc' },
+        { tag: 'OL', start: 1, items: ['新流程', '新流程续'], marker: 'decimal' },
+        { tag: 'UL', start: null, items: ['结束'], marker: 'disc' },
+      ]);
+      assert.deepEqual(requests.map(r => [r.method, r.preview, r.range]),
+        [['HEAD', '1', undefined], ['GET', null, 'bytes=0-' + (initial - 1)]]);
       assert.deepEqual(errors, []);
     } finally { await page.close(); }
   });
