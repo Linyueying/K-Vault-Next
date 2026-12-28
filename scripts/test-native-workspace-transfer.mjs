@@ -1228,3 +1228,46 @@ test('browser: ordinary upload queue actions describe their own file at 390px',{
   assert.deepEqual(await page.evaluate(()=>fixture.actions),[]);
   assert.deepEqual(unexpected,[]);assert.deepEqual(errors,[]);
 });
+
+test('browser: large ordinary transfer lists page independently without rendering unrelated rows',{
+  skip:!process.env.KVAULT_FIRST_PAINT_BROWSER,timeout:45_000,
+},async t=>{
+  const {chromium}=await import(process.env.KVAULT_PLAYWRIGHT_MODULE||'playwright-core');
+  const browser=await chromium.launch({executablePath:process.env.CHROME_PATH,args:['--no-sandbox','--disable-dev-shm-usage']});
+  t.after(()=>browser.close());
+  const page=await browser.newPage({viewport:{width:390,height:844},hasTouch:true,reducedMotion:'reduce'}),errors=[],unexpected=[];
+  page.on('pageerror',e=>errors.push(e.message));
+  const origin='http://127.0.0.1:49232';
+  const files=new Set(['/assets/vendor/vue.global.prod.min.js','/assets/js/transfer-records.js','/assets/js/upload-engine.js','/assets/js/index-url-transfer.js',
+    ...['transfer','transfer-state','transfer-url','transfer-observers','transfer-entry','transfer-history','panel-motion','file-dialog','files2-controller'].map(x=>'/assets/js/native-workspace/'+x+'.mjs')]);
+  const html=`<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"></head><body><div id="app"></div><script src="/assets/vendor/vue.global.prod.min.js"></script><script type="module">
+    import {TransferView} from '/assets/js/native-workspace/transfer.mjs';
+    const tasks=Array.from({length:500},(_,i)=>({id:'queued-'+i,kind:'file',name:'普通文件'+i+'.txt',status:i===0?'running':'queued',path:'目录A',storage:'R2',total:4,bytes:0,detail:'等待传输',pauseable:true,retryable:false,cooldownUntil:0,driver:null}));
+    const observed=Array.from({length:180},(_,i)=>({id:'observed-'+i,kind:'upload',name:'原任务'+i+'.txt',status:i===179?'running':'done',local:false,total:4,bytes:4,progress:100}));
+    const s=Vue.reactive({open:true,tab:'queue',tasks,observed,nodes:[],selected:'',entry:null,path:'',message:'',loading:false});
+    const actions=[],tx={state:s,count:500,bindSection(){},activateSection(){},bindPicker(){},clearableIds(){return [];},pause(r){actions.push(r.id);},cancel(r){actions.push(r.id);},selectSurfaceTab(tab){s.tab=tab;}};
+    const workspace={transfers:tx,route:{section:'transfers'},auth:{status:'admin',epoch:1}};
+    const app=Vue.createApp(TransferView,{workspace});app.directive('product-choice',{});app.mount('#app');window.fixture={s,actions};
+  </script></body></html>`;
+  await page.route('**/*',route=>{
+    const u=new URL(route.request().url());
+    if(u.origin===origin&&u.pathname==='/'&&route.request().method()==='GET')return route.fulfill({contentType:'text/html',body:html});
+    if(u.origin===origin&&files.has(u.pathname)&&route.request().method()==='GET')return route.fulfill({contentType:'text/javascript',body:fs.readFileSync(new URL('..'+u.pathname,import.meta.url),'utf8')});
+    unexpected.push(u.href);return route.abort();
+  });
+  const queue=page.getByRole('list',{name:'本次传输'}), other=page.locator('ol[aria-label="下载与其他传输"]');
+  const moreQueue=page.getByRole('button',{name:'显示更多',exact:true}),moreOther=page.getByRole('button',{name:'显示更多任务',exact:true});
+  const counts=()=>page.evaluate(()=>[document.querySelectorAll('ol[aria-label="本次传输"] > li').length,document.querySelectorAll('ol[aria-label="下载与其他传输"] > li').length]);
+  const firstNames=()=>page.evaluate(()=>['本次传输','下载与其他传输'].map(label=>[...document.querySelectorAll('ol[aria-label="'+label+'"] > li .kv-transfer-card__name')].slice(0,2).map(el=>el.textContent)));
+  await page.goto(origin);await queue.waitFor();
+  const actual=[await counts()];
+  await moreQueue.click();await queue.locator('li').nth(119).waitFor();actual.push(await counts());
+  await page.locator('details').filter({has:other}).locator('summary').click();
+  await moreOther.click();await other.locator('li').nth(119).waitFor();actual.push(await counts());
+  await moreQueue.click();await queue.locator('li').nth(179).waitFor();actual.push(await counts());
+  assert.deepEqual(actual,[[60,60],[120,60],[120,120],[180,120]],'each button only renders its own next page');
+  assert.deepEqual(await firstNames(),[['普通文件0.txt','普通文件499.txt'],['原任务179.txt','原任务0.txt']],'live rows and original ordering are retained');
+  await page.evaluate(async()=>{fixture.s.open=false;await Vue.nextTick();fixture.s.open=true;await Vue.nextTick();});
+  await queue.waitFor();assert.deepEqual(await counts(),[60,60],'reopening retains the original two page-size bounds');
+  assert.deepEqual(await page.evaluate(()=>fixture.actions),[]);assert.deepEqual(unexpected,[]);assert.deepEqual(errors,[]);
+});

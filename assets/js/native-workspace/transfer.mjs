@@ -214,7 +214,7 @@ function transferSurface(inline){
       watchTabs(watch,tabTrack,selection);
     }
     const pageSize=60;
-    const dialog=ref(null), picker=ref(null), tabFirst=ref(null), limit=ref(pageSize);
+    const dialog=ref(null), picker=ref(null), tabFirst=ref(null), limit=ref(pageSize), observedLimit=ref(pageSize);
     const batch=ref(null),dragging=ref(false);
     const queueTitle=ref(null),clearButton=ref(null),keepButton=ref(null),clearNotice=ref('');
     const clearable=computed(()=>tx.clearableIds());
@@ -222,13 +222,14 @@ function transferSurface(inline){
     const node=computed(()=>s.nodes.find(n=>n.id===s.selected));
     // A large file pick queues its oldest items first. Keep those live rows in
     // the first page without reordering on progress or changing scheduler order.
-    function pageRows(rows){
+    /** @param {number} visibleLimit */
+    function pageRows(rows,visibleLimit){
       if(rows.length<=pageSize)return rows;
       const live=[],rest=[];
       for(const r of rows)(r.status==='running'||r.status==='cancelling'?live:rest).push(r);
-      return live.concat(rest).slice(0,limit.value);
+      return live.concat(rest).slice(0,visibleLimit);
     }
-    const items=computed(()=>pageRows(s.tasks.slice().reverse()));
+    const items=computed(()=>pageRows(s.tasks.slice().reverse(),limit.value));
     const taskList=ref(null);
     watch(items,(next,previous)=>{
       if(!taskList.value||ws.auth.checking||ws.auth.covered||ws.route.section!=='transfers'||
@@ -246,7 +247,7 @@ function transferSurface(inline){
       const nameId=r.kind==='file' ? 'ntx-queue-name-'+r.id : undefined;
       return {r,card,badge,meta,foot,nameId};
     }));
-    const observed=computed(()=>pageRows(s.observed).map(r=>{
+    const observed=computed(()=>pageRows(s.observed,observedLimit.value).map(r=>{
       const active=r.kind==='download' && (r.status==='running' || r.status==='paused');
       const amount=active && r.bytes!=null ? '已下载 '+downloadBytes(r.bytes)+(r.total>0?' / '+downloadBytes(r.total):'') : '';
       // At 2 GiB a single whole percentage can hide over 20 MiB. Use the
@@ -314,7 +315,7 @@ function transferSurface(inline){
     watch(()=>s.open,async open=>{
       if(clock){clearInterval(clock);clock=null;}
       if(open){
-        limit.value=pageSize;cooldownNow.value=Date.now();
+        limit.value=pageSize;observedLimit.value=pageSize;cooldownNow.value=Date.now();
         clock=setInterval(()=>{cooldownNow.value=Date.now();},1000);
       }
       // Inline has no top-layer element; never steal focus from an Android
@@ -528,7 +529,7 @@ function transferSurface(inline){
     },{flush:'sync'});
     onBeforeUnmount(()=>closeFolderPicker(false));
 
-    const bindings={tx,s,ws,inline,tabTrack,isAdmin,node,cards,taskList,observed,urlActions,dragging,drag,leave,dropClick,invalid,icon,family,tone,batch,bulk,doBatch,pasteUrls,exclusive,chooseOriginal,chooseFolder,tabFirst,phases,bytes,mayPause,mayRetry,copy,limit,pageSize,
+    const bindings={tx,s,ws,inline,tabTrack,isAdmin,node,cards,taskList,observed,urlActions,dragging,drag,leave,dropClick,invalid,icon,family,tone,batch,bulk,doBatch,pasteUrls,exclusive,chooseOriginal,chooseFolder,tabFirst,phases,bytes,mayPause,mayRetry,copy,limit,observedLimit,pageSize,
       queueTitle,clearButton,keepButton,clearable,clearing,clearNotice,reviewClear,closeClear,openFolderPicker,renderFolderDialog,tab:name=>tx.selectSurfaceTab(name)};
     return {bindings,tx,s,dialog,picker,picked};
   },
@@ -685,7 +686,7 @@ function transferContent(inline){
                 <p v-else-if="r.kind==='download' && r.local && r.detail" class="kv-transfer-card__detail">{{r.detail}}</p>
                 <div v-if="r.local && (r.canPause || r.canResume || r.canRetry || r.canCancel)" class="ntx-row-actions"><template v-for="([a,k,n]) in [['pause','canPause','暂停'],['resume','canResume','继续'],['retry','canRetry','重试'],['cancel','canCancel','取消']]">
                   <button class="btn btn--ghost btn--sm" v-if="r[k]" type="button" @click="tx.observedAction(r,a)">{{n}}</button></template></div></div>
-              </li></ol><button class="btn btn--sm" v-if="s.observed.length>limit" type="button" @click="limit+=pageSize">显示更多任务</button>
+              </li></ol><button class="btn btn--sm" v-if="s.observed.length>observedLimit" type="button" @click="observedLimit+=pageSize">显示更多任务</button>
             </details>
           </template>
           <div v-else-if="s.tab==='url'" class="ntx-actions ntx-url-actions"><button class="btn btn--sm" type="button" @click="pasteUrls">粘贴链接</button><button class="btn btn--sm" type="button" :disabled="s.probing || !s.urlText.trim()" @click="tx.probe()">{{s.probing?'预检中…':'预检链接'}}</button>
