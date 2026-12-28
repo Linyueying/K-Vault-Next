@@ -152,6 +152,8 @@ html[data-theme=dark] .ntx .ntx-card__action { color:var(--primary-light) }
   background:transparent; color:var(--text-main); font-size:var(--fs-md)
 }
 .ntx-history-search input[type=search]::placeholder { color:var(--text-muted); opacity:1 }
+/* Keep the product clear button as the only visible pointer action; retain search input semantics. */
+.ntx-history-search input[type=search]::-webkit-search-cancel-button { display:none }
 .ntx-history-search input[type=search]:focus-visible { outline:none }
 .ntx-history-search__clear {
   display:inline-grid; place-items:center; flex:none; width:28px; height:28px; padding:0;
