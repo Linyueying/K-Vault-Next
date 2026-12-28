@@ -144,7 +144,7 @@ export function promoAddress(session, here, origin) {
 
 /** One store for all views. Admission is from the scoped server response only. A fresh
  * epoch aborts pending private reads and drops every previously mounted private view.
- * @param {{reactive: Function}} vue @param {Window & {KVault?:{showToast?:(text:string,tone:string,opts?:{dialog:HTMLDialogElement})=>boolean|void,clearToasts?:()=>void},KVaultTransferCenter?:any,KVaultConsistency?:{forgetGlobalCheckpoint?:()=>void}}} win */
+ * @param {{reactive: Function}} vue @param {Window & {KVault?:{showToast?:(text:string,tone:string,opts?:{action?:()=>void,actionLabel?:string,duration?:number,dialog?:HTMLDialogElement,onProgressReady?:(controls:{update:(message:string)=>void,dismiss:()=>void})=>void})=>boolean|void,clearToasts?:()=>void},KVaultTransferCenter?:any,KVaultConsistency?:{forgetGlobalCheckpoint?:()=>void}}} win */
 export function createWorkspace(vue, win) {
   const initial = readWorkspaceRoute(win.location.href);
   const remembered = {home:nativeRoute('home'),files:nativeRoute('files'),shares:nativeRoute('shares'),transfers:nativeRoute('transfers'),settings:nativeRoute('settings')};
@@ -182,7 +182,7 @@ export function createWorkspace(vue, win) {
   /** Short, non-sensitive feedback uses the existing polite capsule stack.
    * Return text only for an inline fallback, never announce a result twice.
    * @param {string} text @param {'success'|'info'|'warn'|'error'} [tone]
-   * @param {{duration?:number,onProgressReady?:(controls:{update:(message:string)=>void,dismiss:()=>void})=>void}} [opts]
+   * @param {{action?:()=>void,actionLabel?:string,duration?:number,onProgressReady?:(controls:{update:(message:string)=>void,dismiss:()=>void})=>void}} [opts]
    * @returns {string} */
   function feedback(text,tone='success',opts=undefined) {
     if (!admission || inactive || auth.checking || auth.covered) return '';

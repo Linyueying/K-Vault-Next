@@ -71,8 +71,7 @@ export function useFileOrganizer(ws,ctx){
   const {h,ref,shallowRef,shallowReactive,watch,nextTick,onBeforeUnmount}=Vue;
   const a=shallowReactive(actionsState()),op=shallowRef(null),panel=ref(false),field=ref(''),dest=ref(null),filter=ref(''),limit=ref(40);
   const error=ref(''),reviewed=ref(false),dialog=ref(null),input=ref(null),head=ref(null);
-  const draftSet=shallowRef(null),report=shallowRef(null),setBusy=ref(false),setNeedsReview=ref(false);
-  const finished=ref(false);
+  const report=shallowRef(null),setBusy=ref(false),setNeedsReview=ref(false);
   let opener=null,stamp=0,dirty=false,setJob=null,owner=0;
   const admitted=()=>ws.route.section==='files'&&ws.route.tool!=='trash'&&ws.auth.status==='admin'&&!ws.auth.covered&&!ws.auth.checking;
   const validSelection=i=>i?.kind==='file'?ctx.mayFile(i.row):i?.kind==='folder'&&Boolean(i.path)&&ctx.ready()&&ctx.has(i.path);
@@ -80,7 +79,6 @@ export function useFileOrganizer(ws,ctx){
   const setOps={valid:validSelection,has:ctx.has,command:(i,d)=>organizerCommand(i.kind==='file'?{kind:'move-file',row:i.row}:{kind:'move-folder',path:i.path},d,ctx.has)};
   const writes=createFileActions(ws,a,location.origin,async(cmd,res)=>{
     dirty=true;if(!admitted())return;
-    if(panel.value)finished.value=true;
     if(res.source&&under(ws.route.path,res.source)){
       const p=res.target+ws.route.path.slice(res.source.length);
       ws.navigate('files',{path:p,category:'',q:'',scope:'folder'},{replace:true});
@@ -88,14 +86,18 @@ export function useFileOrganizer(ws,ctx){
     }
     if(admitted()){dirty=false;await ctx.refresh();}
   });
-  function close(focus=true){
-    stamp++;finished.value=false;if(setJob)setJob.stop=true;draftSet.value=null;panel.value=false;op.value=null;field.value=filter.value=error.value='';dest.value=null;reviewed.value=false;writes.hide();
+  function hideDialog(focus=true){
+    stamp++;panel.value=false;op.value=null;field.value=filter.value=error.value='';dest.value=null;reviewed.value=false;
     const el=dialog.value;if(el?.open)el.close();const back=opener;opener=null;
-    if(focus)nextTick(()=>{if(admitted()&&back?.isConnected)back.focus({preventScroll:true});});
+    if(focus)nextTick(()=>{if(admitted()&&back?.isConnected&&!back.closest('[inert]'))back.focus({preventScroll:true});});
   }
-  const forgetSet=()=>{owner++;if(setJob)setJob.stop=true;setJob=null;report.value=null;draftSet.value=null;setBusy.value=setNeedsReview.value=false;};
+  function close(focus=true){
+    if(setJob)setJob.stop=true;hideDialog(focus);writes.hide();
+  }
+  const forgetSet=()=>{owner++;if(setJob)setJob.stop=true;setJob=null;report.value=null;setBusy.value=setNeedsReview.value=false;};
   watch(()=>[ws.auth.status,ws.auth.epoch],()=>{close(false);writes.invalidate();forgetSet();dirty=false;},{flush:'sync'});
   watch(()=>[ws.route.section,ws.route.path,ws.route.category,ws.route.q,ws.route.scope,ws.route.storage,ws.route.tool,ws.auth.checking,ws.auth.covered],()=>{
+    if(setJob)setJob.stop=true;
     if(panel.value)close(false);if(dirty&&admitted()){dirty=false;void ctx.refresh();}
   },{flush:'sync'});
   onBeforeUnmount(()=>{close(false);writes.invalidate();forgetSet();});
@@ -122,17 +124,35 @@ export function useFileOrganizer(ws,ctx){
     // A shallow copy freezes the selection membership. The index rows are rechecked again at review and dispatch.
     return open({kind:'move-set',items:items.slice()},event);
   }
-  async function confirmSet(){
-    const plan=draftSet.value;if(!plan||setBusy.value||setNeedsReview.value||!admitted()||!plan.items.every(i=>i.check())){
-      error.value='所选项目已变化，未提交。';draftSet.value=null;return;
+  async function confirmSet(plan){
+    if(!plan||setBusy.value||setNeedsReview.value||!admitted()||!plan.items.every(i=>i.check())){
+      if(admitted())ws.feedback?.('所选项目已变化，未提交。','error');
+      return;
     }
-    draftSet.value=null;setBusy.value=true;const job=setJob={stop:false},generation=owner;
+    setBusy.value=true;const job=setJob={stop:false},generation=owner;
     const current=()=>owner===generation&&setJob===job;
+    let progress=null,progressTried=false;
+    const note=text=>{
+      if(progress){progress.update(text);return;}
+      if(progressTried)return;
+      progressTried=true;
+      ws.feedback?.(text,'info',{duration:300000,onProgressReady:c=>{progress=c;}});
+    };
+    const endProgress=()=>{progress?.dismiss();progress=null;};
     try{
+      note('正在移动所选项目…');
       const states=await runOrganizerMove(plan,{active:()=>current()&&!job.stop&&admitted(),fetch:(url,init)=>ws.verifiedFetch(url,init),
-        observe:marks=>{if(current())report.value={dest:plan.dest,names:plan.items.map(i=>i.label),states:marks,covered:plan.covered};}});
+        observe:marks=>{
+          if(!current())return;
+          report.value={dest:plan.dest,names:plan.items.map(i=>i.label),states:marks,covered:plan.covered};
+          const moved=marks.filter(x=>x==='已确认').length;
+          if(moved)note('正在移动… 已确认 '+moved+' 项。');
+        }});
+      endProgress();
       if(!current())return;
-      if(admitted()&&!job.stop&&states.every(x=>x==='已确认'||x==='已在目标，不移动')){
+      const allDone=!job.stop&&states.every(x=>x==='已确认'||x==='已在目标，不移动');
+      if(allDone)report.value=null;
+      if(admitted()&&allDone){
         const moved=states.filter(x=>x==='已确认').length;
         if(moved)ws.feedback?.('已移动 '+moved+' 项。');
         else ws.feedback?.('所选项目已在目标目录，未移动。','info');
@@ -147,7 +167,7 @@ export function useFileOrganizer(ws,ctx){
         dirty=true;
         if(admitted()){dirty=false;await ctx.refresh();}
       }
-    }finally{if(current()){setBusy.value=false;setJob=null;}}
+    }finally{endProgress();if(current()){setBusy.value=false;setJob=null;}}
   }
   function drawSetResult(r){
     const marks=r.states;
@@ -156,14 +176,19 @@ export function useFileOrganizer(ws,ctx){
       h('ul',{class:'nf3-rows'},r.names.map((n,i)=>h('li',{key:i},n+' · '+marks[i]))),
       setBusy.value&&btn('停止后续项目',()=>{if(setJob)setJob.stop=true;})]);
   }
+  function confirmWrite(){
+    if(!a.confirmation)return;
+    hideDialog();
+    void writes.confirm();
+  }
   function stage(){
     const cfg=op.value;if(!cfg)return;if(!writable(cfg)){error.value='目标已变化，未提交。请重新读取并选择。';return;}error.value='';
     try{
       const value=cfg.kind.startsWith('move-')?dest.value:field.value;
-      // Moves execute immediately once the destination is chosen; the result
-      // (success or failure) is reported by the top capsule. Rename/create
-      // keep their confirmation step.
-      if(cfg.kind==='move-set'){draftSet.value=planOrganizerMove(cfg.items,value,setOps);void confirmSet();return;}
+      // Moves dismiss the dialog and execute immediately once the destination is
+      // chosen; the result surfaces only in the top capsule. Rename/create keep
+      // their confirmation step and dismiss upon confirmation.
+      if(cfg.kind==='move-set'){const plan=planOrganizerMove(cfg.items,value,setOps);hideDialog();void confirmSet(plan);return;}
       const command=organizerCommand(cfg,value,ctx.has);
       const valid=()=>{
         if(!writable(cfg))return false;
@@ -173,7 +198,7 @@ export function useFileOrganizer(ws,ctx){
         }catch{return false;}
       };
       if(!writes.stage(command,valid)){error.value='无法提交，请先核对上次操作。';return;}
-      if(cfg.kind.startsWith('move-'))void writes.confirm();
+      if(cfg.kind.startsWith('move-')){hideDialog();void writes.confirm();}
       else {
         // The editor and its focused control are replaced by the review. Focus the
         // existing heading, not the write button, so keyboard focus stays in the dialog.
@@ -200,7 +225,7 @@ export function useFileOrganizer(ws,ctx){
       h('svg',{class:'nf-glyph',viewBox:'0 0 24 24','aria-hidden':'true',fill:'none',stroke:'currentColor','stroke-width':1.75,'stroke-linecap':'round'},
         [h('path',{d:'M12 10v6M9 13h6M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z'})]),
       h('span',['新建',h('span',{class:'nf-folder-label'},'文件夹')])
-    ],e=>folder(p,e,'create'),{class:inMenu?undefined:'nf-new-folder','aria-label':titles.create,title:titles.create}),(a.needsReview||setNeedsReview.value||report.value)&&btn('核对上次整理',e=>open(null,e))];
+    ],e=>folder(p,e,'create'),{class:inMenu?undefined:'nf-new-folder','aria-label':titles.create,title:titles.create}),(a.needsReview||setNeedsReview.value||(!setBusy.value&&report.value))&&btn('核对上次整理',e=>open(null,e))];
   }
   const cancel=()=>close();
   function folderPicker(cfg){
@@ -264,7 +289,7 @@ export function useFileOrganizer(ws,ctx){
   function render(){
     if(!panel.value||!admitted())return null;
     const cfg=op.value,k=cfg?.kind,move=k?.startsWith('move-'),confirm=a.confirmation;
-    const editing=cfg&&!finished.value&&!confirm&&!draftSet.value&&!report.value&&!a.busy&&!a.feedback&&!a.needsReview&&!setNeedsReview.value;
+    const editing=cfg&&!confirm&&!report.value&&!a.busy&&!a.feedback&&!a.needsReview&&!setNeedsReview.value;
     const meta=cfg?.row?.metadata;
     const source=meta?join(meta.folderPath,meta.fileName):k==='move-set'?'已选择 '+cfg.items.length+' 项':
       k==='create'?'父目录：'+label(cfg.path):cfg?.path;
@@ -280,7 +305,7 @@ export function useFileOrganizer(ws,ctx){
         reviewed.value&&btn('我已核对，不自动重试',()=>{setNeedsReview.value=false;report.value=null;close();writes.reviewed();})]):
       report.value?null:confirm?h('div',{class:'nf3-confirm'},[
         msg(confirm.warning),
-        dialogActions(returnToEditor,btn(k==='create'?'确认新建':'确认重命名',writes.confirm,{class:'btn btn--primary'}),'返回修改')
+        dialogActions(returnToEditor,btn(k==='create'?'确认新建':'确认重命名',confirmWrite,{class:'btn btn--primary'}),'返回修改')
       ]):editing?editor(cfg,move):null
     ]);
   }

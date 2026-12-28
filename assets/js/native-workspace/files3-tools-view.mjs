@@ -40,7 +40,7 @@ export function useNativeFileTools(ws,files,owner='files'){
   const filtered=Vue.computed(()=>appearance?appearance.filterRows(rs.rows,rs.kind):rs.rows);
   const panel=ref(''),editor=shallowRef(null),form=ref({}),error=ref(''),dialog=ref(null),heading=ref(null),locators=ref(null),limit=ref(30),checked=ref(false),reloaded=ref(false);
   let ticket=0,locatorSeq=0,focusBack=null,routeOpened=false;
-  const compose=ref(false),qr=shallowRef(null),receiptEdge=ref('');
+  const compose=ref(false),qr=shallowRef(null);
   let stagedFile=null;
   // Any new read, different receipt, write or uncertain result invalidates the previously rendered code.
   watch(()=>[rs.rows,as.secret,as.link,as.busy,as.needsReview],()=>{qr.value=null;},{flush:'sync'});
@@ -51,15 +51,28 @@ export function useNativeFileTools(ws,files,owner='files'){
     if(!active())return;files.committed(command,result);
     if(panel.value&&embedded(panel.value))await refreshPanel();
     if (active() && !result.pending && (command.kind==='restore'||command.kind==='resume'||command.kind==='trash-folder')) await files.refresh();
-  },owner,fence);
-  const wipe=()=>{stagedFile=null;receiptEdge.value='';qr.value=null;locatorSeq++;editor.value=null;form.value={};error.value='';checked.value=false;locators.value=null;};
-  function close(){const single=receiptEdge.value,rev=++ticket;compose.value=false;reader.close();writes.hide();wipe();panel.value='';reloaded.value=false;
+  },owner,fence,(command,result)=>{
+    if(inline||bin())return undefined;
+    if(result.undo){
+      const u=result.undo;
+      return {actionLabel:'撤销',action:()=>{if(as.undo===u&&active())openRestore(u);}};
+    }
+    if(result.pending){
+      return {actionLabel:'查看回收站',action:()=>{if(active())visit('trash');}};
+    }
+    return undefined;
+  });
+  const wipe=()=>{stagedFile=null;qr.value=null;locatorSeq++;editor.value=null;form.value={};error.value='';checked.value=false;locators.value=null;};
+  function closeDialogOnly(preferSelection=false){
+    const rev=++ticket;compose.value=false;reader.close();wipe();panel.value='';reloaded.value=false;
     const el=dialog.value;if(el?.open)el.close();const target=focusBack;focusBack=null;
     nextTick(()=>{
       if(!active()||rev!==ticket)return;
       if(target?.isConnected&&!target.closest('[inert]'))target.focus({preventScroll:true});
-      else if(single&&!bin())files.focusSelection?.();
-    });}
+      else if(preferSelection&&!bin())files.focusSelection?.();
+    });
+  }
+  function close(){writes.hide();closeDialogOnly();}
   function dismiss(){if(!panel.value)return;close();if(active()&&ws.route.tool)ws.closeFileTool?.();}
   // One suspended, non-reactive edit. Never retain a row, validation closure, command,
   // password, receipt, slug input, or policy changes across a private-screen cover.
@@ -103,7 +116,9 @@ export function useNativeFileTools(ws,files,owner='files'){
   onBeforeUnmount(()=>{if(typeof document!=='undefined')document.removeEventListener('visibilitychange',covered);forgetPrivate();});
   /** @param {string} k @param {any} [event] @param {string} [link] */
   function show(k,event=undefined,link=''){if(!active()||!Object.hasOwn(titles,k)||(inline&&k==='trash'))return false;
-    if(!panel.value&&event?.currentTarget)focusBack=event.currentTarget;ticket++;compose.value=false;wipe();writes.hide();limit.value=30;panel.value=k;reloaded.value=false;
+    if(!panel.value&&event?.currentTarget)focusBack=event.currentTarget;ticket++;compose.value=false;wipe();
+    if(k==='trash'&&!embedded(k)&&as.busy>0){writes.discard();as.secret=as.link=as.feedback='';}else writes.hide();
+    limit.value=30;panel.value=k;reloaded.value=false;
     if(embedded(k))void reader.open(/** @type {import('./files3-tools-read.mjs').Kind} */(k),link);else reader.close();if(embedded(k))return true;nextTick(()=>{const el=dialog.value;if(!panel.value||!active()||!el)return;if(!el.open){if(typeof el.showModal==='function')el.showModal();else el.setAttribute('open','');}heading.value?.focus({preventScroll:true});});return true;}
   // A bookmark may select an existing panel and prefill a verified folder, never an action, ID or password.
   // The post-flush watcher sees the complete navigation; synchronous invalidation above wipes pending writes first.
@@ -133,6 +148,10 @@ export function useNativeFileTools(ws,files,owner='files'){
   function shareFile(row,e){if(!files.mayFile(row)||!show('shares',e))return;const m=row.metadata;
     const existing=Boolean(m.shareSlug||m.sharePasswordHash||m.shareExpiresAt||m.shareMaxDownloads);
     edit(existing?'edit-share':'share-file',{key:row.name,label:m.fileName||row.name},()=>files.mayFile(row),{title:m.shareTitle||'',description:m.shareDescription||'',slug:m.shareSlug||''});}
+  function openRestore(u){
+    if(!active()||as.undo!==u||!show('trash'))return;
+    stage('restore',u,()=>as.undo===u&&active());
+  }
   function trashFile(row,e){
     const valid=()=>files.mayFile(row)&&(!files.mayRecycle||files.mayRecycle(row));
     if(!valid()||!show('trash',e))return;
@@ -143,15 +162,9 @@ export function useNativeFileTools(ws,files,owner='files'){
     if(!intent||as.confirmation!==intent)return;
     const source=stagedFile;stagedFile=null;
     const done=writes.confirm();
-    if(source?.intent!==intent||!writes.pending(source.command.lock))return done;
-    const release=files.previewRecycle?.(source.command,source.row);
-    // The modal still owns focus, errors and undo. Keep its compact receipt
-    // opposite the disappearing row, including when the list becomes empty.
-    const box=focusBack?.getBoundingClientRect(),view=browser.visualViewport;
-    receiptEdge.value=box&&box.top+box.height/2>(view?.offsetTop||0)+(view?.height||browser.innerHeight)/2?'top':'bottom';
-    const rev=ticket;
-    nextTick(()=>{if(active()&&rev===ticket)heading.value?.focus({preventScroll:true});});
-    return done.finally(()=>release?.());
+    const release=source?.intent===intent&&writes.pending(source.command.lock)?files.previewRecycle?.(source.command,source.row):null;
+    closeDialogOnly(Boolean(release));
+    return release?done.finally(()=>release()):done;
   }
   function withFolder(kind,e){const path=files.folder();if(!path||!files.mayFolder(path)||!show(kind==='share-folder'?'bundles':'trash',e))return;
     const target={kind:'folder',id:path,path,label:path};const valid=()=>files.mayFolder(path);
@@ -251,7 +264,7 @@ export function useNativeFileTools(ws,files,owner='files'){
     const pending=as.confirmation,restore=pending?.kind==='restore';
     const danger=Boolean(pending&&!restore);
     const title=restore?(as.undo?.kind==='folder'?'恢复文件夹':'恢复文件'):danger?'移入回收站':titles.trash;
-    const content=fileDialog({dialog,heading,id,title,subject:pending?.subject,close:dismiss,showClose:!pending,
+    return fileDialog({dialog,heading,id,title,subject:pending?.subject,close:dismiss,showClose:!pending,
       icon:restore?'fas fa-trash-arrow-up':'fas fa-trash-can',danger},[
       error.value&&message(error.value),
       as.busy>0&&message(`正在确认 ${as.busy} 项操作，请勿重复提交。`),
@@ -260,14 +273,13 @@ export function useNativeFileTools(ws,files,owner='files'){
       as.needsReview&&message('未知结果不会重放。请先核对回收站和文件列表。'),
       pending?[
         message(restore?pending.warning:pending.kind==='trash-folder'?'文件夹及其全部内容将一起移入回收站。':'移入后，可在回收站中恢复此文件。'),
-        dialogActions(restore?writes.discard:dismiss,btn('确认：'+labels[pending.kind],()=>confirmTrash(pending),
+        dialogActions(dismiss,btn('确认：'+labels[pending.kind],()=>confirmTrash(pending),
           {class:danger?'btn btn--danger-solid':'btn btn--primary'}))
       ]:!as.busy&&h('div',{class:'nf-trash-result'},[
         !as.needsReview&&undoButton(),
         btn(as.needsReview?'前往回收站核对':'前往回收站',e=>visit('trash',e),{class:'btn btn--primary'})
       ])
     ]);
-    return !pending&&receiptEdge.value?Vue.cloneVNode(content,{'data-nf-receipt':receiptEdge.value}):content;
   }
   function render(){if(!panel.value||!active())return null;const k=panel.value,l=locators.value;
     const binRows=k==='trash'&&bin();
