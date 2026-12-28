@@ -170,6 +170,152 @@ test('large Telegram direct links expand during healthy bodies, bound the window
   }
 });
 
+// Hold each response open so admission and backpressure are observable without timers.
+function stalledDirectDownload(t, { writable, clock = Date } = {}) {
+  const span = 18 * 1024 ** 2, size = 12 * span;
+  const url = 'https://vault.test/file/stalled', streams = [], warm = [];
+  const window = Object.assign(new EventTarget(), { location: new URL(url) });
+  const navigator = { onLine: true };
+  const download = loadDownloader(async (_, init) => {
+    const headers = { ETag: '"pinned"', 'Accept-Ranges': 'bytes', 'X-KVault-Storage': 'telegram-chunked' };
+    if (init.method === 'HEAD') return new Response(null, { headers: {
+      ...headers, 'Content-Length': String(size), 'X-KVault-Chunk-Size': String(span), 'X-KVault-Path-Prefetch': '1',
+    } });
+    const [, start, end] = /^bytes=(\d+)-(\d+)$/.exec(init.headers.Range).map(Number);
+    const distance = init.headers['X-KVault-Path-Prefetch'];
+    if (distance) warm.push(Math.floor(start / span) + Number(distance));
+    return new Response(new ReadableStream({ start(c) { streams.push(c); } }), { status: 206, headers: {
+      ...headers, 'Content-Range': `bytes ${start}-${end}/${size}`,
+    } });
+  }, { window, navigator, Date: clock });
+  const job = download(url, { requireTelegramChunks: true, autoSave: false, writable });
+  t.after(async () => {
+    job.cancel();
+    await assert.rejects(job.promise, /__CANCELLED__/);
+  });
+  return { streams, warm, span, job, window, navigator };
+}
+
+test('large direct Blob ramps on sealed MiB, warms consecutive paths and bounds a slow leading part', async t => {
+  const MiB = 1024 ** 2;
+  const { streams, warm, span } = stalledDirectDownload(t);
+  await new Promise(setImmediate);
+  for (let i = 0; i < 3; i++) {
+    streams[i].enqueue(new Uint8Array(MiB));
+    await new Promise(setImmediate);
+    assert.equal(streams.length, 4 + i);
+  }
+  assert.deepEqual(warm, [3, 4, 5, 6, 7, 8]);
+  streams[1].enqueue(new Uint8Array(span - MiB));
+  streams[1].close();
+  await new Promise(setImmediate);
+  assert.equal(streams.length, 6, 'a completed sibling still counts against the 108 MiB window');
+});
+
+test('only a manual pause lets a large direct download ramp again on fresh data', async t => {
+  const MiB = 1024 ** 2;
+  const { streams, job, window, navigator } = stalledDirectDownload(t);
+  await new Promise(setImmediate);
+  job.pause();
+  await new Promise(setImmediate);
+  job.resume();
+  await new Promise(setImmediate);
+  assert.equal(streams.length, 3 + 3);
+  streams.at(-1).enqueue(new Uint8Array(MiB));
+  await new Promise(setImmediate);
+  assert.equal(streams.length, 3 + 4);
+  navigator.onLine = false;
+  window.dispatchEvent(new Event('offline'));
+  await new Promise(setImmediate);
+  navigator.onLine = true;
+  window.dispatchEvent(new Event('online'));
+  await new Promise(setImmediate);
+  streams.at(-1).enqueue(new Uint8Array(4 * MiB));
+  await new Promise(setImmediate);
+  assert.equal(streams.length, 3 + 4 + 3);
+});
+
+test('large direct Blob resumes only sealed bytes of a pinned irregular part after pause', async () => {
+  const MiB = 1024 ** 2, span = 13 * MiB + 11, size = span + 6 * MiB;
+  const url = 'https://vault.test/file/resume', requests = [];
+  const source = Buffer.alloc(size);
+  for (let i = 0; i < size; i += MiB) source.fill(1 + i / MiB, i, Math.min(size, i + MiB));
+  let stream;
+  const download = loadDownloader(async (_, init) => {
+    const headers = { ETag: '"v1"', 'Accept-Ranges': 'bytes', 'X-KVault-Storage': 'telegram-chunked' };
+    if (init.method === 'HEAD') return new Response(null, { headers: {
+      ...headers, 'Content-Length': String(size), 'X-KVault-Chunk-Lengths': [span, size - span].join(','),
+    } });
+    const [, start, end] = /^bytes=(\d+)-(\d+)$/.exec(init.headers.Range).map(Number);
+    requests.push([start, end, init.headers['If-Range']]);
+    const body = requests.length === 1 ? new ReadableStream({ start(c) { stream = c; } }) : source.subarray(start, end + 1);
+    return new Response(body, { status: 206, headers: {
+      ...headers, 'Content-Range': `bytes ${start}-${end}/${size}`,
+    } });
+  }, { window: { location: new URL(url) } });
+  const job = download(url, { autoSave: false, requireTelegramChunks: true, maxConcurrency: 1 });
+  await new Promise(setImmediate);
+  stream.enqueue(source.subarray(0, 12345));
+  stream.enqueue(source.subarray(12345, 7 * MiB));
+  stream.enqueue(new Uint8Array(37).fill(255)); // Unsealed tail must be discarded.
+  await new Promise(setImmediate);
+  job.pause();
+  job.resume();
+  const result = await job.promise;
+  assert.deepEqual(requests, [[0, span - 1, '"v1"'], [7 * MiB, span - 1, '"v1"'], [span, size - 1, '"v1"']]);
+  assert.equal(result.metrics.receivedBytes, size + 37);
+  assert.equal(result.metrics.retries, 0);
+  assert.ok(source.equals(Buffer.from(await result.blob.arrayBuffer())));
+});
+
+test('interrupted direct Blob replays a short suffix and discards all checkpoints on a version change', async () => {
+  const MiB = 1024 ** 2, span = 18 * MiB, size = span + 1;
+  const url = 'https://vault.test/file/replaced', requests = [];
+  let stream, version = 0;
+  const download = loadDownloader(async (_, init) => {
+    if (init.method === 'HEAD') return new Response(null, { headers: {
+      'Content-Length': String(size), 'Accept-Ranges': 'bytes', 'X-KVault-Storage': 'telegram-chunked',
+      'X-KVault-Chunk-Size': String(span), ETag: `"v${++version}"`,
+    } });
+    const [, start, end] = /^bytes=(\d+)-(\d+)$/.exec(init.headers.Range).map(Number);
+    requests.push([start, init.headers['If-Range']]);
+    if (requests.length === 3) return new Response(null, { status: 412, headers: {
+      'X-KVault-Download-Error': 'version-changed',
+    } });
+    const body = requests.length === 1 ? new ReadableStream({ start(c) { stream = c; } })
+      : requests.length === 2 ? new Uint8Array(MiB).fill(255) : new Uint8Array(end - start + 1).fill(version);
+    return new Response(body, { status: 206, headers: {
+      'Content-Range': `bytes ${start}-${end}/${size}`, ETag: `"v${version}"`,
+    } });
+  }, { window: { location: new URL(url) } });
+  const job = download(url, { autoSave: false, requireTelegramChunks: true, maxConcurrency: 1 });
+  await new Promise(setImmediate);
+  stream.enqueue(new Uint8Array(MiB).fill(1));
+  await new Promise(setImmediate);
+  stream.error(new Error('connection reset'));
+  const result = await job.promise;
+  assert.deepEqual(requests, [[0, '"v1"'], [MiB, '"v1"'], [MiB, '"v1"'], [0, '"v2"'], [span, '"v2"']]);
+  assert.equal(result.metrics.retries, 2);
+  assert.ok(Buffer.from(await result.blob.arrayBuffer()).equals(Buffer.alloc(size, 2)));
+});
+
+test('direct disk ramp uses observed write overlap without multiplying queue latency by the lane count', async t => {
+  const MiB = 1024 ** 2;
+  let now = 100;
+  const { streams } = stalledDirectDownload(t, {
+    writable: { async write() { now += 10; } },
+    clock: class extends Date { static now() { return now; } },
+  });
+  await new Promise(setImmediate);
+  const send = async () => { streams[0].enqueue(new Uint8Array(MiB)); await new Promise(setImmediate); };
+  await send();
+  await send();
+  assert.equal(streams.length, 3, 'no spare writer capacity yet');
+  now += 30;
+  await send();
+  assert.equal(streams.length, 4, 'writes used half of the observed time');
+});
+
 test('direct native file writes wait for the disk before adding lanes and retain exact BYOB bytes', async () => {
   const MiB = 1024 ** 2, span = 5 * MiB, size = 5 * span + 37;
   const url = 'https://vault.test/file/direct', gate = Promise.withResolvers(), saved = Buffer.alloc(size);

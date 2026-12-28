@@ -24,14 +24,46 @@ Cloudflare Workers Free 每次调用允许 50 个外部子请求。Cache API 与
 
 在浏览器打开 `/file/…` 后点击普通下载，HEAD 确认强 ETag、总大小超过 18 MiB 和多片布局时，支持流式读取的浏览器自动启用以下调度。仍以实际清单划分每个 Range，适用于旧的不等长分片，无需重新上传。
 
-- 桌面 Blob 和用户选择的文件以最多 3 路启动。专用 OPFS 写入器就绪后可从 2 路启动，普通 OPFS 写入器先用 1 路。每片封装或写完首批 4 MiB 后可增加一路，较短分片在完成后判断。写盘路径还要求累计写入时间乘当前并发数不超过可用于接收数据的时间。上限为 6 路，并服从调用方更低的 `maxConcurrency`。
+- 桌面 Blob 和用户选择的文件以最多 3 路启动。专用 OPFS 写入器就绪后可从 2 路启动，普通 OPFS 写入器先用 1 路。每个 Range 最多带动新增一路，桌面上限为 6 路，并服从调用方更低的 `maxConcurrency`。开启路径预取时，扩容会跳过当前可同时派发的分片，连续准备后续路径。
+- Blob 每封装 1 MiB 就保留一个续传点，第一批即可触发提速。写盘在本次请求成功写入 2 MiB 后开始判断，较短的分片等到完成。写入耗时已经包含排队时间。当前并发为 n 时，只有该路累计写入耗时乘以 `(n + 1) / n` 仍不超过正文接收时长，才允许增加一路。接收时长扣除等待上一批写完的时间。
 - Blob 从最早未完成分片起，连同后面已完成的分片，桌面窗口由 64 MiB 增至最多 108 MiB。移动端和报告内存不超过 4 GB 的设备由 32 MiB 增至 36 MiB，足够并行两片 18 MiB，保持原有最多 3 路、OPFS 最多 2 路。整文件 Blob 预算仍为 256 MiB。写盘每路仅预留两批各 1 MiB，六路合计最多 12 MiB。浏览器内部缓冲和进程内存另计。
-- 暂停、断网中断或重试后停止快速增加并发，恢复原窗口。收到 429 或 503 后等在途请求结束，按单路恢复，429 还遵循同源冷却和 `Retry-After`。连续成功后逐步恢复到常规上限。批量下载、实验流式下载、收件检查和其他后端保持原有调度。
-- 成功结果的 `metrics.peakLanes` 记录实际同时在途的 Range 峰值，`metrics.peakWindowBytes` 记录 Blob 窗口或写盘预留峰值。每个 Range 仍独立鉴权，验证版本、字节区间、长度与 EOF。回退时一并恢复原下载引擎和 Telegram 分片交付模块，既有数据、链接和配置均无需迁移。
+- 手动暂停不算网络故障，继续时先限制到常规并发，收到新数据后可再次提速。断网中断或重试后停止快速增加并发，恢复原窗口。收到 429 或 503 后等在途请求结束，按单路恢复，429 还遵循同源冷却和 `Retry-After`。连续成功后逐步恢复到常规上限。批量下载、实验流式下载、收件检查和其他后端保持原有调度。
+- 成功结果的 `metrics.peakLanes` 记录实际同时在途的 Range 峰值，`metrics.peakWindowBytes` 记录 Blob 窗口或写盘预留峰值。每个 Range 仍独立鉴权，验证版本、字节区间、长度与 EOF。要回退本次更新，一并恢复上一版 `assets/js/download-engine.js` 和 `assets/js/direct-download.js` 即可。既有数据、链接和配置均无需迁移。
 
 ### 单文件直链测速
 
-在同一台 Linux 机器上用 Chromium 156.0.8078.79 点击实际直链页面。每组交替运行 `72244b8` 和新下载引擎各三次，以下为中位时间。两版都用同一 `/file/` 处理器、SQLite 模拟 D1、默认并发设置和关闭后续路径预取的配置。每轮清空路径缓存。回环 Bot API 每片模拟 120 ms 的 `getFile` 和 60 ms 的文件打开延迟，每条连接独立按表中节奏传输，每块最多 1 MiB。公网共享带宽、设备写入速度和 Telegram 限流都会影响实际结果。
+同一台 Linux 机器上用 Chromium 156.0.8078.79 点击实际直链下载页，交替运行 `7aa1afc` 与本版各三次，取中位数。两版均使用同一 `/file/` 处理器、SQLite 模拟 D1、默认并发和相同文件，每轮清空路径缓存。回环 Bot API 每片等待 120 ms 解析路径、60 ms 打开文件，各连接独立按表中节奏传输，每块最多 1 MiB。仅下表窄屏组开启路径预取。
+
+| 保存方式 | 每块等待 | 首字节，原版 → 本版 | 点击至落盘，原版 → 本版 | 落盘耗时减少 |
+| --- | ---: | ---: | ---: | ---: |
+| 桌面 Blob，180 MiB + 37 B | 100 ms | 314 → 311 ms | 5.518 → 5.227 s | 5.3% |
+| 浏览器 OPFS 暂存，256 MiB + 37 B | 100 ms | 317 → 311 ms | 8.327 → 7.971 s | 4.3% |
+| 原生写入接口，256 MiB + 37 B | 25 ms | 252 → 234 ms | 4.531 → 3.591 s | 20.7% |
+| 390 px 窄屏 Blob，模拟 4 GB 内存，180 MiB + 37 B | 25 ms | 236 → 243 ms | 3.818 → 3.763 s | 1.4% |
+
+每轮核对落盘 SHA-256。两档文件分别发出 11、15 个 Range，每片各一次 `getFile` 和正文 GET，无重试。原生写入组用私有文件句柄替代系统选择框，计至真实 `createWritable()` 写入器关闭、任务成功。该组单轮波动较大，原版 3.937–7.052 s，本版 2.902–5.399 s。窄屏均为两路，时间差很小。公网共享带宽、真实设备和 Telegram 限流仍需单独验证。
+
+测速脚本的 `toPeakMs` 从本机服务收到首个 Range 算至首次达到本轮峰值并发。桌面 Blob 和 OPFS 均达到 6 路，分别从 623 ms 降到 312 ms、从 2317 ms 降到 801 ms。只有两三片的文件在桌面上通常已能同时启动全部分片。
+
+**断流对照**使用 18 MiB + 37 B 文件，窄屏、关闭路径预取。首片发出 12 MiB + 37 B 后断开浏览器连接。两版均只重试一次，散列均匹配。原版从片头重取，本版从字节 12582912 继续，浏览器多收的数据从 12 MiB + 37 B 降至 37 B。默认上游仍从片头读取并由服务端裁切，每块等待 25 ms 时落盘中位数为 1.711 → 1.726 s。模拟支持精确 Range 的上游并开启 `TG_FILE_RANGE=1` 时，每块等待 100 ms，落盘中位数为 4.056 → 2.866 s。两组仅在各自相同条件下比较。
+
+安装项目开发依赖和 Chromium 后可用以下命令复测。省略 `--baseline` 时只测当前引擎一次。
+
+```sh
+baseline=$(mktemp)
+git show 7aa1afc:assets/js/download-engine.js > "$baseline"
+node scripts/verify/telegram-direct-download.mjs --baseline="$baseline"
+node scripts/verify/telegram-direct-download.mjs --baseline="$baseline" --opfs
+node scripts/verify/telegram-direct-download.mjs --baseline="$baseline" --writer --fast
+node scripts/verify/telegram-direct-download.mjs --baseline="$baseline" --narrow --fast --prefetch
+node scripts/verify/telegram-direct-download.mjs --baseline="$baseline" --narrow --interrupt --fast
+node scripts/verify/telegram-direct-download.mjs --baseline="$baseline" --narrow --interrupt --origin-range
+```
+
+<details>
+<summary>历史对照，首次启用六路并发</summary>
+
+在同一台 Linux 机器上用 Chromium 156.0.8078.79 点击实际直链页面。每组交替运行 `72244b8` 和 `7aa1afc` 的下载引擎各三次，以下为中位时间。两版都用同一 `/file/` 处理器、SQLite 模拟 D1、默认并发设置和关闭后续路径预取的配置。每轮清空路径缓存。回环 Bot API 每片模拟 120 ms 的 `getFile` 和 60 ms 的文件打开延迟，每条连接独立按表中节奏传输，每块最多 1 MiB。
 
 | 保存方式 | 每块等待 | 旧版 | 新版 | 耗时减少 |
 | --- | ---: | ---: | ---: | ---: |
@@ -44,7 +76,7 @@ Cloudflare Workers Free 每次调用允许 50 个外部子请求。Cache API 与
 
 Blob 和浏览器暂存从点击计到浏览器附件落盘可读。原生写入组用站点私有文件句柄替代系统选择框，调用真实 `createWritable()`，计到写入器关闭、任务成功。每轮校验最终文件的 SHA-256，两个文件分别只发 11 和 15 个 Range，每片各一次 `getFile` 和正文 GET，无重试或限流。100 ms 组的桌面 Blob 下载，片间等待中位数从 643 ms 降到 0，首字节从 337 ms 变为 335 ms。桌面只有两三片的文件本来就能同时请求全部分片，不能套用表中的提速幅度。
 
-使用项目开发依赖和 Chromium 复测。省略 `--baseline` 时仅跑当前引擎一次。追加 `--fast` 可改为每块等待 25 ms，追加 `--prefetch` 可在本地处理器上启用路径预取并核对总回源次数。
+在 `7aa1afc` 检出目录使用项目开发依赖和 Chromium 复测。追加 `--fast` 可改为每块等待 25 ms。
 
 ```sh
 baseline=$(mktemp)
@@ -55,9 +87,13 @@ node scripts/verify/telegram-direct-download.mjs --baseline="$baseline" --writer
 node scripts/verify/telegram-direct-download.mjs --baseline="$baseline" --opfs
 ```
 
+</details>
+
 ## 写盘与恢复
 
-普通 Telegram 分片下载时，每路同时最多写入一批数据，每批不超过 1 MiB。写入期间可接收下一批。上述大文件直链使用浏览器原生文件写入器时，可通过 BYOB 直接读入缓冲区，写入完成后复用。最后一批在确认响应长度和 EOF 后才写入。暂停、网络中断或重试时先等待已提交的写入结束。有强 ETag 时从已成功写入的位置续传，未写入的预读数据会丢弃。没有强 ETag 时仍从原分片起点重取。Blob 下载和实验流式下载仍按整片校验。
+普通 Telegram 分片下载时，每路同时最多写入一批数据，每批不超过 1 MiB。写入期间可接收下一批。上述大文件直链使用浏览器原生文件写入器时，可通过 BYOB 直接读入缓冲区，写入完成后复用。最后一批在确认响应长度和 EOF 后才写入。暂停、网络中断或重试时先等待已提交的写入结束。有强 ETag 时从已成功写入的位置续传，未写入的预读数据会丢弃。没有强 ETag 时仍从原分片起点重取。
+
+上述大文件直链使用 Blob 时，暂停或读流异常后可以复用分片内已封装的完整 1 MiB 批次。最后一批要等到长度和 EOF 都通过校验。正常读到 EOF 但长度不足时，丢弃本次响应的新批次，按本次请求的原区间重试。续传仍使用同一强 ETag 和原分片末尾，版本改变后丢弃旧数据并重新探测。续传点只保留在当前页面内，取消或刷新后失效。其他 Blob 和实验流式下载继续按整片重试。
 
 选择「由浏览器保存」且需要 OPFS 暂存时，桌面浏览器可用专用 Worker 打开临时文件的 `FileSystemSyncAccessHandle`。页面把批次的缓冲区转交给 Worker，写完交还复用。页面只发送临时文件句柄、写入位置、数据和控制指令。Worker 确认长度、刷新并释放独占句柄后，原 Service Worker 才接收附件任务。仍需预留整份文件的暂存空间。
 
@@ -179,7 +215,7 @@ head -c 2147483648 /dev/zero | openssl enc -aes-128-ctr -nosalt \
 
 1. 使用一个超过 256 MiB 的真实 Telegram 分片文件和一个接近 2 GiB 的文件。保留原文件 SHA-256。最好使用刚上传、尚未下载的测试文件测冷路径，再重复下载测热路径。
 2. 对测试文件的 /file URL 发送 HEAD，确认 `X-KVault-Storage: telegram-chunked`、`X-KVault-Max-Chunk-Span: 1`、总 `Content-Length` 和 ETag。用 `Range: bytes=0-1048575` 取首段，应返回 `206`、`Content-Range: bytes 0-1048575/<总大小>` 和恰好 1 MiB。对多片文件验证 `Range: bytes=0-` 返回有界 `206` 并能按响应区间继续请求，再用 `curl` 发不带 Range 的 GET 确认收到 `422`。用浏览器地址栏打开同一链接，确认显示文件信息和下载按钮，点击后才请求文件区间。
-3. 在桌面和至少一台手机上，从首页、单文件分享页和直链下载页下载同一文件。也用原有的分享链接验证可重复下载。用浏览器网络面板确认请求为闭合 Range，每片返回 `206`。手机没有保存选择器时，确认浏览器能授权该站点使用私有存储且空间足够。写盘下载时在分片接近结束时断网，恢复后检查 Range 起点是否等于最后一次成功写入的偏移。纯 Blob 下载和缺少强 ETag 的文件从失败分片的片头重试。最终用 `sha256sum 文件名` 或 `shasum -a 256 文件名` 比对结果。
+3. 在桌面和至少一台手机上，从首页、单文件分享页和直链下载页下载同一文件。也用原有的分享链接验证可重复下载。用浏览器网络面板确认请求为闭合 Range，每片返回 `206`。手机没有保存选择器时，确认浏览器能授权该站点使用私有存储且空间足够。在分片接近结束时断网，恢复后按[写盘与恢复](#写盘与恢复)检查 Range 起点。最终用 `sha256sum 文件名` 或 `shasum -a 256 文件名` 比对结果。
 4. 在 Pages 对应部署的实时日志里筛选 `Telegram chunked download failed`。用响应头 `X-KVault-Download-Id` 或 Cloudflare Ray ID 关联故障。若用 Wrangler 导出，仅保留该应用日志对象，避免共享带有请求 URL 的完整平台事件。
 
    ```sh

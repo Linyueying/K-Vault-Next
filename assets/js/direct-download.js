@@ -198,7 +198,7 @@
     showProgress(update.loaded, total, update.status === "done");
     if (update.status === "paused") {
       setPhase("paused");
-      showStatus("已暂停", "已完成的分片会保留，未完成的分片将重新下载。");
+      showStatus("已暂停", "请保持本页打开，继续时会从已保留的位置下载。");
     } else if (update.status === "saving" || update.status === "done") {
       setPhase("saving", { canCancel: update.status === "saving" && update.canCancel });
       showStatus("正在保存到本地…");

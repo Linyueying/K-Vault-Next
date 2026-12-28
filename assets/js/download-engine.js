@@ -995,7 +995,7 @@
       else if (status === "downloading" && state.telegram && state.offline()) status = "offline";
       var now = Date.now();
       // Speed counts network traffic; progress counts only bytes still retained by this job.
-      // An interrupted range loses its partial buffer. Publish that rollback even inside the throttle window.
+      // Publish discarded read-ahead even inside the throttle window.
       var retained = Math.max(0, state.total ? Math.min(state.total, state.loaded) : state.loaded);
       var delay = status === "downloading" ? 100 : status === "cooldown" ? 1000 : 0;
       var elapsed = Math.max(0, now - lastReport);
@@ -1173,6 +1173,7 @@
   async function readTelegramToDisk(ctx, seg, res, remaining, reservation, io) {
     var { touch, check, signal, abort, record } = io;
     var buffers = io.nativeWriter ? [] : ctx.spool?.buffers;
+    var initial = seg.committed;
     var pending = null, failure = null, writeMs = 0, waitMs = 0;
 
     async function drain() {
@@ -1197,7 +1198,7 @@
         // Reuse native buffers only after write() has released the bytes.
         // The dedicated OPFS worker returns its own transfers separately.
         if (io.nativeWriter && batch.buffer?.byteLength === TELEGRAM_WRITE_BYTES) buffers.push(batch.buffer);
-        io.onBatch?.(seg.committed, writeMs, waitMs);
+        io.onBatch?.(seg.committed - initial, writeMs, waitMs);
       }, function (err) {
         failure = err;
         abort(); // Wake a stalled read now. drain() preserves the disk error.
@@ -1236,6 +1237,40 @@
       await drain();
     }
     return { writeMs: writeMs, waitMs: waitMs };
+  }
+
+  // Only a pinned direct transfer can resume an immutable Blob prefix. Keep
+  // checkpoints private to the segment until the final Range passes EOF.
+  async function readDirectTelegramBlob(seg, res, remaining, io) {
+    var sealed = (seg.sealed ||= []);
+    var initial = sealed.length;
+    var chunks = [], buffered = 0, received = 0;
+    await readResponseBody(res, io.touch, io.check, io.signal, function (bytes) {
+      if (received + bytes.byteLength > remaining) throw downloadError("分段响应超出请求长度", "invalid");
+      io.record(bytes.byteLength);
+      for (var pos = 0; pos < bytes.byteLength;) {
+        var take = Math.min(TELEGRAM_WRITE_BYTES - buffered, bytes.byteLength - pos);
+        chunks.push(bytes.subarray(pos, pos + take));
+        buffered += take;
+        received += take;
+        pos += take;
+        if (buffered === TELEGRAM_WRITE_BYTES && received < remaining) {
+          sealed.push(new Blob(chunks));
+          seg.committed += buffered;
+          chunks = [];
+          buffered = 0;
+          io.onBatch(received, 0, 0);
+        }
+      }
+    }, false, remaining);
+    if (received !== remaining) {
+      // A clean but short response has invalid framing. Replay that attempt
+      // in full, retaining only checkpoints from earlier interrupted reads.
+      sealed.length = initial;
+      seg.committed = initial * TELEGRAM_WRITE_BYTES;
+      throw new Error("分段下载提前中断");
+    }
+    return new Blob(sealed.concat(chunks));
   }
 
   // =========================================================================
@@ -1288,6 +1323,7 @@
       cancelled: false,
       paused: false,
       pauseEpoch: 0,
+      lostConnection: false,
       controllers: new Set(),
       rateHits: 0,
       startedAt: Date.now(),
@@ -1627,7 +1663,7 @@
     }
     var baseBudget = (constrained ? 32 : 64) * 1024 * 1024;
     // Count the full distance from the first hole, including completed later parts.
-    // Keep the total Blob cap, seal in 4 MiB batches and fit two normal parts on mobile.
+    // Keep the total Blob cap and fit two normal parts on mobile.
     var budget = direct && !streamToDisk && !recovering
       ? Math.max(baseBudget, TELEGRAM_PART_BYTES * (constrained ? 2 : lanes)) : baseBudget;
     var reserved = 0;
@@ -1652,13 +1688,16 @@
     var previousRate = 0;
     var canPrefetch = telegram && meta.pathPrefetch && ctx.origin === new URL(window.location.href).origin &&
       new URL(ctx.url, window.location.href).pathname.startsWith("/file/");
+    var nextWarm = Math.min(ctx.maxConcurrency, constrained ? 2 : 3);
 
     function scheduleRetry(seg, error, generation, discardedBytes) {
       ctx.batch?.discard();
       if (direct) {
-        // Existing work will drain. Further dispatches follow the original recovery policy.
+        // A user pause restarts at the base lane count. Only a transport
+        // interruption or failure retires the larger window for this job.
         limit = Math.min(limit, baseLanes);
-        budget = baseBudget;
+        if (ctx.offline()) ctx.lostConnection = true; // The offline event can arrive late.
+        if (error.kind !== "pause" || ctx.lostConnection) budget = baseBudget;
       }
       if (!planSegmentRetry(ctx, seg, error, telegram)) {
         retries.push(seg);
@@ -1683,6 +1722,7 @@
 
     async function transferSegment(seg) {
       var generation = epoch;
+      var pauseEpoch = ctx.pauseEpoch;
       var retained = seg.committed;
       var start = seg.start + retained;
       var remaining = seg.length - retained;
@@ -1690,12 +1730,17 @@
       var diskMs = 0, diskWaitMs = 0;
       var started = Date.now();
       var bodyStarted = 0, expanded = false;
-      // One healthy body may admit one sibling while it is still streaming.
-      // Sample actual writes, excluding the header round trip and writer stalls.
+      // One sealed Blob batch or two acknowledged writes provide the first
+      // sample. Write durations already include queueing behind other lanes.
       function expand(bytes, writtenMs, waitedMs) {
-        if (expanded || limit >= lanes || bytes < Math.min(remaining, TELEGRAM_BATCH_BYTES) ||
-            fatal || ctx.cancelled || ctx.pauseEpoch || ctx.metrics.retries || ctx.offline() ||
-            ctx.cooldownUntil() > Date.now() || writtenMs * limit > Date.now() - bodyStarted - waitedMs) return;
+        if (expanded || limit >= lanes || bytes < Math.min(remaining, (streamToDisk ? 2 : 1) * TELEGRAM_WRITE_BYTES) ||
+            fatal || ctx.cancelled || ctx.pauseEpoch !== pauseEpoch || ctx.lostConnection || ctx.metrics.retries || ctx.offline() ||
+            ctx.cooldownUntil() > Date.now()) return;
+        if (streamToDisk) {
+          // Can this lane still hide its writes at (limit + 1) / limit load?
+          var receivingMs = Date.now() - bodyStarted - waitedMs;
+          if (writtenMs * (limit + 1) > receivingMs * limit) return;
+        }
         expanded = true;
         limit++;
         ctx.notify();
@@ -1718,6 +1763,12 @@
             // Warm the next window, not the siblings being dispatched now.
             // Uniform Blob parts may fill the memory budget before the lane cap.
             var ahead = parts && !lengths ? Math.min(limit, Math.floor(budget / chunkSize)) : limit;
+            if (direct) {
+              // A growing window must not skip paths. Skip only siblings
+              // with free slots right now, then warm consecutive parts.
+              nextWarm = Math.max(nextWarm, seg.index + Math.max(1, ahead - ctx.active + 1));
+              ahead = nextWarm++ - seg.index;
+            }
             if (ahead > 0 && seg.index + ahead < count) headers["X-KVault-Path-Prefetch"] = String(ahead);
           }
           var timeout = Math.max(telegram ? 60000 : 30000, estimateDownloadTimeout(remaining, laneSpeed));
@@ -1755,7 +1806,13 @@
               return null;
             }
 
-            // Only publish in-memory batches after validating the entire segment.
+            if (direct) {
+              return readDirectTelegramBlob(seg, res, remaining, {
+                touch: touch, check: check, signal: signal, record: record, onBatch: expand,
+              });
+            }
+
+            // Other Blob transfers replay the entire segment after interruption.
             var chunks = [], sealed = telegram ? [] : null, batchBytes = 0;
             await readResponseBody(res, touch, check, signal, function (bytes) {
               if (bytesRead + bytes.byteLength > remaining) throw downloadError("分段响应超出请求长度", "invalid");
@@ -1767,7 +1824,6 @@
                   sealed.push(new Blob(chunks));
                   chunks = [];
                   batchBytes = 0;
-                  if (direct) expand(bytesRead, 0, 0);
                 }
               }
             }, false, reservedBytes);
@@ -2286,6 +2342,7 @@
 
     function onOffline() {
       if ((!ctx.liveMode && !ctx.telegram) || ctx.settled || ctx.cancelled || ctx.committing) return;
+      ctx.lostConnection = true;
       ctx.pauseEpoch++;
       ctx.abortRequests();
       ctx.tracker.report("offline", null, true);
