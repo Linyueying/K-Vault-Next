@@ -199,20 +199,21 @@ test('move, create and rename dialogs close on selection/confirmation and report
 
   const sandbox={};runInNewContext(readFileSync(new URL('../assets/vendor/vue.runtime.global.prod.js',import.meta.url),'utf8'),sandbox);
   for(const [k,v] of Object.entries({Vue:sandbox.Vue,KVault:{},location:new URL(origin)})) {const old=Object.getOwnPropertyDescriptor(globalThis,k);Object.defineProperty(globalThis,k,{value:v,configurable:true});t.after(()=>old?Object.defineProperty(globalThis,k,old):delete globalThis[k]);}
-  const {Vue}=sandbox,events=[];
+  const {Vue}=sandbox,events=[],progressEvents=[];
+  let replyRename=null,releaseRefresh=null,delayRefresh=false;
   const folders=new Set(['','目录','子目录']);
   const ws=Vue.reactive({auth:{status:'admin',epoch:1,covered:false,checking:false},route:{section:'files',path:'',tool:''},
-    feedback:(text,tone='success',opts)=>{events.push([text,tone]);opts?.onProgressReady?.({update:m=>events.push(['update',m]),dismiss:()=>events.push(['dismiss'])});return '';},
+    feedback:(text,tone='success',opts)=>{events.push([text,tone]);opts?.onProgressReady?.({update:m=>events.push(['update',m]),dismiss:()=>progressEvents.push(['dismiss',text])});return '';},
     verifiedFetch:async(url,init={})=>{
       const body=JSON.parse(init.body);
       if(url==='/api/manage/files/move-folder')return Response.json({success:true,key:body.exactFile.key,targetFolderPath:body.targetFolderPath,requested:1,moved:1,notFound:[]});
-      if(url.startsWith('/api/manage/editName/'))return Response.json({success:true,key:body.exactFile.key,fileName:body.displayName});
+      if(url.startsWith('/api/manage/editName/'))return new Promise(resolve=>{replyRename=(ok=true)=>resolve(ok?Response.json({success:true,key:body.exactFile.key,fileName:body.displayName}):Response.json({success:false},{status:409}));});
       if(url==='/api/manage/folders'&&init.method==='POST')return Response.json({success:true,path:body.path});
       return Response.json({success:true,requireAbsentTarget:true,sourcePath:body.exactFolder.sourcePath,targetPath:body.exactFolder.targetPath,updatedFiles:0,updatedMarkers:1});
     },navigate:()=>{}});
   const visit=(node,out=[])=>{if(Array.isArray(node))node.forEach(v=>visit(v,out));else if(node&&typeof node==='object'){out.push(node);visit(node.children,out);}return out;};
   const ctx={mayFile:r=>r===row,has:p=>folders.has(p),children:p=>p===''?[{path:'目录',name:'目录',parent:'',count:0},{path:'子目录',name:'子目录',parent:'',count:0}]:[],
-    crumbs:()=>null,ready:()=>true,load:async()=>{},refresh:async()=>{},listReady:()=>true};
+    crumbs:()=>null,ready:()=>true,load:async()=>{},refresh:async()=>{if(delayRefresh)await new Promise(resolve=>{releaseRefresh=resolve;});},listReady:()=>true};
   const effect=Vue.effectScope();t.after(()=>effect.stop());
   const org=effect.run(()=>useFileOrganizer(ws,ctx));
 
@@ -227,14 +228,27 @@ test('move, create and rename dialogs close on selection/confirmation and report
   assert.deepEqual(events.at(-1),['文件已移动。','success']);assert.equal(org.render(),null);
 
   // 2) rename-file closes immediately on confirm.
-  org.fileButtons(row)[0].props.onClick({});await tick();
+  delayRefresh=true;
+  let focused=0;
+  const opener={isConnected:true,closest:()=>null,focus:()=>{focused++;}};
+  org.fileButtons(row)[0].props.onClick({currentTarget:opener});await tick();
   nodes=visit(org.render());
   nodes.find(n=>n.type==='input').props.onInput({target:{value:'改名.pdf'}});await tick();
   visit(org.render()).find(n=>n.type==='form').props.onSubmit({preventDefault(){}});await tick();
   visit(org.render()).find(n=>n.type==='button'&&n.children==='确认重命名').props.onClick();
   assert.equal(org.render(),null,'rename-file dialog closes immediately on confirm');
-  await tick();await tick();
+  await tick();
+  assert.equal(focused,1,'confirmation returns keyboard focus to the connected original opener');
+  assert.equal(typeof replyRename,'function','the simulated write is pending');
+  assert.deepEqual(events.at(-1),['正在重命名文件…','info'],'a pending write has a visible capsule even though the dialog is gone');
+  assert.equal(progressEvents.some(e=>e[1]==='正在重命名文件…'),false);
+  replyRename();
+  await tick();
+  assert.equal(typeof releaseRefresh,'function','the list refresh can still be pending after the receipt');
   assert.deepEqual(events.at(-1),['文件已重命名。','success']);assert.equal(org.render(),null);
+  assert.equal(progressEvents.filter(e=>e[1]==='正在重命名文件…').length,1,'confirmed result replaces the pending capsule without waiting for list refresh');
+  releaseRefresh();delayRefresh=false;
+  await tick();
 
   // 3) create folder closes immediately on confirm.
   org.header('',true,true)[0].props.onClick({});await tick();
@@ -256,4 +270,15 @@ test('move, create and rename dialogs close on selection/confirmation and report
   assert.deepEqual(events.at(-1),['已移动 2 项。','success']);
   assert.equal(org.render(),null);
   assert.equal(org.header('',true,true).filter(Boolean).length,1,'successful batch move leaves no stale review button');
+
+  // A rejected simulated rename must also remove the waiting capsule.
+  org.fileButtons(row)[0].props.onClick({currentTarget:opener});await tick();
+  visit(org.render()).find(n=>n.type==='input').props.onInput({target:{value:'冲突名称.pdf'}});await tick();
+  visit(org.render()).find(n=>n.type==='form').props.onSubmit({preventDefault(){}});await tick();
+  visit(org.render()).find(n=>n.type==='button'&&n.children==='确认重命名').props.onClick();
+  assert.equal(org.render(),null);
+  assert.deepEqual(events.at(-1),['正在重命名文件…','info']);
+  replyRename(false);await tick();
+  assert.equal(events.at(-1)[1],'error');assert.match(events.at(-1)[0],/冲突/);
+  assert.equal(progressEvents.filter(e=>e[1]==='正在重命名文件…').length,2);
 });
