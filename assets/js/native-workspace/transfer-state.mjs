@@ -295,6 +295,15 @@ export function createWorkspaceTransfers(workspace, hooks = {}) {
     const value=key==='storageMode'?state.selected:key==='overflowFallback'?(state.overflow?'1':'0'):null;
     return value!==null && !!win.KVaultDevicePrefs?.set(key,value);
   }
+  /** Update the admitted admin's active upload destination after explicit folder confirmation.
+   * @param {string} path @returns {boolean} */
+  function setDestination(path){
+    if(!mayStart()||workspace.auth.covered||current?.role!=='admin'||!validPath(path))return false;
+    if(state.entry&&!(state.entry.kind==='folder'&&state.entry.ready))return false;
+    if(state.entry?.kind==='folder'&&state.entry.path!==path)clearEntry();
+    state.path=path;
+    return true;
+  }
 
   const blocksEntry=path=>state.entry && !(state.entry.kind==='folder'&&state.entry.ready&&state.entry.path===path);
   /** Old upload/transfer URL including retry, folder, and display-only tab.
@@ -897,7 +906,7 @@ export function createWorkspaceTransfers(workspace, hooks = {}) {
   }
   win.addEventListener?.('storage',preference);win.addEventListener?.('kvault:device-preference',preference);
   function dispose() {stopWatching?.();win.removeEventListener?.('storage',preference);win.removeEventListener?.('kvault:device-preference',preference);dead=true;reset();pick=null;}
-  return {state,clearableIds,clearCompleted,downloadHistory,observeDownload,bindSection,activateSection,ordinaryQueue,selectSurfaceTab,savePreference,canInspect,inspect,urlBatch,applyUrlBatch,open,openEntry,reviewRecord,beginOriginalPick,pickedOriginal,refreshRecords:()=>{if(mayStart())listRecords(current);},removeLocalHistory,historyActive,close,syncSession,dispose,choose,picked,drop,addLinks,probe,cancelProbe,pause,retry,cancel,
+  return {state,clearableIds,clearCompleted,downloadHistory,observeDownload,bindSection,activateSection,ordinaryQueue,selectSurfaceTab,savePreference,setDestination,canInspect,inspect,urlBatch,applyUrlBatch,open,openEntry,reviewRecord,beginOriginalPick,pickedOriginal,refreshRecords:()=>{if(mayStart())listRecords(current);},removeLocalHistory,historyActive,close,syncSession,dispose,choose,picked,drop,addLinks,probe,cancelProbe,pause,retry,cancel,
     get count(){return state.tasks.filter(t=>!terminal.has(t.status)).length + state.observed.filter(t=>t.local && ['queued','running','paused'].includes(t.status)).length;},
     observedAction:(row,verb)=>current?.observer?.action(row,verb) || false,
     bindPicker:cb=>{pick=cb;}, idle:()=>pump(), destination,

@@ -1220,14 +1220,24 @@ test('browser: cross-folder results and Trash offer explicit root upload, never 
       assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
       const picker=page.waitForEvent('filechooser');
       await root.click();await picker;
-      await page.getByRole('button',{name:'去文件区选择目录，当前：根目录'}).waitFor();
+      await page.getByRole('button',{name:'选择上传目录，当前：根目录'}).waitFor();
     }
     await page.goto(entry);
     const local=page.getByRole('button',{name:'上传到当前目录'});
     await local.waitFor();assert.equal(await root.count(),0);
     const picker=page.waitForEvent('filechooser');
     await local.click();await picker;
-    await page.getByRole('button',{name:'去文件区选择目录，当前：notes'}).waitFor();
+    const destBtn=page.getByRole('button',{name:'选择上传目录，当前：notes'});
+    await destBtn.waitFor();
+    await page.route('**/api/manage/folders*',r=>r.fulfill({json:{folders:[{path:'notes'},{path:'notes/sub'},{path:'album'}]}}));
+    await destBtn.click();
+    const dlg=page.getByRole('dialog',{name:'选择上传目录'});
+    await dlg.waitFor();
+    await dlg.getByRole('button',{name:'sub',exact:true}).click();
+    await dlg.getByRole('button',{name:'选择此目录',exact:true}).click();
+    await page.getByRole('button',{name:'选择上传目录，当前：notes/sub'}).waitFor();
+    assert.equal(await dlg.count(),0);
+    assert.equal(new URL(page.url()).searchParams.get('view'),'transfers');
     await page.goto(entry+'&folder=conflict&scope=all&q=report');
     await page.locator('[data-native-view=files]').waitFor();
     assert.equal(await page.locator('[data-global-upload]:visible').count(),0);

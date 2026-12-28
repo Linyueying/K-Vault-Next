@@ -147,8 +147,8 @@
 }
 .nf-view .nf-list>.nf-entry[data-nf-exit] { position:absolute; right:auto; bottom:auto; margin:0 }
 .nf-view .nf-list>.nf-entry[data-nf-exit=trash] { z-index:1 }
-.nf-view dialog:is(.nf3-dialog,.file-action-dialog):not([open]),
-.nf-view dialog:is(.nf3-dialog,.file-action-dialog):not([open])::backdrop { pointer-events:none }
+:is(.nf-view,.ntx) dialog:is(.nf3-dialog,.file-action-dialog):not([open]),
+:is(.nf-view,.ntx) dialog:is(.nf3-dialog,.file-action-dialog):not([open])::backdrop { pointer-events:none }
 .nf-view .nf-icon img:not([data-ready]) { opacity:0 }
 .nf-view .nf-icon:has(img[data-ready])>i { visibility:hidden }
 .nf-view .nf-favorite-mark {
@@ -222,24 +222,24 @@
   /* close() releases focus immediately. Keep the top-layer surface only
      while CSS can animate both display and overlay without blocking input. */
   @supports (transition-behavior:allow-discrete) and (overlay:auto) {
-    html:not([data-perf=low]):not([data-native-covered]) .nv-body .nf-view dialog.nf3-dialog {
+    html:not([data-perf=low]):not([data-native-covered]) .nv-body :is(.nf-view,.ntx) dialog.nf3-dialog {
       --nf-rest:translateY(8px) scale(.97);
       opacity:0; transform:var(--nf-rest); animation:none;
       transition:opacity .16s ease,transform .16s var(--ease-press),overlay .16s allow-discrete,display .16s allow-discrete
     }
-    html:not([data-perf=low]):not([data-native-covered]) .nv-body .nf-view dialog.nf3-dialog[open] {
+    html:not([data-perf=low]):not([data-native-covered]) .nv-body :is(.nf-view,.ntx) dialog.nf3-dialog[open] {
       opacity:1; transform:none; transition-duration:.24s; transition-timing-function:var(--ease-fluid)
     }
-    html:not([data-perf=low]):not([data-native-covered]) .nv-body .nf-view dialog.nf3-dialog::backdrop {
+    html:not([data-perf=low]):not([data-native-covered]) .nv-body :is(.nf-view,.ntx) dialog.nf3-dialog::backdrop {
       opacity:0; animation:none; transition:opacity .16s ease,overlay .16s allow-discrete,display .16s allow-discrete
     }
-    html:not([data-perf=low]):not([data-native-covered]) .nv-body .nf-view dialog.nf3-dialog[open]::backdrop { opacity:1 }
+    html:not([data-perf=low]):not([data-native-covered]) .nv-body :is(.nf-view,.ntx) dialog.nf3-dialog[open]::backdrop { opacity:1 }
     @media(max-width:540px) {
-      html:not([data-perf=low]):not([data-native-covered]) .nv-body .nf-view dialog.nf3-dialog { --nf-rest:translateY(32px) }
+      html:not([data-perf=low]):not([data-native-covered]) .nv-body :is(.nf-view,.ntx) dialog.nf3-dialog { --nf-rest:translateY(32px) }
     }
     @starting-style {
-      html:not([data-perf=low]):not([data-native-covered]) .nv-body .nf-view dialog.nf3-dialog[open] { opacity:0; transform:var(--nf-rest) }
-      html:not([data-perf=low]):not([data-native-covered]) .nv-body .nf-view dialog.nf3-dialog[open]::backdrop { opacity:0 }
+      html:not([data-perf=low]):not([data-native-covered]) .nv-body :is(.nf-view,.ntx) dialog.nf3-dialog[open] { opacity:0; transform:var(--nf-rest) }
+      html:not([data-perf=low]):not([data-native-covered]) .nv-body :is(.nf-view,.ntx) dialog.nf3-dialog[open]::backdrop { opacity:0 }
     }
   }
 }
