@@ -4374,3 +4374,40 @@ test('browser: upload directory pagination keeps keyboard focus in the new folde
     });
   }finally{await browser.close();}
 });
+
+test('browser: an older paused local download stays visible above completed transfer history',
+  {skip:!enabled,timeout:30_000},async()=>{
+  const browser=await createBrowser();
+  try {
+    const {page,ctx,errors}=await pageFixture(browser,{width:390,theme:'light',hasTouch:true});
+    try {
+      page.setDefaultTimeout(5000);
+      const writes=[];page.on('request',r=>{if(!['GET','HEAD'].includes(r.method()))writes.push(new URL(r.url()).pathname);});
+      await page.route('**/api/manage/upload/options',r=>r.fulfill({json:{options:[{id:'r2',label:'R2',maxBytes:1048576,directThreshold:65536,supportsChunkUpload:true}]}}));
+      await page.goto(origin+'/?view=transfers');await page.locator('.ntx-drop').waitFor();
+      await page.evaluate(async()=>{
+        const center=window.KVaultTransferCenter;window.resumeClicks=0;
+        const paused=center.begin({kind:'download',name:'较早暂停.bin',status:'running',total:32*1024**2,bytes:8*1024**2,
+          onResume:()=>{window.resumeClicks++;paused.update({status:'running',detail:'正在下载'});}});
+        paused.update({status:'paused',detail:'已暂停，已完成的分片会保留'});
+        // Ordinary receipts are newer than the still-pending task.
+        await new Promise(resolve=>setTimeout(resolve,12));
+        for(let i=0;i<65;i++)center.begin({kind:'download',name:'已完成'+i+'.txt',total:4,bytes:4}).finish({status:'done'});
+        center.begin({kind:'download',name:'当前下载.bin',status:'running',total:4,bytes:1});
+      });
+      const list=page.getByRole('list',{name:'下载与其他传输'}), rows=list.getByRole('listitem');
+      await list.getByText('当前下载.bin',{exact:true}).waitFor();assert.equal(await rows.count(),60);
+      const paused=rows.filter({hasText:'较早暂停.bin'});
+      assert.equal(await paused.count(),1,'a pending local paused download must not be hidden by the first page of completed history');
+      const names=await rows.locator('.kv-transfer-card__name').allTextContents();
+      const completedOrder=await page.evaluate(()=>window.KVaultTransferCenter.list().filter(r=>r.status==='done').map(r=>r.name));
+      assert.deepEqual(names,['当前下载.bin','较早暂停.bin',...completedOrder.slice(0,58)]);
+      assert.match(await paused.innerText(),/已暂停.*已下载 8.0 MiB \/ 32.0 MiB/s);
+      assert.doesNotMatch(await paused.innerText(),/MiB\/s|剩余约/);
+      const resume=paused.getByRole('button',{name:'继续',exact:true});await resume.tap();
+      await paused.getByText('进行中',{exact:true}).waitFor();assert.equal(await page.evaluate(()=>window.resumeClicks),1);
+      await page.getByRole('button',{name:'显示更多任务',exact:true}).click();assert.equal(await rows.count(),67);
+      assert.deepEqual(writes,[]);assert.deepEqual(errors,[]);
+    }finally{await ctx.close();}
+  }finally{await browser.close();}
+});

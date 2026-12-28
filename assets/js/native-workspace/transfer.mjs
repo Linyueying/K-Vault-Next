@@ -222,12 +222,18 @@ function transferSurface(inline){
     const node=computed(()=>s.nodes.find(n=>n.id===s.selected));
     // A large file pick queues its oldest items first. Keep those live rows in
     // the first page without reordering on progress or changing scheduler order.
-    /** @param {number} visibleLimit */
-    function pageRows(rows,visibleLimit){
+    /** @param {number} visibleLimit @param {boolean} [keepPausedDownloads] */
+    function pageRows(rows,visibleLimit,keepPausedDownloads=false){
       if(rows.length<=pageSize)return rows;
-      const live=[],rest=[];
-      for(const r of rows)(r.status==='running'||r.status==='cancelling'?live:rest).push(r);
-      return live.concat(rest).slice(0,visibleLimit);
+      const live=[],paused=[],rest=[];
+      for(const r of rows){
+        if(r.status==='running'||r.status==='cancelling')live.push(r);
+        // A pending download in this tab should remain recoverable without
+        // paging through completed history. Keep running tasks ahead of it.
+        else if(keepPausedDownloads&&r.local===true&&r.kind==='download'&&r.status==='paused')paused.push(r);
+        else rest.push(r);
+      }
+      return live.concat(paused,rest).slice(0,visibleLimit);
     }
     const items=computed(()=>pageRows(s.tasks.slice().reverse(),limit.value));
     const taskList=ref(null);
@@ -247,7 +253,7 @@ function transferSurface(inline){
       const nameId=r.kind==='file' ? 'ntx-queue-name-'+r.id : undefined;
       return {r,card,badge,meta,foot,nameId};
     }));
-    const observed=computed(()=>pageRows(s.observed,observedLimit.value).map(r=>{
+    const observed=computed(()=>pageRows(s.observed,observedLimit.value,true).map(r=>{
       const active=r.kind==='download' && (r.status==='running' || r.status==='paused');
       const amount=active && r.bytes!=null ? '已下载 '+downloadBytes(r.bytes)+(r.total>0?' / '+downloadBytes(r.total):'') : '';
       // At 2 GiB a single whole percentage can hide over 20 MiB. Use the
