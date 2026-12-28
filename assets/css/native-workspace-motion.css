@@ -33,7 +33,7 @@
     transform: scale(.88);
   }
   html:not([data-perf=low]):not([data-native-covered]) .nv-body {
-    & :is(.nf3-field,.ntx-url,.ntx-search,.ntx-setting) :is(input:not([type=checkbox]),textarea) {
+    & :is(.nf3-field,.ntx-url,.ntx-setting) :is(input:not([type=checkbox]),textarea) {
       transition:var(--transition-control)
     }
     & [data-native-view=home]:not([data-nv-enter]) .nv-home-activity {

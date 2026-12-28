@@ -166,7 +166,13 @@ html[data-theme=dark] .nshare .ns-row-actions :is(.ns-iconbtn.is-danger,.ns-dang
   border-radius:var(--r-pill); font-size:var(--fs-sm); line-height:1.45;
 }
 .ntx-inline .kv-transfer-progress { height:6px; border-radius:var(--r-pill); background:var(--nv-well) }
-.ntx-inline :is(.ntx-url textarea,.ntx-url input,.ntx-search input) { border-color:transparent; background:var(--nv-well); border-radius:var(--r-sm) }
+.ntx-inline .ntx-history-card { --kv-corner-fill:var(--nv-panel); background:var(--kv-corner-fill) }
+.ntx-inline .ntx-history-card.is-selected {
+  --kv-corner-fill:color-mix(in srgb,var(--primary) 6%,var(--nv-panel));
+  background:var(--kv-corner-fill);
+  border-color:color-mix(in srgb,var(--nv-accent) 40%,transparent);
+}
+.ntx-inline :is(.ntx-url textarea,.ntx-url input) { border-color:transparent; background:var(--nv-well); border-radius:var(--r-sm) }
 .nv-body .nv-empty {
   display:grid; place-items:center; gap:var(--sp-2); text-align:center; padding:var(--sp-5);
   border-radius:var(--r-lg); background:var(--nv-panel); color:var(--text-muted); font-size:var(--fs-md);
@@ -178,6 +184,7 @@ html[data-theme=dark] .nshare .ns-row-actions :is(.ns-iconbtn.is-danger,.ns-dang
 @media(max-width:680px) {
   .ntx-inline .ntx-switch { display:flex; width:100% }
   .ntx-inline .ntx-switch .kv-segment__item { flex:1 0 auto; padding-inline:var(--sp-2) }
+  .ntx-inline .ntx-history-list>.ntx-history-card { border-radius:var(--r-md) }
 }
 @media(max-width:540px) {
   .nv-body .nf3-dialog { border-radius:var(--r-xl) var(--r-xl) 0 0; padding-block-end:max(1rem,env(safe-area-inset-bottom)) }
