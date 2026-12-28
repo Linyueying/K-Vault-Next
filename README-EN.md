@@ -126,6 +126,10 @@ Android and Via browsers can send public single files with 2 to 8 parts to the [
 
 ---
 
+## Select multiple files in the admin panel
+
+On versions that include long-press selection, admins can open **Files** (文件) on mobile and hold an indexed file or a confirmed folder for about 0.4 seconds to enter multi-select mode. Tap other selectable entries to select or deselect them. Tap **Done** (完成) at the top to leave multi-select mode and clear the selection. Dragging to scroll cancels a pending long press; outside multi-select mode, a short tap still opens the file or folder as usual. Upload receipts awaiting index confirmation cannot be long-pressed to select them.
+
 ## View transfers in the admin panel
 
 Open **Transfers** (传输, `/?view=transfers`; old `/admin/transfers` bookmarks still work) in the top navigation on desktop or the bottom navigation on narrow screens. Use **Queue** (队列) to follow uploads. When there are download or move records, expand **Downloads and other transfers** (下载与其他传输) to see their status. URL import has its own tab; **Local history** (本机历史) lets you search upload records by filename or link, filter by file type, and sort them. Switching workspace sections does not interrupt tasks on the current page; closing or reloading the page does not guarantee that tasks continue. A download handed to the browser is not marked as completed: check the browser’s download list for the final result. Tasks from other browser tabs are read-only.
