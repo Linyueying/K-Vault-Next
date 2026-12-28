@@ -1271,3 +1271,52 @@ test('browser: large ordinary transfer lists page independently without renderin
   await queue.waitFor();assert.deepEqual(await counts(),[60,60],'reopening retains the original two page-size bounds');
   assert.deepEqual(await page.evaluate(()=>fixture.actions),[]);assert.deepEqual(unexpected,[]);assert.deepEqual(errors,[]);
 });
+
+test('browser: ordinary upload progress updates do not recount the entire pending queue',{
+  skip:!process.env.KVAULT_FIRST_PAINT_BROWSER,timeout:45_000,
+},async t=>{
+  const {chromium}=await import(process.env.KVAULT_PLAYWRIGHT_MODULE||'playwright-core');
+  const browser=await chromium.launch({executablePath:process.env.CHROME_PATH,args:['--no-sandbox','--disable-dev-shm-usage']});
+  t.after(()=>browser.close());
+  const page=await browser.newPage({viewport:{width:390,height:844},reducedMotion:'reduce'}),errors=[],unexpected=[];
+  page.on('pageerror',e=>errors.push(e.message));
+  const origin='http://127.0.0.1:49233';
+  const files=new Set(['/assets/vendor/vue.global.prod.min.js','/assets/js/transfer-records.js','/assets/js/upload-engine.js','/assets/js/index-url-transfer.js',
+    ...['transfer','transfer-state','transfer-url','transfer-observers','transfer-entry','transfer-history','panel-motion','file-dialog','files2-controller'].map(x=>'/assets/js/native-workspace/'+x+'.mjs')]);
+  const html=`<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"></head><body><div id="app"></div><script src="/assets/vendor/vue.global.prod.min.js"></script><script type="module">
+    import {TransferView,createWorkspaceTransfers} from '/assets/js/native-workspace/transfer.mjs';
+    const workspace={route:{section:'transfers'},auth:{status:'admin',epoch:1}};
+    const tx=createWorkspaceTransfers(workspace),s=tx.state;workspace.transfers=tx;
+    // Use the real state and count getter, but never initialize a transport owner.
+    Object.assign(tx,{bindSection(){},activateSection(){},bindPicker(){},clearableIds(){return [];}});
+    Object.assign(s,{open:true,tab:'queue',tasks:Array.from({length:500},(_,i)=>({id:'queued-'+i,kind:'file',name:'普通文件'+i+'.txt',status:i===0?'running':'queued',path:'目录A',storage:'R2',total:1000,bytes:0,detail:'上传中',pauseable:true,retryable:false,cooldownUntil:0,driver:null})),
+      observed:Array.from({length:180},(_,i)=>({id:'observed-'+i,kind:'download',name:'原任务'+i+'.txt',status:i===0?'running':'done',local:true,total:4,bytes:4,progress:100}))});
+    const originalCount=Object.getOwnPropertyDescriptor(tx,'count').get;let calls=0,rowsVisited=0;
+    Object.defineProperty(tx,'count',{get(){calls++;rowsVisited+=s.tasks.length+s.observed.length;return originalCount.call(tx);}});
+    const app=Vue.createApp(TransferView,{workspace});app.directive('product-choice',{});app.mount('#app');window.fixture={s,stats:()=>({calls,rowsVisited})};
+  </script></body></html>`;
+  await page.route('**/*',route=>{
+    const u=new URL(route.request().url());
+    if(u.origin===origin&&u.pathname==='/'&&route.request().method()==='GET')return route.fulfill({contentType:'text/html',body:html});
+    if(u.origin===origin&&files.has(u.pathname)&&route.request().method()==='GET')return route.fulfill({contentType:'text/javascript',body:fs.readFileSync(new URL('..'+u.pathname,import.meta.url),'utf8')});
+    unexpected.push(u.href);return route.abort();
+  });
+  await page.goto(origin);const header=page.locator('.ntx-page-title');await header.getByText('501 项待处理',{exact:true}).waitFor();
+  const metrics=await page.evaluate(async()=>{
+    const first=()=>document.querySelector('ol[aria-label="本次传输"] > li:first-child progress');
+    const stats=fixture.stats(),progress=[];
+    for(let i=1;i<=20;i++){fixture.s.tasks[0].bytes=i*10;await Vue.nextTick();progress.push(first().value);}
+    const after=fixture.stats();return {progress,calls:after.calls-stats.calls,rowsVisited:after.rowsVisited-stats.rowsVisited};
+  });
+  assert.deepEqual(metrics.progress,Array.from({length:20},(_,i)=>i+1),'all twenty real progress updates still render');
+  assert.deepEqual({calls:metrics.calls,rowsVisited:metrics.rowsVisited},{calls:0,rowsVisited:0},'unchanged pending count is independent of byte progress');
+  await page.evaluate(async()=>{fixture.s.tasks[0].status='done';fixture.s.tasks[0].bytes=1000;await Vue.nextTick();});
+  await header.getByText('500 项待处理',{exact:true}).waitFor();
+  await page.evaluate(async()=>{for(const row of fixture.s.tasks)row.status='done';fixture.s.observed[0].status='cancelled';await Vue.nextTick();});
+  assert.equal(await header.getByRole('status').count(),0,'real count changes, including the last item, remain visible accurately');
+  await page.evaluate(async()=>{fixture.s.tasks=[{...fixture.s.tasks[0],id:'new-file',status:'queued',bytes:0}];fixture.s.observed=[{...fixture.s.observed[0],id:'new-download',status:'paused'}];await Vue.nextTick();});
+  await header.getByText('2 项待处理',{exact:true}).waitFor();
+  await page.evaluate(async()=>{fixture.s.tasks=[];fixture.s.observed=[];await Vue.nextTick();});
+  assert.equal(await header.getByRole('status').count(),0,'replacing the displayed queues cannot retain a stale count');
+  assert.deepEqual(unexpected,[]);assert.deepEqual(errors,[]);
+});
