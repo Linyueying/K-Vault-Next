@@ -19,9 +19,13 @@ const narrow = process.argv.includes('--narrow'), opfs = process.argv.includes('
 const writer = process.argv.includes('--writer');
 const prefetch = process.argv.includes('--prefetch');
 const transfers = process.argv.includes('--transfers'), stall = process.argv.includes('--stall');
+const interrupt = process.argv.includes('--interrupt');
+const originRange = process.argv.includes('--origin-range');
 assert.ok(!opfs || !writer, 'choose --opfs or --writer');
+assert.ok(!interrupt || !(opfs || writer), '--interrupt exercises Blob recovery');
 const blockMs = stall ? 200 : process.argv.includes('--fast') ? 25 : 100;
-const MiB = 1024 ** 2, span = 18 * MiB, size = (opfs || writer ? 256 : stall ? 72 : 180) * MiB + 37;
+const MiB = 1024 ** 2, span = 18 * MiB, size = (interrupt ? 18 : opfs || writer ? 256 : stall ? 72 : 180) * MiB + 37;
+const checkpoint = 12 * MiB, cutAt = checkpoint + 37;
 const chunks = Array.from({ length: Math.ceil(size / span) }, (_, i) => ({
   i, size: Math.min(size - i * span, span), fileId: 'part-' + i,
 }));
@@ -37,14 +41,14 @@ const sha256 = expected.digest('hex');
 
 async function measure(browser, version, engine) {
   const env = { ...makeMigratedEnv(), TG_BOT_TOKEN: 'fixture', CUSTOM_BOT_API_URL: '',
-    TG_DOWNLOAD_PATH_PREFETCH: prefetch ? '1' : '0' };
+    TG_DOWNLOAD_PATH_PREFETCH: prefetch ? '1' : '0', TG_FILE_RANGE: originRange ? '1' : '0' };
   await registerFileRecord(env, key, {
     fileName: 'fixture.bin', storageType: 'telegram', telegramChunked: true, fileSize: size, telegramChunks: chunks,
   });
   clearTgFilePathMemoryCache();
   const stats = { version, heads: 0, ranges: 0, peak: 0, paths: 0, bodies: 0 };
   const errors = [], background = [], seen = new Set();
-  let active = 0, tag;
+  let active = 0, tag, firstRangeAt;
   async function serve(req, res) {
     const url = new URL(req.url, env.CUSTOM_BOT_API_URL), path = url.pathname;
     res.setHeader('Cache-Control', 'no-store');
@@ -81,22 +85,36 @@ async function measure(browser, version, engine) {
       const part = chunks[Number(path.split('-').pop())];
       stats.bodies++;
       await delay(stall ? 1000 : 60);
-      res.writeHead(200, { 'Content-Length': part.size });
+      const offset = req.headers.range ? checkpoint : 0;
+      if (offset) {
+        assert.ok(originRange && interrupt && part.i === 0);
+        assert.equal(req.headers.range, `bytes=${offset}-${span - 1}`);
+        res.setHeader('Content-Range', `bytes ${offset}-${span - 1}/${span}`);
+      }
+      res.writeHead(offset ? 206 : 200, { 'Content-Length': part.size - offset });
       const block = Buffer.alloc(MiB, part.i + 1);
-      for (let pos = 0; pos < part.size; pos += MiB) {
+      for (let pos = offset; pos < part.size; pos += MiB) {
         await delay(blockMs);
+        if (res.destroyed) return;
         if (!res.write(block.subarray(0, part.size - pos))) await once(res, 'drain');
       }
       return res.end();
     }
     if (path !== route) return res.writeHead(404).end();
+    const cut = interrupt && req.headers.range === `bytes=0-${span - 1}` && !seen.has(req.headers.range);
     if (req.headers.range) {
       const range = req.headers.range;
       assert.equal(req.headers['if-range'], tag);
-      assert.ok(!seen.has(range));
+      if (interrupt && !cut && !range.startsWith(`bytes=${span}-`)) stats.retryRange = range;
+      else assert.ok(!seen.has(range));
       seen.add(range);
       stats.ranges++;
-      stats.peak = Math.max(stats.peak, ++active);
+      const now = performance.now();
+      firstRangeAt ??= now;
+      if (++active > stats.peak) {
+        stats.peak = active;
+        stats.toPeakMs = Math.round(now - firstRangeAt);
+      }
       res.once('close', () => { active--; });
     }
     const response = await onRequest({ env, params: { path: key }, waitUntil(p) { background.push(p); },
@@ -108,6 +126,22 @@ async function measure(browser, version, engine) {
     }
     if (req.headers.range) assert.equal(response.status, 206);
     res.writeHead(response.status, Object.fromEntries(response.headers));
+    if (cut) {
+      // Drop only the browser connection after a non-aligned prefix. Keep
+      // the actual handler, response headers and subsequent Range intact.
+      let left = cutAt;
+      for await (const block of Readable.fromWeb(response.body)) {
+        const bytes = block.subarray(0, left);
+        if (!res.write(bytes)) await once(res, 'drain');
+        left -= bytes.length;
+        if (!left) {
+          await delay(100);
+          res.destroy();
+          return;
+        }
+      }
+      assert.fail('fixture ended before the injected interruption');
+    }
     if (response.body) await pipeline(Readable.fromWeb(response.body), res);
     else res.end();
   }
@@ -172,10 +206,13 @@ async function measure(browser, version, engine) {
     assert.deepEqual(errors, []);
     assert.equal(outcome.kind, 'saved');
     assert.equal(stats.heads, 1);
-    for (const n of [stats.paths, stats.bodies, stats.ranges]) assert.equal(n, chunks.length);
+    assert.equal(stats.paths, chunks.length);
+    for (const n of [stats.bodies, stats.ranges]) assert.equal(n, chunks.length + Number(interrupt));
     for (const { i, size } of chunks) assert.ok(seen.has(`bytes=${i * span}-${i * span + size - 1}`));
-    assert.equal(outcome.metrics.receivedBytes, size);
-    assert.equal(outcome.metrics.retries, 0);
+    const replay = interrupt && version === 'baseline' && stats.retryRange === `bytes=0-${span - 1}`;
+    if (interrupt && !replay) assert.equal(stats.retryRange, `bytes=${checkpoint}-${span - 1}`);
+    assert.equal(outcome.metrics.receivedBytes, size + (interrupt ? cutAt - (replay ? 0 : checkpoint) : 0));
+    assert.equal(outcome.metrics.retries, Number(interrupt));
     if (version === 'current') {
       const { peakLanes, peakWindowBytes } = outcome.metrics;
       assert.ok(peakLanes > 0 && peakLanes <= (narrow ? 3 : 6));
@@ -208,7 +245,7 @@ async function measure(browser, version, engine) {
 const { chromium } = await loadPlaywright();
 const browser = await chromium.launch({ executablePath: findChrome(), headless: true });
 try {
-  console.log(JSON.stringify({ browser: browser.version(), opfs, writer, narrow, prefetch, transfers, stall, size, blockMs, sha256 }));
+  console.log(JSON.stringify({ browser: browser.version(), opfs, writer, narrow, prefetch, transfers, stall, interrupt, originRange, size, blockMs, sha256 }));
   for (let i = 0; i < (baseline && !stall ? 3 : 1); i++) {
     if (baseline) await measure(browser, 'baseline', baseline);
     await measure(browser, 'current', current);
