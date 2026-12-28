@@ -877,6 +877,7 @@
 
     .email-attachment {
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
       gap: 12px;
@@ -884,6 +885,12 @@
       border: 1px solid var(--line);
       border-radius: 8px;
       background: #f8fdfc;
+    }
+
+    .email-attachment > span,
+    .email-attachment > small {
+      min-width: 0;
+      overflow-wrap: anywhere;
     }
 
     .ebook-navigation {

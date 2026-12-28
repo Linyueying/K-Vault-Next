@@ -59,6 +59,19 @@ const previewMail = [
   'Content-Type: application/pdf', 'Content-Disposition: attachment; filename="opaque"', '',
   'Example attachment', '--fixture--', '',
 ].join('\r\n');
+const layoutAttachments = [
+  ['summary.pdf', 'application/pdf'],
+  ['2026-12-28_Mathematics_Semester-Progress.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'],
+];
+const layoutMail = [
+  'Subject: Monthly report', 'MIME-Version: 1.0', 'Content-Type: multipart/mixed; boundary=layout', '',
+  '--layout', 'Content-Type: text/plain', '', 'Report attachments',
+  ...layoutAttachments.flatMap(([name, type]) => [
+    '--layout', 'Content-Type: ' + type, 'Content-Disposition: attachment; filename="' + name + '"',
+    'Content-Transfer-Encoding: base64', '', 'c2FtcGxl',
+  ]),
+  '--layout--', '',
+].join('\r\n');
 const imageBytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGOMe3WFgYGBiYGBgYGBAQAZBAIgoDqoNQAAAABJRU5ErkJggg==', 'base64');
 const shareFiles = ['report.PDF', 'archive.ZIP', 'opaque.bin', 'healthy.png', 'broken.png'].map(fileName => ({
   fileName, fileSize: 32, fileUrl: '/file/' + fileName, fileType: fileName.endsWith('.png') ? 'image' : 'document',
@@ -84,6 +97,11 @@ async function serveFixtures() {
       if (pathname === '/file/message.eml') {
         return res.writeHead(200, { 'Content-Type': 'message/rfc822',
           'Content-Length': Buffer.byteLength(previewMail) }).end(req.method === 'HEAD' ? undefined : previewMail);
+      }
+      if (pathname === '/file/layout.eml') {
+        requests.push({ method: req.method, range: req.headers.range, preview: searchParams.get('preview') });
+        return res.writeHead(200, { 'Content-Type': 'message/rfc822',
+          'Content-Length': Buffer.byteLength(layoutMail) }).end(req.method === 'HEAD' ? undefined : layoutMail);
       }
       if (pathname === '/file/precision.json.gz') {
         requests.push({ method: req.method, range: req.headers.range, preview: searchParams.get('preview') });
@@ -306,6 +324,67 @@ test('JSON preview keeps the original text when numeric precision cannot be reta
     assert.equal(await page.locator('.archive-entry-preview pre').textContent(), files.get('precision.json'));
     assert.deepEqual(requests.map(r => r.method), ['HEAD','GET']);
   }));
+});
+
+test('ordinary email attachment names and types stay inside the reading area', {
+  skip: !enabled && 'Set KVAULT_PREVIEW_BROWSER=1 or KVAULT_PLAYWRIGHT_MODULE to run Chromium',
+}, async t => {
+  const { chromium } = await import(process.env.KVAULT_PLAYWRIGHT_MODULE || 'playwright-core');
+  const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH,
+    args: ['--no-sandbox', '--disable-dev-shm-usage'] });
+  t.after(() => browser.close());
+  const { server, requests, origin } = await serveFixtures();
+  t.after(() => { server.closeAllConnections(); return new Promise(resolve => server.close(resolve)); });
+  for (const width of [320, 390, 1280]) await t.test(String(width), async () => {
+    const page = await browser.newPage({ viewport: { width, height: 800 } });
+    const errors = [];
+    try {
+      page.on('pageerror', error => errors.push(error.message));
+      await page.route('**/*', route => {
+        if (new URL(route.request().url()).origin === origin) return route.continue();
+        errors.push('non-local request'); return route.abort();
+      });
+      requests.length = 0;
+      await page.goto(origin + '/preview.html?file=layout.eml');
+      const rows = page.locator('.email-attachment');
+      await rows.first().waitFor();
+      assert.deepEqual(await rows.evaluateAll(els => els.map(row =>
+        Array.from(row.children, el => el.textContent))), layoutAttachments);
+      assert.equal(await page.locator('.email-body').textContent(), 'Report attachments');
+      const geometry = await rows.evaluateAll(els => {
+        const view = document.querySelector('.email-view');
+        const reading = view.getBoundingClientRect();
+        const card = document.querySelector('.email-page').getBoundingClientRect();
+        return {
+          overflow: view.scrollWidth - view.clientWidth,
+          rows: els.map(row => {
+            const bounds = row.getBoundingClientRect();
+            const textRects = [...row.children].map(el => {
+              const range = document.createRange();
+              range.selectNodeContents(el.lastChild);
+              return [...range.getClientRects()];
+            });
+            return {
+              inCard: bounds.left >= card.left - 1 && bounds.right <= card.right + 1,
+              textFits: textRects.flat().every(r => r.left >= Math.max(bounds.left, reading.left) - 1 &&
+                r.right <= Math.min(bounds.right, reading.right) + 1 && r.top >= bounds.top - 1 && r.bottom <= bounds.bottom + 1),
+              nameLines: textRects[0].length,
+              typeLines: textRects[1].length,
+              sameLine: Math.abs(textRects[0][0].top - textRects[1][0].top) < 3,
+              rowWidth: Math.round(bounds.width),
+            };
+          }),
+        };
+      });
+      assert.ok(geometry.overflow <= 1 && geometry.rows.every(row => row.inCard && row.textFits),
+        'attachment contents and row must fit the reading area: ' + JSON.stringify(geometry));
+      assert.equal(geometry.rows[0].sameLine, true, 'short attachment keeps its original layout');
+      if (width === 1280) assert.equal(geometry.rows[1].sameLine, true, 'desktop keeps the ordinary two-column row');
+      assert.deepEqual(requests.map(r => r.method), ['HEAD', 'GET']);
+      assert.equal(await page.locator('#downloadBtn').isEnabled(), true);
+      assert.deepEqual(errors, []);
+    } finally { await page.close(); }
+  });
 });
 
 test('CSV preview visually preserves quoted cell line breaks', {
