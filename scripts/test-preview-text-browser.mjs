@@ -25,6 +25,7 @@ const files = new Map(Object.entries({
   'big.txt': 'a'.repeat(expanded + 3),
   'long.csv': 'x'.repeat(initial + 3),
   'wide.csv': Array(263).fill(Array(41).fill('ok').join(',')).join('\n'),
+  'readings.csv': 'id,value\r\n1,"first\nline"\r\n' + Array.from({length:24999},(_,i)=>(i+2)+','+((i+2)%1000)+'\r\n').join('') + ',\r\n25001,20,note\r\n',
   'safe.srt': '1\n00:00:01,000 --> 00:00:03,000\n<i>只读字幕</i>',
   'source.html': '<script>throw Error(1)</script><h1>只读源码</h1>',
   'pending.txt': 'unread',
@@ -248,6 +249,53 @@ test('CSV preview visually preserves quoted cell line breaks', {
       assert.deepEqual(errors, []);
     } finally { await page.close(); }
   });
+});
+
+test('ordinary large CSV keeps summary and visible rows across the existing preview budgets', {
+  skip: !enabled && 'Set KVAULT_PREVIEW_BROWSER=1 or KVAULT_PLAYWRIGHT_MODULE to run Chromium',
+}, async t => {
+  const { chromium } = await import(process.env.KVAULT_PLAYWRIGHT_MODULE || 'playwright-core');
+  const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH,
+    args: ['--no-sandbox', '--disable-dev-shm-usage'] });
+  t.after(() => browser.close());
+  const { server, requests, origin } = await serveFixtures();
+  t.after(() => { server.closeAllConnections(); return new Promise(resolve => server.close(resolve)); });
+  const page = await browser.newPage({ viewport: { width: 390, height: 800 } });
+  const errors = [];
+  t.after(() => page.close());
+  page.on('pageerror', error => errors.push(error.message));
+  await page.route('**/*', route => {
+    if (new URL(route.request().url()).origin === origin) return route.continue();
+    errors.push('non-local request'); return route.abort();
+  });
+  const bytes = Buffer.from(files.get('readings.csv'));
+  assert.ok(bytes.length > initial && bytes.length < expanded);
+  const prefixCount = (bytes.subarray(0,initial).toString().match(/\r\n?/g)||[]).length;
+  requests.length = 0;
+  await page.goto(origin + '/preview.html?file=readings.csv');
+  const table = page.locator('table.table-preview');
+  await table.waitFor();
+  const summary = () => page.locator('.data-chip').evaluateAll(els=>Object.fromEntries(els.map(el=>[
+    el.querySelector('strong').textContent,el.querySelector('span').textContent])));
+  const firstColumns = await table.locator('thead th').allTextContents();
+  assert.deepEqual(firstColumns,['id','value']);
+  const before = await summary();
+  assert.equal(before['已读取行数'],String(prefixCount));
+  assert.equal(before['预览行'],'260');assert.equal(before['列数'],'2');
+  const prefixRows = await table.locator('tbody tr').evaluateAll(els=>els.map(el=>Array.from(el.children,td=>td.textContent)));
+  assert.equal(prefixRows.length,259);
+  assert.deepEqual(prefixRows[0],['1','first\nline']);
+  assert.deepEqual(prefixRows.at(-1),['259','259']);
+  await page.getByRole('button',{name:'多看一些'}).click();
+  await page.getByText('总行数',{exact:true}).waitFor();
+  const after = await summary();
+  assert.equal(after['总行数'],'25002');assert.equal(after['预览行'],'260');assert.equal(after['列数'],'3');
+  assert.deepEqual(await table.locator('thead th').allTextContents(),['id','value','列 3']);
+  assert.deepEqual(await table.locator('tbody tr').evaluateAll(els=>els.map(el=>Array.from(el.children,td=>td.textContent))),
+    prefixRows.map(row=>[...row,'']));
+  assert.deepEqual(requests.map(r=>[r.method,r.preview,r.range]),[
+    ['HEAD','1',undefined],['GET',null,'bytes=0-'+(initial-1)],['GET',null,'bytes=0-'+(expanded-1)]]);
+  assert.deepEqual(errors,[]);
 });
 
 test('standalone preview renders text using the real entry', {
