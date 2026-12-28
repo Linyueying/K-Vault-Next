@@ -496,7 +496,24 @@ export const FilesView = {
     const rememberedSort=ref('dateDesc'),sort=computed(()=>workspace.route.sort||rememberedSort.value);
     const mode = ref('grid'), cap = ref(batch);
     const skeleton=fileSkeleton(Vue,mode);
-    const revealMore=()=>{cap.value+=batch;};
+    /** @param {MouseEvent} event */
+    const revealMore=event=>{
+      const offset=cap.value;
+      cap.value+=batch;
+      if(event?.detail!==0)return;
+      const trigger=/** @type {HTMLButtonElement} */ (event.currentTarget);
+      const stage=trigger?.closest('.nf-stage'),snapshot=presentation.visible.value,current=route.value;
+      // The paging button follows all rows and can disappear on the last slice.
+      // Keyboard traversal resumes at the first newly mounted entry.
+      void Vue.nextTick(()=>{
+        if(!active()||previewCovered()||presentation.pending.value||cap.value!==offset+batch||
+          current!==route.value||snapshot!==presentation.visible.value||!stage?.isConnected||
+          (document.activeElement!==trigger&&document.activeElement!==document.body))return;
+        const rows=stage.querySelectorAll('.nf-content:not([inert]) .nf-list > .nf-entry:not([inert])');
+        const target=rows[offset]?.querySelector('.nf-main');
+        if(target instanceof HTMLElement)target.focus();
+      });
+    };
     const searchOpen=ref(false), searchInput=ref(null), searchToggle=ref(null);
     const treeOpen = ref(false), expanded = ref(new Set()), treeCap = ref(batch), treeRoot=ref(null), treeTrigger=ref(null);
     watch(treeOpen,(open,_,cleanup)=>{
