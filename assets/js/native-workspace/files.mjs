@@ -36,22 +36,36 @@ const LONG_PRESS_MOVE_PX = 14;
 const LONG_PRESS_SUPPRESS_MS = 500;
 const LONG_PRESS_EXCLUDED = '.nf-more, .nf4-check, dialog, input, select, textarea';
 
+/** Pointer handlers are shared by real DOM events and the vendored Vue renderer.
+ * Targets are not necessarily Elements; only probe the optional capabilities used below.
+ * @typedef {object & {closest?: (selector: string) => unknown, isConnected?: boolean}} PressNode
+ */
+/** @typedef {Partial<Pick<PointerEvent, 'pointerId'|'pointerType'|'isPrimary'|'button'|'metaKey'|'ctrlKey'|'shiftKey'|'altKey'|'clientX'|'clientY'>> & {target?: PressNode|null, currentTarget?: PressNode|null}} PressPointer */
+/** @typedef {Partial<Pick<Event, 'preventDefault'|'stopPropagation'>>} PressClick */
+/** @typedef {Pick<PressPointer, 'pointerType'|'target'> & Pick<PressClick, 'preventDefault'>} PressMenu */
+
 /**
  * Long-press coordinator for file and folder list entries.
  * Arms on primary pointer press (touch, pen, or unmodified primary mouse button),
  * cancels on movement, multi-touch, scroll, drag, blur or reset, and suppresses
  * the trailing click and touch context menu once triggered.
+ * @template T
  * @param {{
  *   delay?: number,
  *   tolerance?: number,
  *   suppressMs?: number,
- *   canActivate: (key: string, target: any) => boolean,
- *   activate: (key: string, target: any) => boolean,
+ *   canActivate: (key: string, target: T) => boolean,
+ *   activate: (key: string, target: T) => boolean,
  *   vibrate?: (pointerType: string) => void,
  * }} options
  * @returns {{
- *   bind: (key: string, target: any) => Record<string, (event: any) => void>,
- *   consumeClick: (key: string, event?: any) => boolean,
+ *   bind: (key: string, target: T) => {
+ *     onPointerdown: (event: PressPointer) => void, onPointermove: (event: PressPointer) => void,
+ *     onPointerup: (event: PressPointer) => void, onPointercancel: (event: PressPointer) => void,
+ *     onDragstart: (event?: unknown) => void, onKeydown: (event?: unknown) => void,
+ *     onContextmenu: (event: PressMenu) => void, onClick: (event: PressClick) => void,
+ *   },
+ *   consumeClick: (key: string, event?: PressClick) => boolean,
  *   cancel: () => void,
  *   reset: () => void,
  *   dispose: () => void,
@@ -68,7 +82,7 @@ export function createEntryLongPress(options) {
   });
   /** @type {ReturnType<typeof setTimeout>|null} */ let timer = null;
   /** @type {ReturnType<typeof setTimeout>|null} */ let clearTimer = null;
-  /** @type {{key:string,target:any,pointerId:number,pointerType:string,x:number,y:number,el:Element|null}|null} */
+  /** @type {{key:string,target:T,pointerId:number,pointerType:string,x:number,y:number,el:PressNode|null}|null} */
   let pending = null;
   /** @type {number|null} */ let firedPointerId = null;
   let firedPointerType = '';
@@ -77,7 +91,7 @@ export function createEntryLongPress(options) {
   let globalArmed = false;
   let releaseListening = false;
 
-  const isExcluded = (/** @type {any} */ event) =>
+  const isExcluded = (/** @type {Pick<PressPointer, 'target'>} */ event) =>
     Boolean(event?.target?.closest?.(LONG_PRESS_EXCLUDED));
 
   const clearSuppressed = () => {
@@ -86,7 +100,7 @@ export function createEntryLongPress(options) {
     suppressedPointerType = '';
   };
 
-  const onOtherPointerDown = (/** @type {any} */ event) => {
+  const onOtherPointerDown = (/** @type {PressPointer} */ event) => {
     if (pending && event?.pointerId !== undefined && event.pointerId !== pending.pointerId) cancel();
   };
 
@@ -148,7 +162,7 @@ export function createEntryLongPress(options) {
     }
   }
 
-  function onRelease(/** @type {any} */ event) {
+  function onRelease(/** @type {PressPointer} */ event) {
     if (firedPointerId === null) return;
     if (event?.pointerId !== undefined && event.pointerId !== firedPointerId) return;
     finishFired();
@@ -162,7 +176,7 @@ export function createEntryLongPress(options) {
     clearSuppressed();
   }
 
-  function start(/** @type {string} */ key, /** @type {any} */ target, /** @type {any} */ event) {
+  function start(/** @type {string} */ key, /** @type {T} */ target, /** @type {PressPointer} */ event) {
     if (pending !== null) { cancel(); return; }
     if (firedPointerId !== null) finishFired();
     clearSuppressed();
@@ -202,7 +216,7 @@ export function createEntryLongPress(options) {
     }, delay);
   }
 
-  function move(/** @type {any} */ event) {
+  function move(/** @type {PressPointer} */ event) {
     if (!pending) return;
     if (event?.pointerId !== undefined && event.pointerId !== pending.pointerId) return;
     const dx = (Number(event?.clientX) || 0) - pending.x;
@@ -210,12 +224,12 @@ export function createEntryLongPress(options) {
     if (Math.abs(dx) > tolerance || Math.abs(dy) > tolerance) cancel();
   }
 
-  function end(/** @type {any} */ event) {
+  function end(/** @type {PressPointer} */ event) {
     if (pending && (event?.pointerId === undefined || event.pointerId === pending.pointerId)) cancel();
     if (firedPointerId !== null && (event?.pointerId === undefined || event.pointerId === firedPointerId)) finishFired();
   }
 
-  function onContextMenu(/** @type {string} */ key, /** @type {any} */ target, /** @type {any} */ event) {
+  function onContextMenu(/** @type {string} */ key, /** @type {T} */ target, /** @type {PressMenu} */ event) {
     if (!event || isExcluded(event)) return;
     const type = event.pointerType || (pending?.key === key ? pending.pointerType : firedPointerId !== null ? firedPointerType : suppressedKey === key ? suppressedPointerType : '');
     if (type !== 'touch' && type !== 'pen') return;
@@ -224,7 +238,7 @@ export function createEntryLongPress(options) {
     }
   }
 
-  function consumeClick(/** @type {string} */ key, /** @type {any} */ event) {
+  function consumeClick(/** @type {string} */ key, /** @type {PressClick | undefined} */ event) {
     if (suppressedKey !== key) return false;
     clearSuppressed();
     event?.preventDefault?.();
@@ -575,7 +589,7 @@ export const FilesView = {
       return directoryReady()&&io.hasFolder(target.path);
     };
     const longPress=createEntryLongPress({
-      canActivate:(_key,target)=>canLongPress(target),
+      canActivate:(_key,/** @type {Parameters<typeof canLongPress>[0]} */ target)=>canLongPress(target),
       activate:(entryKey,target)=>{
         if(!canLongPress(target))return false;
         menu.close();treeOpen.value=false;
