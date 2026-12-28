@@ -301,15 +301,12 @@
    */
   function createTableView(text, extension, { truncated, sizeLabel, createPage }) {
     const delimiter = extension === "tsv" ? "\t" : ",";
-    const rows = parseDelimited(text, delimiter, truncated).filter((row) => row.some((cell) => cell !== ""));
+    const { rowsRead, maxCols, previewRows } = parseDelimited(text, delimiter, truncated);
 
-    if (!rows.length) return null;
-
-    const maxCols = Math.min(40, Math.max(...rows.map((row) => row.length)));
-    const previewRows = rows.slice(0, 260);
+    if (!rowsRead) return null;
     const title = `${extension.toUpperCase()} 表格预览`;
     const wrapper = createPage(title, "只渲染前 260 行和前 40 列，避免大文件阻塞浏览器。", [
-      [truncated ? "已读取行数" : "总行数", String(rows.length)],
+      [truncated ? "已读取行数" : "总行数", String(rowsRead)],
       ["预览行", String(previewRows.length)],
       ["列数", String(maxCols)],
       ["大小", sizeLabel]
@@ -349,17 +346,33 @@
 
   /**
    * 解析分隔符文本（支持引号包裹与双引号转义；截断时不补最后一行）。
+   * 保留可展示的前 260 行、前 40 列，其余完整非空行只参与统计。
    * @param {string} text - 表格文本
    * @param {string} delimiter - 分隔符（',' 或 '\t'）
    * @param {boolean} truncated - 是否只读了文件开头
-   * @returns {string[][]}
+   * @returns {{rowsRead:number,maxCols:number,previewRows:string[][]}}
    */
   function parseDelimited(text, delimiter, truncated) {
-    const rows = [];
+    const previewRows = [];
+    let rowsRead = 0;
+    let maxCols = 0;
     let row = [];
     let cell = "";
     let quoted = false;
     const input = String(text || "");
+    function finishRow() {
+      row.push(cell);
+      if (row.some(value => value !== "")) {
+        rowsRead++;
+        maxCols = Math.min(40, Math.max(maxCols, row.length));
+        if (previewRows.length < 260) {
+          if (row.length > 40) row.length = 40;
+          previewRows.push(row);
+        }
+      }
+      row = [];
+      cell = "";
+    }
 
     for (let index = 0; index < input.length; index += 1) {
       const char = input[index];
@@ -381,20 +394,14 @@
       }
       if (!quoted && (char === "\n" || char === "\r")) {
         if (char === "\r" && next === "\n") index += 1;
-        row.push(cell);
-        rows.push(row);
-        row = [];
-        cell = "";
+        finishRow();
         continue;
       }
       cell += char;
     }
 
-    if (!truncated) {
-      row.push(cell);
-      rows.push(row);
-    }
-    return rows;
+    if (!truncated) finishRow();
+    return { rowsRead, maxCols, previewRows };
   }
 
   (/** @type {typeof globalThis & {KVaultPreviewText?: PreviewTextApi}} */ (global)).KVaultPreviewText = { createPlainView, createCueView, createMarkdownView, createJsonView, createTableView, tryFormatJson };
