@@ -10,7 +10,7 @@ import {useNativeFileTools} from './files3-tools-view.mjs';
 import {createReceiptShelf} from './files3-receipts.mjs';
 import { takeFilesBrowser, fileCategories, fileStorages, fileSorts, fileHref, filesQuery, clearedSearch, isFolderPath, readStorage } from './files2-controller.mjs';
 
-/** @typedef {import('./files2-controller.mjs').FilesWorkspace & {href:(section:string,patch?:object)=>string,canUploadHere?:(()=>boolean)|null,onUploadReceipt?:((value:unknown)=>boolean)|null,onUploadFolders?:((path?:string)=>void)|null,transfers?:{observeDownload?:()=>boolean}}} Workspace */
+/** @typedef {import('./files2-controller.mjs').FilesWorkspace & {href:(section:string,patch?:object)=>string,canUploadHere?:(()=>boolean)|null,onUploadReceipt?:((value:unknown)=>boolean)|null,onUploadFolders?:((path?:string)=>void)|null,revealDownloadQueue?:(()=>void)|null,transfers?:{observeDownload?:()=>boolean}}} Workspace */
 /** @typedef {import('./files2-controller.mjs').FilesRoute} Route */
 /** @typedef {import('./files2-controller.mjs').FileEntry} FileEntry */
 /** @typedef {import('./files2-controller.mjs').FolderEntry} FolderEntry */
@@ -826,7 +826,10 @@ export const FilesView = {
           if(!allowStart()||!active())return;
           notify('下载已开始','info',{
             duration:4000,actionLabel:'查看传输',
-            action:guarded(()=>workspace.navigate('transfers',{transferTab:'queue'})),
+            action:guarded(()=>{
+              workspace.navigate('transfers',{transferTab:'queue'});
+              workspace.revealDownloadQueue?.();
+            }),
           });
         },
         notify(message,type,options){

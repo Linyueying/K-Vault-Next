@@ -217,6 +217,17 @@ function transferSurface(inline){
     const dialog=ref(null), picker=ref(null), tabFirst=ref(null), limit=ref(pageSize), observedLimit=ref(pageSize);
     const batch=ref(null),dragging=ref(false);
     const queueTitle=ref(null),clearButton=ref(null),keepButton=ref(null),clearNotice=ref('');
+    const downloadDisclosure=ref(null);
+    // Reveal the existing group only for the explicit download notice action.
+    function revealDownloadQueue(){
+      const epoch=ws.auth.epoch;
+      void nextTick(()=>{
+        if(ws.revealDownloadQueue===revealDownloadQueue&&ws.auth.epoch===epoch&&!ws.auth.checking&&!ws.auth.covered&&
+          ws.route.section==='transfers'&&s.open&&s.tab==='queue'&&downloadDisclosure.value?.isConnected)
+          downloadDisclosure.value.open=true;
+      });
+    }
+    if(inline)ws.revealDownloadQueue=revealDownloadQueue;
     // Byte progress can rerender cards without changing the pending total.
     const pendingCount=computed(()=>tx.count);
     const clearable=computed(()=>tx.clearableIds());
@@ -347,6 +358,7 @@ function transferSurface(inline){
     });
     onBeforeUnmount(()=>{
       tx.bindPicker(null);if(clock)clearInterval(clock);
+      if(inline&&ws.revealDownloadQueue===revealDownloadQueue)ws.revealDownloadQueue=null;
       // Presentation is a document capability, not this admission's lifetime.
       // Keep its fail-closed guest deep-link policy across logout / re-admission.
       window.removeEventListener('dragover',over);window.removeEventListener('drop',onDrop);window.removeEventListener('paste',paste);
@@ -540,7 +552,7 @@ function transferSurface(inline){
     onBeforeUnmount(()=>closeFolderPicker(false));
 
     const bindings={tx,s,ws,inline,tabTrack,isAdmin,node,pendingCount,cards,taskList,observed,urlActions,dragging,drag,leave,dropClick,invalid,icon,family,tone,batch,bulk,doBatch,pasteUrls,exclusive,chooseOriginal,chooseFolder,tabFirst,phases,bytes,mayPause,mayRetry,copy,limit,observedLimit,pageSize,
-      queueTitle,clearButton,keepButton,clearable,clearing,clearNotice,reviewClear,closeClear,openFolderPicker,renderFolderDialog,tab:name=>tx.selectSurfaceTab(name)};
+      queueTitle,clearButton,keepButton,downloadDisclosure,clearable,clearing,clearNotice,reviewClear,closeClear,openFolderPicker,renderFolderDialog,tab:name=>tx.selectSurfaceTab(name)};
     return {bindings,tx,s,dialog,picker,picked};
   },
   template:`
@@ -681,7 +693,7 @@ function transferContent(inline){
               </div>
             </li></ol>
             <button class="btn btn--sm" v-if="s.tasks.length>limit" type="button" @click="limit+=pageSize">显示更多</button>
-            <details v-if="isAdmin && s.observed.length" :open="!s.tasks.length && s.observed.some(r=>['running','queued','paused','unknown','failed'].includes(r.status)) || undefined" class="ntx-options ntx-group"><summary>下载与其他传输<small>{{s.observed.length}} 项</small></summary>
+            <details v-if="isAdmin && s.observed.length" ref="downloadDisclosure" :open="!s.tasks.length && s.observed.some(r=>['running','queued','paused','unknown','failed'].includes(r.status)) || undefined" class="ntx-options ntx-group"><summary>下载与其他传输<small>{{s.observed.length}} 项</small></summary>
               <ol class="ntx-list ntx-compact nf-file-rows" aria-label="下载与其他传输"><li v-for="{r,amount,progress,rate,eta} in observed" :key="r.id">
                 <span class="nf-icon" :data-family="family(r)" aria-hidden="true"><i :class="icon(r)"></i></span>
                 <div class="kv-transfer-card__body"><div class="ntx-line ntx-card__head"><strong class="kv-transfer-card__name" :title="r.name">{{r.name}}</strong><span class="kv-transfer-card__status" :class="'kv-transfer-card__status--'+tone(r.status)">{{phases[r.status]}}</span></div>
