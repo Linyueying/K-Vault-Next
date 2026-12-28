@@ -115,7 +115,12 @@ export function taskCard(row) {
   const card={name:row.name,storage:row.storage,status:done?'上传完成':phases[row.status],percent,
     amount:bytes(total),detail:row.detail,rate:'',eta:''};
   if(row.kind==='file' && (running || row.status==='paused') && total>0) {
-    card.amount='已发送 '+bytes(received)+' / '+bytes(total);
+    // Keep large-file progress readable in the same unit without rounding the
+    // sent amount and total to different precisions. Retain early KiB feedback.
+    const mib=1024**2;
+    card.amount=Number.isFinite(total)&&Number.isFinite(received)&&total>=1024*mib&&received>=mib
+      ? '已发送约 '+Math.floor(received/mib)+' / '+Math.floor(total/mib)+' MiB'
+      : '已发送 '+bytes(received)+' / '+bytes(total);
     if(running && row.speedBps>0 && received<total) {
       card.rate=bytes(Math.round(row.speedBps))+'/s';
       card.eta=remainingTime(Math.ceil((total-received)/row.speedBps));

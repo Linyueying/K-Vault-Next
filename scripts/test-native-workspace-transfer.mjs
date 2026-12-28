@@ -1402,5 +1402,68 @@ test('browser: changing upload progress only recalculates the changed queue card
   await page.evaluate(async()=>{Object.assign(fixture.s.tasks.find(r=>r.id==='file-499'),{status:'running',bytes:512,detail:'上传中'});await Vue.nextTick();});
   assert.match(await card('替换名称.txt').innerText(),/25%.*已发送 512 B \/ 2.0 KiB/s);
   assert.equal(await card('替换名称.txt').locator('progress').getAttribute('value'),'25');
+  // Use the shipped workbench layout/styles for large-file visibility checks.
+  for(const style of ['design-system','theme','product-controls','transfer-console','native-workspace','native-workspace-files2','native-workspace-settings','native-workspace-transfer','native-workspace-apple-chrome','native-workspace-apple-controls','native-workspace-motion'])
+    await page.addStyleTag({content:fs.readFileSync(new URL('../assets/css/'+style+'.css',import.meta.url),'utf8')});
+  await page.evaluate(()=>{
+    document.documentElement.dataset.theme='light';document.body.classList.add('nv-body');
+    const wrapper=document.createElement('div'),main=document.createElement('main'),app=document.getElementById('app');
+    wrapper.id='workspace-entry';wrapper.dataset.section='transfers';wrapper.dataset.authState='admin';main.className='nv-main';app.before(wrapper);wrapper.append(main);main.append(app);
+  });
+  const layouts=async locator=>{
+    const results=[];
+    for(const width of [320,390,1280]){
+      await page.setViewportSize({width,height:844});
+      results.push(await locator.evaluate(el=>{
+        const r=el.getBoundingClientRect(),range=document.createRange();range.selectNodeContents(el);
+        return {width:innerWidth,visible:el.clientWidth,scroll:el.scrollWidth,fullText:[...range.getClientRects()].every(q=>q.left>=r.left-1&&q.right<=r.right+1),pageFits:document.documentElement.scrollWidth<=innerWidth};
+      }));
+    }
+    assert.ok(results.every(l=>l.fullText&&l.visible>=l.scroll&&l.pageFits),'the refined amount remains fully visible without page overflow');return results;
+  };
+  // Only set ordinary reported byte counters for a legal 2 GiB file;
+  // no payload allocation, network requests or queue/engine operations.
+  await page.evaluate(async()=>{
+    const M=1024**2;fixture.s.tasks=[{id:'large-file',kind:'file',name:'large-file.bin',status:'running',path:'',storage:'Telegram',total:2048*M,bytes:512*1024,speedBps:4*M,detail:'上传中',pauseable:true,retryable:false,cooldownUntil:0,driver:null}];await Vue.nextTick();
+  });
+  const large=card('large-file.bin'),meta=large.locator('.kv-transfer-card__meta'),readAmount=()=>meta.innerText();
+  assert.equal(await readAmount(),'Telegram · 根目录 · 已发送 512.0 KiB / 2.0 GiB','preserve early sub-MiB progress on a slow large transfer');
+  await page.evaluate(async()=>{fixture.s.tasks[0].bytes=1024**2;await Vue.nextTick();});
+  assert.equal(await readAmount(),'Telegram · 根目录 · 已发送约 1 / 2048 MiB');
+  const amounts=[],percentages=[];
+  for(const mib of [1024,1042,1043]){
+    await page.evaluate(async n=>{fixture.s.tasks[0].bytes=n*1024**2;await Vue.nextTick();},mib);
+    amounts.push(await readAmount());percentages.push(await large.locator('progress').getAttribute('value'));
+  }
+  console.log('large ordinary upload progress:',JSON.stringify({amounts,percentages,layouts:await layouts(meta)}));
+  assert.deepEqual(percentages,['50','50','50'],'keep the established upload percentage contract');
+  assert.deepEqual(amounts,[1024,1042,1043].map(n=>'Telegram · 根目录 · 已发送约 '+n+' / 2048 MiB'),'ordinary 18 MiB and 1 MiB progress remain distinguishable before the receipt');
+  await page.evaluate(async()=>{fixture.s.tasks[0].status='paused';await Vue.nextTick();});
+  assert.equal(await readAmount(),amounts[2]);assert.doesNotMatch(await large.innerText(),/MiB\/s|剩余约/);
+  await page.evaluate(async()=>{Object.assign(fixture.s.tasks[0],{status:'running',bytes:fixture.s.tasks[0].total});await Vue.nextTick();});
+  assert.equal(await large.locator('progress').getAttribute('value'),'99');assert.doesNotMatch(await large.innerText(),/MiB\/s|剩余约|上传完成/);
+  assert.equal(await readAmount(),'Telegram · 根目录 · 已发送约 2048 / 2048 MiB');
+  await page.evaluate(async()=>{Object.assign(fixture.s.tasks[0],{status:'done',detail:'上传完成',link:'/file/large-finished'});await Vue.nextTick();});
+  assert.equal(await large.locator('progress').getAttribute('value'),'100');assert.match(await large.innerText(),/上传完成/);assert.equal(await readAmount(),'Telegram · 根目录 · 2.0 GiB');
+  await page.evaluate(async()=>{
+    const M=1024**2;fixture.s.tasks=[{...fixture.s.tasks[0],id:'ordinary-one-and-half',name:'one-and-half.bin',status:'running',total:1536*M,bytes:1534*M,speedBps:4*M,detail:'上传中',link:''}];await Vue.nextTick();
+  });
+  const half=card('one-and-half.bin').locator('.kv-transfer-card__meta'),halfAmounts=[await half.innerText()];
+  await page.evaluate(async()=>{fixture.s.tasks[0].bytes=1535*1024**2;await Vue.nextTick();});halfAmounts.push(await half.innerText());
+  console.log('normal 1.5 GiB upload:',JSON.stringify({halfAmounts,layouts:await layouts(half)}));
+  assert.deepEqual(halfAmounts,['Telegram · 根目录 · 已发送约 1534 / 1536 MiB','Telegram · 根目录 · 已发送约 1535 / 1536 MiB']);
+  // Normal files need not have an integer total in GiB or even MiB.
+  await page.evaluate(async()=>{
+    const M=1024**2;fixture.s.tasks=[{...fixture.s.tasks[0],id:'ordinary-non-round',name:'non-round.bin',total:1568*M+M/2,bytes:1567*M+M/4}];await Vue.nextTick();
+  });
+  const near=card('non-round.bin'),nearMeta=near.locator('.kv-transfer-card__meta');
+  assert.equal(await nearMeta.innerText(),'Telegram · 根目录 · 已发送约 1567 / 1568 MiB');
+  await page.evaluate(async()=>{fixture.s.tasks[0].bytes=fixture.s.tasks[0].total-1;await Vue.nextTick();});
+  assert.equal(await nearMeta.innerText(),'Telegram · 根目录 · 已发送约 1568 / 1568 MiB');
+  assert.equal(await near.locator('progress').getAttribute('value'),'99');assert.doesNotMatch(await near.innerText(),/上传完成/);
+  console.log('normal non-round-size upload:',JSON.stringify({amount:await nearMeta.innerText(),layouts:await layouts(nearMeta)}));
+  await page.evaluate(async()=>{Object.assign(fixture.s.tasks[0],{status:'done',detail:'上传完成'});await Vue.nextTick();});
+  assert.equal(await near.locator('progress').getAttribute('value'),'100');assert.match(await near.innerText(),/上传完成/);
+  assert.deepEqual(await page.evaluate(()=>fixture.actions),[['pause','file-499',true],['cancel','file-350',true]],'reported large-file progress never executes a queue action');
   assert.deepEqual(unexpected,[]);assert.deepEqual(errors,[]);
 });
