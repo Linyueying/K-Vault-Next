@@ -217,6 +217,8 @@ function transferSurface(inline){
     const dialog=ref(null), picker=ref(null), tabFirst=ref(null), limit=ref(pageSize), observedLimit=ref(pageSize);
     const batch=ref(null),dragging=ref(false);
     const queueTitle=ref(null),clearButton=ref(null),keepButton=ref(null),clearNotice=ref('');
+    // Byte progress can rerender cards without changing the pending total.
+    const pendingCount=computed(()=>tx.count);
     const clearable=computed(()=>tx.clearableIds());
     const clearing=computed(()=>batch.value?.verb==='clear'?batch.value:null);
     const node=computed(()=>s.nodes.find(n=>n.id===s.selected));
@@ -535,7 +537,7 @@ function transferSurface(inline){
     },{flush:'sync'});
     onBeforeUnmount(()=>closeFolderPicker(false));
 
-    const bindings={tx,s,ws,inline,tabTrack,isAdmin,node,cards,taskList,observed,urlActions,dragging,drag,leave,dropClick,invalid,icon,family,tone,batch,bulk,doBatch,pasteUrls,exclusive,chooseOriginal,chooseFolder,tabFirst,phases,bytes,mayPause,mayRetry,copy,limit,observedLimit,pageSize,
+    const bindings={tx,s,ws,inline,tabTrack,isAdmin,node,pendingCount,cards,taskList,observed,urlActions,dragging,drag,leave,dropClick,invalid,icon,family,tone,batch,bulk,doBatch,pasteUrls,exclusive,chooseOriginal,chooseFolder,tabFirst,phases,bytes,mayPause,mayRetry,copy,limit,observedLimit,pageSize,
       queueTitle,clearButton,keepButton,clearable,clearing,clearNotice,reviewClear,closeClear,openFolderPicker,renderFolderDialog,tab:name=>tx.selectSurfaceTab(name)};
     return {bindings,tx,s,dialog,picker,picked};
   },
@@ -551,7 +553,7 @@ function transferSurface(inline){
 /** @param {boolean} inline @returns {string} */
 function transferContent(inline){
   return `<section class="ntx-inner">
-          ${inline?'<header class="nv-page-title ntx-page-title"><h1 id="ntx-title">传输</h1><small v-if="tx.count" role="status">{{tx.count}} 项待处理</small></header>':
+          ${inline?'<header class="nv-page-title ntx-page-title"><h1 id="ntx-title">传输</h1><small v-if="pendingCount" role="status">{{pendingCount}} 项待处理</small></header>':
             '<header class="ntx-heading"><div><small>工作台</small><h2 id="ntx-title">传输面板</h2></div><button class="btn btn--sm" ref="tabFirst" type="button" aria-label="关闭传输面板" @click="tx.close()">关闭</button></header>'}
           <template v-if="exclusive">
             <h3>{{s.entry.kind==='retry'?'重试原传输':'核对传输入口'}}</h3>
