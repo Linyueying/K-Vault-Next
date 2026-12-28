@@ -134,7 +134,11 @@ On versions that include long-press selection, admins can open **Files** (文件
 
 ## View transfers in the admin panel
 
-Open **Transfers** (传输, `/?view=transfers`; old `/admin/transfers` bookmarks still work) in the top navigation on desktop or the bottom navigation on narrow screens. Use **Queue** (队列) to follow uploads. When there are download or move records, expand **Downloads and other transfers** (下载与其他传输) to see their status. URL import has its own tab; **Local history** (本机历史) lets you search upload records by filename or link, filter by file type, and sort them. Switching workspace sections does not interrupt tasks on the current page; closing or reloading the page does not guarantee that tasks continue. A download handed to the browser is not marked as completed: check the browser’s download list for the final result. Tasks from other browser tabs are read-only.
+Open **Transfers** (传输, `/?view=transfers`; old `/admin/transfers` bookmarks still work) in the top navigation on desktop or the bottom navigation on narrow screens. Use **Queue** (队列) to follow uploads. When there are download or move records, expand **Downloads and other transfers** (下载与其他传输) to see their status. Before starting a new task in **Queue** or **URL import** (URL 转存), click the current folder beside **Destination** (目标目录), browse the folder tree or search the current folder’s subfolders, and confirm with **Select this folder** (选择此目录).
+
+**Local history** (本机历史) contains upload records in the current browser, not a cloud file list. Search by filename or link, and expand **Filters, sorting and link format** (筛选、排序与链接格式) to filter by file type and adjust the sort order and link format. Select individual records or choose **Select all matches** (选择全部匹配项), then use the available actions to copy links, download ordinary files, export, or remove local records. Removing local records does not delete cloud files or shares. Admin history is available only in a verified admin session in this browser.
+
+Switching workspace sections does not interrupt tasks on the current page; closing or reloading the page does not guarantee that tasks continue. A download handed to the browser is not marked as completed: check the browser’s download list for the final result. Tasks from other browser tabs are read-only.
 
 ## Integrations
 
