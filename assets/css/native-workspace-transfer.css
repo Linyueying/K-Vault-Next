@@ -104,9 +104,9 @@ html[data-perf=low] .ntx :is(.kv-transfer-drop,.kv-segment__item,.ui-switch span
 .ntx .ntx-list>.ntx-card { display:flex; align-items:flex-start; gap:var(--sp-2); padding:11px 12px; border-radius:14px }
 .ntx .ntx-card__icon { width:var(--h-ctrl); height:var(--h-ctrl); border-radius:var(--r-sm) }
 .ntx .ntx-card .kv-transfer-card__body { gap:3px }
-.ntx .ntx-card__head { flex-wrap:nowrap; min-width:0 }
-.ntx .ntx-card .kv-transfer-card__name { flex:1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; overflow-wrap:normal }
-.ntx .ntx-card .kv-transfer-card__status { flex:none }
+.ntx .ntx-card__head { flex-wrap:nowrap; align-items:center; min-width:0 }
+.ntx .ntx-card__head .kv-transfer-card__name { flex:1; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; overflow-wrap:normal }
+.ntx .ntx-card__head .kv-transfer-card__status { flex:none; white-space:nowrap }
 .ntx .ntx-card__meta { flex-wrap:nowrap; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
 .ntx .ntx-list .kv-transfer-progress { height:5px; margin-top:5px }
 .ntx .ntx-card__foot { display:flex; align-items:center; justify-content:space-between; gap:var(--sp-2); min-width:0; margin-top:2px }
