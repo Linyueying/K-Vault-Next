@@ -1187,7 +1187,11 @@ export const FilesView = {
     // The type picker and its chip change one facet, not the submitted search.
     // A bare library returns to its directory; remaining global filters keep their scope.
     const setCategory=category=>change({category,scope:filesQuery({...route.value,category})?.cross?'all':'folder'});
-    const pill=(key,label,clear)=>button([label,glyph('close')],clear,{key,'aria-label':'移除筛选：'+label});
+    const pill=(key,label,clear)=>button([label,glyph('close')],e=>{
+      // A keyboard-activated chip disappears on removal; keep focus on the stable filter entry.
+      if(e.detail===0&&e.currentTarget===browser.document.activeElement)focusFilterTrigger();
+      clear();
+    },{key,'aria-label':'移除筛选：'+label});
     function fileAreas(){return h('div',{class:'kv-segment nf-file-areas',role:'group','aria-label':'文件区域'},[['','全部文件'],['trash','回收站']].map(([tool,label])=>{
       const current=(workspace.route.tool||'')===tool&&!cross.value;return h('a',{key:label,class:'kv-segment__item',href:workspace.href('files',!tool&&!workspace.route.tool?library:{tool}),'aria-current':current?'true':undefined,'aria-selected':undefined,onClick:e=>{
         if(e.defaultPrevented||e.button!==0||e.metaKey||e.ctrlKey||e.shiftKey||e.altKey)return;e.preventDefault();
