@@ -1,5 +1,5 @@
 // @ts-check
-import {fileDialog,dialogActions} from './file-dialog.mjs';
+import {fileDialog,dialogActions,folderPickerBody} from './file-dialog.mjs';
 import { isFolderPath } from './files2-controller.mjs';
 import { planOrganizerMove, runOrganizerMove } from './files4-move-set.mjs';
 import { actionsState, createFileActions } from './files3-actions.mjs';
@@ -243,7 +243,8 @@ export function useFileOrganizer(ws,ctx){
   }
   const cancel=()=>close();
   function folderPicker(cfg){
-    if(!ctx.ready())return dialogActions(cancel,btn('重新读取目录',()=>ctx.load(),{class:'btn btn--primary'}));
+    if(!ctx.ready())return folderPickerBody({ready:false,here:'',term:'',limit:limit.value,matches:[],confirmLabel:'移动到此处',
+      onEnter:()=>{},onFilter:()=>{},onMore:()=>{},onReload:()=>ctx.load(),onCancel:cancel,onConfirm:stage});
     const here=dest.value,term=filter.value.trim().toLowerCase();
     const batch=cfg.kind==='move-set',folder=cfg.kind==='move-folder';
     const excluded=new Set(batch?cfg.items.filter(i=>i.kind==='folder').map(i=>i.path):folder?[cfg.path]:[]);
@@ -258,26 +259,12 @@ export function useFileOrganizer(ws,ctx){
     const target=folder?join(here,leaf(cfg.path)):here;
     const hint=same?'请选择其他位置':!ctx.has(here)?'目录已失效':!path(target)?'目标路径过长':
       folder&&ctx.has(target)?'此处已有同名文件夹':'';
-    return [
-      h('div',{class:'nf-folder-path'},[
-        here&&btn(h('i',{class:'fas fa-chevron-left','aria-hidden':'true'}),()=>enter(parent(here)),{'aria-label':'返回上级'}),
-        ctx.crumbs(here,enter),
-        hint&&h('small',{role:'status'},hint)
-      ]),
-      h('label',{class:'nf-folder-search'},[
-        h('i',{class:'fas fa-magnifying-glass','aria-hidden':'true'}),
-        h('input',{type:'search','aria-label':'筛选目标目录',placeholder:'搜索当前目录下的文件夹',value:filter.value,
-          onInput:e=>{filter.value=e.target.value;limit.value=40;}})
-      ]),
-      h('div',{class:'nf-folder-list',key:JSON.stringify([here,term]),role:'group','aria-label':'选择目标目录'},[
-        ...matches.slice(0,limit.value).map(node=>btn([
-          h('i',{class:'kv-file-icon kv-file-icon--folder','aria-hidden':'true'}),h('span',node.name),h('i',{class:'fas fa-chevron-right','aria-hidden':'true'})
-        ],()=>enter(node.path),{key:node.path,class:'kv-command-item'})),
-        matches.length>limit.value&&btn('显示更多目录',()=>{limit.value+=40;},{class:'btn btn--ghost btn--block'}),
-        !matches.length&&msg(term?'没有匹配的文件夹':'此处没有其他文件夹')
-      ]),
-      dialogActions(cancel,btn('移动到此处',stage,{class:'btn btn--primary',disabled:Boolean(hint)}))
-    ];
+    return folderPickerBody({
+      ready:true,here,term:filter.value,limit:limit.value,matches,hint,crumbs:ctx.crumbs(here,enter),
+      confirmLabel:'移动到此处',confirmDisabled:Boolean(hint),
+      onEnter:enter,onFilter:v=>{filter.value=v;limit.value=40;},onMore:()=>{limit.value+=40;},
+      onReload:()=>ctx.load(),onCancel:cancel,onConfirm:stage
+    });
   }
   function editor(cfg,move){
     const file=cfg.kind==='rename-file',create=cfg.kind==='create';
