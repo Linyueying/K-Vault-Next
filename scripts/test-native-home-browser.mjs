@@ -4102,6 +4102,71 @@ test('browser: incomplete password login receipts can be checked without resendi
   }finally{await browser.close();}
 });
 
+test('browser: history ordinary search and type filter keyboard flow',
+  {skip:!enabled,timeout:35_000},async t=>{
+  const browser=await createBrowser();
+  try {
+    for(const width of [320,1440])await t.test(String(width),async()=>{
+      const {page,ctx,errors}=await pageFixture(browser,{width,theme:'light'});
+      try {
+        page.setDefaultTimeout(5000);
+        const source=[{id:'one',name:'校园照片.jpg',url:'/file/photo',size:4,uploadTime:1700000000000,folderPath:'',storageMode:'r2'},
+          {id:'two',name:'学习笔记.txt',url:'/file/notes',size:5,uploadTime:1700000000001,folderPath:'',storageMode:'r2'},
+          {id:'three',name:'剪辑.mp4',url:'/file/video',size:6,uploadTime:1700000000002,folderPath:'',storageMode:'r2'}];
+        await page.addInitScript(rows=>localStorage.setItem('uploadHistory',JSON.stringify(rows)),source);
+        await page.goto(origin+'/?view=transfers');
+        await page.locator('.ntx-drop').waitFor();
+        await page.getByRole('tab',{name:'本机历史',exact:true}).click();
+        const history=page.locator('.ntx-history'),rows=history.locator('.ntx-history-card');
+        const input=history.getByRole('searchbox',{name:'查找历史'}),clear=history.getByRole('button',{name:'清空查找'});
+        const tally=history.locator('.ntx-history-tally');
+        await rows.first().waitFor();
+        assert.equal(await rows.count(),3);
+        assert.equal(await tally.innerText(),'共 3 条');
+        await input.fill('校园');
+        assert.equal(await rows.count(),1);assert.match(await rows.first().innerText(),/校园照片/);
+        await input.press('Escape');
+        assert.equal(await input.inputValue(),'','preserve the search input’s native Escape clear');
+        await input.fill('校园');
+        const field=await input.boundingBox();
+        await page.mouse.click(field.x+field.width-9,field.y+field.height/2);
+        assert.equal(await input.inputValue(),'校园','the search field must not expose a second native clear action');
+        await input.press('Tab');
+        assert.equal(await clear.evaluate(el=>el===document.activeElement),true);
+        await clear.press('Enter');
+        assert.equal(await input.inputValue(),'');
+        assert.equal(await input.evaluate(el=>el===document.activeElement),true);
+        assert.equal(await rows.count(),3);
+        const summary=history.locator('.ntx-history-options>summary');
+        await summary.press('Enter');
+        const trigger=history.locator('.kv-choice').filter({has:page.locator('#ntx-history-type')}).locator('.kv-choice-trigger');
+        await trigger.press('Enter');
+        const choices=page.getByRole('radiogroup',{name:'类型',exact:true});
+        await choices.getByRole('radio',{name:'图片',exact:true}).click();
+        await choices.waitFor({state:'hidden'});
+        assert.equal(await rows.count(),1);assert.match(await rows.first().innerText(),/校园照片/);
+        assert.equal(await tally.innerText(),'1 / 3 条');
+        await input.fill('不存在');
+        assert.equal(await rows.count(),0);
+        await history.getByText('没有匹配记录。',{exact:true}).waitFor();
+        assert.equal(await tally.innerText(),'0 / 3 条');
+        await clear.focus();await clear.press('Enter');
+        assert.equal(await input.evaluate(el=>el===document.activeElement),true);
+        assert.equal(await rows.count(),1,'clearing search retains the type filter');
+        await input.fill('不存在');
+        const reset=history.getByRole('button',{name:'重置筛选'});
+        await reset.press('Enter');
+        assert.equal(await rows.count(),3);
+        assert.equal(await input.inputValue(),'');
+        assert.equal(await input.evaluate(el=>el===document.activeElement),true);
+        assert.equal(await tally.innerText(),'共 3 条');
+        assert.deepEqual(await page.evaluate(()=>JSON.parse(localStorage.getItem('uploadHistory'))),source);
+        assert.deepEqual(errors,[]);
+      }finally{await ctx.close();}
+    });
+  }finally{await browser.close();}
+});
+
 test('browser: local history removal confirmation is keyboard reachable and restores focus',
   {skip:!enabled,timeout:45_000},async t=>{
   const browser=await createBrowser();
