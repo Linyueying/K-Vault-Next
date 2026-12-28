@@ -2454,6 +2454,60 @@ test('browser: directory switcher keyboard expansion focuses the first newly vis
   }finally{await browser.close();}
 });
 
+test('browser: Files keyboard reveal resumes at the first newly visible entry',
+  {skip:!enabled,timeout:35_000},async t=>{
+  const browser=await createBrowser();
+  try {
+    for(const [width,mode] of [[390,'list'],[1440,'grid']])await t.test(width+' '+mode,async()=>{
+      const {page,ctx,errors}=await pageFixture(browser,{width,hasTouch:width<960});
+      try {
+        await page.addInitScript(view=>localStorage.setItem('adminViewMode',view),mode);
+        await page.emulateMedia({reducedMotion:width<960?'no-preference':'reduce'});
+        page.setDefaultTimeout(5000);
+        const folderName=i=>'目录 '+String(i).padStart(3,'0');
+        const fileName=i=>'file-'+String(i).padStart(3,'0')+'.txt';
+        const folders=Array.from({length:45},(_,i)=>({path:folderName(i+1),fileCount:0}));
+        const keys=Array.from({length:40},(_,i)=>({name:fileName(i+1),metadata:{
+          fileName:fileName(i+1),folderPath:'',storageType:'r2',TimeStamp:1000-i,fileSize:12,mimeType:'text/plain'}}));
+        const reads=[];
+        await page.route('**/api/manage/folders',r=>{reads.push('folders');return r.fulfill({json:{folders}});});
+        await page.route('**/api/manage/list?*',r=>{reads.push('list');return r.fulfill({json:{keys,after:null}});});
+        await page.goto(origin+'/?view=files');
+        const rows=page.locator('.nf-content:not([inert]) .nf-list > .nf-entry:not([inert])');
+        const more=page.getByRole('button',{name:'显示更多条目',exact:true});
+        await rows.nth(39).waitFor();await page.locator('.nf-sheet[aria-busy=false]').waitFor();
+        assert.equal(await rows.count(),40);
+        const before=reads.slice(),url=page.url();
+        for(const [index,name,count] of [[40,folderName(41),80],[80,fileName(36),85]]){
+          await more.press(index===40?'Enter':'Space');
+          const first=rows.nth(index).locator('.nf-main');
+          await first.waitFor();
+          assert.match(await first.innerText(),new RegExp(name));
+          assert.ok(await first.evaluate(el=>el===document.activeElement),
+            'the newly revealed row owns keyboard focus, including when the paging button disappears');
+          assert.equal(await rows.count(),count);
+          assert.ok(await first.evaluate(el=>{const r=el.getBoundingClientRect();return r.bottom>0&&r.top<innerHeight;}),
+            'focus scrolls the keyboard destination into view');
+        }
+        await more.waitFor({state:'detached'});
+        assert.deepEqual(reads,before,'revealing already loaded entries must not fetch');
+        assert.equal(page.url(),url,'revealing entries must not navigate');
+        // Pointer/touch reveal retains the existing behavior, without moving
+        // focus as if the user activated the paging button from a keyboard.
+        await page.reload();
+        await rows.nth(39).waitFor();await page.locator('.nf-sheet[aria-busy=false]').waitFor();
+        const pointerBefore=reads.slice();
+        if(width<960)await more.tap();else await more.click();
+        const newlyVisible=rows.nth(40).locator('.nf-main');
+        await newlyVisible.waitFor();
+        assert.equal(await newlyVisible.evaluate(el=>el===document.activeElement),false);
+        assert.equal(await rows.count(),80);assert.equal(page.url(),url);assert.deepEqual(reads,pointerBefore);
+        assert.deepEqual(errors,[]);
+      }finally{await ctx.close();}
+    });
+  }finally{await browser.close();}
+});
+
 test('browser: device theme switches immediately and survives reload',
   {skip:!enabled,timeout:35_000},async()=>{
   const browser=await createBrowser();
