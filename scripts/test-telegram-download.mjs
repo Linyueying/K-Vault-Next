@@ -1528,7 +1528,7 @@ test('only enabled Telegram landing pages advertise live downloads; a stale page
     const html = await page.text();
     assert.equal(liveControl.test(html), enabled);
     assert.equal(html.includes('/assets/js/telegram-live-session.js'), enabled);
-    assert.doesNotMatch(html, /transfer-center\.js|data-admin-review|local-share-only/);
+    assert.doesNotMatch(html, /transfer-center\.js|data-admin-review|local-share-only|id="download-auto-copy"|data-auto-start/);
     const head = await request('HEAD', { live: true });
     assert.equal(head.status, enabled ? 200 : 409);
     if (enabled) {
@@ -1638,6 +1638,20 @@ test('wide Telegram links serve HTML only for browser navigation and retain the 
     assert.equal(response.status, 422);
     assert.doesNotMatch(response.headers.get('Content-Type'), /text\/html/);
     assertDownloadNavigationCache(response);
+  }
+  // Only the explicit, clean public URL and user-activated top-level navigation can start.
+  const interactive = { ...navigation, 'User-Agent': via, 'Sec-Fetch-User': '?1' };
+  for (const [query, headers, start] of [
+    ['', interactive, false],
+    ['?autodownload=1', interactive, true],
+    ['?autodownload=1', { ...navigation, 'User-Agent': via }, false],
+    ['?autodownload=1', { ...interactive, 'Sec-Purpose': 'prefetch;prerender' }, false],
+    ['?autodownload=1', { ...interactive, 'Sec-Fetch-Dest': 'iframe' }, false],
+    ['?autodownload=1&unused=flag', interactive, false],
+  ]) {
+    const html = await (await request(headers, 'GET', key, query)).text();
+    assert.equal(html.includes('data-auto-start="true"'), start);
+    assert.equal(html.includes('id="download-auto-copy"'), !query.includes('unused'));
   }
   const firstError = await request({ Accept: '*/*' });
   const secondError = await request({ Accept: '*/*' });

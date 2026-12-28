@@ -30,6 +30,22 @@ export function isBrowserFileNavigation(request) {
   return /\b(?:Via|Mozilla|AppleWebKit|Gecko|CriOS|FxiOS|Chrome|Chromium|Safari|Firefox|EdgA?|SamsungBrowser)\b/i.test(agent);
 }
 
+/**
+ * Opt-in HTML presentation only, after the normal file access checks. Unknown parameters and
+ * noninteractive/prerender navigations never initiate a transfer. Never applies to byte requests.
+ * @param {Request} request
+ * @param {boolean} publicFile Whether this is an unscoped immutable public file.
+ * @returns {{autoLink?:boolean, autoStart?:boolean}}
+ */
+export function telegramAutoLinkOptions(request, publicFile) {
+  const url = new URL(request.url), h = request.headers;
+  if (!publicFile || !url.pathname.startsWith('/file/') || url.username || url.password ||
+      h.has('Authorization') || !['', '?dl=1', '?autodownload=1'].includes(url.search)) return {};
+  return { autoLink: true, autoStart: url.search === '?autodownload=1' &&
+    h.get('Sec-Fetch-Mode') === 'navigate' && h.get('Sec-Fetch-Dest') === 'document' &&
+    h.get('Sec-Fetch-User') === '?1' && !h.has('Sec-Purpose') && !h.has('Purpose') };
+}
+
 export async function telegramLiveEnabled(env) {
   try { return (await getRuntimeConfig(env, 'download')).telegramLiveEnabled === true; }
   catch { return false; } // A settings outage must leave the existing download available.
@@ -55,10 +71,10 @@ export function telegramLivePageOptions(request, eligible) {
 /**
  * @param {string} fileName
  * @param {number} totalSize
- * @param {{adminReview?:boolean, telegramLiveEnabled?:boolean, liveAttachment?:boolean}} [options]
+ * @param {{adminReview?:boolean, telegramLiveEnabled?:boolean, liveAttachment?:boolean, autoLink?:boolean, autoStart?:boolean}} [options]
  * @returns {Response}
  */
-export function telegramDownloadPage(fileName, totalSize, { adminReview = false, telegramLiveEnabled = false, liveAttachment = false } = {}) {
+export function telegramDownloadPage(fileName, totalSize, { adminReview = false, telegramLiveEnabled = false, liveAttachment = false, autoLink = false, autoStart = false } = {}) {
   // The collect review handler does not supply the /file route's strong validators.
   const offerLive = telegramLiveEnabled === true && !adminReview;
   const liveNote = liveAttachment
@@ -107,7 +123,7 @@ ${offerLive && !liveAttachment ? '<script defer src="/assets/js/telegram-live-se
 <script type="module" src="/assets/js/product-corner-path.js"></script>
 </head>
 <body>
-<main class="card download-card" data-direct-download data-file-size="${totalSize}"${adminReview ? ' data-admin-review="authenticated"' : ''}${offerLive && liveAttachment ? ' data-live-attachment="true"' : ''}>
+<main class="card download-card" data-direct-download data-file-size="${totalSize}"${autoLink && autoStart && !adminReview ? ' data-auto-start="true"' : ''}${adminReview ? ' data-admin-review="authenticated"' : ''}${offerLive && liveAttachment ? ' data-live-attachment="true"' : ''}>
   <div class="download-topline">
     <p class="download-brand"><span aria-hidden="true">K</span> K-Vault</p>
     <span class="download-kicker">文件下载</span>
@@ -180,7 +196,8 @@ ${offerLive && !liveAttachment ? '<script defer src="/assets/js/telegram-live-se
       type="button" hidden disabled>取消下载</button>
   </div>
   ${offerLive ? '<p class="download-session-note" id="download-live-note" hidden>' + liveNote + '</p>' : ''}
-  <p class="download-session-note" id="download-session-note">可在本页暂停、继续。取消、刷新或关闭此页后，需重新下载。</p>
+  ${autoLink && !adminReview ? '<p class="download-session-note"><button class="btn btn--sm" type="button" id="download-auto-copy">复制自动下载链接</button> <span id="download-auto-copy-status" role="status"></span> <a href="?autodownload=1" id="download-auto-link" hidden>打开或长按复制自动下载链接</a></p>' : ''}
+  <p class="download-session-note" id="download-session-note">下载期间请保持此网页打开。可在本页暂停、继续。取消、刷新或关闭此页后，需重新下载。</p>
   <noscript><p class="download-session-note">请启用 JavaScript 以分段下载此文件。</p></noscript>
 </main>
 </body>

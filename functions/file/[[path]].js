@@ -52,6 +52,7 @@ import { fitsTelegramAttachment, TG_DOWNLOAD_MAX_CHUNKS } from '../utils/file-de
 import { isTelegramSubrequestLimit } from '../utils/file-delivery/telegram-origin.js';
 import {
   isBrowserFileNavigation,
+  telegramAutoLinkOptions,
   telegramDownloadPage,
   telegramLiveEnabled,
   telegramLivePageOptions,
@@ -252,7 +253,9 @@ async function handleRequest(context,bundleMember) {
       try {
         const { totalSize } = readTelegramManifest(record.metadata);
         const options = await telegramLiveEnabled(env) ? telegramLivePageOptions(request, canAttach) : {};
-        const response = telegramDownloadPage(record.metadata.fileName || 'download', totalSize, options);
+        const response = telegramDownloadPage(record.metadata.fileName || 'download', totalSize, {
+          ...options, ...telegramAutoLinkOptions(request, !context.__kvBundleAccess && isImmutablePublic(record.metadata)),
+        });
         context.__kvDownloadPage = true;
         return response;
       } catch {
