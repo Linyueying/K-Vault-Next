@@ -665,7 +665,7 @@ function transferContent(inline){
                   </summary>
                   <p class="kv-transfer-card__detail">{{foot}}</p>
                 </details>
-                <p v-else class="kv-transfer-card__detail">{{foot}}</p>
+                <p v-else class="kv-transfer-card__detail" :class="{'ntx-card__detail--live':card.rate}">{{foot}}</p>
                 <div v-if="r.status==='done' && r.link" class="ntx-card__actions" role="group" aria-label="文件操作">
                   <a class="ntx-card__action" :aria-describedby="nameId" :href="r.link" target="_blank" rel="noopener noreferrer">打开文件</a>
                   <button class="ntx-card__action" type="button" :aria-describedby="nameId" @click="copy(r.link)">复制链接</button>
