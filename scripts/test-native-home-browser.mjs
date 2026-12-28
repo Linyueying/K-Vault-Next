@@ -2708,6 +2708,24 @@ test('browser: local motion preference retains a visible keyboard focus ring in 
   }finally{await browser.close();}
 });
 
+async function assertVisibleUploadDetail(card,width,controlCount){
+  const live=await card.locator('.ntx-card__foot>.kv-transfer-card__detail').evaluate((el,expectedControls)=>{
+    const bounds=el.getBoundingClientRect(),range=document.createRange();range.selectNodeContents(el);
+    const textRects=[...range.getClientRects()],cardBounds=el.closest('.kv-transfer-card').getBoundingClientRect();
+    const actions=[...el.nextElementSibling.querySelectorAll('button')].map(b=>b.getBoundingClientRect());
+    const within=(rect,box)=>rect.left>=box.left-1&&rect.right<=box.right+1&&rect.top>=box.top-1&&rect.bottom<=box.bottom+1;
+    const style=getComputedStyle(el);
+    return {width:innerWidth,visible:el.clientWidth,scroll:el.scrollWidth,text:el.textContent,lines:textRects.length,whiteSpace:style.whiteSpace,textOverflow:style.textOverflow,
+      allTextVisible:textRects.length>0&&textRects.every(rect=>within(rect,bounds)),
+      controlsClear:actions.length===expectedControls&&actions.every(b=>b.width>0&&b.height>0&&within(b,cardBounds)&&textRects.every(r=>r.right<=b.left+1)),
+      controls:actions.map(b=>[b.width,b.height])};
+  },controlCount);
+  console.log('live upload detail:',JSON.stringify(live));
+  assert.ok(live.visible>=live.scroll && live.allTextVisible,'live speed and remaining-time text must not be visually clipped at '+width+'px');
+  assert.ok(live.controlsClear,'live detail and the existing controls must not overlap or escape the card');
+  if(width>=960)assert.deepEqual([live.whiteSpace,live.textOverflow],['nowrap','ellipsis'],'preserve the existing desktop layout');
+}
+
 test('browser: file upload queue shows sent bytes, speed and ETA before the receipt',
   {skip:!enabled,timeout:30_000},async()=>{
   const browser=await createBrowser();
@@ -2737,10 +2755,12 @@ test('browser: file upload queue shows sent bytes, speed and ETA before the rece
     for(const width of [320,390,1280]){
       await page.setViewportSize({width,height:800});
       assert.ok(await card.evaluate(el=>el.scrollWidth<=el.clientWidth && document.documentElement.scrollWidth<=innerWidth));
+      await assertVisibleUploadDetail(card,width,1);
     }
     await page.evaluate(()=>window.finishUpload());
     await card.getByText('上传完成',{exact:true}).waitFor();
     assert.equal(await card.getByRole('progressbar').getAttribute('value'),'100');
+    assert.equal(await card.locator('.ntx-card__detail--live').count(),0,'live text styling ends at the confirmed receipt');
     assert.doesNotMatch(await card.innerText(),/KiB\/s|剩余约/);
     assert.deepEqual(errors,[]);
   } finally {await browser.close();}
@@ -2852,12 +2872,14 @@ test('browser: URL queue shows the live filename and confirmed parts before comp
         };
       });
       assert.deepEqual(geometry,{width,fits:true,sameLine:true});
+      await assertVisibleUploadDetail(card,width,2);
     }
     release.resolve();
     await card.getByText('上传完成',{exact:true}).waitFor();
     assert.equal(await bar.getAttribute('value'),'100');
     assert.equal(await icon.getAttribute('data-family'),'video');
     assert.equal(await icon.locator('i').getAttribute('class'),'kv-file-icon kv-file-icon--video');
+    assert.equal(await card.locator('.ntx-card__detail--live').count(),0,'live text styling ends at the confirmed receipt');
     assert.doesNotMatch(await card.innerText(),/MiB\/s|剩余约/);
     assert.deepEqual(errors,[]);
   } finally {release.resolve();await browser.close();}

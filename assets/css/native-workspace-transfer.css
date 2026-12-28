@@ -107,6 +107,10 @@ html[data-perf=low] .ntx :is(.kv-transfer-drop,.kv-segment__item,.ui-switch span
 .ntx .ntx-card__foot { display:flex; align-items:center; justify-content:space-between; gap:var(--sp-2); min-width:0; margin-top:2px }
 .ntx .ntx-card__foot>.kv-transfer-card__detail,
 .ntx .ntx-card__failure>summary>.kv-transfer-card__detail { display:block; flex:1; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; overflow-wrap:normal }
+/* Live transfer figures must remain readable beside the existing controls. */
+@media (max-width:540px) {
+  .ntx .ntx-card__foot>.ntx-card__detail--live { white-space:normal; overflow-wrap:anywhere; text-overflow:clip }
+}
 /* Keep the collapsed one-line preview. Native details supplies touch, keyboard
    and screen-reader state without leaving the task or triggering its retry. */
 .ntx .ntx-card__failure { flex:1; min-width:0 }
