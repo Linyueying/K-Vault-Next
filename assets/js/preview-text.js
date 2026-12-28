@@ -158,21 +158,22 @@
         continue;
       }
 
-      const bullet = line.match(/^\s*(?:[-*+]|\d+\.)\s+(.+)$/);
+      const bullet = line.match(/^\s*(?:[-*+]|(\d+)\.)\s+(.+)$/);
       if (bullet) {
         flushParagraph();
+        const number = bullet[1];
+        if (list && list.tagName !== (number ? "OL" : "UL")) closeList();
         if (!list) {
-          const number = /^\s*(\d+)\./.exec(line);
           if (number) {
             const ordered = document.createElement("ol");
-            const start = Number(number[1]);
+            const start = Number(number);
             // HTMLOListElement.start is a signed long; do not wrap oversized source labels.
             if (Number.isInteger(start) && start <= 0x7fffffff) ordered.start = start;
             list = ordered;
           } else list = document.createElement("ul");
         }
         const item = document.createElement("li");
-        appendInlineText(item, bullet[1].trim());
+        appendInlineText(item, bullet[2].trim());
         list.appendChild(item);
         continue;
       }
