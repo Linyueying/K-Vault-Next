@@ -89,9 +89,9 @@
     image: "png jpg jpeg jfif pjpeg pjp apng gif webp avif svg bmp ico tif tiff heic heif",
     video: "mp4 webm mov mkv avi m4v mpeg mpg m2ts m4s",
     audio: "mp3 wav flac aac ogg opus m4a m4b weba oga aiff wma",
-    document: "doc docx odt rtf pages",
-    spreadsheet: "xls xlsx ods csv tsv numbers",
-    presentation: "ppt pptx odp key",
+    document: "doc docx docm dot dotx dotm odt fodt rtf pages",
+    spreadsheet: "xls xlsx xlsm xlsb xlt xltx xltm ods fods csv tsv numbers",
+    presentation: "ppt pptx pptm pps ppsx ppsm pot potx potm odp fodp key",
     text: "txt md markdown log srt vtt lrc ass ssa ics vcf rst",
     code: "js mjs cjs jsx tsx ts css scss html htm json xml yml yaml py sh bash zsh sql go rs java c cpp h cs rb php swift toml ini vue svelte jsonl ndjson json5 jsonc properties env dart lua less sass astro cts xhtml rss atom xsd xsl plist gradle fish clj"
   };

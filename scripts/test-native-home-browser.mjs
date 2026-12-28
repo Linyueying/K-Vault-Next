@@ -4273,6 +4273,63 @@ test('browser: history ordinary search and type filter keyboard flow',
   }finally{await browser.close();}
 });
 
+test('browser: existing Office formats remain documents in ordinary local history',
+  {skip:!enabled,timeout:35_000},async t=>{
+  const browser=await createBrowser();
+  try {
+    const formatGroups={
+      document:['doc','docx','docm','dot','dotx','dotm','odt','fodt'],
+      spreadsheet:['xls','xlsx','xlsm','xlsb','xlt','xltx','xltm','ods','fods'],
+      presentation:['ppt','pptx','pptm','pps','ppsx','ppsm','pot','potx','potm','odp','fodp'],
+      image:['jpg'],file:['unknown'],
+    };
+    const expected=Object.fromEntries(Object.entries(formatGroups).flatMap(([family,extensions])=>
+      extensions.map(ext=>['普通文件.'+ext.toUpperCase(),family])));
+    const source=Object.keys(expected).map((name,i)=>({id:'office-'+i,name,url:'/file/office-'+i,
+      size:1024+i,uploadTime:1700000000000+i,folderPath:'',storageMode:'r2'}));
+    for(const width of [320,1440])await t.test(String(width),async()=>{
+      const {page,ctx,errors}=await pageFixture(browser,{width,theme:'light'});
+      try {
+        page.setDefaultTimeout(5000);
+        await page.addInitScript(rows=>localStorage.setItem('uploadHistory',JSON.stringify(rows)),source);
+        await page.goto(origin+'/?view=transfers');
+        await page.getByRole('tab',{name:'本机历史',exact:true}).click();
+        const history=page.locator('.ntx-history'),rows=history.locator('.ntx-history-card');
+        const tally=history.locator('.ntx-history-tally');
+        await rows.first().waitFor();
+        assert.equal(await rows.count(),source.length);
+        const names=()=>rows.locator('.kv-transfer-card__name').allTextContents();
+        const actual=await rows.evaluateAll(els=>Object.fromEntries(els.map(row=>{
+          const icon=row.querySelector('.ntx-history-icon'),family=icon.dataset.family;
+          return [row.querySelector('.kv-transfer-card__name').textContent,
+            icon.querySelector('i').classList.contains('kv-file-icon--'+family)?family:'missing-icon'];
+        })));
+        await history.locator('.ntx-history-options>summary').click();
+        const trigger=history.locator('.kv-choice').filter({has:page.locator('#ntx-history-type')}).locator('.kv-choice-trigger');
+        const pick=async label=>{
+          await trigger.click();
+          const choices=page.getByRole('radiogroup',{name:'类型',exact:true});
+          await choices.getByRole('radio',{name:label,exact:true}).click();
+          await choices.waitFor({state:'hidden'});
+          return (await names()).sort();
+        };
+        const documentNames=await pick('文档');
+        const documentTally=await tally.innerText();
+        const imageNames=await pick('图片');
+        const otherNames=await pick('其他');
+        const expectedDocuments=Object.entries(expected).filter(([,family])=>
+          ['document','spreadsheet','presentation'].includes(family)).map(([name])=>name).sort();
+        assert.deepEqual({icons:actual,documents:documentNames,documentTally,images:imageNames,other:otherNames},{
+          icons:expected,documents:expectedDocuments,documentTally:expectedDocuments.length+' / '+source.length+' 条',
+          images:['普通文件.JPG'],other:['普通文件.UNKNOWN'],
+        });
+        assert.deepEqual(await page.evaluate(()=>JSON.parse(localStorage.getItem('uploadHistory'))),source);
+        assert.deepEqual(errors,[]);
+      }finally{await ctx.close();}
+    });
+  }finally{await browser.close();}
+});
+
 test('browser: local history removal confirmation is keyboard reachable and restores focus',
   {skip:!enabled,timeout:45_000},async t=>{
   const browser=await createBrowser();
