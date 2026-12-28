@@ -312,6 +312,72 @@ async function runCase(chromium, vector, mode, t) {
   }
 }
 
+test('ordinary automatic link: explicit public navigation saves once, without starting on the original landing or refresh',
+  { skip: !enabled || comparison, timeout: 30_000 }, async t => {
+    const { chromium } = await import(process.env.KVAULT_PLAYWRIGHT_MODULE || 'playwright-core');
+    const env = { ...makeMigratedEnv(), TG_BOT_TOKEN: '12345:LOCAL_TEST' };
+    t.after(() => env._db.close());
+    const id = 'telegram:auto-link.bin', fileName = '链接验证.bin';
+    const data = [Buffer.alloc(18 * MiB, 42), Buffer.alloc(37, 7)], big = 'telegram:picker.bin';
+    const expected = createHash('sha256').update(data[0]).update(data[1]).digest('hex');
+    await registerFileRecord(env, id, { storageType: 'telegram', telegramChunked: true, fileName,
+      fileSize: 18 * MiB + 37, telegramChunks: data.map((part, i) => ({ i, size: part.length, fileId: 'auto-' + i })) });
+    // Metadata only: a picker needs a fresh gesture and must not fetch the large contents first.
+    await registerFileRecord(env, big, { storageType: 'telegram', telegramChunked: true, fileName,
+      fileSize: 270 * MiB, telegramChunks: Array.from({ length: 15 }, (_, i) => ({ i, size: 18 * MiB, fileId: 'picker-' + i })) });
+    const parts = [], errors = [], downloads = [];
+    t.mock.method(globalThis, 'fetch', async input => {
+      const url = new URL(input);
+      if (url.pathname.endsWith('/getFile')) return Response.json({ ok: true, result: { file_path: url.searchParams.get('file_id') } });
+      const i = Number(url.pathname.split('auto-').pop()); parts.push(i);
+      return new Response(data[i], { headers: { 'Content-Length': data[i].length } });
+    });
+    const server = createServer(async (req, res) => {
+      const url = new URL(req.url, 'http://127.0.0.1');
+      if (!url.pathname.startsWith('/file/')) return serveAsset(url.pathname, res);
+      try {
+        const response = await onRequest({ env, request: new Request(url, { method: req.method, headers: req.headers }),
+          params: { path: decodeURIComponent(url.pathname.slice('/file/'.length)) } });
+        res.writeHead(response.status, Object.fromEntries(response.headers));
+        if (response.body) await pipeline(response.body, res); else res.end();
+      } catch (e) { errors.push(String(e)); res.destroy(); }
+    });
+    server.listen(0, '127.0.0.1'); await once(server, 'listening');
+    t.after(() => { server.closeAllConnections(); server.close(); });
+    const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH, args: ['--no-sandbox', '--disable-dev-shm-usage'] });
+    t.after(() => browser.close());
+    const page = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true });
+    page.on('download', d => downloads.push(d)); page.on('pageerror', e => errors.push(e.message));
+    const base = `http://127.0.0.1:${server.address().port}/file/${encodeURIComponent(id)}`;
+    await page.goto(base);
+    assert.equal(await page.locator('#download-auto-copy').count(), 1);
+    assert.deepEqual(parts, []);
+    // Force the ordinary clipboard-denied path, then really follow the resulting link.
+    await page.evaluate(() => { window.KVault.copy = async url => { window.__copied = url; return false; }; });
+    await page.locator('#download-auto-copy').click();
+    assert.equal(await page.evaluate(() => window.__copied), base + '?autodownload=1');
+    assert.deepEqual(parts, []);
+    const [download] = await Promise.all([page.waitForEvent('download'), page.locator('#download-auto-link').click()]);
+    assert.equal(download.suggestedFilename(), fileName);
+    assert.equal(await download.failure(), null);
+    assert.equal(await diskSha(await download.path()), expected);
+    assert.deepEqual(parts.toSorted(), [0, 1]);
+    assert.equal(page.url(), base, 'consumed navigation intent cannot re-trigger on reload');
+    assert.match(await page.locator('#download-session-note').textContent(), /保持.*网页打开/);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
+    await page.reload();
+    assert.equal(await page.locator('[data-direct-download]').getAttribute('data-state'), 'idle');
+    assert.deepEqual(parts.toSorted(), [0, 1]);
+    await page.goto(base.replace(encodeURIComponent(id), encodeURIComponent(big)) + '?autodownload=1');
+    assert.equal(await page.evaluate(() => typeof window.showSaveFilePicker), 'function');
+    assert.equal(await page.locator('[data-direct-download]').getAttribute('data-auto-start'), 'true');
+    assert.match(await page.locator('#download-status').textContent(), /点击.*选择保存位置/);
+    assert.equal(await page.locator('#download-start').isEnabled(), true);
+    assert.deepEqual(parts.toSorted(), [0, 1], 'no large-file transfer before picker confirmation');
+    assert.equal(downloads.length, 1);
+    assert.deepEqual(errors, []);
+  });
+
 test('Android landing: 81.9 MiB via a real HTTP attachment without Service Worker interception',
   { skip: !enabled || comparison, timeout: 60_000 }, async t => {
     const { chromium } = await import(process.env.KVAULT_PLAYWRIGHT_MODULE || 'playwright-core');

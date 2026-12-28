@@ -39,6 +39,9 @@
   const referenceId = element("reference-id");
   const copy = element("copy");
   const copyStatus = element("copy-status");
+  const autoCopy = element("auto-copy");
+  const autoTarget = autoCopy && window.location.search === "?autodownload=1"
+    ? window.location.origin + window.location.pathname : null;
   const inApp = KVault.detectInAppBrowser();
   const browserHint = "请用系统浏览器打开此链接，并确保设备存储空间充足。";
   const needsStorage = fileSize > KVault.downloadBlobBudget;
@@ -239,6 +242,16 @@
     setText(copyStatus, copied ? "链接已复制" : "复制失败，请手动复制地址栏中的链接。");
   });
 
+  autoCopy?.addEventListener("click", async () => {
+    // The route only offers this control on a clean, public /file/ landing.
+    const link = new URL(window.location.origin + window.location.pathname);
+    link.search = "?autodownload=1";
+    let copied = false;
+    try { copied = await KVault.copy(link.href); } catch { /* Offer a normal selectable link. */ }
+    element("auto-link").hidden = copied;
+    setText(element("auto-copy-status"), copied ? "已复制" : "未能复制。");
+  });
+
   pause?.addEventListener("click", () => {
     if (!job) return;
     if (phase === "paused") {
@@ -259,7 +272,7 @@
     job.cancel();
   });
 
-  async function startDownload(trigger, useBrowserStorage = false, liveTelegram = false) {
+  async function startDownload(trigger, useBrowserStorage = false, liveTelegram = false, fromLink = false) {
     if (trigger.disabled || trigger.hidden) return;
     focusControls = document.activeElement === trigger;
     usingLive = liveTelegram;
@@ -273,7 +286,7 @@
         try { window.KVaultTransferCenter?.setHistoryEnabled(true); } catch (_) { /* recording is optional */ }
       }
       const outcome = await KVault.scheduleDownload({
-        url: window.location.href, guideUrl: window.location.href, fileName, size: fileSize,
+        url: autoTarget || window.location.href, guideUrl: autoTarget || window.location.href, fileName, size: fileSize,
         source: "direct", telegram: true, quiet: true, useBrowserStorage, liveTelegram,
         liveAttachment: liveTelegram && liveAttachment, trackTransfer: adminReview,
         onPrepare: () => {
@@ -344,8 +357,14 @@
       } else if (outcome.kind === "saved") {
         resultPhase = "done";
         showProgress(outcome.size || fileSize, outcome.size || fileSize, true);
-        showStatus("下载完成");
-        showFeedback("success", "下载完成", "请在浏览器的下载记录或所选保存位置查看文件。");
+        if (fromLink) {
+          // A normal Blob save can be declined silently by the browser, even after all bytes arrived.
+          showStatus("文件已接收，请确认保存");
+          showFeedback("notice", "已请求浏览器保存", "请在下载列表确认。若没有文件，可点击「重新下载」手动开始。");
+        } else {
+          showStatus("下载完成");
+          showFeedback("success", "下载完成", "请在浏览器的下载记录或所选保存位置查看文件。");
+        }
         setText(startLabel, "重新下载");
       } else if (outcome.kind === "save-cancelled" || outcome.kind === "cancelled") {
         showProgress(0, fileSize);
@@ -377,4 +396,16 @@
   start.addEventListener("click", () => startDownload(start));
   browserSave?.addEventListener("click", () => startDownload(browserSave, true));
   live?.addEventListener("click", () => startDownload(live, false, true));
+
+  if (autoTarget && phase === "idle" && !inApp && canSave) {
+    const navigation = /** @type {PerformanceNavigationTiming|undefined} */ (window.performance?.getEntriesByType?.("navigation")?.[0]);
+    const needsPicker = needsStorage && canChooseFile;
+    showStatus(needsPicker ? "请点击「开始下载」选择保存位置" : "请点击下载按钮开始");
+    if (panel.dataset.autoStart !== "true" || window.top !== window || window.location.hash ||
+        document.visibilityState !== "visible" || ("prerendering" in document && document.prerendering) ||
+        navigation?.type !== "navigate" || needsPicker) return;
+    // Consume this navigation's intent before the first byte request. Reload, Back and cancelled jobs stay manual.
+    try { window.history.replaceState(window.history.state, "", window.location.pathname); } catch { return; }
+    void startDownload(start, false, false, true);
+  }
 })();
