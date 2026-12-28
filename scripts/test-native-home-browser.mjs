@@ -2598,7 +2598,7 @@ test('browser: device theme switches immediately and survives reload',
         }
         await choose('深色','dark');
         const capsule=page.locator('.toast-stack[aria-live=polite] .toast.success');
-        assert.equal(await capsule.innerText(),'外观偏好已保存到本机。');
+        assert.equal(await capsule.innerText(),'外观偏好已保存到本机');
         assert.equal(await page.locator('.ns-note').count(),0,'confirmed preferences use no duplicate inline notice');
         await page.waitForFunction(light=>getComputedStyle(document.querySelector('.ns-options')).backgroundColor!==light,light);
         await choose('浅色','light');
