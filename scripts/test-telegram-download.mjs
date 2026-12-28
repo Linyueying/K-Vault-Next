@@ -1340,6 +1340,102 @@ function liveDownloadEnv(t) {
   return env;
 }
 
+function attachmentFixture(t, body) {
+  clearTgFilePathMemoryCache();
+  t.after(clearTgFilePathMemoryCache);
+  const opened = [], paths = [];
+  t.mock.method(globalThis, 'fetch', async (input, init) => {
+    const url = new URL(input);
+    if (url.pathname.endsWith('/getFile')) {
+      const id = url.searchParams.get('file_id');
+      paths.push(id);
+      return Response.json({ ok: true, result: { file_path: id } });
+    }
+    const i = Number(url.pathname.split('ahead-').pop());
+    opened.push(i);
+    return body(i, init.signal, opened.filter(index => index === i).length);
+  });
+  const read = (signal, headers = {}) => handleTelegramFile({
+    request: new Request('https://vault.test/file/mobile', { signal, headers }),
+    __kvTelegramAttachment: true, env: { TG_BOT_TOKEN: 'fixture' },
+  }, 'mobile', { metadata: { telegramChunked: true, fileSize: 12,
+    telegramChunks: [0, 1, 2].map(i => ({ i, size: 4, fileId: 'ahead-' + i })) } });
+  return { read, opened, paths };
+}
+
+test('Android attachment primes one adjacent read and preserves it across an interrupted current part', async t => {
+  const pulls = [];
+  const { read, opened, paths } = attachmentFixture(t, (i, signal, attempt) => {
+    if (!i && attempt === 1) return new Response(Uint8Array.of(0, 1));
+    let offset = 0;
+    return new Response(new ReadableStream({
+      pull(c) {
+        pulls.push(i);
+        c.enqueue(Uint8Array.of(4 * i + offset++));
+        if (offset === 4) c.close();
+      },
+    }, { highWaterMark: 0 }));
+  });
+  const response = await read(undefined, { Range: 'bytes=1-10' });
+  const reader = response.body.getReader();
+  t.after(() => reader.cancel().catch(() => {}));
+  await new Promise(setImmediate);
+  assert.deepEqual(opened, [0], 'no lookahead before the download manager starts reading');
+  assert.deepEqual([...(await reader.read()).value], [1]);
+  await new Promise(setImmediate);
+  assert.deepEqual(opened, [0, 1]);
+  assert.deepEqual(pulls, [1], 'park one upstream read, never drain a future part');
+  const output = [];
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    output.push(...value);
+  }
+  assert.deepEqual(output, [2, 3, 4, 5, 6, 7, 8, 9, 10]);
+  assert.deepEqual(opened, [0, 1, 0, 2]);
+  assert.deepEqual(paths, ['ahead-0', 'ahead-1', 'ahead-2']);
+});
+
+test('Android attachment finishes the current slice before surfacing a rate-limited neighbour', async t => {
+  const warnings = t.mock.method(console, 'warn', () => {});
+  const { read, opened } = attachmentFixture(t, i => i === 0 ? new Response(new ReadableStream({
+    start(c) { c.enqueue(Uint8Array.of(0)); c.enqueue(Uint8Array.of(1, 2, 3)); c.close(); },
+  })) : new Response(null, { status: 429, headers: { 'Retry-After': '7' } }));
+  const reader = (await read()).body.getReader();
+  assert.deepEqual([...(await reader.read()).value], [0]);
+  await new Promise(setImmediate);
+  assert.deepEqual([...(await reader.read()).value], [1, 2, 3]);
+  await assert.rejects(reader.read(), /download interrupted/);
+  assert.deepEqual(opened, [0, 1]);
+  const { status, retryAfter, chunkIndex, sentBytes } = warnings.mock.calls[0].arguments[1];
+  assert.deepEqual([status, retryAfter, chunkIndex, sentBytes], [429, 7, 1, 4]);
+});
+
+for (const pending of [true, false]) {
+  test('Android attachment releases both streams when cancelled during ' + (pending ? 'headers' : 'read-ahead'), async t => {
+    const released = [], signals = [], gate = Promise.withResolvers();
+    const { read, opened } = attachmentFixture(t, async (i, signal) => {
+      signals.push(signal);
+      if (i && pending) await gate.promise;
+      return new Response(new ReadableStream({
+        start(c) { c.enqueue(Uint8Array.of(4 * i)); },
+        cancel() { released.push(i); },
+      }));
+    });
+    const client = new AbortController();
+    const reader = (await read(client.signal)).body.getReader();
+    await reader.read();
+    await new Promise(setImmediate);
+    if (pending) await reader.cancel();
+    else client.abort();
+    gate.resolve();
+    await new Promise(setImmediate);
+    assert.deepEqual(opened, [0, 1]);
+    assert.ok(signals.every(s => s.aborted));
+    assert.deepEqual(released.sort(), [0, 1]);
+  });
+}
+
 test('Android download manager can reopen a bounded, version-pinned HTTP attachment outside the service worker', async t => {
   const env = liveDownloadEnv(t);
   await saveRuntimeConfig(env, 'download', { telegramLiveEnabled: true });

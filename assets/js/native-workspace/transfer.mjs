@@ -80,6 +80,10 @@ function bytes(size) {
   return (size/unit).toFixed(1)+' '+({1024:'KiB',1048576:'MiB',1073741824:'GiB'}[unit]);
 }
 
+function downloadBytes(size) {
+  return size>=1024**3 ? (size/1024**3).toFixed(3)+' GiB' : bytes(size);
+}
+
 function remainingTime(seconds) {
   if(!(seconds>0))return '';
   return '剩余约 '+(seconds<60?seconds+' 秒':Math.round(seconds/60)+' 分钟');
@@ -221,9 +225,13 @@ function transferSurface(inline){
     }));
     const observed=computed(()=>pageRows(s.observed).map(r=>{
       const active=r.kind==='download' && (r.status==='running' || r.status==='paused');
-      const amount=active && r.bytes!=null ? '已下载 '+bytes(r.bytes)+(r.total>0?' / '+bytes(r.total):'') : '';
+      const amount=active && r.bytes!=null ? '已下载 '+downloadBytes(r.bytes)+(r.total>0?' / '+downloadBytes(r.total):'') : '';
+      // At 2 GiB a single whole percentage can hide over 20 MiB. Use the
+      // reported bytes and reserve 100% for a confirmed save.
+      const progress=active && r.progress!=null && r.bytes!=null && r.total>0
+        ? Math.min(99.99,Math.floor(10000*r.bytes/r.total)/100) : r.progress;
       const rate=active && r.speedBps>0 ? bytes(r.speedBps)+'/s' : '';
-      return {r,amount,rate,eta:rate && remainingTime(r.etaSeconds)};
+      return {r,amount,progress,rate,eta:rate && remainingTime(r.etaSeconds)};
     }));
     const urlActions=computed(()=>s.tasks.some(r=>r.kind==='url'&&
       (['queued','running','paused'].includes(r.status)||r.status==='failed'&&r.retryable)));
@@ -513,14 +521,14 @@ function transferContent(inline){
             <button class="btn btn--sm" v-if="s.tasks.length>limit" type="button" @click="limit+=pageSize">显示更多</button>
             <details v-if="isAdmin && s.observed.length" :open="!s.tasks.length && s.observed.some(r=>['running','queued','paused','unknown','failed'].includes(r.status)) || undefined" class="ntx-options ntx-group"><summary>下载与其他传输<small>{{s.observed.length}} 项</small></summary>
               <p class="ntx-hint">历史记录和其他标签页的任务只读。交给浏览器不代表已保存。</p>
-              <ol class="ntx-list ntx-compact nf-file-rows" aria-label="下载与其他传输"><li v-for="{r,amount,rate,eta} in observed" :key="r.id">
+              <ol class="ntx-list ntx-compact nf-file-rows" aria-label="下载与其他传输"><li v-for="{r,amount,progress,rate,eta} in observed" :key="r.id">
                 <span class="nf-icon" :data-family="family(r)" aria-hidden="true"><i :class="icon(r)"></i></span>
                 <div class="kv-transfer-card__body"><div class="ntx-line"><strong class="kv-transfer-card__name">{{r.name}}</strong><span class="kv-transfer-card__status" :class="'kv-transfer-card__status--'+tone(r.status)">{{phases[r.status]}}</span></div>
                 <p class="kv-transfer-card__meta"><span>{{{upload:'上传',download:'下载',move:'移动',airdrop:'隔空投送'}[r.kind]}} · {{r.local?'本标签页':'只读记录'}}</span><span v-if="!amount && r.total!=null">{{bytes(r.total)}}</span></p>
                 <p v-if="amount" class="kv-transfer-card__meta ntx-progress-amount">
-                  <span>{{amount}}</span><strong v-if="r.progress!=null">{{r.progress}}%</strong>
+                  <span>{{amount}}</span><strong v-if="progress!=null">{{progress}}%</strong>
                 </p>
-                <progress v-if="r.status==='running' && (r.local || r.progress!=null) || r.status==='paused' && r.progress!=null" class="kv-transfer-progress" max="100" :value="r.progress ?? undefined" :aria-label="r.name+'传输进度'"></progress>
+                <progress v-if="r.status==='running' && (r.local || progress!=null) || r.status==='paused' && progress!=null" class="kv-transfer-progress" max="100" :value="progress ?? undefined" :aria-label="r.name+'传输进度'"></progress>
                 <p v-if="rate" class="kv-transfer-card__meta kv-transfer-card__detail">
                   <span class="kv-transfer-card__detail--speed">{{rate}}</span><span v-if="eta">{{eta}}</span>
                 </p>

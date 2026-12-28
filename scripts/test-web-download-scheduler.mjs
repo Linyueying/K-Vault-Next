@@ -498,6 +498,45 @@ test('the admin card cannot finish until the file writer closes; switching secti
   assert.deepEqual(page.calls.map(call => call.method), ['HEAD', 'GET', 'GET', 'GET']);
 });
 
+test('a single Telegram download in the transfer list overlaps 18 MiB parts on low-memory devices', async () => {
+  const MiB = 1024 ** 2, span = 18 * MiB, size = 4 * span;
+  for (const source of ['admin', 'home']) {
+    const center = downloadHistory(), readers = [];
+    const page = testPage({ path: '/admin/files', center, navigator: { deviceMemory: 4 }, respond(req) {
+      const common = { ETag: etag, 'Accept-Ranges': 'bytes', 'X-KVault-Storage': 'telegram-chunked',
+        'X-KVault-Path-Prefetch': '1' };
+      if (req.method === 'HEAD') return new Response(null, { headers: {
+        ...common, 'Content-Length': String(size), 'X-KVault-Chunk-Size': String(span),
+      } });
+      const start = readers.length * span, end = start + span - 1;
+      assert.equal(req.headers.Range, `bytes=${start}-${end}`);
+      assert.equal(req.headers['If-Range'], etag);
+      return new Response(new ReadableStream({ start(c) { readers.push(c); } }), { status: 206,
+        headers: { ...common, 'Content-Range': `bytes ${start}-${end}/${size}` } });
+    } });
+    page.window.document = { getElementById: () => ({ dataset: { authState: 'admin' }, hasAttribute: () => true }) };
+    const input = { url: '/file/telegram:large.bin', source, file: { storageMode: 'telegram', size },
+      maxConcurrency: 3, allowStart: () => true, observeNativeAdmin: () => true };
+    const job = page.run(source === 'home' ? [input] : input);
+    await new Promise(setImmediate);
+    page.window.location.pathname = '/admin/transfers';
+    const row = center.rows[0];
+    try {
+      assert.equal(readers.length, 1, 'offset the two cold starts until the first response produces bytes');
+      readers[0].enqueue(new Uint8Array(MiB));
+      await new Promise(setImmediate);
+      assert.equal(row.bytes, MiB);
+      assert.equal(readers.length, 2, 'start the adjacent Range without waiting for the first EOF');
+      assert.equal(page.calls[0].headers['X-KVault-Path-Prefetch'], '2');
+      assert.equal(page.calls[1].headers['X-KVault-Path-Prefetch'], '2', 'warm the next window, not the delayed sibling');
+      assert.equal(center.rows.length, 1);
+    } finally { row.onCancel(); }
+    assert.equal((await job).kind, 'cancelled');
+    assert.ok(page.calls.slice(1).every(call => call.signal.aborted));
+    assert.equal(page.anchors.length, 0);
+  }
+});
+
 test('the admin card pauses, resumes and cancels the same Range job without falling back to a browser GET', async () => {
   const center = downloadHistory();
   let started;

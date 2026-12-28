@@ -785,7 +785,7 @@ test('browser: running and queued uploads finish while hidden, without a session
   } finally {await browser.close();}
 });
 
-test('browser: file download updates one mobile capsule and removes it on cancel or completion',
+test('browser: file download announces only the start and links to progress and cancellation in Transfers',
   {skip:!enabled,timeout:30_000},async()=>{
   const browser=await createBrowser();
   try {
@@ -804,28 +804,44 @@ test('browser: file download updates one mobile capsule and removes it on cancel
         downloadResumable:(_url,{onProgress})=>{
           const {promise,resolve,reject}=Promise.withResolvers();
           window.finishDownload=()=>resolve({size:8192});
-          window.progress=loaded=>onProgress({loaded,total:8192,status:'downloading'});
-          return {promise,cancel:()=>reject(new DOMException('Cancelled','AbortError'))};
+          window.progress=loaded=>onProgress({loaded,total:8192,percent:loaded/8192*100,status:'downloading'});
+          return {promise,cancel:()=>reject(new Error('__CANCELLED__'))};
         },
       }).scheduleDownload;
     });
-    const capsule=page.locator('.toast-stack .toast').filter({hasText:name});
-    for(const cancel of [true,false]){
+    const capsule=page.locator('.toast-stack .toast');
+    for(const width of [320,1280]){
+      await page.setViewportSize({width,height:800});
       await more.click();
       await page.getByRole('dialog').getByRole('button',{name:'下载',exact:true}).click();
-      await capsule.getByText(/准备下载/).waitFor();
+      assert.equal(await capsule.count(),0,'choosing a save location does not start the download');
       assert.equal(await page.locator('.nf-note').filter({hasText:name}).count(),0);
       await page.evaluate(()=>window.startDownload());
+      const transfers=capsule.getByRole('button',{name:'查看传输',exact:true});
+      await transfers.waitFor();
       await page.evaluate(()=>{window.progress(1024);window.progress(4096);});
       assert.equal(await capsule.count(),1);
-      assert.match(await capsule.innerText(),/4 KB \/ 8 KB/);
+      assert.equal(await capsule.locator('.toast__text').innerText(),'下载已开始');
+      assert.equal(await capsule.locator('.toast__text--progress').count(),0);
       assert.ok(await capsule.evaluate(el=>el.getBoundingClientRect().right<=innerWidth &&
         el.getBoundingClientRect().left>=0 && el.offsetHeight<90 && parseFloat(getComputedStyle(el).borderRadius)>=el.offsetHeight/2));
-      if(cancel)await capsule.getByRole('button',{name:/取消/}).click();
-      else await page.evaluate(()=>window.finishDownload());
-      await capsule.waitFor({state:'detached'});
+      if(width===320){
+        await transfers.click();
+        await page.locator('#ntx-tab-queue[aria-selected=true]').waitFor();
+        const card=page.getByRole('list',{name:'下载与其他传输'}).getByRole('listitem');
+        await card.getByText('已下载 4.0 KiB / 8.0 KiB',{exact:true}).waitFor();
+        assert.equal(await card.getByRole('progressbar').getAttribute('value'),'50');
+        await card.getByRole('button',{name:'取消',exact:true}).click();
+        await page.waitForFunction(()=>window.KVaultTransferCenter.list()[0].status==='cancelled');
+        await page.goBack();
+        await capsule.waitFor({state:'detached',timeout:6000});
+      }else{
+        await capsule.waitFor({state:'detached',timeout:6000});
+        await page.evaluate(()=>window.finishDownload());
+        await page.waitForFunction(()=>window.KVaultTransferCenter.list()[0].status==='done');
+        assert.equal(await capsule.count(),0,'completion stays in the queue');
+      }
     }
-    await page.locator('.toast.success').filter({hasText:'下载完成'}).waitFor();
     assert.deepEqual(errors,[]);
   } finally {await browser.close();}
 });
@@ -850,8 +866,11 @@ test('browser: batch download reaches the browser without a session check while 
     await shell.getByRole('button',{name:'下载所选文件'}).click();
     const d1=await first;
     const second=page.waitForEvent('download',{predicate:d=>d.suggestedFilename()!==d1.suggestedFilename()});
+    const started=await page.locator('.toast__text').allTextContents();
     await setVisibility(page,true);
     const d2=await second;
+    assert.deepEqual(started,['下载已开始']);
+    assert.deepEqual(await page.locator('.toast__text').allTextContents(),started);
     assert.equal(await page.evaluate(()=>document.visibilityState),'hidden');
     assert.deepEqual([d1.suggestedFilename(),d2.suggestedFilename()].sort(),names);
     assert.deepEqual([d1.url(),d2.url()].map(url=>new URL(url).pathname).sort(),names.map(name=>'/file/'+name));
@@ -2640,6 +2659,16 @@ test('browser: download queue shows live speed and ETA only while receiving byte
       await page.setViewportSize({width,height:800});
       assert.ok(await card.evaluate(el=>el.scrollWidth<=el.clientWidth && document.documentElement.scrollWidth<=innerWidth));
     }
+    // Rounding to tenths of a GiB and whole percentages used to hide an
+    // entire 18 MiB boundary even while the engine reported fresh bytes.
+    await page.setViewportSize({width:320,height:800});
+    await page.evaluate(()=>window.reportDownload({total:2*1024**3,loaded:1025*1024**2,percent:50}));
+    await card.getByText('已下载 1.001 GiB / 2.000 GiB',{exact:true}).waitFor();
+    assert.equal(await bar.evaluate(el=>el.value),50.04);
+    await page.evaluate(()=>window.reportDownload({total:2*1024**3,loaded:1026*1024**2,percent:50}));
+    await card.getByText('已下载 1.002 GiB / 2.000 GiB',{exact:true}).waitFor();
+    assert.equal(await bar.evaluate(el=>el.value),50.09);
+    assert.ok(await card.evaluate(el=>el.scrollWidth<=el.clientWidth && document.documentElement.scrollWidth<=innerWidth));
     await card.getByRole('button',{name:'暂停'}).click();
     await card.getByText('已暂停',{exact:true}).waitFor();
     assert.doesNotMatch(await card.innerText(),/MiB\/s|剩余约/);

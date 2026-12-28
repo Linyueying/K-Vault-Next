@@ -55,6 +55,7 @@
  * @property {boolean} [autoSave]
  * @property {boolean} [offerSaveLocation]
  * @property {boolean} [requireTelegramChunks]
+ * @property {boolean} [workspaceDownload] - Single file started from Files or transfer history.
  * @property {boolean} [reportSaving]
  * @property {boolean} [liveTelegram]
  * @property {boolean} [liveAttachment] - Probe a bounded HTTP attachment for a separate download manager.
@@ -98,6 +99,7 @@
  * @property {number} [maxConcurrency]
  * @property {() => boolean} [allowStart] - Guard each queued download or retry.
  * @property {(size: number) => void} [onPrepare]
+ * @property {() => void} [onStart] - A URL download has a foreground job or was handed directly to the browser.
  * @property {(job: KVaultDownloadJob) => void} [onJob]
  * @property {(update: KVaultDownloadProgress) => void} [onProgress]
  * @property {() => void} [onMissing]
@@ -1506,10 +1508,13 @@
     var page = new URL(window.location.href);
     var target = new URL(ctx.url, page);
     var probeHeaders = ctx.baseHeaders;
-    var sameOriginFile = ctx.opts.requireTelegramChunks && target.origin === page.origin && target.pathname.startsWith("/file/");
-    var direct = sameOriginFile && target.pathname === page.pathname && !ctx.liveMode && !ctx.batch && !ctx.openingLimit &&
-      typeof ReadableStream === "function";
-    if (sameOriginFile) {
+    var sameOriginFile = target.origin === page.origin && target.pathname.startsWith("/file/");
+    // The same /file URL can be opened from Files or transfer history. Changing
+    // workspace sections while the picker is open must not change the policy.
+    var workspace = ctx.opts.workspaceDownload === true;
+    var direct = sameOriginFile && (workspace || (ctx.opts.requireTelegramChunks && target.pathname === page.pathname)) &&
+      !ctx.liveMode && !ctx.batch && !ctx.openingLimit && typeof ReadableStream === "function";
+    if (sameOriginFile && ctx.opts.requireTelegramChunks) {
       probeHeaders = Object.assign({}, ctx.baseHeaders, { "X-KVault-Download-Start": "1" });
       if (direct && ctx.maxConcurrency > 1 && !ctx.pauseEpoch && !ctx.metrics.retries) {
         // Only servers with optional path prefetch enabled use this startup width.
@@ -1538,6 +1543,7 @@
         storageHint: (headers.get("X-KVault-Storage") || "").toLowerCase(),
         liveAttachment: headers.get("X-KVault-Telegram-Attachment") === "1",
         direct: direct,
+        workspace: workspace,
         pathPrefetch: headers.get("X-KVault-Path-Prefetch") === "1",
         lengths: headers.get("X-KVault-Chunk-Lengths"),
         chunkSize: headers.get("X-KVault-Chunk-Size"),
@@ -1666,6 +1672,13 @@
     // Keep the total Blob cap and fit two normal parts on mobile.
     var budget = direct && !streamToDisk && !recovering
       ? Math.max(baseBudget, TELEGRAM_PART_BYTES * (constrained ? 2 : lanes)) : baseBudget;
+    // When the first wave fills the entire window (two 18 MiB parts on
+    // mobile, three for history), start its last lane on the first byte.
+    // Each refill can then open while another body is still arriving.
+    var windowLanes = !streamToDisk && !lengths ? Math.min(lanes, Math.floor(budget / chunkSize)) : 0;
+    var stagger = direct && meta.workspace && !recovering && windowLanes > 1 &&
+      limit >= windowLanes && count > windowLanes;
+    if (stagger) limit = windowLanes - 1;
     var reserved = 0;
     var parts = ctx.writable ? null : [];
     var prefix = 0;
@@ -1762,7 +1775,8 @@
           if (canPrefetch && !ctx.openingLimit && !ctx.metrics.retries && !ctx.pauseEpoch && !retained && seg.index + 1 === next) {
             // Warm the next window, not the siblings being dispatched now.
             // Uniform Blob parts may fill the memory budget before the lane cap.
-            var ahead = parts && !lengths ? Math.min(limit, Math.floor(budget / chunkSize)) : limit;
+            var ahead = stagger ? windowLanes :
+              parts && !lengths ? Math.min(limit, Math.floor(budget / chunkSize)) : limit;
             if (direct) {
               // A growing window must not skip paths. Skip only siblings
               // with free slots right now, then warm consecutive parts.
@@ -1788,6 +1802,11 @@
             function record(bytes) {
               if (bytesRead === 0) {
                 bodyStarted = Date.now();
+                if (stagger && !ctx.pauseEpoch && !ctx.metrics.retries) {
+                  stagger = false;
+                  limit = baseLanes;
+                  ctx.notify();
+                }
                 if (receivingBodies++ === 0 && lastBodyEnd !== null) {
                   ctx.metrics.betweenBodiesMs += Date.now() - lastBodyEnd;
                 }
@@ -2839,6 +2858,10 @@
         }
       }
 
+      function started() {
+        try { input.onStart?.(); } catch (ignored) { /* presentation only */ }
+      }
+
       try {
         if (input.allowStart && input.allowStart() !== true) return result("cancelled");
         if (input.blob != null || typeof input.loadBlob === "function") {
@@ -2882,6 +2905,7 @@
           observation?.begin(reviewRoute ? "正在打开下载检查" : "正在交给浏览器");
           handOffDownload(url.href, fileName, reviewRoute);
           rememberHandoff(url.href);
+          started();
           if (fileRoute && input.onMissing) {
             fetch(url.href, { method: "HEAD", credentials: "include", cache: "no-store" }).then(function (response) {
               if (response.status === 404 || response.status === 410) input.onMissing();
@@ -2934,6 +2958,7 @@
           ...(live ? { liveTelegram: true, liveAttachment: attachment, headers: input.headers, credentials: input.credentials } : {}),
           maxConcurrency: input.maxConcurrency,
           requireTelegramChunks: transport === "telegram",
+          workspaceDownload: fileRoute && !batch && (input.source === "admin" || input.source === "home"),
           reportSaving: true,
           onProgress: input.onProgress || observation ? function (progress) {
             observation?.progress(progress);
@@ -2948,6 +2973,7 @@
           ? batch.adopt(prepared.url, options) || startResumableDownload(prepared.url, options, batch)
           : engine(prepared.url, options);
         observation?.started(job);
+        started();
         if (input.onJob) {
           input.onJob(job);
         } else {
