@@ -125,7 +125,23 @@ test('local photo, EPUB and archive previews', { skip: !enabled && 'Needs Chromi
     await page.getByRole('button', { name: '下一章' }).click();
     await page.getByText('第二章').waitFor();
     assert.equal(await page.getByRole('button', { name: '下一章' }).isDisabled(), true);
+    const back=page.getByRole('button',{name:'上一章',exact:true});
+    const next=page.getByRole('button',{name:'下一章',exact:true});
+    const select=page.getByRole('combobox',{name:'选择章节',exact:true});
+    const focusName=()=>page.evaluate(()=>{
+      const el=document.activeElement;return el===document.body?'BODY':el?.getAttribute('aria-label')||el?.textContent?.trim()||el?.tagName;
+    });
+    await back.focus();await page.keyboard.press('Enter');
+    await page.getByText('第一章').waitFor();
+    assert.equal(await back.isDisabled(),true);assert.equal(await next.isDisabled(),false);
+    const firstFocus=await focusName(),firstKept=await select.evaluate(el=>el===document.activeElement);
+    await next.focus();await page.keyboard.press('Enter');
+    await page.getByText('第二章').waitFor();
+    assert.equal(await next.isDisabled(),true);assert.equal(await back.isDisabled(),false);
+    const lastFocus=await focusName(),lastKept=await select.evaluate(el=>el===document.activeElement);
+    console.log('ordinary EPUB keyboard chapter focus:',JSON.stringify({firstFocus,lastFocus,firstKept,lastKept}));
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
+    assert.deepEqual([firstKept,lastKept],[true,true],'keyboard paging must keep an operable chapter control focused at both boundaries');
   });
   await t.test('CBZ and GZIP entries stay inert and actual uncompressed sizes are bounded', async () => {
     for (const [id, text] of [['demo.cbz', '<script>test</script>'], ['message.txt.gz', 'gzip 文本']]) {
