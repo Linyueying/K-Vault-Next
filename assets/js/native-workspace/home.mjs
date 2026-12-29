@@ -209,7 +209,11 @@ export const HomeView = {
             <p v-else-if="!recent.length" class="nv-recent-status">还没有文件，上传后会显示在这里。</p>
             <ul v-else class="nv-recent-list"><li v-for="row in recent" :key="row.name">
               <a class="ui-row" :href="w.href('files',recentRoute(row))" @click.left.exact.prevent="w.navigate('files',recentRoute(row))">
-                <span class="ui-row__icon" aria-hidden="true"><i :class="row.icon"></i></span><span class="nv-recent-name" :title="row.label">{{row.label}}</span>
+                <span class="ui-row__icon" aria-hidden="true"><i :class="row.icon"></i></span>
+                <span class="ui-row__body">
+                  <span class="nv-recent-name" :title="row.label">{{row.label}}</span>
+                  <small v-if="recent.some(other=>other.label===row.label && other.path!==row.path)" class="ui-row__sub nv-recent-path" :title="row.path||'根目录'">{{row.path||'根目录'}}</small>
+                </span>
                 <time v-if="row.date" :datetime="row.iso">{{row.date}}</time><span aria-hidden="true">›</span>
               </a>
             </li></ul>
