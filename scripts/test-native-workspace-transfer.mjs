@@ -1438,6 +1438,11 @@ test('browser: changing upload progress only recalculates the changed queue card
   console.log('large ordinary upload progress:',JSON.stringify({amounts,percentages,layouts:await layouts(meta)}));
   assert.deepEqual(percentages,['50','50','50'],'keep the established upload percentage contract');
   assert.deepEqual(amounts,[1024,1042,1043].map(n=>'Telegram · 根目录 · 已发送约 '+n+' / 2048 MiB'),'ordinary 18 MiB and 1 MiB progress remain distinguishable before the receipt');
+  const longPath='高中学习资料/数学第二轮专题复习/完整作业解析';
+  await page.evaluate(async p=>{fixture.s.tasks[0].path=p;await Vue.nextTick();},longPath);
+  assert.equal(await readAmount(),'Telegram · '+longPath+' · 已发送约 1043 / 2048 MiB');
+  await layouts(meta);
+  await page.evaluate(async()=>{fixture.s.tasks[0].path='';await Vue.nextTick();});
   await page.evaluate(async()=>{fixture.s.tasks[0].status='paused';await Vue.nextTick();});
   assert.equal(await readAmount(),amounts[2]);assert.doesNotMatch(await large.innerText(),/MiB\/s|剩余约/);
   await page.evaluate(async()=>{Object.assign(fixture.s.tasks[0],{status:'running',bytes:fixture.s.tasks[0].total});await Vue.nextTick();});
