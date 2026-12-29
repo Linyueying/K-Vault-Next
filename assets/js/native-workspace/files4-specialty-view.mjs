@@ -2,6 +2,8 @@
 import {fileDialog,dialogActions} from './file-dialog.mjs';
 import {createFileSpecialties,MAX_SELECTION,mayMoveTelegram,planMixedSelection,specialtyState} from './files4-specialties.mjs';
 
+const SELECTION_LIMIT_MESSAGE=`最多选择 ${MAX_SELECTION} 个条目。`;
+
 /** @typedef {import('./files2-controller.mjs').FileEntry} File */
 /** @typedef {import('./files2-controller.mjs').FilesWorkspace} Workspace */
 /** @typedef {{kind:'file',row:File}|{kind:'folder',path:string}} Selection */
@@ -39,7 +41,7 @@ export function useFileSpecialties(ws,access){
       else access.focusSelection?.();
     });
   }
-  function clearSelection(){selected.value=new Map();if(sharedFiles)access.clearFiles();}
+  function clearSelection(){selected.value=new Map();if(sharedFiles)access.clearFiles();if(error.value===SELECTION_LIMIT_MESSAGE)error.value='';}
   function clear(){hide();clearSelection();error.value='';reviewedList.value=false;}
   watch(()=>[ws.auth.epoch,ws.auth.status],()=>{controller.forget();clear();},{flush:'sync'});
   watch(()=>[ws.route.section,ws.route.path,ws.route.q,ws.route.category,ws.route.scope,ws.route.storage,ws.route.tool,ws.route.locate,/** @type {any} */(ws.route).favorite],(next,last)=>{if(next.some((value,i)=>value!==last[i])){controller.interrupt();clear();}},{flush:'sync'});
@@ -58,7 +60,7 @@ export function useFileSpecialties(ws,access){
   function toggle(item,kind){
     const value=entry(item,kind);
     if(!active()||!valid(value))return;
-    if(!chosen(value)&&members().length>=MAX_SELECTION){error.value='最多选择 100 个条目。';return;}
+    if(!chosen(value)&&members().length>=MAX_SELECTION){error.value=SELECTION_LIMIT_MESSAGE;return;}
     if(value.kind==='file'&&sharedFiles)access.toggleFile(value.row);
     else {
       const id=key(value),set=new Map(selected.value);
