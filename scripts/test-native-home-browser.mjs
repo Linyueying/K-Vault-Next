@@ -204,6 +204,59 @@ test('browser: compact Files uses one four-action toolbar and keeps every displa
   }finally{await browser.close();}
 });
 
+test('browser: share directory chooser reveals the new folders in forward keyboard order',
+  {skip:!enabled,timeout:35_000},async()=>{
+  const browser=await createBrowser(),name=i=>'普通学习目录 '+String(i).padStart(2,'0');
+  const folders=Array.from({length:82},(_,i)=>({path:name(i+1)}));
+  try {
+    for(const width of [390,1440]){
+      const {page,ctx,errors}=await pageFixture(browser,{width,hasTouch:width===390});
+      try {
+        page.setDefaultTimeout(5000);
+        let directoryReads=0;
+        await page.route('**/api/manage/folders*',r=>{
+          directoryReads++;return r.fulfill({json:{success:true,folders}});
+        });
+        await page.goto(origin+'/?view=shares&tab=bundles');
+        const app=page.locator('.nshare'),picker=app.locator('.nshare-picker');
+        const open=app.getByRole('button',{name:'选择目录',exact:true});
+        const more=picker.getByRole('button',{name:'显示更多目录',exact:true});
+        await open.press('Enter');await more.waitFor();
+        const list=picker.locator('.nf3-actions > button'),url=page.url(),reads=directoryReads;
+        assert.equal(await list.count(),40);
+        for(const i of [40,80]){
+          await more.press('Enter');
+          const first=picker.getByRole('button',{name:name(i),exact:true});
+          await first.waitFor();
+          assert.equal(await first.evaluate(el=>{
+            const row=el.getBoundingClientRect(),list=el.closest('.nf3-actions').getBoundingClientRect();
+            return el===document.activeElement&&row.top>=list.top-1&&row.bottom<=list.bottom+1;
+          }),true,'the first revealed folder must have focus and be visible in its scroll window');
+          await page.keyboard.press('Tab');
+          assert.ok(await picker.getByRole('button',{name:name(i+1),exact:true}).evaluate(el=>el===document.activeElement));
+        }
+        assert.equal(await list.count(),83);assert.equal(await more.count(),0);
+        const field=picker.getByRole('searchbox',{name:'筛选目标目录'});
+        await field.fill(name(82));assert.equal(await list.count(),1);
+        assert.equal(await list.first().textContent(),name(82));
+        await field.fill('不存在');await picker.getByText('没有匹配的目录。',{exact:true}).waitFor();
+        await field.fill('');await more.waitFor();assert.equal(await list.count(),40);
+        await more.click();
+        const pointerFirst=picker.getByRole('button',{name:name(40),exact:true});
+        await pointerFirst.waitFor();
+        assert.equal(await pointerFirst.evaluate(el=>el===document.activeElement),false);
+        assert.equal(await list.count(),80);
+        assert.equal(await app.locator('.ns-destination-path').textContent(),'根目录');
+        assert.equal(page.url(),url);
+        assert.equal(directoryReads,reads);
+        await field.press('Escape');await picker.waitFor({state:'detached'});
+        assert.ok(await open.evaluate(el=>el===document.activeElement));
+        assert.deepEqual(errors,[]);
+      } finally {await ctx.close();}
+    }
+  } finally {await browser.close();}
+});
+
 test('browser: collect groups destination and creation, clears only the selected revoked record after confirmation',
   {skip:!enabled,timeout:30_000},async()=>{
   const browser=await createBrowser();

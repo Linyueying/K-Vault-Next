@@ -36,13 +36,13 @@ export function filterShareDisplay(rows,kind,input,status){
 /** Primary Shares content. It uses the established share/Collect reader, command confirmations and local QR encoder.
  * No new app, nested page chrome or mounted legacy template. The only automatic reads belong to the selected tab. */
 export const SharesView={name:'SharesView',props:{workspace:{type:Object,required:true}},setup({workspace:ws}){
-  const {h,ref,shallowRef,computed,watch,onBeforeUnmount,Transition}=/** @type {any} */(globalThis).Vue;
+  const {h,ref,shallowRef,computed,watch,nextTick,onBeforeUnmount,Transition}=/** @type {any} */(globalThis).Vue;
   const active=()=>ws.auth.status==='admin'&&ws.route.section==='shares'&&!ws.auth.covered&&!ws.auth.checking;
   const tab=()=>Object.hasOwn(tabs,ws.route.shareTab)?ws.route.shareTab:'files';
   // Never normalize a missing/malformed explicit destination into a writable root.
   const folder=()=>typeof ws.route.path==='string'?ws.route.path:ws.route.path==null?'':'/';
   const paths=shallowRef(new Set()),status=ref('idle'),pick=ref(false),term=ref(''),cap=ref(40);
-  const search=ref(''),filter=ref('all'),searchInput=ref(null),searchFocused=ref(false),folderToggle=ref(null);
+  const search=ref(''),filter=ref('all'),searchInput=ref(null),searchFocused=ref(false),folderToggle=ref(null),folderList=ref(null);
   const retainTools=ref(false);
   const compact=globalThis.matchMedia('(max-width:680px)'),narrow=ref(compact.matches),expanded=shallowRef(null);
   const resize=()=>{narrow.value=compact.matches;expanded.value=null;};
@@ -164,6 +164,19 @@ export const SharesView={name:'SharesView',props:{workspace:{type:Object,require
     if(!pick.value||!active()||status.value!=='ready'||!paths.value.has(p))return;
     closePicker();go('shares',{shareTab:tab(),path:p,collectDraft:false});
   }
+  /** @param {MouseEvent} event */
+  function revealFolders(event){
+    const first=cap.value,origin=event.currentTarget,grid=folderList.value;
+    const keyboard=event.detail===0&&document.activeElement===origin;
+    cap.value+=40;
+    if(!keyboard||!grid)return;
+    void nextTick(()=>{
+      if(folderList.value!==grid||!grid.isConnected||grid.closest('[inert]')||
+        (document.activeElement!==origin&&document.activeElement!==document.body))return;
+      const target=grid.children[first];
+      if(target instanceof HTMLButtonElement)target.focus();
+    });
+  }
   function picker(p){
     return h('div',{class:'collapse__inner'},[
       h('div',{class:'nshare-picker',id:'ns-folders',onKeydown:e=>{
@@ -172,8 +185,8 @@ export const SharesView={name:'SharesView',props:{workspace:{type:Object,require
         h('input',{type:'search','aria-label':'筛选目标目录',placeholder:'输入目录名',value:term.value,onInput:e=>{term.value=e.target.value;cap.value=40;}}),
         status.value==='loading'&&h('p',{role:'status'},'正在读取目录…'),
         status.value==='ready'&&!list.value.length&&h('p',{role:'status'},'没有匹配的目录。'),
-        h('div',{class:'nf3-actions'},list.value.slice(0,cap.value).map(x=>btn(x||'根目录',()=>picked(x),{key:x,'aria-pressed':String(x===p)}))),
-        list.value.length>cap.value&&btn('显示更多目录',()=>{cap.value+=40;})
+        h('div',{class:'nf3-actions',ref:folderList},list.value.slice(0,cap.value).map(x=>btn(x||'根目录',()=>picked(x),{key:x,'aria-pressed':String(x===p)}))),
+        list.value.length>cap.value&&btn('显示更多目录',revealFolders)
       ])
     ]);
   }
