@@ -588,6 +588,58 @@ test('standalone preview renders text using the real entry', {
     };
     const text = sel => page.locator(sel).textContent();
 
+    await t.test('a cold ordinary image keeps a visible loading status until decoded', async () => {
+      const fixtureUrl = origin + '/file/healthy.png';
+      let release;
+      const held = new Promise(resolve => { release = resolve; });
+      const methods = [];
+      const holdImage = async route => {
+        methods.push(route.request().method());
+        if (route.request().method() === 'GET') await held;
+        await route.continue();
+      };
+      await page.route(fixtureUrl, holdImage);
+      try {
+        await Promise.all([
+          page.waitForRequest(req => req.url() === fixtureUrl && req.method() === 'GET'),
+          page.goto(origin + '/preview.html?file=healthy.png&title=healthy.png', { waitUntil: 'domcontentloaded' }),
+        ]);
+        const image = page.locator('#viewer .preview-image');
+        const zoom = page.locator('#viewer .ql-inline-zoom');
+        const status = page.locator('#viewer').getByRole('status');
+        await image.waitFor({ state: 'attached' });
+        const statusCount = await status.count();
+        const pending = {
+          image: await image.evaluate(el => ({ width: el.naturalWidth, complete: el.complete })),
+          zoomVisible: await zoom.isVisible(),
+          thumbnails: await page.locator('#viewer .preview-image-placeholder').count(),
+          statusCount,
+          statusVisible: statusCount === 1 && await status.isVisible(),
+          statusText: statusCount === 1 ? (await status.textContent()).trim() : null,
+          spinnerVisible: statusCount === 1 && await status.locator('.spinner').isVisible(),
+        };
+        release();
+        await zoom.waitFor({ state: 'visible' });
+        assert.equal(await image.evaluate(el => el.naturalWidth), 2);
+        assert.equal(await status.count(), 0);
+        assert.equal(await page.locator('#viewer .ql-loading').count(), 0);
+        assert.deepEqual(methods, ['GET']);
+        assert.deepEqual(errors, []);
+        console.log('ordinary image awaiting GET:', device, JSON.stringify(pending));
+        assert.deepEqual(pending.image, { width: 0, complete: false });
+        assert.equal(pending.zoomVisible, false);
+        assert.equal(pending.thumbnails, 0);
+        assert.deepEqual(
+          [pending.statusCount, pending.statusVisible, pending.statusText, pending.spinnerVisible],
+          [1, true, '正在加载图片…', true],
+          'a confirmed pending ordinary image must not leave an empty stage',
+        );
+      } finally {
+        release();
+        await page.unroute(fixtureUrl, holdImage);
+      }
+    });
+
     await t.test('plain text and Markdown stay literal; retain headings, quotes, lists and code', async () => {
       await open('notes.txt');
       assert.equal(await text('pre.text-view'), files.get('notes.txt'));
