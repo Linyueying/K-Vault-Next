@@ -45,12 +45,20 @@ const app = createApp({
       return !!target && (target.cross || w.route.tool==='trash');
     });
     const activeSearch = computed(() => admin.value && w.route.section==='files' && !w.route.tool && w.route.scope==='all' ? w.route.q : '');
-    function searchFiles() {
+    /** @param {SubmitEvent} event */
+    function searchFiles(event) {
       if (!admin.value || w.auth.checking || w.auth.covered) return;
       const q = query.value.trim();
       query.value = q;
       if (q) w.navigate('files',{q,scope:'all',path:'',category:'',storage:'',favorite:false});
-      else if (activeSearch.value) w.navigate('files',clearedSearch(w.route));
+      else if (activeSearch.value) {
+        // Clearing an active search removes its submit button.
+        if (event.submitter===document.activeElement && event.currentTarget instanceof HTMLFormElement) {
+          const input=event.currentTarget.querySelector('input[type=search]');
+          if(input instanceof HTMLInputElement)input.focus({preventScroll:true});
+        }
+        w.navigate('files',clearedSearch(w.route));
+      }
     }
     // Leave native modified clicks/new tabs alone. All ordinary section changes
     // update history + the shared route without fetching markup or scripts.
