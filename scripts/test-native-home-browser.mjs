@@ -144,6 +144,47 @@ test('browser: promo keeps configured names inside the hub, navigation and reada
   } finally {await browser.close();}
 });
 
+test('browser: promo demonstration shows each complete description and badge at all widths',
+  {skip:!enabled,timeout:45_000},async()=>{
+  const browser=await createBrowser();
+  try {
+    for(const width of [320,390,1440]){
+      const {page,ctx,errors}=await pageFixture(browser,{width,hasTouch:width<960});
+      try {
+        page.setDefaultTimeout(15000);
+        await page.goto(origin+'/promo.html',{waitUntil:'domcontentloaded'});
+        const hub=page.locator('#backendHub'),buttons=hub.locator('.hub-node');
+        await buttons.first().waitFor();await page.evaluate(()=>document.fonts.ready);
+        assert.equal(await buttons.count(),6);
+        for(let i=0;i<6;i++){
+          const button=buttons.nth(i);
+          if(width<960)await button.tap();else await button.click();
+          assert.equal(await button.getAttribute('aria-pressed'),'true');
+          assert.equal(await buttons.and(hub.locator('[aria-pressed=true]')).count(),1);
+          assert.equal(await hub.locator('#hubRouteTitle').textContent(),await button.getAttribute('data-hub-route'));
+          assert.equal(await hub.locator('#hubRouteTag').textContent(),await button.getAttribute('data-hub-tag'));
+          const geometry=await hub.locator('.hub-route__head').evaluate(el=>{
+            const title=el.querySelector('.hub-route__name'),tag=el.querySelector('.hub-route__pill');
+            const r=title.getBoundingClientRect(),t=tag.getBoundingClientRect(),head=el.getBoundingClientRect();
+            const range=document.createRange();
+            const full=entry=>{
+              range.selectNodeContents(entry);
+              const box=entry.getBoundingClientRect();
+              return entry.scrollWidth<=entry.clientWidth+1&&entry.scrollHeight<=entry.clientHeight+1&&
+                [...range.getClientRects()].every(b=>b.left>=box.left-1&&b.right<=box.right+1&&b.top>=box.top-1&&b.bottom<=box.bottom+1);
+            };
+            return {title:[r.width,r.height],tag:[t.width,t.height],titleFull:full(title),tagFull:full(tag),
+              separate:r.right<=t.left+1,within:[r,t].every(b=>b.left>=head.left-1&&b.right<=head.right+1&&b.top>=head.top-1&&b.bottom<=head.bottom+1),
+              pageOverflow:document.documentElement.scrollWidth>innerWidth+1};
+          });
+          assert.ok(geometry.titleFull&&geometry.tagFull&&geometry.separate&&geometry.within&&!geometry.pageOverflow,JSON.stringify(geometry));
+        }
+        assert.deepEqual(errors,[]);
+      } finally {await ctx.close();}
+    }
+  } finally {await browser.close();}
+});
+
 test('browser: compact Files uses one four-action toolbar and keeps every display command operable',
   {skip:!enabled,timeout:75_000},async t=>{
   const browser=await createBrowser();
