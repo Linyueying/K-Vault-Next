@@ -19,6 +19,33 @@
   .nv-dock[data-nv-marker]::before,
   .nv-dock:not([data-nv-marker]) a[aria-current="page"]::before {top:-1px;bottom:auto}
 }
+/* Only the public placeholders linger. The real title takes the same slot,
+   and the new controls are interactive from the first admitted frame. */
+.nv-skeleton--leaving {
+  position:absolute;inset-inline:0;margin-inline:auto;max-width:71rem;
+  padding:0 var(--nv-edge);pointer-events:none;
+}
+.nv-skeleton--leaving :is(h1,.nv-fallback) {visibility:hidden}
+@media (prefers-reduced-motion: no-preference) {
+  html:not([data-perf=low]) {
+    & .nv-verification .toast::before {animation:spin .9s linear infinite}
+    & .nv-verification .toast {animation:toastCapsuleIn var(--dur-base) var(--ease-fluid) both}
+  }
+  html:not([data-perf=low]):not([data-native-covered]) {
+    & .nv-bar--library:has(+ .nv-main > .nv-skeleton--leaving) :is(.nv-search,.nv-brand) {
+      animation:nv-search-in var(--dur-fast) var(--ease-fluid) var(--dur-fast) backwards
+    }
+    & .nv-skeleton--leaving .toast {animation:toastCapsuleOut var(--dur-fast) var(--ease-press) forwards}
+    & .nv-skeleton--leaving .nv-skel-cards {animation:nv-skeleton-out var(--dur-base) var(--ease-press) forwards}
+    & .nv-skeleton--leaving ~ [data-native-view=home] :is(.nv-home-grid,.nv-library-pins) {
+      animation:nv-home-in var(--dur-slow) var(--ease-apple) backwards
+    }
+  }
+}
+@keyframes nv-search-in {from {opacity:0}}
+@keyframes nv-skeleton-out {to {opacity:0;translate:0 -6px}}
+@keyframes nv-home-in {from {opacity:0;translate:0 8px}}
+
 @media (prefers-reduced-motion: no-preference) {
   html:not([data-perf=low]):not([data-native-covered]) .nf-view :is(.nf-stage,.nf-sheet) {
     transition: min-height var(--dur-base) var(--ease-fluid);

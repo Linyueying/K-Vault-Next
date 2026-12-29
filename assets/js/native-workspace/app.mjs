@@ -22,6 +22,7 @@ const app = createApp({
     const {w,compact,summary,shelf}=claimWorkspace();
     const query = ref(''), account = ref(/** @type {HTMLDetailsElement|null} */ (null));
     watch(()=>compact.value,()=>account.value?.removeAttribute('open'),{flush:'sync'});
+    const pending = computed(() => w.auth.status === 'pending');
     const admin = computed(() => w.auth.status === 'admin');
     const admitted = computed(() => ['admin','guest','open'].includes(w.auth.status));
     // Retain visited sections for this session only.
@@ -74,6 +75,19 @@ const app = createApp({
     const order = ['home','files','shares','transfers','settings'];
     const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
     const activeMotion = () => !reduced.matches && document.documentElement.dataset.perf !== 'low';
+    // Admission may already have finished before Vue replaces the public HTML.
+    // Keep only the inert skeleton for the duration of the first Home reveal.
+    const revealing = ref(false);
+    watch(() => w.auth.status, async (status, previousStatus) => {
+      revealing.value = status === 'admin' && (previousStatus === 'pending' || previousStatus === undefined)
+        && w.route.section === 'home' && !w.auth.covered && activeMotion();
+      if (!revealing.value) return;
+      await nextTick();
+      const grid = root.querySelector('.nv-home-grid');
+      const reveal = grid?.getAnimations?.().find(a => a instanceof CSSAnimation && a.animationName === 'nv-home-in');
+      await reveal?.finished.catch(() => {});
+      revealing.value = false;
+    }, {immediate:true});
     function settle() {
       arriving?.removeAttribute('data-nv-enter');
       arriving = null;
@@ -94,7 +108,7 @@ const app = createApp({
     });
     // A CSS animation disabled before its first paint may never dispatch cancel.
     // Do not let a later settings change replay that stale transition.
-    const stopMotion = () => { settle(); marker?.removeAttribute('data-nv-travel'); };
+    const stopMotion = () => { revealing.value = false; settle(); marker?.removeAttribute('data-nv-travel'); };
     const perf = new MutationObserver(stopMotion);
     perf.observe(document.documentElement,{attributes:true,attributeFilter:['data-perf']});
     reduced.addEventListener?.('change',stopMotion);
@@ -120,6 +134,7 @@ const app = createApp({
       account.value?.removeAttribute('open');
       const from = previous;
       previous = section;
+      revealing.value = false;
       settle();
       const motion = admitted.value && !w.auth.covered && !w.auth.checking && activeMotion();
       align(motion);
@@ -140,9 +155,17 @@ const app = createApp({
       }
     });
     watchSyncEffect(() => { root.dataset.authState = w.auth.status; root.dataset.section = w.route.section; });
-    return {w,compact,admin,admitted,visited,summary,shelf,transferMember,mayUpload,rootUpload,airdrop,query,activeSearch,account,searchFiles,go,current};
+    return {w,compact,pending,admin,admitted,revealing,visited,summary,shelf,transferMember,mayUpload,rootUpload,airdrop,query,activeSearch,account,searchFiles,go,current};
   },
 });
 /** @type {Window & {KVaultControls?:{installVue:(app:any)=>void}}} */ (window).KVaultControls?.installVue(app);
+// Vue replaces the static capsule. Continue its animation instead of popping twice.
+const capsuleAnimation = () => root.querySelector('.nv-verification .toast')?.getAnimations?.()
+  .find(a => a instanceof CSSAnimation && a.animationName === 'toastCapsuleIn');
+const started = capsuleAnimation()?.startTime;
 app.mount(root);
+if (started != null) {
+  const entrance = capsuleAnimation();
+  if (entrance) entrance.startTime = started;
+}
 root.setAttribute('data-workspace-ready','');

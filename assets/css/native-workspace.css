@@ -57,8 +57,7 @@ html[data-theme="dark"] .nv-body { --nv-accent:var(--primary-light) }
 /* Section geometry is not motion: the global reduced-motion duration would
    otherwise turn max-width/padding changes into a one-frame transition. */
 .nv-main { max-width:71rem; margin:0 auto; padding:clamp(1.6rem,4vw,3rem) var(--nv-edge) 4rem; outline:none; min-height:70vh; transition-property:none }
-.nv-page-title { display:flex;align-items:center;justify-content:space-between;gap:1rem }
-.nv-page-title,.nv-skeleton>h1 { margin-bottom:1.15rem }
+.nv-page-title { display:flex;align-items:center;justify-content:space-between;gap:1rem;margin-bottom:1.15rem }
 .nv-kicker { font-size:.69rem;letter-spacing:.12em;font-weight:760;color:var(--text-muted);margin:0 0 .24rem }
 .nv-main :is(.nv-home,.nv-skeleton,.nv-error) h1 { font-size:clamp(1.7rem,3.5vw,2.25rem);line-height:1.2;letter-spacing:-.055em;margin-top:0 }
 .nv-page-title h1 {margin-bottom:0}
@@ -115,7 +114,16 @@ html[data-theme="dark"] .nv-body { --nv-accent:var(--primary-light) }
 .nv-skel-hero>div:first-child {height:1.3rem;width:min(13rem,57%)}
 .nv-skel-tiles {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:.65rem;margin-top:1rem}
 .nv-skel-tiles i {height:4.2rem;border:1px solid var(--nv-line);border-radius:var(--r-md);background:var(--nv-panel)}
-.nv-skel-note,.nv-fallback {font-size:.8rem;color:var(--text-muted)}
+/* Match the Home title row and reserve the mobile search row for the capsule. */
+.nv-skeleton .nv-page-title { align-items:flex-end;min-height:var(--h-ctrl-lg) }
+@media(max-width:959px) {
+  .nv-skeleton {padding-top:calc(var(--sp-3) * 2 + var(--h-ctrl-lg) - var(--sp-4))}
+}
+.nv-verification .toast::before {
+  content:"";flex:none;width:1rem;height:1rem;border-radius:50%;corner-shape:round;
+  border:2px solid var(--nv-accent);border-right-color:transparent;
+}
+.nv-fallback {margin-top:var(--sp-3);font-size:.8rem;color:var(--text-muted)}
 .nv-fallback summary {cursor:pointer}
 .nv-error {padding:clamp(1.25rem,4vw,2.5rem);border-radius:var(--r-md);color:var(--text-main)}
 .nv-fallback a {color:var(--nv-accent)}
@@ -135,7 +143,7 @@ html[data-theme="dark"] .nv-body { --nv-accent:var(--primary-light) }
   .nv-main {padding-top:1.2rem;padding-bottom:calc(5.3rem + env(safe-area-inset-bottom))}
 }
 @media (max-width:719px) {
-  .nv-page-title,.nv-skeleton>h1 {margin-bottom:.85rem}
+  .nv-page-title {margin-bottom:.85rem}
   .nv-skel-hero {min-height:11.2rem}
   .nv-skel-tiles {gap:.44rem}
 }
