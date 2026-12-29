@@ -107,6 +107,9 @@ html[data-theme=dark] .native-settings :is(.ns-groups,.ns-card,.ns-bindings){box
   .native-settings .ns-row:has(textarea),.native-settings .ns-row:has(input[type=text]) {grid-template-columns:minmax(0,1fr);gap:4px;padding-block:10px}
   .native-settings .ns-row input[type=text] {text-align:start}
 }
+@media (max-width:959px),(pointer:coarse) {
+  .native-settings .ns-back {min-height:var(--h-ctrl-lg)}
+}
 @media (pointer:coarse) {
   .native-settings :where(.ns-row,.ns-control) :is(input:not([type=checkbox],[type=radio]),textarea,select:not([hidden])) {font-size:1rem}
 }
