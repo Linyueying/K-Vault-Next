@@ -285,7 +285,8 @@ function transferSurface(inline){
       const progress=active && r.progress!=null && r.bytes!=null && r.total>0
         ? Math.min(99.99,Math.floor(10000*r.bytes/r.total)/100) : r.progress;
       const rate=active && r.speedBps>0 ? bytes(r.speedBps)+'/s' : '';
-      return {r,amount,progress,rate,eta:rate && remainingTime(r.etaSeconds)};
+      const nameId=r.kind==='download'&&r.local ? (inline?'ntx-observed-name-':'ntx-dialog-observed-name-')+r.id : undefined;
+      return {r,amount,progress,rate,eta:rate && remainingTime(r.etaSeconds),nameId};
     }));
     const urlActions=computed(()=>s.tasks.some(r=>r.kind==='url'&&
       (['queued','running','paused'].includes(r.status)||r.status==='failed'&&r.retryable)));
@@ -703,9 +704,9 @@ function transferContent(inline){
             </li></ol>
             <button class="btn btn--sm" v-if="s.tasks.length>limit" type="button" @click="limit+=pageSize">显示更多</button>
             <details v-if="isAdmin && s.observed.length" ref="downloadDisclosure" class="ntx-options ntx-group"><summary>下载与其他传输<small>{{s.observed.length}} 项</small></summary>
-              <ol class="ntx-list ntx-compact nf-file-rows" aria-label="下载与其他传输"><li v-for="{r,amount,progress,rate,eta} in observed" :key="r.id">
+              <ol class="ntx-list ntx-compact nf-file-rows" aria-label="下载与其他传输"><li v-for="{r,amount,progress,rate,eta,nameId} in observed" :key="r.id">
                 <span class="nf-icon" :data-family="family(r)" aria-hidden="true"><i :class="icon(r)"></i></span>
-                <div class="kv-transfer-card__body"><div class="ntx-line ntx-card__head"><strong class="kv-transfer-card__name" :title="r.name">{{r.name}}</strong><span class="kv-transfer-card__status" :class="'kv-transfer-card__status--'+tone(r.status)">{{phases[r.status]}}</span></div>
+                <div class="kv-transfer-card__body"><div class="ntx-line ntx-card__head"><strong class="kv-transfer-card__name" :id="nameId" :title="r.name">{{r.name}}</strong><span class="kv-transfer-card__status" :class="'kv-transfer-card__status--'+tone(r.status)">{{phases[r.status]}}</span></div>
                 <p class="kv-transfer-card__meta"><span>{{{upload:'上传',download:'下载',move:'移动',airdrop:'隔空投送'}[r.kind]}} · {{r.local?'本标签页':'只读记录'}}</span><span v-if="!amount && r.total!=null">{{bytes(r.total)}}</span></p>
                 <p v-if="amount" class="kv-transfer-card__meta ntx-progress-amount">
                   <span>{{amount}}</span><strong v-if="progress!=null">{{progress}}%</strong>
@@ -716,7 +717,7 @@ function transferContent(inline){
                 </p>
                 <p v-else-if="r.kind==='download' && r.local && r.detail" class="kv-transfer-card__detail">{{r.detail}}</p>
                 <div v-if="r.local && (r.canPause || r.canResume || r.canRetry || r.canCancel)" class="ntx-row-actions"><template v-for="([a,k,n]) in [['pause','canPause','暂停'],['resume','canResume','继续'],['retry','canRetry','重试'],['cancel','canCancel','取消']]">
-                  <button class="btn btn--ghost btn--sm" v-if="r[k]" type="button" @click="tx.observedAction(r,a)">{{n}}</button></template></div></div>
+                  <button class="btn btn--ghost btn--sm" v-if="r[k]" type="button" :aria-describedby="nameId" @click="tx.observedAction(r,a)">{{n}}</button></template></div></div>
               </li></ol><button class="btn btn--sm" v-if="s.observed.length>observedLimit" type="button" @click="observedLimit+=pageSize">显示更多任务</button>
             </details>
           </template>
