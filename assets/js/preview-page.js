@@ -72,6 +72,7 @@
         textLimit: KVaultPreviewRead.INITIAL_BYTES,
         textTruncated: false,
         textWrap: true,
+        textTimeline: true,
         fileName: "",
         fileSize: Number(params.get("size") || 0),
         contentType: "",
@@ -970,7 +971,7 @@
           const mode = document.createElement("button");
           mode.type = "button";
           mode.className = "ql-button";
-          let timeline = true;
+          let timeline = state.textTimeline;
           const update = () => {
             label.textContent = type + (timeline ? " · 时间轴" : " · 只读源码");
             wrap.hidden = timeline;
@@ -978,6 +979,7 @@
           };
           mode.onclick = () => {
             timeline = !timeline;
+            state.textTimeline = timeline;
             if (timeline) view.replaceWith(cues);
             else cues.replaceWith(view);
             update();
@@ -985,7 +987,7 @@
           update();
           toolbar.appendChild(mode);
         }
-        els.viewer.append(toolbar, cues || view);
+        els.viewer.append(toolbar, cues && state.textTimeline ? cues : view);
         appendTextBudgetNotice();
       }
 
