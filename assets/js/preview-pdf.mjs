@@ -209,6 +209,7 @@ export async function mountPdf({ viewer, signal, fetchWindow, onFailure }) {
     minus.disabled = zoom <= 50;
     plus.disabled = zoom >= 300;
     fit.textContent = zoom + '%';
+    fit.setAttribute('aria-label', '适合宽度，当前缩放 ' + zoom + '%');
     minus.hidden = fit.hidden = plus.hidden = textMode;
     toggle.setAttribute('aria-pressed', String(textMode));
     search.hidden = !textMode;
