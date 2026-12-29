@@ -107,6 +107,8 @@
       }
 
       /* ===== Header (Unified Style + Scroll-to-Liquid-Glass) ===== */
+      #homeHeader .kv-brand { flex: 0 1 auto; }
+      #homeHeader .kv-brand__name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
       .home-header-wrap {
         position: sticky;
         top: 0;
@@ -1167,6 +1169,13 @@
         font-size: 0.92rem;
         font-weight: 800;
         letter-spacing: -0.02em;
+        max-inline-size: calc(100% - 12px);
+        display: -webkit-box;
+        -webkit-box-orient: vertical;
+        -webkit-line-clamp: 2;
+        overflow: hidden;
+        overflow-wrap: anywhere;
+        text-align: center;
       }
       .hub-core__sub {
         padding: 2px 9px;
@@ -1918,6 +1927,11 @@
         background: rgba(255, 255, 255, 0.16);
         border-color: rgba(255, 255, 255, 0.46);
       }
+
+      /* Keep the complete configured name readable when the compact hub truncates it. */
+      .kv-footer__brand { max-width: 100%; min-width: 0; white-space: normal; }
+      .kv-footer__brand img { flex: none; }
+      .kv-footer__brand > span { min-width: 0; overflow-wrap: anywhere; }
 
       /* Quiet Canvas-Level Footer (distinct visual hierarchy below elevated cards) */
       .home-footer {

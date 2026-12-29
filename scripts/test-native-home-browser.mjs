@@ -75,6 +75,75 @@ async function startFileSelection(page) {
   await page.locator('.nf-browser').getByRole('button',{name:'选择',exact:true}).click();
 }
 
+test('browser: promo keeps configured names inside the hub, navigation and readable footer',
+  {skip:!enabled,timeout:100_000},async()=>{
+  const browser=await createBrowser();
+  const long='StudyFlowPersonalLearningAndRevisionCloudForMathPhysicsChemistryAndEnglishProjectArchiveSpringTerm2026StudentResearchNotes'.slice(0,120);
+  assert.equal(long.length,120);
+  try {
+    for(const width of [320,390,1440]){
+      const {page,ctx,errors}=await pageFixture(browser,{width,hasTouch:width<960});
+      try {
+        page.setDefaultTimeout(15000);
+        let brand='';
+        await page.route('**/api/site-branding',r=>r.fulfill({json:{siteName:brand}}));
+        for(const text of ['K-Vault-Next','StudyFlowLearningCloud','南平学习资料与课后复习共享知识库',long]){
+          brand=text;
+          await page.goto(origin+'/promo.html',{waitUntil:'domcontentloaded'});
+          await page.waitForFunction(t=>document.querySelector('.hub-core__title')?.textContent===t
+            &&getComputedStyle(document.querySelector('.hub-core')).display==='flex',text);
+          await page.evaluate(()=>document.fonts.ready);
+          const facts=await page.evaluate(()=>{
+            const title=document.querySelector('.hub-core__title'),brand=document.querySelector('#homeHeader .kv-brand__name');
+            const footer=document.querySelector('.kv-footer__brand [data-brand-name]');
+            const core=title.closest('.hub-core'),bounds=core.getBoundingClientRect(),t=title.getBoundingClientRect();
+            const logo=core.querySelector('.hub-core__logo').getBoundingClientRect(),sub=core.querySelector('.hub-core__sub').getBoundingClientRect();
+            const foot=footer.closest('.kv-footer__meta').getBoundingClientRect(),range=document.createRange();
+            const rects=el=>{range.selectNodeContents(el);return [...range.getClientRects()];};
+            const inside=(r,b)=>r.left>=b.left-1&&r.right<=b.right+1&&r.top>=b.top-1&&r.bottom<=b.bottom+1;
+            return {names:[brand.textContent,title.textContent,footer.textContent],
+              core:[bounds.width,bounds.height],logo:[logo.width,logo.height],
+              centerWithin:[logo,t,sub].every(r=>inside(r,bounds)),
+              centerSeparated:logo.bottom<=t.top+1&&t.bottom<=sub.top+1,
+              centerTextWithin:rects(title).every(r=>inside(r,bounds)),
+              clamped:title.scrollHeight>title.clientHeight+1&&getComputedStyle(title).webkitLineClamp==='2'&&getComputedStyle(title).overflow==='hidden',
+              footerFull:rects(footer).every(r=>inside(r,foot)&&r.left>=0&&r.right<=innerWidth+1),
+              headerFull:brand.scrollWidth<=brand.clientWidth+1,
+              pageOverflow:document.documentElement.scrollWidth>innerWidth+1};
+          });
+          assert.deepEqual(facts.names,[text,text,text]);
+          assert.deepEqual(facts.core,width<960?[128,128]:[152,152]);
+          assert.deepEqual(facts.logo,width<960?[46,46]:[58,58]);
+          assert.ok(facts.centerWithin&&facts.centerSeparated&&facts.footerFull&&!facts.pageOverflow,JSON.stringify(facts));
+          if(text===long)assert.ok(facts.clamped);
+          else assert.ok(facts.centerTextWithin&&!facts.clamped,JSON.stringify(facts));
+          // A compact header already elides even its default name; the hub and footer keep the full normal name.
+          if(width===1440&&text!==long)assert.ok(facts.headerFull);
+          const header=page.locator('#homeHeader');
+          const toggle=header.locator('[data-kv-nav-toggle]');
+          const actions=await header.locator('.kv-actions :is(a,button)').evaluateAll(els=>els.filter(el=>el.getClientRects().length).map(el=>{
+            const r=el.getBoundingClientRect(),hit=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);
+            return r.width>0&&r.left>=0&&r.right<=innerWidth+1&&!!hit&&el.contains(hit);
+          }));
+          assert.ok(actions.length>=2&&actions.every(Boolean),JSON.stringify(actions));
+          if(text===long){
+            if(await toggle.isVisible())await toggle.click();
+            const nav=header.getByRole('navigation',{name:'主导航'});
+            await nav.getByRole('link').first().waitFor();
+            const hit=await nav.getByRole('link').evaluateAll(els=>els.map(el=>{
+              const r=el.getBoundingClientRect(),hit=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);
+              return r.width>0&&r.left>=0&&r.right<=innerWidth+1&&!!hit&&el.contains(hit);
+            }));
+            assert.equal(hit.length,6);assert.ok(hit.every(Boolean),JSON.stringify(hit));
+            if(await toggle.isVisible())await toggle.click();
+          }
+        }
+        assert.deepEqual(errors,[]);
+      } finally {await ctx.close();}
+    }
+  } finally {await browser.close();}
+});
+
 test('browser: compact Files uses one four-action toolbar and keeps every display command operable',
   {skip:!enabled,timeout:75_000},async t=>{
   const browser=await createBrowser();
