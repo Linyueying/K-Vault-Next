@@ -1050,7 +1050,9 @@ export const FilesView = {
       ].filter(Boolean).join(' · ');
       return h('li',{'data-corner-profile':'round',class:['nf-entry nf-dir',active&&'is-selected'],key:entryKey,...longPress.bind(entryKey,{kind:'folder',path:node.path})},[
         button([icon(node,true),h('span',{class:'nf-identity'},[h('strong',node.name),summary&&h('small',summary)])],
-          e => {if(longPress.consumeClick(entryKey,e))return;if(selecting.value)specialties.toggle(node.path,'folder');else openFolder(node.path);},{class:'nf-main',title:'打开 '+node.path,'aria-label':'打开文件夹 '+node.name}),
+          e => {if(longPress.consumeClick(entryKey,e))return;if(selecting.value)specialties.toggle(node.path,'folder');else openFolder(node.path);},{class:'nf-main',title:selecting.value?(active?'取消选择 ':'选择 ')+node.path:'打开 '+node.path,
+          'aria-label':(selecting.value?'选择文件夹 ':'打开文件夹 ')+node.name,
+          'aria-pressed':selecting.value?String(active):undefined}),
         mode.value==='list'&&[dataCell('—','time'),dataCell('—','size'),dataCell('—','storage')],
         (selecting.value||active)&&specialties.selection(node.path,'folder'),
         ...menu.render(menuKey,'目录操作：'+node.name,()=>io.current()&&state.folderReady&&!state.folderBusy&&!state.folderError&&io.hasFolder(node.path),()=>{
