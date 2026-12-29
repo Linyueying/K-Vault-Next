@@ -1390,10 +1390,19 @@ test('browser: changing upload progress only recalculates the changed queue card
   const page=await browser.newPage({viewport:{width:390,height:844},reducedMotion:'reduce'}),errors=[],unexpected=[];
   page.on('pageerror',e=>errors.push(e.message));
   const origin='http://127.0.0.1:49234';
-  const files=new Set(['/assets/vendor/vue.global.prod.min.js','/assets/js/transfer-records.js','/assets/js/upload-engine.js','/assets/js/index-url-transfer.js',
+  const files=new Set(['/assets/vendor/vue.global.prod.min.js','/assets/js/app-core.js','/assets/js/transfer-records.js','/assets/js/upload-engine.js','/assets/js/index-url-transfer.js',
     ...['transfer','transfer-state','transfer-url','transfer-observers','transfer-entry','transfer-history','panel-motion','file-dialog','files2-controller'].map(x=>'/assets/js/native-workspace/'+x+'.mjs')]);
-  const html=`<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"></head><body><div id="app"></div><script src="/assets/vendor/vue.global.prod.min.js"></script><script type="module">
+  const html=`<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"></head><body><div id="app"></div><script src="/assets/vendor/vue.global.prod.min.js"></script><script src="/assets/js/app-core.js"></script><script type="module">
     import {TransferView} from '/assets/js/native-workspace/transfer.mjs';
+    const glyphCalls={familyActive:0,familyOther:0,iconActive:0,iconOther:0};
+    for(const [method,key] of [['fileIconFamily','family'],['fileIconClass','icon']]){
+      const original=window.KVault[method];
+      window.KVault[method]=function(...args){
+        if(String(args[0])==='普通文件0.txt')glyphCalls[key+'Active']++;
+        else if(String(args[0]).startsWith('普通文件'))glyphCalls[key+'Other']++;
+        return original.apply(this,args);
+      };
+    }
     let activeReads=0,otherReads=0;
     const tasks=Array.from({length:500},(_,i)=>({id:'file-'+i,kind:'file',name:'普通文件'+i+'.txt',status:i<2?'running':'queued',path:'目录A',storage:'R2',sourceSize:1000,
       get total(){if(i===0)activeReads++;else otherReads++;return this.sourceSize;},bytes:0,speedBps:100,detail:'等待传输',pauseable:true,retryable:false,cooldownUntil:0,driver:null}));
@@ -1401,7 +1410,7 @@ test('browser: changing upload progress only recalculates the changed queue card
     const s=Vue.reactive({open:true,tab:'queue',tasks,observed:[],nodes:[{id:'r2',label:'原节点',maxBytes:2048}],selected:'r2',entry:null,path:'',message:'',loading:false});
     const actions=[],tx={state:s,count:500,bindSection(){},activateSection(){},bindPicker(){},clearableIds(){return [];},urlBatch(){return [];},pause(r){actions.push(['pause',r.id,s.tasks.includes(r)]);},cancel(r){actions.push(['cancel',r.id,s.tasks.includes(r)]);}};
     const workspace={transfers:tx,route:{section:'transfers'},auth:{status:'admin',epoch:1}};
-    const app=Vue.createApp(TransferView,{workspace});app.directive('product-choice',{});app.mount('#app');window.fixture={s,actions,stats:()=>({activeReads,otherReads})};
+    const app=Vue.createApp(TransferView,{workspace});app.directive('product-choice',{});app.mount('#app');window.fixture={s,actions,stats:()=>({activeReads,otherReads,...glyphCalls})};
   </script></body></html>`;
   await page.route('**/*',route=>{
     const u=new URL(route.request().url());
@@ -1417,13 +1426,17 @@ test('browser: changing upload progress only recalculates the changed queue card
     const active=document.getElementById('ntx-queue-name-file-0').closest('li');
     const stats=fixture.stats(),progress=[];const start=performance.now();
     for(let i=1;i<=20;i++){fixture.s.tasks[0].bytes=i*10;await Vue.nextTick();progress.push(active.querySelector('progress').value);}
-    const after=fixture.stats();return {progress,activeReads:after.activeReads-stats.activeReads,otherReads:after.otherReads-stats.otherReads,elapsedMs:performance.now()-start};
+    const after=fixture.stats();return {progress,activeReads:after.activeReads-stats.activeReads,otherReads:after.otherReads-stats.otherReads,glyphCalls:Object.fromEntries(['familyActive','familyOther','iconActive','iconOther'].map(key=>[key,after[key]-stats[key]])),elapsedMs:performance.now()-start};
   });
   assert.deepEqual(metrics.progress,Array.from({length:20},(_,i)=>i+1),'the same active upload renders all twenty progress changes');
   console.log('queue card presentation measurement:',JSON.stringify(metrics));
   assert.deepEqual({activeReads:metrics.activeReads,otherReads:metrics.otherReads},{activeReads:20,otherReads:0},'unchanged cards do not need to read their ordinary file totals again');
   assert.match(await card('普通文件0.txt').innerText(),/已发送 200 B \/ 1000 B/);
   assert.match(await card('普通文件0.txt').innerText(),/100 B\/s.*剩余约 8 秒/);
+  await page.evaluate(async()=>{fixture.s.tasks[499].name='新图片.png';await Vue.nextTick();});
+  const newGlyph=card('新图片.png').locator('.ntx-card__icon');
+  assert.equal(await newGlyph.getAttribute('data-family'),'image');
+  assert.ok((await newGlyph.locator('i').getAttribute('class')).split(' ').includes('kv-file-icon--image'));
   await page.evaluate(async()=>{
     Object.assign(fixture.s.tasks[499],{name:'更新名称.txt',path:'新目录',storage:'S3',sourceSize:2048,detail:'排队等候'});
     Object.assign(fixture.s.tasks[1].driver,{receivedBytes:450,uploadedBytes:450,chunkIndex:2,etaSeconds:6});
@@ -1431,6 +1444,7 @@ test('browser: changing upload progress only recalculates the changed queue card
   });
   assert.match(await card('更新名称.txt').innerText(),/S3 · 新目录 · 2.0 KiB/);
   assert.match(await card('更新名称.txt').innerText(),/排队等候/);
+  assert.equal(await card('更新名称.txt').locator('.ntx-card__icon').getAttribute('data-family'),'text');
   assert.match(await card('source.bin').innerText(),/更新节点 · 目录A · 已上传 450 B \/ 1000 B/);
   assert.match(await card('source.bin').innerText(),/45%/);assert.match(await card('source.bin').innerText(),/分片 2\/4.*100 B\/s.*剩余约 6 秒/);
   await page.evaluate(async()=>{
@@ -1531,4 +1545,6 @@ test('browser: changing upload progress only recalculates the changed queue card
   assert.equal(await near.locator('progress').getAttribute('value'),'100');assert.match(await near.innerText(),/上传完成/);
   assert.deepEqual(await page.evaluate(()=>fixture.actions),[['pause','file-499',true],['cancel','file-350',true]],'reported large-file progress never executes a queue action');
   assert.deepEqual(unexpected,[]);assert.deepEqual(errors,[]);
+  assert.deepEqual(metrics.glyphCalls,{familyActive:20,familyOther:0,iconActive:20,iconOther:0},
+    'an ordinary byte update only formats the changed card glyphs');
 });
