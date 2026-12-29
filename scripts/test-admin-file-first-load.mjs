@@ -1150,3 +1150,73 @@ test('browser: revealing ordinary Files rows reuses unchanged size and date labe
   console.log('ordinary Files label formatting:',JSON.stringify({visible:[40,80,81],steps}));
   assert.deepEqual(steps,[{size:40,time:40},{size:1,time:1}],'only newly visible ordinary file labels need formatting during local paging');
 });
+
+test('browser: removing the final ordinary all-library facet restores folder search', {
+  skip: !process.env.KVAULT_FIRST_PAINT_BROWSER, timeout: 35_000,
+}, async t => {
+  const {chromium}=await import(process.env.KVAULT_PLAYWRIGHT_MODULE||'playwright-core');
+  const browser=await chromium.launch({executablePath:process.env.CHROME_PATH,args:['--no-sandbox','--disable-dev-shm-usage']});
+  t.after(()=>browser.close());
+  const page=await browser.newPage({viewport:{width:1280,height:800},reducedMotion:'reduce'});
+  t.after(()=>page.close());page.setDefaultTimeout(5000);
+  const origin='https://ordinary-file-facets-fixture.invalid',html=readFileSync(new URL('../index.html',import.meta.url));
+  const mime={html:'text/html',js:'application/javascript',mjs:'application/javascript',css:'text/css',woff2:'font/woff2',svg:'image/svg+xml'};
+  const records=[['期末笔记.txt','笔记'],['期末相册说明.txt','相册']].map(([name,folderPath],i)=>({name,metadata:{fileName:name,folderPath,storageType:'r2',liked:true,mimeType:'text/plain',fileSize:4,TimeStamp:1700000000000+i}}));
+  const allNames=records.map(r=>r.name).sort(),localNames=[records[0].name],reads=[],errors=[],writes=[];
+  const fields=p=>({scope:p.get('scope'),folder:p.get('folder'),q:p.get('q'),storage:p.get('storage'),favorite:p.get('favorite')});
+  page.on('pageerror',e=>errors.push(e.message));
+  page.on('request',r=>{if(!['GET','HEAD'].includes(r.method()))writes.push(r.method()+' '+new URL(r.url()).pathname);});
+  await page.addInitScript(()=>localStorage.setItem('adminViewMode','list'));
+  await page.route('**/*',async route=>{
+    const u=new URL(route.request().url());if(u.origin!==origin)return route.abort();
+    if(u.pathname==='/')return route.fulfill({contentType:'text/html',body:html});
+    if(u.pathname==='/api/auth/check')return route.fulfill({json:authenticated});
+    if(u.pathname==='/api/site-branding')return route.fulfill({json:{siteName:'合成文件页'}});
+    if(u.pathname==='/api/manage/folders')return route.fulfill({json:{folders:[{path:'笔记',fileCount:1},{path:'相册',fileCount:1}]}});
+    if(u.pathname==='/api/manage/list'){
+      const p=u.searchParams;reads.push(fields(p));
+      const keys=records.filter(r=>(p.get('scope')==='all'||r.metadata.folderPath===p.get('folder'))&&
+        (!p.has('q')||r.metadata.fileName.includes(p.get('q')))&&(!p.has('storage')||r.metadata.storageType===p.get('storage'))&&
+        (!p.has('favorite')||r.metadata.liked===true));
+      return route.fulfill({json:{keys,after:null}});
+    }
+    if(u.pathname.startsWith('/api/'))return route.fulfill({json:{}});
+    if(/^\/assets\/[A-Za-z0-9_.\/-]+$/.test(u.pathname)&&!u.pathname.includes('..')){
+      try{return route.fulfill({contentType:mime[u.pathname.split('.').pop()]||'application/octet-stream',body:readFileSync(new URL('..'+u.pathname,import.meta.url))});}
+      catch{return route.fulfill({status:404});}
+    }
+    return route.fulfill({status:404});
+  });
+  const address=origin+'/?'+new URLSearchParams({view:'files',folder:'笔记',scope:'all',favorite:'1',storage:'r2'});
+  const shell=page.locator('.nf-browser'),rows=shell.locator('.nf-content:not([inert]) [data-file-origin="index"]:not([inert])');
+  const names=()=>rows.evaluateAll(els=>els.map(el=>el.dataset.qlKey).sort());
+  const search=shell.getByRole('searchbox',{name:'搜索文件名',exact:true});
+  const settle=async()=>{await shell.locator('.nf-sync').waitFor({state:'detached'});await page.evaluate(()=>window.Vue.nextTick());};
+  const act=async fn=>{
+    await Promise.all([page.waitForResponse(r=>new URL(r.url()).pathname==='/api/manage/list'),fn()]);await settle();
+  };
+  const removeFacet=async label=>{
+    const chip=shell.getByRole('button',{name:'移除筛选：'+label,exact:true});await chip.waitFor();await act(()=>chip.click());await chip.waitFor({state:'detached'});
+  };
+  const scope=()=>new URL(page.url()).searchParams.get('scope');
+  const outcomes=[];
+  for(const [first,last] of [['仅收藏','Cloudflare R2'],['Cloudflare R2','仅收藏']]){
+    await page.goto(address);await rows.nth(1).waitFor();await settle();assert.deepEqual(await names(),allNames);
+    await removeFacet(first);
+    const retained={read:reads.at(-1),scope:scope(),names:await names()};
+    await removeFacet(last);
+    await rows.first().waitFor();await settle();
+    const cleared={read:reads.at(-1),scope:scope(),placeholder:await search.getAttribute('placeholder'),names:await names()};
+    // Always submit the ordinary next search, even on the red baseline, to measure its real scope.
+    await search.fill('期末');await act(()=>search.press('Enter'));
+    const searched={read:reads.at(-1),scope:scope(),names:await names()};
+    outcomes.push({first,retained,cleared,searched});
+  }
+  console.log('ordinary last-facet scope:',JSON.stringify(outcomes));
+  assert.deepEqual(writes,[]);assert.deepEqual(errors,[]);
+  const local=(q=null)=>({scope:'folder',folder:'笔记',q,storage:null,favorite:null});
+  const expect=first=>({first,retained:{read:{scope:'all',folder:null,q:null,storage:first==='仅收藏'?'r2':null,favorite:first==='仅收藏'?null:'1'},scope:'all',names:allNames},
+    cleared:{read:local(),scope:null,placeholder:'搜索当前目录',names:localNames},
+    searched:{read:local('期末'),scope:null,names:localNames}});
+  assert.deepEqual(outcomes,['仅收藏','Cloudflare R2'].map(expect));
+});
