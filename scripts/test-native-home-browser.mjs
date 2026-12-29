@@ -4545,6 +4545,51 @@ test('browser: selecting ordinary local history does not reformat unchanged visi
   }finally{await browser.close();}
 });
 
+
+test('browser: local history keyboard expansion reaches the first newly visible record',
+  {skip:!enabled,timeout:40_000},async t=>{
+  const browser=await createBrowser();
+  try{
+    for(const width of [390,1440])await t.test(String(width),async()=>{
+      const {page,ctx,errors}=await pageFixture(browser,{width,theme:'light'});
+      const size=123,base=1700000000000;
+      const source=Array.from({length:size},(_,i)=>({id:'keyboard-'+i,name:'history-keyboard-'+i+'.txt',url:'/file/keyboard-'+i,size:4,uploadTime:base+i,folderPath:'',storageMode:'r2'}));
+      const writes=[];page.on('request',r=>{if(!['GET','HEAD'].includes(r.method()))writes.push(r.method()+' '+new URL(r.url()).pathname);});
+      try{
+        page.setDefaultTimeout(5000);
+        await page.addInitScript(rows=>localStorage.setItem('uploadHistory',JSON.stringify(rows)),source);
+        await page.goto(origin+'/?view=transfers');
+        await page.getByRole('tab',{name:'本机历史',exact:true}).click();
+        const history=page.locator('.ntx-history'),rows=history.locator('.ntx-history-card');
+        const more=history.getByRole('button',{name:'显示更多',exact:true});
+        const focusLabel=()=>page.evaluate(()=>{
+          const el=document.activeElement;return el===document.body?'BODY':el?.getAttribute('aria-label')||el?.textContent.trim()||el?.tagName;
+        });
+        const hasFocus=loc=>loc.evaluate(el=>el===document.activeElement);
+        await more.waitFor();assert.equal(await rows.count(),60);
+        await more.focus();await page.keyboard.press('Enter');
+        await rows.nth(119).waitFor();await page.evaluate(()=>window.Vue.nextTick());
+        assert.equal(await rows.count(),120);
+        const first=rows.nth(60);
+        const firstLabel=await focusLabel(),afterFirst=await hasFocus(first.getByRole('checkbox'));
+        await page.keyboard.press('Tab');
+        const tabLabel=await focusLabel(),afterTab=await hasFocus(first.locator('.ntx-history-link'));
+        await more.focus();await page.keyboard.press('Enter');
+        await rows.nth(122).waitFor();await page.evaluate(()=>window.Vue.nextTick());
+        assert.equal(await rows.count(),123);assert.equal(await more.count(),0);
+        const lastLabel=await focusLabel(),afterLast=await hasFocus(rows.nth(120).getByRole('checkbox'));
+        assert.deepEqual(await rows.locator('.kv-transfer-card__name').allTextContents(),source.slice().reverse().map(r=>r.name));
+        assert.equal(await rows.locator('input:checked').count(),0,'paging never chooses a record');
+        assert.deepEqual(await page.evaluate(()=>JSON.parse(localStorage.getItem('uploadHistory'))),source);
+        assert.deepEqual(writes,[]);assert.deepEqual(errors,[]);
+        console.log('history paging keyboard:',width,JSON.stringify({firstLabel,tabLabel,lastLabel,afterFirst,afterTab,afterLast}));
+        assert.deepEqual([afterFirst,afterTab,afterLast],[true,true,true],
+          'new history rows must remain in the forward keyboard sequence even on the final page');
+      }finally{await ctx.close();}
+    });
+  }finally{await browser.close();}
+});
+
 test('browser: existing Office formats remain documents in ordinary local history',
   {skip:!enabled,timeout:35_000},async t=>{
   const browser=await createBrowser();
