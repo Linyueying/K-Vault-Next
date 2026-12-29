@@ -3622,6 +3622,52 @@ test('browser: D1 onboarding and migration remain actionable without ordinary se
   }finally{await browser.close();}
 });
 
+test('browser: simultaneous ordinary notification actions describe their own local messages',
+  {skip:!enabled,timeout:20_000},async()=>{
+  const browser=await createBrowser();
+  const {page,ctx,errors}=await pageFixture(browser,{width:390,theme:'light'});
+  const writes=[];page.on('request',r=>{if(!['GET','HEAD'].includes(r.method()))writes.push(new URL(r.url()).pathname);});
+  try{
+    page.setDefaultTimeout(5000);
+    await page.goto(origin+'/');
+    await page.waitForFunction(()=>typeof window.KVault?.showToast==='function');
+    const expected=['普通合成通知甲已完成','普通合成通知乙已完成'];
+    await page.evaluate(messages=>{
+      window.ordinaryToastActionCalls=0;
+      for(const message of messages)window.KVault.showToast(message,'success',{
+        actionLabel:'查看详情',duration:15000,action:()=>{window.ordinaryToastActionCalls++;},
+      });
+    },expected);
+    const stack=page.locator('.toast-stack:not([data-dialog-toast])');
+    const buttons=stack.getByRole('button',{name:'查看详情',exact:true});
+    await buttons.nth(1).waitFor();assert.equal(await buttons.count(),2);
+    const facts=await stack.evaluate(stack=>[...stack.children].flatMap((row,i)=>{
+      const action=row.querySelector('button.toast__action'),label=row.querySelector('.toast__text');
+      if(action?.textContent!=='查看详情')return [];
+      const reference=action.getAttribute('aria-describedby');
+      return [{i,message:label.textContent,name:action.textContent,id:label.id||null,
+        refSameRow:!!reference&&document.getElementById(reference)===label}];
+    }));
+    assert.deepEqual(facts.map(x=>x.message),expected);
+    const cdp=await ctx.newCDPSession(page);await cdp.send('Accessibility.enable');
+    const {root}=await cdp.send('DOM.getDocument'),names=[],descriptions=[];
+    for(const {i} of facts){
+      const {nodeId}=await cdp.send('DOM.querySelector',{nodeId:root.nodeId,
+        selector:`.toast-stack:not([data-dialog-toast]) > .toast-row:nth-child(${i+1}) .toast__action`});
+      assert.ok(nodeId);
+      const {nodes}=await cdp.send('Accessibility.getPartialAXTree',{nodeId,fetchRelatives:false});
+      names.push(nodes[0]?.name?.value??null);descriptions.push(nodes[0]?.description?.value??null);
+    }
+    assert.deepEqual(names,['查看详情','查看详情'],'visible action names are unchanged');
+    assert.equal(await page.evaluate(()=>window.ordinaryToastActionCalls),0);
+    assert.deepEqual(writes,[]);assert.deepEqual(errors,[]);
+    console.log('ordinary notification descriptions:',JSON.stringify({facts,names,descriptions}));
+    assert.deepEqual(descriptions,expected,'each accessible action must identify its own notification');
+    assert.ok(facts.every(x=>x.refSameRow&&x.id));
+    assert.equal(new Set(facts.map(x=>x.id)).size,2,'simultaneous messages must not share a DOM ID');
+  }finally{await ctx.close();await browser.close();}
+});
+
 test('browser: native file dialogs, sharing and site settings use one capsule per confirmed action',
   {skip:!enabled,timeout:45_000},async()=>{
   const browser=await createBrowser();
