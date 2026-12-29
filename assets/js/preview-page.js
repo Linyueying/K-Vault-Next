@@ -447,6 +447,7 @@
       function updateHeader() {
         document.title = `${state.fileName} | K-Vault`;
         els.fileName.textContent = state.fileName;
+        els.fileName.title = state.fileName;
         // A display-title override may omit the file’s extension.
         const iconName = getExtension(state.fileName) ? state.fileName : urlPathName(state.fileUrl);
         els.fileKindIcon.className = KVault.fileIconClass(iconName, state.contentType);

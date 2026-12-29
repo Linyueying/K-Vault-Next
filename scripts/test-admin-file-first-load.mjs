@@ -954,3 +954,90 @@ test('browser: removing the final native file-type chip retains keyboard focus',
     }finally{await page.close();}
   });
 });
+
+test('browser: Unicode file names keep their full label in list, Quick Look and standalone title', {
+  skip: !process.env.KVAULT_FIRST_PAINT_BROWSER, timeout: 45_000,
+}, async t => {
+  const { chromium } = await import(process.env.KVAULT_PLAYWRIGHT_MODULE || 'playwright-core');
+  const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH,
+    args: ['--no-sandbox', '--disable-dev-shm-usage'] });
+  t.after(() => browser.close());
+  const origin='https://ordinary-unicode-fixture.invalid';
+  const html=readFileSync(new URL('../index.html',import.meta.url));
+  const mime={html:'text/html',js:'application/javascript',mjs:'application/javascript',css:'text/css',
+    woff2:'font/woff2',svg:'image/svg+xml'};
+  const shortName='资料📚_한글_日本語.txt';
+  const longName='高考数学复习_日本語課題_한국어자료_👩‍💻-'.repeat(3)+'终稿📚.txt';
+  assert.ok(Buffer.byteLength(longName)<=255);
+  const names=[shortName,longName];
+  const body=Buffer.from('原创普通文本示例。');
+  for(const [width,mode] of [[320,'grid'],[390,'list'],[1024,'list'],[1440,'grid']])await t.test(width+' '+mode,async()=>{
+    const page=await browser.newPage({viewport:{width,height:800},hasTouch:width<960,reducedMotion:'reduce'});
+    try{
+      const errors=[],fileReads=[];
+      page.setDefaultTimeout(6000);
+      page.on('pageerror',e=>errors.push(e.message));
+      await page.addInitScript(view=>localStorage.setItem('adminViewMode',view),mode);
+      await page.route('**/*',async route=>{
+        const url=new URL(route.request().url());
+        if(url.origin!==origin)return route.abort();
+        if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:html});
+        if(url.pathname==='/api/auth/check')return route.fulfill({json:authenticated});
+        if(url.pathname==='/api/site-branding')return route.fulfill({json:{siteName:'Unicode 文件合成页'}});
+        if(url.pathname==='/api/manage/folders')return route.fulfill({json:{folders:[]}});
+        if(url.pathname==='/api/manage/list')return route.fulfill({json:{keys:names.map((name,i)=>({name,metadata:{
+          fileName:name,fileType:'document',mimeType:'text/plain',folderPath:'',storageType:'r2',
+          TimeStamp:1700000000000+i,fileSize:body.length}})),after:null}});
+        if(url.pathname.startsWith('/api/'))return route.fulfill({json:{}});
+        if(url.pathname.startsWith('/file/')){
+          const name=decodeURIComponent(url.pathname.slice(6));
+          if(!names.includes(name))return route.fulfill({status:404});
+          const method=route.request().method(),range=route.request().headers().range;
+          fileReads.push([method,name,range]);
+          const headers={'content-type':'text/plain; charset=utf-8','content-length':String(body.length)};
+          if(method==='HEAD')return route.fulfill({status:200,headers});
+          return route.fulfill({status:range?206:200,headers:range?{...headers,'content-range':
+            'bytes 0-'+(body.length-1)+'/'+body.length}:headers,body});
+        }
+        if(url.pathname==='/preview.html'||(/^\/assets\/[A-Za-z0-9_.\/-]+$/.test(url.pathname)&&!url.pathname.includes('..'))){
+          try{return route.fulfill({contentType:mime[url.pathname.split('.').pop()]||'application/octet-stream',
+            body:readFileSync(new URL('..'+url.pathname,import.meta.url))});}
+          catch{return route.fulfill({status:404});}
+        }
+        return route.fulfill({status:404});
+      });
+      await page.goto(origin+'/?view=files');
+      const entries=page.locator('.nf-content:not([inert]) .nf-list--'+mode+' > .nf-entry[data-file-origin=index]');
+      await entries.getByText(longName,{exact:true}).waitFor();
+      const actual=await entries.evaluateAll(els=>els.map(row=>({
+        name:row.querySelector('.nf-identity strong').textContent,
+        title:row.querySelector('.nf-main').title,
+      })));
+      assert.deepEqual(actual,[{name:longName,title:longName},{name:shortName,title:shortName}]);
+      assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),true);
+      await entries.filter({has:page.getByText(longName,{exact:true})}).locator('.nf-main').click();
+      const overlayTitle=page.locator('.ql-dialog #ql-title');
+      assert.equal(await overlayTitle.textContent(),longName);
+      assert.equal(await overlayTitle.getAttribute('title'),longName);
+      const frame=page.frameLocator('.ql-frame');
+      assert.equal(await frame.locator('#fileName').textContent(),longName);
+      assert.equal(await frame.locator('pre.text-view').textContent(),body.toString());
+      await page.getByRole('button',{name:'关闭预览',exact:true}).click();
+      await page.goto(origin+'/preview.html?file='+encodeURIComponent(longName));
+      const readerTitle=page.locator('#fileName');
+      await page.locator('pre.text-view').waitFor();
+      assert.equal(await readerTitle.textContent(),longName);
+      assert.equal(await page.title(),longName+' | K-Vault');
+      const metrics=await readerTitle.evaluate(el=>({
+        width:el.clientWidth,scrollWidth:el.scrollWidth,ellipsis:getComputedStyle(el).textOverflow,
+        title:el.title,
+      }));
+      if(width<=1024)assert.ok(metrics.ellipsis==='ellipsis'&&metrics.scrollWidth>metrics.width,
+        'normal long filename is visually elided: '+JSON.stringify(metrics));
+      assert.equal(metrics.title,longName,'standalone filename label must expose the complete name: '+JSON.stringify(metrics));
+      assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),true);
+      assert.ok(fileReads.length>0&&fileReads.every(([,name])=>name===longName));
+      assert.deepEqual(errors,[]);
+    }finally{await page.close();}
+  });
+});
