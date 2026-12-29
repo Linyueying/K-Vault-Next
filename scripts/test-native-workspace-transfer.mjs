@@ -1225,6 +1225,52 @@ test('browser: ordinary upload queue actions describe their own file at 390px',{
   await page.evaluate(()=>{const row=fixture.s.tasks.find(r=>r.id==='failed-entry-1');row.status='done';row.detail='上传完成';row.link='/file/new';row.retryable=false;row.bytes=4;});
   await page.locator(queue).nth(1).getByRole('link',{name:'打开文件',exact:true}).waitFor();
   await verify(64,9);
+  // Pure presentation rows for ordinary local downloads; never invoke any transfer control.
+  await page.evaluate(async()=>{
+    fixture.s.observed=[
+      {id:'observed-running-01',kind:'download',name:'观察同名报告.txt',status:'running',local:true,total:4,bytes:1,progress:25,canPause:true,canCancel:true},
+      {id:'observed-paused-02',kind:'download',name:'观察同名报告.txt',status:'paused',local:true,total:4,bytes:2,progress:50,canResume:true,canCancel:true},
+      {id:'observed-failed-03',kind:'download',name:'下载文档.txt',status:'failed',local:true,total:4,bytes:2,progress:50,canRetry:true}
+    ];await Vue.nextTick();
+  });
+  const observedList=page.locator('ol[aria-label="下载与其他传输"]');
+  const observedDetails=page.locator('details.ntx-group').filter({has:observedList});
+  const summary=observedDetails.locator('summary');await summary.waitFor();
+  assert.equal(await observedDetails.evaluate(el=>el.open),false,'ordinary upload cards leave the separate observed group collapsed');
+  await summary.click();
+  const observed='ol[aria-label="下载与其他传输"] > li';
+  await page.locator(observed).nth(2).waitFor();
+  assert.equal(await observedDetails.evaluate(el=>el.open),true);
+  assert.equal(await page.locator(observed).count(),3);
+  const downloadFacts=await page.evaluate(selector=>[...document.querySelectorAll(selector)].flatMap((card,i)=>{
+    const name=card.querySelector('.kv-transfer-card__name');
+    return [...card.querySelectorAll('.ntx-row-actions button')].map((el,k)=>({
+      i,k,text:el.textContent.trim(),name:name.textContent,id:name.id,
+      refSameCard:!!el.getAttribute('aria-describedby')&&document.getElementById(el.getAttribute('aria-describedby'))===name
+    }));
+  }),observed);
+  const expectedDownloadActions=[
+    [0,'暂停','观察同名报告.txt'],[0,'取消','观察同名报告.txt'],
+    [1,'继续','观察同名报告.txt'],[1,'取消','观察同名报告.txt'],
+    [2,'重试','下载文档.txt']
+  ];
+  assert.deepEqual(downloadFacts.map(r=>[r.i,r.text,r.name]),expectedDownloadActions,'ordinary displayed control names and order remain unchanged');
+  const downloadDOM=await cdp.send('DOM.getDocument'),downloadAX=[];
+  for(const {i,k} of downloadFacts){
+    const {nodeId}=await cdp.send('DOM.querySelector',{nodeId:downloadDOM.root.nodeId,selector:`${observed}:nth-child(${i+1}) .ntx-row-actions > button:nth-child(${k+1})`});
+    assert.ok(nodeId);
+    const {nodes}=await cdp.send('Accessibility.getPartialAXTree',{nodeId,fetchRelatives:false});
+    downloadAX.push({name:nodes[0]?.name?.value??null,description:nodes[0]?.description?.value??null});
+  }
+  console.log('ordinary observed download action descriptions:',JSON.stringify({facts:downloadFacts,AX:downloadAX}));
+  assert.deepEqual(downloadAX.map(r=>r.name),expectedDownloadActions.map(r=>r[1]),'ordinary accessible action names are unchanged');
+  assert.deepEqual(downloadAX.map(r=>r.description),expectedDownloadActions.map(r=>r[2]),'each normal download action describes its own filename');
+  assert.ok(downloadFacts.every(r=>r.refSameCard),'each description resolves to the title of its own row');
+  const downloadIds=[...new Map(downloadFacts.map(r=>[r.i,r.id])).values()];
+  assert.equal(downloadIds.length,3);assert.ok(downloadIds.every(Boolean));
+  assert.equal(new Set(downloadIds).size,3,'identical ordinary filenames do not duplicate DOM ids');
+  const uploadIds=await page.locator(queue+' .kv-transfer-card__name[id]').evaluateAll(els=>els.map(el=>el.id));
+  assert.ok(downloadIds.every(id=>!uploadIds.includes(id)),'observed download ids do not collide with uploads');
   assert.deepEqual(await page.evaluate(()=>fixture.actions),[]);
   assert.deepEqual(unexpected,[]);assert.deepEqual(errors,[]);
 });
