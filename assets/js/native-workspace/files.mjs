@@ -943,6 +943,20 @@ export const FilesView = {
     };
     const timeFormat=new Intl.DateTimeFormat('zh-CN',{year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false});
     const timeText=raw=>{const n=Number(raw);return Number.isFinite(n)&&n>0&&n<8640000000000000?timeFormat.format(n).replaceAll('/','-'):'—';};
+    /** @param {(raw:unknown)=>string} format */
+    function memoizedNumberLabel(format){
+      /** @type {WeakMap<FileEntry,{raw:number,label:string}>} */const cache=new WeakMap();
+      /** @param {FileEntry} row @param {unknown} raw */
+      function label(row,raw){
+        if(typeof raw!=='number'||!Number.isFinite(raw))return format(raw);
+        const hit=cache.get(row);
+        if(hit&&Object.is(hit.raw,raw))return hit.label;
+        const text=format(raw);cache.set(row,{raw,label:text});return text;
+      }
+      return label;
+    }
+    const sizeLabel=memoizedNumberLabel(raw=>raw==null?'—':kv?.formatBytes?.(raw)||'—');
+    const timeLabel=memoizedNumberLabel(timeText);
     const dataCell=(value,kind)=>h('span',{class:'nf-col nf-col--'+kind,title:value},value);
     const switchMode = (value,event) => {
       const group=event?.currentTarget?.parentElement;
@@ -1051,7 +1065,7 @@ export const FilesView = {
     const renderedRows=computed(()=>state.listReady&&io.current()?new Set(state.rows):null);
     const fileRow = (row) => {
       const isReceipt = receipts.matches(row,route.value);
-      const name = displayName(row); const meta = row.metadata; const size = meta.fileSize == null ? '—' : kv?.formatBytes?.(meta.fileSize) || '—';
+      const name = displayName(row); const meta = row.metadata; const size = sizeLabel(row,meta.fileSize);
       const storage=fileStorages[readStorage(meta.storageType)]||'—';
       const dir = isFolderPath(meta.folderPath) ? meta.folderPath : null;
       const context=[isReceipt?'索引待确认':'',cross.value&&dir!==null?dir||'根目录':''].filter(Boolean).join(' · ');
@@ -1078,7 +1092,7 @@ export const FilesView = {
         touchPrimary.value
           ? button(mainBody,openMain,{class:'nf-main',title:name})
           : h('a',{class:'nf-main',href,title:name,draggable:false,onClick:openMain},mainBody),
-        mode.value==='list'?[dataCell(timeText(meta.TimeStamp),'time'),dataCell(size,'size'),dataCell(storage,'storage')]:null,
+        mode.value==='list'?[dataCell(timeLabel(row,meta.TimeStamp),'time'),dataCell(size,'size'),dataCell(storage,'storage')]:null,
         (selecting.value||chosen)&&managed&&specialties.selection(row,'file'),
         ...menu.render('file:'+row.name,'文件操作：'+name,()=>mayRead(row),()=>{
           const [rename,move]=managed?organizer.fileButtons(row):[];
