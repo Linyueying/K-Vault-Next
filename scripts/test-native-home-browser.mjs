@@ -4005,12 +4005,31 @@ test('browser: clearing ordinary selection dismisses only its stale selection-li
     await rows.nth(100).click();
     const notice=shell.getByText('最多选择 100 个条目。',{exact:true});await notice.waitFor();
     assert.equal(await shell.locator('.nf-entry.is-selected').count(),100);
+    const rejected=shell.getByRole('checkbox',{name:'批量选择：目录100',exact:true});
+    await rejected.waitFor();
+    assert.equal(await rejected.isChecked(),false);
+    await rejected.click(); // Native checkbox click, not .check() asserting success.
+    await page.evaluate(()=>window.Vue.nextTick());
+    const afterRejected={checked:await rejected.isChecked(),
+      marked:await rows.nth(100).evaluate(el=>el.closest('.nf-entry').classList.contains('is-selected')),
+      total:await shell.locator('.nf-entry.is-selected').count()};
+    assert.equal(afterRejected.marked,false);assert.equal(afterRejected.total,100);
+    assert.ok(await shell.getByText('已选 100 项',{exact:true}).isVisible());
     await bar.getByRole('button',{name:'更多批量操作'}).click();
     await page.getByRole('dialog',{name:'更多批量操作'}).getByRole('button',{name:'清空选择',exact:true}).click();
     await shell.getByText('选择文件或文件夹',{exact:true}).waitFor();
     assert.equal(await shell.locator('.nf-entry.is-selected').count(),0);
     assert.equal(await notice.count(),0,'a cleared selection must not retain the old selection-cap notice');
+    const afterClear=await rejected.isChecked();
+    // The same control remains usable once capacity is available.
+    await rejected.click();await shell.getByText('已选 1 项',{exact:true}).waitFor();
+    assert.equal(await rejected.isChecked(),true);
+    await rejected.click();await shell.getByText('选择文件或文件夹',{exact:true}).waitFor();
+    assert.equal(await rejected.isChecked(),false);
     assert.deepEqual(writes,[]);assert.deepEqual(errors,[]);
+    console.log('ordinary native selection limit:',JSON.stringify({afterRejected,afterClear}));
+    assert.deepEqual({afterRejected,afterClear},{afterRejected:{checked:false,marked:false,total:100},afterClear:false},
+      'a rejected native checkbox must never visually diverge from the selection model');
   }finally{await ctx.close();await browser.close();}
 });
 
