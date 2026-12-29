@@ -1408,7 +1408,7 @@ test('browser: changing upload progress only recalculates the changed queue card
       get total(){if(i===0)activeReads++;else otherReads++;return this.sourceSize;},bytes:0,speedBps:100,detail:'等待传输',pauseable:true,retryable:false,cooldownUntil:0,driver:null}));
     Object.assign(tasks[1],{kind:'url',name:'URL 转存',storage:'r2',driver:{phase:'transferring',fileName:'source.bin',storage:'r2',totalBytes:1000,receivedBytes:120,uploadedBytes:120,rangeChunked:true,chunkIndex:1,totalChunks:4,speedBps:100,etaSeconds:9}});
     const s=Vue.reactive({open:true,tab:'queue',tasks,observed:[],nodes:[{id:'r2',label:'原节点',maxBytes:2048}],selected:'r2',entry:null,path:'',message:'',loading:false});
-    const actions=[],tx={state:s,count:500,bindSection(){},activateSection(){},bindPicker(){},clearableIds(){return [];},urlBatch(){return [];},pause(r){actions.push(['pause',r.id,s.tasks.includes(r)]);},cancel(r){actions.push(['cancel',r.id,s.tasks.includes(r)]);}};
+    const actions=[],tx={state:s,count:500,bindSection(){},activateSection(){},bindPicker(){},clearableIds(){return [];},urlBatch(){return [];},canInspect(){return true;},pause(r){actions.push(['pause',r.id,s.tasks.includes(r)]);},cancel(r){actions.push(['cancel',r.id,s.tasks.includes(r)]);}};
     const workspace={transfers:tx,route:{section:'transfers'},auth:{status:'admin',epoch:1}};
     const app=Vue.createApp(TransferView,{workspace});app.directive('product-choice',{});app.mount('#app');window.fixture={s,actions,stats:()=>({activeReads,otherReads,...glyphCalls})};
   </script></body></html>`;
@@ -1543,8 +1543,38 @@ test('browser: changing upload progress only recalculates the changed queue card
   console.log('normal non-round-size upload:',JSON.stringify({amount:await nearMeta.innerText(),layouts:await layouts(nearMeta)}));
   await page.evaluate(async()=>{Object.assign(fixture.s.tasks[0],{status:'done',detail:'上传完成'});await Vue.nextTick();});
   assert.equal(await near.locator('progress').getAttribute('value'),'100');assert.match(await near.innerText(),/上传完成/);
+  // A synthetic pre-existing review row; only inspect layout, never use its actions.
+  const reviewMessage='已停止等待；未确认撤回，请核对目标目录。';
+  await page.evaluate(async detail=>{
+    fixture.s.tasks=[{...fixture.s.tasks[0],id:'ordinary-review',name:'review.txt',status:'unknown',detail,link:'',checking:false}];
+    await Vue.nextTick();
+  },reviewMessage);
+  const review=card('review.txt');
+  const reviewDetail=review.locator('.ntx-card__foot>.kv-transfer-card__detail');
+  assert.equal(await reviewDetail.innerText(),reviewMessage);
+  assert.equal(await review.getByRole('button',{name:'向服务器核对原任务',exact:true}).isVisible(),true);
+  assert.equal(await review.getByRole('button',{name:'核对目标目录',exact:true}).isVisible(),true);
+  const reviewLayouts=[];
+  for(const width of [320,390,1280]){
+    await page.setViewportSize({width,height:844});
+    reviewLayouts.push(await review.evaluate(el=>{
+      const body=el.querySelector('.kv-transfer-card__body').getBoundingClientRect();
+      const foot=el.querySelector('.ntx-card__foot');
+      const detail=foot.querySelector('.kv-transfer-card__detail');
+      const r=detail.getBoundingClientRect(),range=document.createRange();range.selectNodeContents(detail);
+      const actions=[...foot.querySelectorAll('.ntx-card__actions button')].map(b=>b.getBoundingClientRect());
+      return {width:innerWidth,flow:getComputedStyle(foot).flexDirection,visible:detail.clientWidth,scroll:detail.scrollWidth,
+        fullText:detail.clientWidth>0&&detail.scrollWidth<=detail.clientWidth+1&&[...range.getClientRects()].every(q=>q.left>=r.left-1&&q.right<=r.right+1),
+        controlsFit:actions.length===2&&actions.every(b=>b.width>0&&b.height>0&&b.left>=body.left-1&&b.right<=body.right+1),
+        pageFits:document.documentElement.scrollWidth<=innerWidth+1};
+    }));
+  }
   assert.deepEqual(await page.evaluate(()=>fixture.actions),[['pause','file-499',true],['cancel','file-350',true]],'reported large-file progress never executes a queue action');
   assert.deepEqual(unexpected,[]);assert.deepEqual(errors,[]);
   assert.deepEqual(metrics.glyphCalls,{familyActive:20,familyOther:0,iconActive:20,iconOther:0},
     'an ordinary byte update only formats the changed card glyphs');
+  console.log('ordinary review task mobile layout:',JSON.stringify(reviewLayouts));
+  assert.ok(reviewLayouts.slice(0,2).every(l=>l.fullText&&l.controlsFit&&l.pageFits),
+    'the full existing review explanation and its two ordinary controls must fit at narrow widths');
+  assert.equal(reviewLayouts[2].flow,'row','desktop retains the existing compact arrangement');
 });
