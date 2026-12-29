@@ -302,6 +302,50 @@ test('browser: admitted Files overlaps the remaining scripts and adopts both rea
   }finally{auth.resolve(role.admin);scripts.resolve();await browser.close();}
 });
 
+test('browser: public verification capsule hands off to Home without shifting the heading or dock',
+  {skip:!enabled,timeout:60_000},async()=>{
+  const browser=await createBrowser();
+  try {
+    for(const [width,theme,motion,low] of [[390,'light','no-preference',false],[320,'dark','reduce',false],[1440,'light','no-preference',true]]){
+      const gate=Promise.withResolvers();
+      const {ctx,page,errors}=await pageFixture(browser,{width,theme,auth:()=>gate.promise});
+      try {
+        page.setDefaultTimeout(4000);
+        await page.emulateMedia({reducedMotion:motion});
+        if(low)await page.addInitScript(()=>localStorage.setItem('liveEngine','0'));
+        await page.goto(origin+'/');
+        const note=page.getByRole('status').filter({hasText:'正在验证访问权限'});
+        assert.ok(await note.evaluate(el=>{
+          const b=el.getBoundingClientRect(),style=getComputedStyle(el);
+          return Math.abs(b.left+b.width/2-document.body.getBoundingClientRect().width/2)<1 && b.top>=0 &&
+            (innerWidth>=960 ? b.top>=document.querySelector('.nv-bar').getBoundingClientRect().bottom :
+              b.bottom<=document.querySelector('.nv-skeleton h1').getBoundingClientRect().top) &&
+            parseFloat(style.borderRadius)>=b.height/2 && style.pointerEvents==='none';
+        }));
+        const title=await page.locator('.nv-skeleton h1').boundingBox();
+        const dockPositions=()=>page.locator(layout+' a:visible').evaluateAll(links=>links.map(el=>el.getBoundingClientRect().x));
+        const dock=await dockPositions();
+        assert.equal(dock.length,5);
+        await page.evaluate(()=>{
+          window.reveals=0;
+          document.addEventListener('animationstart',e=>{
+            if(e.target.matches('.nv-home-grid') && document.querySelector('.nv-skeleton[inert]'))window.reveals++;
+          });
+        });
+        gate.resolve(role.admin);
+        await page.locator('[data-native-upload-ready]').waitFor();
+        await page.locator('[data-native-skeleton]').waitFor({state:'detached'});
+        assert.equal(await note.count(),0);
+        assert.equal(await page.evaluate(()=>window.reveals),motion==='reduce'||low?0:1);
+        const home=await page.locator('#nv-home-title').boundingBox();
+        assert.ok(Math.abs(title.y-home.y)<1 && Math.abs(title.x-home.x)<1,JSON.stringify({width,title,home}));
+        assert.deepEqual(await dockPositions(),dock);
+        assert.deepEqual(errors,[]);
+      }finally{gate.resolve(role.admin);await ctx.close();}
+    }
+  }finally{await browser.close();}
+});
+
 test('browser: native entry paints before auth and never requests code on section switches',
   {skip:!enabled,timeout:60_000},async()=>{
   const browser=await createBrowser();

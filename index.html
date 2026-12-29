@@ -135,12 +135,12 @@
           <img src="/assets/img/logo-64.png" width="34" height="34" alt=""><span data-brand-name>K-Vault-NEXT</span>
         </a>
         <!-- One navigation element: CSS moves these SAME links into the mobile bottom dock. -->
-        <nav class="nv-dock" aria-label="工作台分区">
+        <nav class="nv-dock" aria-label="工作台分区" :inert="pending">
           <a data-section="home" :href="w.href('home')" href="/" :aria-current="current('home')" @click="go($event,'home')"><svg aria-hidden="true"><use href="#nv-home"/></svg><span>首页</span></a>
-          <a data-section="files" v-show="admin" :href="w.href('files')" href="/?view=files" :aria-disabled="!admin" :aria-current="current('files')" @click="go($event,'files')"><svg aria-hidden="true"><use href="#nv-folder"/></svg><span>文件</span></a>
-          <a data-section="shares" v-show="admin" :href="w.href('shares')" href="/?view=shares" :aria-disabled="!admin" :aria-current="current('shares')" @click="go($event,'shares')">
+          <a data-section="files" v-show="admin || pending" :href="w.href('files')" href="/?view=files" :aria-disabled="!admin" :aria-current="current('files')" @click="go($event,'files')"><svg aria-hidden="true"><use href="#nv-folder"/></svg><span>文件</span></a>
+          <a data-section="shares" v-show="admin || pending" :href="w.href('shares')" href="/?view=shares" :aria-disabled="!admin" :aria-current="current('shares')" @click="go($event,'shares')">
             <svg aria-hidden="true"><use href="#nv-shares"/></svg><span>分享</span></a>
-          <a data-section="transfers" v-show="transferMember" :href="w.href('transfers')" href="/?view=transfers" :aria-disabled="!transferMember" :aria-current="current('transfers')" @click="go($event,'transfers')">
+          <a data-section="transfers" v-show="transferMember || pending" :href="w.href('transfers')" href="/?view=transfers" :aria-disabled="!transferMember" :aria-current="current('transfers')" @click="go($event,'transfers')">
             <svg aria-hidden="true"><use href="#nv-transfer"/></svg><span>传输</span><span class="nv-count" v-if="admin &amp;&amp; w.transfers.count" v-cloak :aria-label="w.transfers.count+' 项进行中'">{{ w.transfers.count }}</span></a>
           <a data-section="settings" :href="w.href('settings')" href="/?view=settings" :aria-current="current('settings')" @click="go($event,'settings')"><svg aria-hidden="true"><use href="#nv-settings"/></svg><span>设置</span></a>
         </nav>
@@ -160,11 +160,14 @@
     </header>
     <main id="workspace-content" class="nv-main" tabindex="-1">
       <!-- Public HTML at the first paint, even while Vue/assets/auth are unavailable. -->
-      <section class="nv-skeleton" data-native-skeleton v-if="!admitted &amp;&amp; w.auth.status!=='error'" aria-label="工作台骨架" aria-busy="true">
-        <p class="nv-kicker">工作台</p><h1>我的云盘</h1>
-        <div class="nv-skel-hero" aria-hidden="true"><div></div><div></div><svg viewBox="0 0 150 100"><use href="#nv-stack"/></svg></div>
-        <div class="nv-skel-tiles" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
-        <p class="nv-skel-note" role="status">正在验证访问权限…</p>
+      <section class="nv-skeleton" data-native-skeleton v-if="(!admitted &amp;&amp; w.auth.status!=='error') || revealing"
+          :class="{'nv-skeleton--leaving':revealing}" :inert="revealing" aria-label="工作台骨架">
+        <div class="toast-stack nv-verification"><p class="toast" role="status">正在验证访问权限…</p></div>
+        <div class="nv-page-title"><h1>我的云盘</h1></div>
+        <div class="nv-skel-cards" aria-hidden="true">
+          <div class="nv-skel-hero"><div></div><div></div><svg viewBox="0 0 150 100"><use href="#nv-stack"/></svg></div>
+          <div class="nv-skel-tiles"><i></i><i></i><i></i><i></i></div>
+        </div>
         <details class="nv-fallback"><summary>无法打开？</summary><a href="/promo.html">公开首页</a> · <a href="/login.html">登录</a> · <a href="" @click.prevent="w.verify()">重试</a></details>
       </section>
       <template v-if="w.auth.status==='error'"><section class="nv-error" role="alert"><p class="nv-kicker">访问状态</p>
