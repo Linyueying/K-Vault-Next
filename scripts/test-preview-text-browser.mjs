@@ -895,10 +895,43 @@ test('public file glyphs are distinct in share lists, previews and failed Show m
       return geometry.mask;
     };
 
+    const verifySideStyles = async () => {
+      const checked = await page.evaluate(() => {
+        const scope = document.querySelector('.side__actions');
+        const buttons = [...scope.querySelectorAll('button.btn')];
+        const old = '.side__actions .btn:not(.btn--primary):not(.btn--ghost)';
+        const current = '.side .share-card .side__actions .share-action--secondary';
+        const ruleList = [...document.querySelectorAll('style')].flatMap(el => [...el.sheet.cssRules]);
+        const normal = ruleList.find(r => r.selectorText === current);
+        const hover = ruleList.find(r => r.selectorText === current + ':hover:not(:disabled)');
+        if (!normal || !hover) throw Error('missing share-specific secondary rules');
+        const membership = buttons.map(el => [el.matches(old), el.matches(current)]);
+        const snapshot = () => buttons.map(el => {
+          const s = getComputedStyle(el);
+          return [s.backgroundColor,s.borderTopColor,s.color,s.opacity,s.cursor,s.borderRadius,s.width,s.height];
+        });
+        const actual = snapshot();
+        let previous;
+        try {
+          normal.selectorText = old; hover.selectorText = old + ':hover:not(:disabled)';
+          previous = snapshot();
+        } finally {
+          normal.selectorText = current; hover.selectorText = current + ':hover:not(:disabled)';
+        }
+        return {membership,actual,previous};
+      });
+      assert.ok(checked.membership.some(([secondary]) => secondary));
+      assert.ok(checked.membership.some(([secondary]) => !secondary));
+      assert.ok(checked.membership.every(([before,after]) => before === after));
+      assert.deepEqual(checked.actual,checked.previous,'the new scoped variant must retain the existing button paint and geometry');
+    };
+
     await page.goto(origin + '/share.html?s=fixture');
     const pdf = await verifyIcon('.hero__thumb', 'pdf');
+    await verifySideStyles();
     await page.goto(origin + '/share.html?b=fixture');
     const folder = await verifyIcon('.hero__thumb', 'folder');
+    await verifySideStyles();
     const archive = await verifyIcon('.blist', 'archive');
     const generic = await verifyIcon('.blist', 'file');
     await verifyIcon('.blist', 'image'); // Both the thumbnail and original failed.

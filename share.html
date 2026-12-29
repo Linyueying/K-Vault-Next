@@ -846,12 +846,12 @@
     padding: 0 var(--sp-4);
     border-radius: var(--r-md);
   }
-  .side__actions .btn:not(.btn--primary):not(.btn--ghost) {
+  .side .share-card .side__actions .share-action--secondary {
     border-color: var(--sh-line-strong);
     background: var(--sh-well);
     color: var(--text-main);
   }
-  .side__actions .btn:not(.btn--primary):not(.btn--ghost):hover:not(:disabled) {
+  .side .share-card .side__actions .share-action--secondary:hover:not(:disabled) {
     border-color: rgba(var(--primary-rgb), 0.35);
     background: var(--sh-accent-soft);
     color: var(--sh-accent-ink);
@@ -1537,7 +1537,7 @@
               <template v-if="!isBundle">
                 <!-- 过期：直接给一个 disabled 按钮，而不是放一条
                      点了才报 410 的链接 —— 失败原因上面已经写清楚了。 -->
-                <button v-if="blockReason" class="btn btn--lg" type="button" disabled>
+                <button v-if="blockReason" class="btn btn--lg share-action--secondary" type="button" disabled>
                   <i class="fas fa-ban" aria-hidden="true"></i> 无法下载
                 </button>
                 <button
@@ -1552,7 +1552,7 @@
                 </button>
                 <button
                   v-if="canFastDownload && !preferResumableDownload && !fastDl.active"
-                  class="btn btn--lg"
+                  class="btn btn--lg share-action--secondary"
                   type="button"
                   @click="startFastDownload()"
                 >
@@ -1560,11 +1560,11 @@
                   <span>多路断点加速下载</span>
                 </button>
                 <div class="side__linkrow">
-                  <button class="btn btn--sm" type="button" @click="copyShareLink">
+                  <button class="btn btn--sm share-action--secondary" type="button" @click="copyShareLink">
                     <svg class="lucide-ico lucide-ico--xs" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
                     <span>复制链接</span>
                   </button>
-                  <button class="btn btn--sm" type="button" @click="openQr" aria-haspopup="dialog">
+                  <button class="btn btn--sm share-action--secondary" type="button" @click="openQr" aria-haspopup="dialog">
                     <svg class="lucide-ico lucide-ico--xs" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect width="5" height="5" x="3" y="3" rx="1"/><rect width="5" height="5" x="16" y="3" rx="1"/><rect width="5" height="5" x="3" y="16" rx="1"/><path d="M21 16h-3a2 2 0 0 0-2 2v3M21 21v.01M12 7v3a2 2 0 0 1-2 2H7M3 12h.01M12 3h.01M12 16v.01M16 12h1M21 12v.01M12 21v-1"/></svg>
                     <span>二维码</span>
                   </button>
@@ -1575,7 +1575,7 @@
                   <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 4v12m0 0-4-4m4 4 4-4M4 20h16"/></svg>
                   <span v-text="pickedCount ? '下载所选（' + pickedCount + '）' : '下载所选'"></span>
                 </button>
-                <button class="btn btn--lg" type="button" @click="downloadAll" :disabled="!bundleFiles.length || fastDl.active || fastDl.preparing || fastDlBatch">
+                <button class="btn btn--lg share-action--secondary" type="button" @click="downloadAll" :disabled="!bundleFiles.length || fastDl.active || fastDl.preparing || fastDlBatch">
                   <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m12 2 9 4.5-9 4.5L3 6.5 12 2Z"/><path d="m3 12 9 4.5 9-4.5"/><path d="m3 17.5 9 4.5 9-4.5"/></svg>
                   <span>下载全部（{{ bundleFiles.length }}）</span>
                 </button>
@@ -1586,11 +1586,11 @@
                   多个文件会依次触发下载，浏览器可能会询问是否允许。
                 </p>
                 <div class="side__linkrow">
-                  <button class="btn btn--sm" type="button" @click="copyShareLink">
+                  <button class="btn btn--sm share-action--secondary" type="button" @click="copyShareLink">
                     <svg class="lucide-ico lucide-ico--xs" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
                     <span>复制链接</span>
                   </button>
-                  <button class="btn btn--sm" type="button" @click="openQr" aria-haspopup="dialog">
+                  <button class="btn btn--sm share-action--secondary" type="button" @click="openQr" aria-haspopup="dialog">
                     <svg class="lucide-ico lucide-ico--xs" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect width="5" height="5" x="3" y="3" rx="1"/><rect width="5" height="5" x="16" y="3" rx="1"/><rect width="5" height="5" x="3" y="16" rx="1"/><path d="M21 16h-3a2 2 0 0 0-2 2v3M21 21v.01M12 7v3a2 2 0 0 1-2 2H7M3 12h.01M12 3h.01M12 16v.01M16 12h1M21 12v.01M12 21v-1"/></svg>
                     <span>二维码</span>
                   </button>
@@ -1606,7 +1606,7 @@
                   </div>
                   <p class="kv-transfer-card__detail" v-text="fastDlSummary"></p>
                   <div class="kv-transfer-card__actions">
-                    <button class="btn btn--sm" type="button" @click="toggleFastDownloadPause">
+                    <button class="btn btn--sm share-action--secondary" type="button" @click="toggleFastDownloadPause">
                       <i class="fas" :class="fastDl.paused ? 'fa-play' : 'fa-pause'" aria-hidden="true"></i>
                       <span v-text="fastDl.paused ? '继续' : '暂停'"></span>
                     </button>
