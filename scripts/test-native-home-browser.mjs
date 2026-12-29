@@ -4313,6 +4313,80 @@ test('browser: history ordinary search and type filter keyboard flow',
   }finally{await browser.close();}
 });
 
+test('browser: selecting ordinary local history does not reformat unchanged visible records',
+  {skip:!enabled,timeout:35_000},async()=>{
+  const browser=await createBrowser();
+  try {
+    const {page,ctx,errors}=await pageFixture(browser,{width:390,theme:'light'});
+    try {
+      page.setDefaultTimeout(5000);
+      const base=1700000000000;
+      const source=Array.from({length:500},(_,i)=>({id:'perf-'+i,name:'history-perf-'+i+'.txt',url:'/file/perf-'+i,size:4,uploadTime:base+i,folderPath:'',storageMode:'r2'}));
+      await page.addInitScript(rows=>localStorage.setItem('uploadHistory',JSON.stringify(rows)),source);
+      await page.goto(origin+'/?view=transfers');
+      await page.locator('.ntx-drop').waitFor();
+      // Only instrument the ordinary synthetic rows. All originals remain callable.
+      await page.evaluate(base=>{
+        const counts={family:0,icon:0,date:0};
+        for(const [method,field] of [['fileIconFamily','family'],['fileIconClass','icon']]){
+          const fn=window.KVault[method];
+          window.KVault[method]=function(...args){
+            if(String(args[0]).startsWith('history-perf-'))counts[field]++;
+            return fn.apply(this,args);
+          };
+        }
+        const original=Date.prototype.toLocaleDateString;
+        Date.prototype.toLocaleDateString=function(...args){
+          const ms=this.getTime();if(ms>=base&&ms<base+500)counts.date++;
+          return original.apply(this,args);
+        };
+        window.historyFormatCounts=counts;
+      },base);
+      await page.getByRole('tab',{name:'本机历史',exact:true}).click();
+      const history=page.locator('.ntx-history'),rows=history.locator('.ntx-history-card');
+      await rows.nth(59).waitFor();await page.evaluate(()=>window.Vue.nextTick());
+      const counts=()=>page.evaluate(()=>({...window.historyFormatCounts}));
+      const signature=()=>rows.evaluateAll(els=>els.map(row=>({
+        name:row.querySelector('.kv-transfer-card__name').textContent,
+        family:row.querySelector('.ntx-history-icon').dataset.family,
+        icon:row.querySelector('.ntx-history-icon i').className,
+        meta:row.querySelector('.ntx-history-meta').textContent
+      })));
+      const delta=(before,after)=>Object.fromEntries(Object.keys(before).map(k=>[k,after[k]-before[k]]));
+      const initial=await counts(),firstPage=await signature();
+      assert.equal(firstPage.length,60);
+      assert.equal(await history.locator('.ntx-history-tally').innerText(),'共 500 条');
+      assert.deepEqual(firstPage.map(r=>r.name),source.slice().reverse().slice(0,60).map(r=>r.name));
+      assert.ok(Object.values(initial).every(n=>n>=60),'the counters must observe real initial metadata formatting');
+      assert.ok(firstPage.every(r=>r.icon.split(/\s+/).includes('kv-file-icon--'+r.family)&&r.meta.includes('R2')&&r.meta.includes('2023')));
+      const writes=[];page.on('request',r=>{if(!['GET','HEAD'].includes(r.method()))writes.push(r.method()+' '+new URL(r.url()).pathname);});
+      const first=rows.nth(0).getByRole('checkbox'),second=rows.nth(1).getByRole('checkbox');
+      const steps=[];
+      for(const [action,n] of [[()=>first.check(),1],[()=>second.check(),2],[()=>first.uncheck(),1]]){
+        const before=await counts();await action();
+        await history.getByText('已选 '+n+' 项',{exact:true}).waitFor();
+        await page.evaluate(()=>window.Vue.nextTick());
+        assert.equal(await rows.locator('input:checked').count(),n);
+        steps.push(delta(before,await counts()));
+        assert.deepEqual(await signature(),firstPage,'selection changes do not alter visible presentation data');
+      }
+      const beforePaging=await counts();
+      await history.getByRole('button',{name:'显示更多',exact:true}).click();
+      await rows.nth(119).waitFor();await page.evaluate(()=>window.Vue.nextTick());
+      const paged=await signature(),paging=delta(beforePaging,await counts());
+      assert.equal(paged.length,120);assert.deepEqual(paged.slice(0,60),firstPage);
+      assert.deepEqual(paged.map(r=>r.name),source.slice().reverse().slice(0,120).map(r=>r.name));
+      assert.equal(await rows.locator('input:checked').count(),1);
+      assert.deepEqual(await page.evaluate(()=>JSON.parse(localStorage.getItem('uploadHistory'))),source);
+      assert.deepEqual(writes,[]);assert.deepEqual(errors,[]);
+      // Print measured red and green counts before the performance gate.
+      console.log('ordinary history metadata formatting:',JSON.stringify({initial,steps,paging,visible:[60,120]}));
+      assert.deepEqual(steps,Array.from({length:3},()=>({family:0,icon:0,date:0})),
+        'selection alone must not repeat icon-family, icon-class or date formatting for unchanged rows');
+    }finally{await ctx.close();}
+  }finally{await browser.close();}
+});
+
 test('browser: existing Office formats remain documents in ordinary local history',
   {skip:!enabled,timeout:35_000},async t=>{
   const browser=await createBrowser();

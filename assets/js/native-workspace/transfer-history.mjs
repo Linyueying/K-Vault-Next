@@ -121,7 +121,10 @@ export const TransferHistory={
     watch(()=>p.workspace.auth.checking,b=>{if(b){stop();closeReview();}},{flush:'sync'});
     const family=r=>win.KVault?.fileIconFamily?.(r.name,'',false)||'file';
     const icon=r=>win.KVault?.fileIconClass?.(r.name,'',false)||'kv-file-icon kv-file-icon--file';
-    return {s,family,icon,providerLabel,formatDate,filterOptions,sortOptions,formatOptions,optionsSummary,filtered,historyList,historyTitle,keepButton,searchInput,query,filter,sort,format,count,selected,checked,list,confirm,review,closeReview,remove,all,toggle,clearQuery,resetFilter,save,copy,scanLinks,stop,checking,progress};
+    const visibleRows=computed(()=>list.value.slice(0,count.value).map(r=>({
+      r,iconFamily:family(r),iconClass:icon(r),displayDate:formatDate(r.uploadTime)
+    })));
+    return {s,family,icon,providerLabel,formatDate,filterOptions,sortOptions,formatOptions,optionsSummary,filtered,historyList,historyTitle,keepButton,searchInput,query,filter,sort,format,count,selected,checked,list,visibleRows,confirm,review,closeReview,remove,all,toggle,clearQuery,resetFilter,save,copy,scanLinks,stop,checking,progress};
   },
   template:`<section class="ntx-history" aria-labelledby="ntx-history-title">
     <header class="ntx-history-head">
@@ -198,13 +201,13 @@ export const TransferHistory={
         </div></div>
       </transition>
       <ol v-if="list.length" ref="historyList" class="ntx-list kv-reorder ntx-history-list">
-        <li v-for="r in list.slice(0,count)" :key="r.identity" class="kv-transfer-card ntx-card ntx-history-card" :class="{'is-selected':selected.has(r.identity)}">
+        <li v-for="{r,iconFamily,iconClass,displayDate} in visibleRows" :key="r.identity" class="kv-transfer-card ntx-card ntx-history-card" :class="{'is-selected':selected.has(r.identity)}">
           <div class="ntx-history-card__main">
             <label class="ntx-check">
               <input type="checkbox" :checked="selected.has(r.identity)" @change="toggle(r)" :aria-label="'选择 '+r.name">
               <span class="ntx-check__box" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M3.5 8.2 6.6 11.3 12.6 4.8"/></svg></span>
             </label>
-            <span class="nf-icon ntx-card__icon ntx-history-icon" :data-family="family(r)" aria-hidden="true"><i :class="icon(r)"></i></span>
+            <span class="nf-icon ntx-card__icon ntx-history-icon" :data-family="iconFamily" aria-hidden="true"><i :class="iconClass"></i></span>
             <div class="kv-transfer-card__body">
               <div class="ntx-line ntx-card__head">
                 <span class="kv-transfer-card__name">
@@ -217,7 +220,7 @@ export const TransferHistory={
                 <span class="ntx-meta-piece">{{bytes(r.size)}}</span>
                 <span class="ntx-meta-piece">{{r.folderPath || '根目录'}}</span>
                 <span v-if="r.storageMode" class="ntx-meta-piece ntx-history-provider">{{providerLabel(r.storageMode)}}</span>
-                <span v-if="r.uploadTime" class="ntx-meta-piece">{{formatDate(r.uploadTime)}}</span>
+                <span v-if="r.uploadTime" class="ntx-meta-piece">{{displayDate}}</span>
               </div>
             </div>
           </div>
