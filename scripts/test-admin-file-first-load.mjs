@@ -1052,3 +1052,101 @@ test('browser: Unicode file names keep their full label in list, Quick Look and 
     }finally{await page.close();}
   });
 });
+
+test('browser: revealing ordinary Files rows reuses unchanged size and date labels', {
+  skip: !process.env.KVAULT_FIRST_PAINT_BROWSER, timeout: 40_000,
+}, async t => {
+  const {chromium}=await import(process.env.KVAULT_PLAYWRIGHT_MODULE||'playwright-core');
+  const browser=await chromium.launch({executablePath:process.env.CHROME_PATH,args:['--no-sandbox','--disable-dev-shm-usage']});
+  t.after(()=>browser.close());
+  const page=await browser.newPage({viewport:{width:1280,height:800},reducedMotion:'reduce'});
+  t.after(()=>page.close());
+  page.setDefaultTimeout(5000);
+  const origin='https://ordinary-file-label-fixture.invalid',html=readFileSync(new URL('../index.html',import.meta.url));
+  const mime={html:'text/html',js:'application/javascript',mjs:'application/javascript',css:'text/css',woff2:'font/woff2',svg:'image/svg+xml'};
+  const baseSize=10000,baseTime=1700000000000;
+  const keys=Array.from({length:81},(_,i)=>({name:'ordinary-'+i+'.txt',metadata:{fileName:'ordinary-'+i+'.txt',folderPath:'',storageType:'r2',mimeType:'text/plain',fileSize:baseSize+i,TimeStamp:baseTime+i}}));
+  const reads=[],errors=[];
+  page.on('pageerror',e=>errors.push(e.message));
+  await page.addInitScript(()=>{localStorage.setItem('adminViewMode','list');localStorage.setItem('sort','dateDesc');});
+  await page.route('**/*',async route=>{
+    const u=new URL(route.request().url());
+    if(u.origin!==origin)return route.abort();
+    if(u.pathname==='/')return route.fulfill({contentType:'text/html',body:html});
+    if(u.pathname==='/api/auth/check')return route.fulfill({json:authenticated});
+    if(u.pathname==='/api/site-branding')return route.fulfill({json:{siteName:'合成文件页'}});
+    if(u.pathname==='/api/manage/folders'){reads.push('folders');return route.fulfill({json:{folders:[]}});}
+    if(u.pathname==='/api/manage/list'){reads.push('list');return route.fulfill({json:{keys,after:null}});}
+    if(u.pathname.startsWith('/api/'))return route.fulfill({json:{}});
+    if(/^\/assets\/[A-Za-z0-9_.\/-]+$/.test(u.pathname)&&!u.pathname.includes('..')){
+      try{return route.fulfill({contentType:mime[u.pathname.split('.').pop()]||'application/octet-stream',body:readFileSync(new URL('..'+u.pathname,import.meta.url))});}
+      catch{return route.fulfill({status:404});}
+    }
+    return route.fulfill({status:404});
+  });
+  await page.goto(origin+'/?view=files');
+  const shell=page.locator('.nf-browser');
+  const rows=shell.locator('.nf-content:not([inert]) .nf-list > .nf-entry[data-file-origin="index"]:not([inert])');
+  const more=shell.getByRole('button',{name:'显示更多条目',exact:true});
+  await rows.nth(39).waitFor();await shell.locator('.nf-sheet[aria-busy=false]').waitFor();
+  assert.equal(await rows.count(),40);
+  await page.evaluate(()=>window.Vue.nextTick());
+  const signature=()=>rows.evaluateAll(els=>els.map(el=>({name:el.dataset.qlKey,size:el.querySelector('.nf-col--size').textContent,time:el.querySelector('.nf-col--time').textContent})));
+  const first=await signature(),beforeReads=reads.slice(),address=page.url(),writes=[];
+  assert.deepEqual(first.map(r=>r.name),keys.slice().reverse().slice(0,40).map(r=>r.name));
+  page.on('request',r=>{if(!['GET','HEAD'].includes(r.method()))writes.push(r.method()+' '+new URL(r.url()).pathname);});
+  // Count only ordinary fixture data; preserve the built-in bound formatter.
+  await page.evaluate(({baseSize,baseTime})=>{
+    const counts={size:0,time:0};
+    const originalSize=window.KVault.formatBytes;
+    window.KVault.formatBytes=function(...args){
+      if(typeof args[0]==='number'&&args[0]>=baseSize&&args[0]<baseSize+81)counts.size++;
+      return originalSize.apply(this,args);
+    };
+    const proto=Intl.DateTimeFormat.prototype,descriptor=Object.getOwnPropertyDescriptor(proto,'format'),wrapped=new WeakMap();
+    Object.defineProperty(proto,'format',{...descriptor,get:function(){
+      const original=descriptor.get.call(this);
+      let fn=wrapped.get(original);
+      if(!fn){
+        fn=function(...args){if(typeof args[0]==='number'&&args[0]>=baseTime&&args[0]<baseTime+81)counts.time++;return original(...args);};
+        wrapped.set(original,fn);
+      }
+      return fn;
+    }});
+    window.fileLabelCounts=counts;
+  },{baseSize,baseTime});
+  const metrics=()=>page.evaluate(()=>({...window.fileLabelCounts}));
+  const delta=(a,b)=>({size:b.size-a.size,time:b.time-a.time});
+  const steps=[];let prior=first;
+  for(const count of [80,81]){
+    const before=await metrics();
+    await more.click();await rows.nth(count-1).waitFor();await page.evaluate(()=>window.Vue.nextTick());
+    const after=await metrics(),current=await signature();steps.push(delta(before,after));
+    assert.equal(current.length,count);assert.deepEqual(current.slice(0,prior.length),prior,'existing ordinary labels remain identical');
+    assert.deepEqual(current.map(r=>r.name),keys.slice().reverse().slice(0,count).map(r=>r.name));
+    assert.deepEqual(reads,beforeReads,'paging already loaded rows must not read the API again');assert.equal(page.url(),address);
+    prior=current;
+  }
+  await more.waitFor({state:'detached'});
+  // This independent correctness check runs after the counted paging actions.
+  const expected=await page.evaluate(records=>{
+    const formatter=new Intl.DateTimeFormat('zh-CN',{year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false});
+    return records.map(r=>({name:r.name,size:window.KVault.formatBytes(r.metadata.fileSize),time:formatter.format(r.metadata.TimeStamp).replaceAll('/','-')}));
+  },keys.slice().reverse());
+  assert.deepEqual(prior,expected);
+  // Ordinary refresh of the same ID with new metadata must not reuse old labels.
+  const newest=keys.at(-1),updated={...newest,metadata:{...newest.metadata,fileSize:1234567,TimeStamp:baseTime+86400000}};
+  keys[keys.length-1]=updated;
+  const updatedLabel=await page.evaluate(r=>({name:r.name,size:window.KVault.formatBytes(r.metadata.fileSize),time:new Intl.DateTimeFormat('zh-CN',{year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false}).format(r.metadata.TimeStamp).replaceAll('/','-')}),updated);
+  assert.notEqual(updatedLabel.size,first[0].size);assert.notEqual(updatedLabel.time,first[0].time);
+  await shell.getByRole('button',{name:'刷新文件列表',exact:true}).click();
+  await page.waitForFunction(label=>{
+    const row=[...document.querySelectorAll('.nf-content:not([inert]) .nf-entry[data-file-origin="index"]')].find(el=>el.dataset.qlKey===label.name);
+    return row?.querySelector('.nf-col--size')?.textContent===label.size&&row?.querySelector('.nf-col--time')?.textContent===label.time;
+  },updatedLabel);
+  await shell.locator('.nf-sheet[aria-busy=false]').waitFor();
+  assert.ok(reads.length>beforeReads.length,'the explicitly requested ordinary refresh really read replacement metadata');
+  assert.deepEqual(writes,[]);assert.deepEqual(errors,[]);
+  console.log('ordinary Files label formatting:',JSON.stringify({visible:[40,80,81],steps}));
+  assert.deepEqual(steps,[{size:40,time:40},{size:1,time:1}],'only newly visible ordinary file labels need formatting during local paging');
+});
