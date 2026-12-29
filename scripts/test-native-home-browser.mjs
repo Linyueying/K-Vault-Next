@@ -438,6 +438,68 @@ test('browser: mobile Home reads recent uploads across folders and links to thei
   } finally {await f.ctx.close();await browser.close();}
 });
 
+
+test('browser: recent same-name files in different folders expose their directory without another read',
+  {skip:!enabled,timeout:35_000},async t=>{
+  const browser=await createBrowser();
+  try {
+    for(const width of [320,390])await t.test(String(width),async()=>{
+      const {page,ctx,requests,errors}=await pageFixture(browser,{width,theme:width===320?'light':'dark',hasTouch:true});
+      const middle='课程资料/'+('A'.repeat(64));
+      const nested=middle+'/归档';
+      const label='学习笔记.pdf',stamp=Date.now();
+      const row=(name,fileName,folderPath)=>({name,metadata:{fileName,folderPath,TimeStamp:stamp,mimeType:'application/pdf',fileSize:100,storageType:'r2'}});
+      const rows=[row('root-copy.pdf',label,''),row('folder-copy.pdf',label,nested),row('unique.pdf','其他资料.pdf','其他目录')];
+      const writes=[];page.on('request',r=>{if(['POST','PUT','DELETE','PATCH'].includes(r.method()))writes.push(r.url());});
+      let recentReads=0;
+      try {
+        page.setDefaultTimeout(6000);
+        await page.route('**/api/manage/list?*',r=>{
+          const p=new URL(r.request().url()).searchParams;
+          if(r.request().headers()['x-kvault-list']==='recent'){
+            assert.deepEqual([...p],[['limit','3']]);recentReads++;
+            return r.fulfill({json:{keys:rows}});
+          }
+          const folder=p.get('folder')??'',q=p.get('q');
+          return r.fulfill({json:{keys:rows.filter(x=>q?x.name===q:x.metadata.folderPath===folder),after:null}});
+        });
+        await page.route('**/api/manage/folders*',r=>r.fulfill({json:{folders:['课程资料',middle,nested,'其他目录'].map(path=>({path}))}}));
+        await page.goto(origin+'/');
+        const recent=page.getByRole('region',{name:'最近文件'}),links=recent.locator('.nv-recent-list li > a');
+        await links.nth(2).waitFor();
+        assert.deepEqual(await recent.locator('.nv-recent-name').allTextContents(),rows.map(x=>x.metadata.fileName));
+        const dates=await recent.locator('time').allTextContents();
+        assert.equal(dates.length,3);assert.equal(dates[0],dates[1]);
+        const display=await links.evaluateAll(els=>els.map(el=>{
+          const p=el.querySelector('.nv-recent-path');
+          return {text:el.innerText.replace(/\s+/g,' ').trim(),path:p?.innerText??null,
+            title:p?.getAttribute('title')??null,
+            fits:!p||(p.clientWidth>0&&p.getBoundingClientRect().height>0&&p.scrollWidth<=p.clientWidth+1)};
+        }));
+        const accessiblePaths=[await recent.getByRole('link',{name:/根目录/}).count(),await recent.getByRole('link',{name:/归档/}).count()];
+        const targets=await links.evaluateAll(els=>els.map(el=>{const p=new URL(el.href).searchParams;return [p.get('folder')??'',p.get('locate')];}));
+        assert.deepEqual(targets,rows.map(x=>[x.metadata.folderPath,x.name]));
+        assert.equal(recentReads,1);
+        assert.equal(requests.filter(x=>x==='/api/manage/list').length,1);
+        assert.equal(requests.filter(x=>x==='/api/manage/folders').length,0);
+        assert.ok(await recent.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+        assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+        assert.ok(display.every(x=>x.fits),'the long folder path must wrap within its row');
+        await links.nth(1).click();
+        await page.locator('[data-native-view=files]:visible .nf-entry[data-ql-key="folder-copy.pdf"]').waitFor();
+        assert.equal(new URL(page.url()).searchParams.get('folder'),nested);
+        assert.equal(new URL(page.url()).searchParams.get('locate'),'folder-copy.pdf');
+        assert.deepEqual(writes,[]);assert.deepEqual(errors,[]);
+        console.log('recent duplicate display:',width,JSON.stringify({display,accessiblePaths}));
+        assert.deepEqual(display.map(x=>[x.path,x.title]),[['根目录','根目录'],[nested,nested],[null,null]],
+          'only same-named files from distinct folders show a path');
+        assert.notEqual(display[0].text,display[1].text,'same-day copied filenames must be distinguishable');
+        assert.deepEqual(accessiblePaths,[1,1]);
+      }finally{await ctx.close();}
+    });
+  }finally{await browser.close();}
+});
+
 test('browser: a keyboard retry keeps recent-file focus in place without stealing later focus',
   {skip:!enabled,timeout:25_000},async()=>{
   const browser=await createBrowser();
