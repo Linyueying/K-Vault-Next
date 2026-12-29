@@ -274,7 +274,7 @@ function transferSurface(inline){
         ? '已保存到'+(r.path || '根目录')
         : [card.detail,card.rate,card.eta].filter(Boolean).join(' · ');
       const nameId=r.kind==='file' ? 'ntx-queue-name-'+r.id : undefined;
-      return {r,card,badge,meta,foot,nameId};
+      return {r,card,badge,meta,foot,nameId,iconFamily:family(r,card.name),iconClass:icon(r,card.name)};
     })));
     const cards=computed(()=>cardModels.value.map(model=>model.value));
     const observed=computed(()=>pageRows(s.observed,observedLimit.value,true).map(r=>{
@@ -674,8 +674,8 @@ function transferContent(inline){
               </transition>
             </details>
             <p v-if="!s.tasks.length && !s.observed.length" class="ntx-empty nv-empty"><svg class="nv-empty-mark" aria-hidden="true"><use href="#nv-transfer"/></svg>队列为空。开始传输后，进度会显示在这里。</p>
-            <ol ref="taskList" v-show="s.tasks.length" class="ntx-list kv-reorder" aria-label="本次传输"><li v-for="{r,card,badge,meta,foot,nameId} in cards" :key="r.id" class="kv-transfer-card ntx-card">
-              <span class="nf-icon ntx-card__icon" :data-family="family(r,card.name)" aria-hidden="true"><i :class="icon(r,card.name)"></i></span>
+            <ol ref="taskList" v-show="s.tasks.length" class="ntx-list kv-reorder" aria-label="本次传输"><li v-for="{r,card,badge,meta,foot,nameId,iconFamily,iconClass} in cards" :key="r.id" class="kv-transfer-card ntx-card">
+              <span class="nf-icon ntx-card__icon" :data-family="iconFamily" aria-hidden="true"><i :class="iconClass"></i></span>
               <div class="kv-transfer-card__body" :class="{'ntx-url-task':r.kind==='url'}">
               <div class="ntx-line ntx-card__head"><strong class="kv-transfer-card__name" :id="nameId" :title="card.name">{{card.name}}</strong><span class="kv-transfer-card__status" :class="'kv-transfer-card__status--'+tone(r.status)">{{badge}}</span></div>
               <p class="kv-transfer-card__meta ntx-card__meta">{{meta}}</p>
