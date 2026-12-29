@@ -30,6 +30,15 @@ const files = new Map(Object.entries({
   'long.csv': 'x'.repeat(initial + 3),
   'wide.csv': Array(263).fill(Array(41).fill('ok').join(',')).join('\n'),
   'readings.csv': 'id,value\r\n1,"first\nline"\r\n' + Array.from({length:24999},(_,i)=>(i+2)+','+((i+2)%1000)+'\r\n').join('') + ',\r\n25001,20,note\r\n',
+  'markers.lrc': '[00:01.00][00:03.00]开始检查\n[00:02.50]第二步说明 [00:06.00]\n[00:04.00]收尾提示\n',
+  'study.srt': '1\n00:00:01,000 --> 00:00:03,000\n步骤说明\n继续检查\n\n2\n00:00:04,000 --> 00:00:05,000\n结束',
+  'study.vtt': 'WEBVTT\n\n00:01.000 --> 00:03.000\n步骤说明\n继续检查\n\n00:04.000 --> 00:05.000\n结束',
+  'markers-800.lrc': Array.from({length:798},(_,i)=>
+    '['+String(Math.floor(i/60)).padStart(2,'0')+':'+String(i%60).padStart(2,'0')+'.00]记录 '+(i+1)
+  ).concat('[13:18.00][13:19.00]最后一项').join('\n'),
+  'markers-801.lrc': Array.from({length:799},(_,i)=>
+    '['+String(Math.floor(i/60)).padStart(2,'0')+':'+String(i%60).padStart(2,'0')+'.00]记录 '+(i+1)
+  ).concat('[13:19.00][13:20.00]最后一项').join('\n'),
   'safe.srt': '1\n00:00:01,000 --> 00:00:03,000\n<i>只读字幕</i>',
   'source.html': '<script>throw Error(1)</script><h1>只读源码</h1>',
   'pending.txt': 'unread',
@@ -385,6 +394,76 @@ test('ordinary email attachment names and types stay inside the reading area', {
       assert.deepEqual(errors, []);
     } finally { await page.close(); }
   });
+});
+
+test('ordinary LRC time markers show every leading timestamp without altering the original source', {
+  skip: !enabled && 'Set KVAULT_PREVIEW_BROWSER=1 or KVAULT_PLAYWRIGHT_MODULE to run Chromium',
+}, async t => {
+  const { chromium } = await import(process.env.KVAULT_PLAYWRIGHT_MODULE || 'playwright-core');
+  const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH,
+    args: ['--no-sandbox', '--disable-dev-shm-usage'] });
+  t.after(() => browser.close());
+  const { server, requests, origin } = await serveFixtures();
+  t.after(() => { server.closeAllConnections(); return new Promise(resolve => server.close(resolve)); });
+  const withPage = async (width, body) => {
+    const page = await browser.newPage({ viewport: { width, height: 800 } });
+    const errors = [];
+    try {
+      page.on('pageerror', error => errors.push(error.message));
+      await page.route('**/*', route => {
+        if (new URL(route.request().url()).origin === origin) return route.continue();
+        errors.push('non-local request'); return route.abort();
+      });
+      const open = async name => {
+        requests.length = 0;
+        await page.goto(origin + '/preview.html?file=' + name);
+      };
+      const readCues = async () => {
+        const cues=page.locator('.ql-cues p');
+        await cues.first().waitFor();
+        return cues.evaluateAll(els => els.map(el => [
+          el.firstElementChild.textContent, el.lastChild.textContent,
+        ]));
+      };
+      const assertReadBudget = () => assert.deepEqual(requests.map(r => [r.method,r.preview,r.range]),
+        [['HEAD','1',undefined],['GET',null,'bytes=0-'+(initial-1)]]);
+      await body({page, open, readCues, assertReadBudget});
+      assert.deepEqual(errors, []);
+    } finally { await page.close(); }
+  };
+  for (const width of [390,1280]) await t.test(String(width), () => withPage(width, async ({page,open,readCues,assertReadBudget}) => {
+    await open('markers.lrc');
+    const expected=[
+      ['00:01.00','开始检查'], ['00:03.00','开始检查'],
+      ['00:02.50','第二步说明 [00:06.00]'], ['00:04.00','收尾提示'],
+    ];
+    assert.deepEqual(await readCues(), expected);
+    await page.getByRole('button',{name:'查看源码'}).click();
+    assert.equal(await page.locator('pre.text-view').textContent(),files.get('markers.lrc'));
+    await page.getByRole('button',{name:'查看时间轴'}).click();
+    assert.deepEqual(await readCues(),expected);
+    assertReadBudget();
+    // Existing non-LRC source line order and multi-line bodies remain unchanged.
+    for (const [name,first,second] of [
+      ['study.srt','00:00:01,000','00:00:04,000'], ['study.vtt','00:01.000','00:04.000'],
+    ]) {
+      await open(name);
+      assert.deepEqual(await readCues(),[[first,'步骤说明\n继续检查'],[second,'结束']]);
+      assertReadBudget();
+    }
+  }));
+  await t.test('expanded markers retain the 800-cue boundary', () => withPage(390, async ({page,open,readCues,assertReadBudget}) => {
+    await open('markers-800.lrc');
+    const cues=await readCues();
+    assert.equal(cues.length,800);
+    assert.deepEqual(cues.slice(-2),[['13:18.00','最后一项'],['13:19.00','最后一项']]);
+    assertReadBudget();
+    await open('markers-801.lrc');
+    assert.equal(await page.locator('pre.text-view').textContent(),files.get('markers-801.lrc'));
+    assert.equal(await page.locator('.ql-cues').count(),0);
+    assert.equal(await page.getByRole('button',{name:'查看时间轴'}).count(),0);
+    assertReadBudget();
+  }));
 });
 
 test('CSV preview visually preserves quoted cell line breaks', {

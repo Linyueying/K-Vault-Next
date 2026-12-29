@@ -48,21 +48,35 @@
     list.className = "ql-cues";
     list.tabIndex = 0;
     const lyrics = extension === "lrc";
+    const lyricTag = /^\[(\d{1,3}:\d\d(?:[.:,]\d{1,3})?)\](.*)/;
     const lines = text.replace(/\r\n?/g, "\n").split("\n");
     for (let i = 0; i < lines.length; i++) {
-      const match = lyrics ? /^\[(\d{1,3}:\d\d(?:[.:,]\d{1,3})?)\](.*)/.exec(lines[i]) :
+      const match = lyrics ? lyricTag.exec(lines[i]) :
         /^((?:\d{1,3}:)?\d\d:\d\d[.,]\d{3})\s+-->\s+\d/.exec(lines[i]);
       if (!match) continue;
       const start = i + 1;
       if (!lyrics) while (lines[i + 1]?.trim()) i++;
-      const body = lyrics ? match[2] : lines.slice(start, i + 1).join("\n");
+      let body = lyrics ? match[2] : lines.slice(start, i + 1).join("\n");
+      const times = [match[1]];
+      // LRC can repeat the same text at consecutive leading time tags.
+      // Keep the original line/tag order, and count expanded cues against the same limit.
+      if (lyrics) {
+        let next;
+        while ((next = lyricTag.exec(body))) {
+          times.push(next[1]);
+          if (times.length > 800) return null;
+          body = next[2];
+        }
+      }
       if (!body) continue;
-      if (list.childElementCount >= 800) return null;
-      const cue = document.createElement("p");
-      const stamp = document.createElement("span");
-      stamp.textContent = match[1];
-      cue.append(stamp, body);
-      list.appendChild(cue);
+      if (list.childElementCount + times.length > 800) return null;
+      for (const time of times) {
+        const cue = document.createElement("p");
+        const stamp = document.createElement("span");
+        stamp.textContent = time;
+        cue.append(stamp, body);
+        list.appendChild(cue);
+      }
     }
     return list.childElementCount ? list : null;
   }
