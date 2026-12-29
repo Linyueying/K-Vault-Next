@@ -81,18 +81,29 @@ test('PDF: lazy private range reads, page controls, safe fallback', { skip: !ena
   assert.ok(await canvas.evaluate(el => el.getContext('2d').getImageData(0, 0, el.width, el.height)
     .data.some(byte => byte < 128)), 'text rendered to canvas');
   const btn = name => page.getByRole('button', { name, exact: true });
+  const fit = page.locator('.ql-pdf__bar button[title="适合宽度"]');
+  const fitState = async () => ({ visible: await fit.textContent(),
+    accessible: await fit.getAttribute('aria-label') });
+  const initialZoom = await fitState();
   const before = (await canvas.boundingBox()).width;
   await btn('放大').click();
   await canvas.waitFor();
   assert.ok((await canvas.boundingBox()).width > before);
+  const enlargedZoom = await fitState();
   await btn('下一页').click();
   await page.getByRole('img', { name: 'PDF 第 2 页' }).waitFor();
+  const nextPageZoom = await fitState();
   await btn('本页文字').click();
   await page.getByRole('searchbox').fill('second');
   assert.equal(await page.locator('.ql-pdf__text mark').textContent(), 'Second');
   assert.equal(await page.locator('.ql-pdf__text b, #viewer iframe').count(), 0);
   assert.equal(await page.evaluate(() => globalThis.pdfRan), undefined);
   await btn('本页文字').click();
+  await canvas.waitFor();
+  const restoredZoom = await fitState();
+  await fit.click(); await canvas.waitFor();
+  const resetZoom = await fitState();
+  console.log('ordinary PDF zoom label:',JSON.stringify({initialZoom,enlargedZoom,nextPageZoom,restoredZoom,resetZoom}));
   for (const width of [320, 390, 1280]) {
     await page.setViewportSize({ width, height: 720 });
     assert.ok(await page.locator('.ql-pdf__bar').evaluate(el =>
@@ -106,4 +117,7 @@ test('PDF: lazy private range reads, page controls, safe fallback', { skip: !ena
     assert.equal(await canvas.count(), 0);
   }
   assert.deepEqual(errors, []);
+  assert.deepEqual([initialZoom,enlargedZoom,nextPageZoom,restoredZoom,resetZoom],
+    ['100%','125%','125%','125%','100%'].map(visible=>({visible,accessible:'适合宽度，当前缩放 '+visible})),
+    'the PDF zoom control name must include the displayed current zoom');
 });
