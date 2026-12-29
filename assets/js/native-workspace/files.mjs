@@ -1284,7 +1284,10 @@ export const FilesView = {
               route.value.storage&&pill('storage',fileStorages[route.value.storage],()=>change({storage:''})),
               route.value.favorite&&pill('favorite','仅收藏',()=>change({favorite:false})),
               // For an all-library query, clearing every filter also restores folder scope.
-              (filterCount>1||(!category&&route.value.scope==='all'))&&button('清除筛选',()=>change({storage:'',favorite:false,category:'',scope:'folder'}),{key:'clear',class:'nf-clear'})
+              (filterCount>1||(!category&&route.value.scope==='all'))&&button('清除筛选',e=>{
+                if(e.detail===0&&e.currentTarget===browser.document.activeElement)focusFilterTrigger();
+                change({storage:'',favorite:false,category:'',scope:'folder'});
+              },{key:'clear',class:'nf-clear'})
             ])])]):null),
         ]),
         dialogView(tools.render()),dialogView(organizer.render()),

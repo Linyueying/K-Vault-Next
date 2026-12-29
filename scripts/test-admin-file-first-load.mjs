@@ -950,6 +950,17 @@ test('browser: removing the final native file-type chip retains keyboard focus',
       await chip.click();
       await files.getByText('样本文档.txt',{exact:true}).waitFor();
       assert.equal(await trigger.evaluate(el=>el===document.activeElement),false,'pointer removal must not force keyboard focus');
+      reads.length=0;
+      await page.goto(initial+'&storage=r2');
+      await files.getByText('样本照片.jpg',{exact:true}).waitFor();
+      const clearAll=files.getByRole('button',{name:'清除筛选',exact:true});
+      await clearAll.press('Enter');
+      await clearAll.waitFor({state:'detached'});
+      await files.getByText('样本文档.txt',{exact:true}).waitFor();
+      assert.equal(new URL(page.url()).searchParams.has('type'),false);
+      assert.equal(new URL(page.url()).searchParams.has('storage'),false);
+      assert.equal(await trigger.evaluate(el=>el===document.activeElement),true,'clearing multiple filters must return keyboard focus');
+      assert.deepEqual(reads,[['image','all'],[null,'folder']]);
       assert.deepEqual(errors,[]);
     }finally{await page.close();}
   });
