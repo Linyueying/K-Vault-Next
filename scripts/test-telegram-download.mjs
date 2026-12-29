@@ -1932,6 +1932,15 @@ test('the direct page offers one browser-save action when there is no native pic
   assert.equal(ui('status').textContent, '下载完成');
 });
 
+test('the manual automatic-download page names its available browser-save action', () => {
+  const ui = mountDirectDownload({
+    downloadBlobBudget: 100, detectInAppBrowser: () => null, canStageTelegramDownload: () => true,
+    scheduleDownload() { assert.fail('download must wait for a click'); },
+  }, 101, { location: new URL('https://vault.test/file/video?autodownload=1') }, { autoPage: 'true', autoStart: 'false' });
+  assert.deepEqual([ui('start-label').textContent, ui('status').textContent],
+    ['由浏览器保存', '未自动启动，请点击由浏览器保存。']);
+});
+
 test('direct page preserves authentication on native handoff after a storage move', async () => {
   const requests = [], handoffs = [];
   const KVault = schedulerPage(async (url, options) => {
