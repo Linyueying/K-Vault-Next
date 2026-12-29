@@ -723,6 +723,17 @@
           thumb.src = KVault.thumbUrl(source.href) + "?thumbOnly=1";
           surface.appendChild(thumb);
         }
+        const loading = !blob && !thumb ? document.createElement("div") : null;
+        if (loading) {
+          loading.className = "ql-loading";
+          loading.setAttribute("role", "status");
+          const spinner = document.createElement("div");
+          spinner.className = "spinner";
+          spinner.setAttribute("aria-hidden", "true");
+          const caption = document.createElement("span");
+          caption.textContent = "正在加载图片…";
+          loading.append(spinner, caption);
+        }
         const controls = document.createElement("div");
         controls.className = "ql-zoom-tools ql-inline-zoom";
         controls.hidden = true;
@@ -738,6 +749,7 @@
         image.onload = () => {
           if (!image.isConnected) return;
           thumb?.remove();
+          loading?.remove();
           controls.hidden = false;
           imageGestures = KVaultPreviewGestures.attach(surface, image, {
             swipe: requestQuickLookAction,
@@ -749,6 +761,7 @@
           });
         };
         surface.appendChild(image);
+        if (loading) surface.appendChild(loading);
         els.viewer.append(surface, controls);
         if (blob) {
           const url = URL.createObjectURL(blob);
