@@ -168,6 +168,7 @@ html[data-theme="dark"] .nv-body { --nv-accent:var(--primary-light) }
 .nv-home .nv-recent-list .ui-row {min-height:var(--h-ctrl-lg);gap:var(--sp-2);padding:var(--sp-1) 0;text-decoration:none}
 .nv-home .nv-recent-list .ui-row__icon {flex:none;width:2rem;height:2rem}
 .nv-home .nv-recent-name {flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.nv-home .nv-recent-path {min-width:0;white-space:normal;overflow-wrap:anywhere}
 .nv-home :is(.nv-recent-list time,.nv-recent-list .ui-row>span:last-child,.nv-recent-status) {color:var(--ui-secondary);font-size:var(--fs-sm)}
 .nv-home .nv-recent-status {padding-block:var(--sp-2)}
 .nv-home .nv-recent-error {display:flex;align-items:center;justify-content:space-between;gap:var(--sp-2)}
