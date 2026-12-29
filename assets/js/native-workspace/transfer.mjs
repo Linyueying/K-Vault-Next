@@ -223,6 +223,10 @@ function transferSurface(inline){
     const batch=ref(null),dragging=ref(false);
     const queueTitle=ref(null),clearButton=ref(null),keepButton=ref(null),clearNotice=ref('');
     const downloadDisclosure=ref(null);
+    // Auto-expand for active observed transfers, but preserve the user's disclosure state at completion.
+    watch([downloadDisclosure,()=>!s.tasks.length&&s.observed.some(r=>['running','queued','paused','unknown','failed'].includes(r.status))],([el,open])=>{
+      if(el&&open)el.open=true;
+    },{flush:'post'});
     // Reveal the existing group only for the explicit download notice action.
     function revealDownloadQueue(){
       const epoch=ws.auth.epoch;
@@ -698,7 +702,7 @@ function transferContent(inline){
               </div>
             </li></ol>
             <button class="btn btn--sm" v-if="s.tasks.length>limit" type="button" @click="limit+=pageSize">显示更多</button>
-            <details v-if="isAdmin && s.observed.length" ref="downloadDisclosure" :open="!s.tasks.length && s.observed.some(r=>['running','queued','paused','unknown','failed'].includes(r.status)) || undefined" class="ntx-options ntx-group"><summary>下载与其他传输<small>{{s.observed.length}} 项</small></summary>
+            <details v-if="isAdmin && s.observed.length" ref="downloadDisclosure" class="ntx-options ntx-group"><summary>下载与其他传输<small>{{s.observed.length}} 项</small></summary>
               <ol class="ntx-list ntx-compact nf-file-rows" aria-label="下载与其他传输"><li v-for="{r,amount,progress,rate,eta} in observed" :key="r.id">
                 <span class="nf-icon" :data-family="family(r)" aria-hidden="true"><i :class="icon(r)"></i></span>
                 <div class="kv-transfer-card__body"><div class="ntx-line ntx-card__head"><strong class="kv-transfer-card__name" :title="r.name">{{r.name}}</strong><span class="kv-transfer-card__status" :class="'kv-transfer-card__status--'+tone(r.status)">{{phases[r.status]}}</span></div>
