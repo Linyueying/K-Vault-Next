@@ -1204,6 +1204,8 @@ export const FilesView = {
     // The type picker and its chip change one facet, not the submitted search.
     // A bare library returns to its directory; remaining global filters keep their scope.
     const setCategory=category=>change({category,scope:filesQuery({...route.value,category})?.cross?'all':'folder'});
+    const setStorage=storage=>change(storage?{storage}:{storage,scope:filesQuery({...route.value,storage})?.cross?'all':'folder'});
+    const setFavorite=favorite=>change(favorite?{favorite}:{favorite,scope:filesQuery({...route.value,favorite})?.cross?'all':'folder'});
     const pill=(key,label,clear)=>button([label,glyph('close')],e=>{
       // A keyboard-activated chip disappears on removal; keep focus on the stable filter entry.
       if(e.detail===0&&e.currentTarget===browser.document.activeElement)focusFilterTrigger();
@@ -1283,10 +1285,10 @@ export const FilesView = {
               h('div',{class:'nf-filter-field'},[h('strong','文件类型'),
                 choice('文件类型',{'':'全部类型',...fileCategories},category,setCategory,'nf-filter-choice')]),
               h('div',{class:'nf-filter-field'},[h('strong','存储节点'),
-                choice('存储节点',{'':'全部存储',...fileStorages},route.value.storage||'',id=>change({storage:id}),'nf-filter-choice')]),
+                choice('存储节点',{'':'全部存储',...fileStorages},route.value.storage||'',setStorage,'nf-filter-choice')]),
               h('div',{class:'nf-filter-field'},[h('strong','范围'),
                 h('label',{class:'nf-favorite-switch'},[glyph('bookmark'),h('span','仅看收藏'),h('span',{class:'switch'},[
-                h('input',{type:'checkbox',role:'switch','aria-label':'仅看收藏',checked:route.value.favorite,onChange:e=>change({favorite:e.currentTarget.checked})}),
+                h('input',{type:'checkbox',role:'switch','aria-label':'仅看收藏',checked:route.value.favorite,onChange:e=>setFavorite(e.currentTarget.checked)}),
                 h('span',{class:'switch__track'}),h('span',{class:'switch__thumb'})
               ])])])
             ])
@@ -1295,8 +1297,8 @@ export const FilesView = {
             h('div',{class:'collapse__inner'},[h(TransitionGroup,{tag:'div',name:'pop',class:'nf-active-filters'},()=>[
               h('span',{key:'label'},'仅显示符合条件的文件'),
               category&&pill('category',fileCategories[category],()=>setCategory('')),
-              route.value.storage&&pill('storage',fileStorages[route.value.storage],()=>change({storage:''})),
-              route.value.favorite&&pill('favorite','仅收藏',()=>change({favorite:false})),
+              route.value.storage&&pill('storage',fileStorages[route.value.storage],()=>setStorage('')),
+              route.value.favorite&&pill('favorite','仅收藏',()=>setFavorite(false)),
               // For an all-library query, clearing every filter also restores folder scope.
               (filterCount>1||(!category&&route.value.scope==='all'))&&button('清除筛选',e=>{
                 if(e.detail===0&&e.currentTarget===browser.document.activeElement)focusFilterTrigger();
