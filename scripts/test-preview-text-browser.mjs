@@ -932,7 +932,9 @@ test('Show keeps cover, filters, pagination and preview in sync across display s
   t.after(() => browser.close());
   const { server, origin } = await serveFixtures();
   t.after(() => { server.closeAllConnections(); return new Promise(resolve => server.close(resolve)); });
-  const item = (id, tag) => ({ id, tag, title: '作品' + id, kind: 'image', src: '/file/healthy.png?' + id });
+  const item = (id, tag) => ({ id, tag, title: '作品' + id, kind: 'image', src: '/file/healthy.png?' + id,
+    caption: [3, 4].includes(id) ? ('作品'+id+' 的长篇普通说明，包含场景与摄影记录。 ').repeat(80) : '' });
+  const captionStates = [];
   for (const [style, width] of [['journal', 1280], ['gallery', 390], ['filmstrip', 320]]) {
     const page = await browser.newPage({ viewport: { width, height: 800 }, reducedMotion: 'reduce' });
     t.after(() => page.close());
@@ -967,8 +969,20 @@ test('Show keeps cover, filters, pagination and preview in sync across display s
     await cover.click();
     assert.equal(await page.locator('#lightbox-title').textContent(), '作品3');
     assert.equal(await page.locator('#lightbox-download').isVisible(), style === 'gallery');
+    const description = page.locator('#show-lightbox .lightbox__text');
+    const scrolled = await description.evaluate(el => {
+      const max = el.scrollHeight - el.clientHeight;
+      el.scrollTop = max;
+      return { max, top: el.scrollTop };
+    });
+    assert.ok(scrolled.max > 0 && scrolled.top > 0, 'the first long caption must actually be scrolled');
     await page.keyboard.press('ArrowRight');
     assert.equal(await page.locator('#lightbox-title').textContent(), '作品4');
+    const switched = await description.evaluate(el => ({
+      max: el.scrollHeight - el.clientHeight,
+      top: el.scrollTop,
+      first: el.querySelector('p').textContent.slice(0,3),
+    }));
     await page.keyboard.press('Escape');
     await page.locator('#show-lightbox').waitFor({ state: 'hidden' });
     assert.equal(await cover.evaluate(el => el === document.activeElement), true);
@@ -980,5 +994,9 @@ test('Show keeps cover, filters, pagination and preview in sync across display s
     assert.equal(await page.locator('#lightbox-title').textContent(), '作品2');
     await page.getByRole('button', { name: '关闭放大预览' }).click();
     assert.equal(await first.evaluate(el => el === document.activeElement), true);
+    console.log('Show caption switching:',style,width,JSON.stringify({scrolled,switched}));
+    assert.ok(switched.max > 0 && switched.first === '作品4');
+    captionStates.push(switched.top);
   }
+  assert.deepEqual(captionStates,[0,0,0],'a new work starts its own caption at the top');
 });
