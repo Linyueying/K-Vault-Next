@@ -347,8 +347,10 @@ test('browser: native entry paints before auth and never requests code on sectio
 test('browser: mobile Home reads recent uploads across folders and links to their files without leaking to guests',
   {skip:!enabled,timeout:30_000},async()=>{
   const browser=await createBrowser();
-  const row=(name,label,path,offset)=>({name,metadata:{fileName:label,TimeStamp:1700000000000+offset,folderPath:path}});
-  const rows=[row('field.jpg','野外照片.jpg','相册',3),row('budget.pdf','预算表.pdf','',2),row('song.mp3','歌曲.mp3','音乐',1)];
+  const now=new Date(),year=now.getFullYear();
+  const ts=y=>new Date(y,now.getMonth(),Math.min(now.getDate(),28)).getTime();
+  const row=(name,label,path,TimeStamp)=>({name,metadata:{fileName:label,TimeStamp,folderPath:path}});
+  const rows=[row('field.jpg','野外照片.jpg','相册',ts(year)),row('budget.pdf','预算表.pdf','',ts(year-1)),row('song.mp3','歌曲.mp3','音乐',ts(year-2))];
   const f=await pageFixture(browser,{width:320,theme:'light',hasTouch:true});
   try {
     let recentReads=0;
@@ -372,6 +374,10 @@ test('browser: mobile Home reads recent uploads across folders and links to thei
     assert.deepEqual(await recent.locator('.nv-recent-name').allTextContents(),rows.map(x=>x.metadata.fileName));
     assert.match(await recent.getByRole('link',{name:/野外照片/}).getAttribute('href'),/locate=field\.jpg/);
     assert.equal(await recent.locator('time').count(),3);
+    const dates=await recent.locator('time').allTextContents();
+    assert.ok(!dates[0].includes(String(year)));
+    assert.ok(dates[1].includes(String(year-1)));
+    assert.ok(dates[2].includes(String(year-2)));
     assert.ok(await recent.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
     assert.equal(recentReads,2);
     await recent.getByRole('link',{name:/野外照片/}).click();
