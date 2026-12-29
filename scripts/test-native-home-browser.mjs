@@ -314,6 +314,61 @@ test('browser: compact Files uses one four-action toolbar and keeps every displa
   }finally{await browser.close();}
 });
 
+test('browser: recycle list keeps ordinary directory and file size metadata visible',
+  {skip:!enabled,timeout:40_000},async()=>{
+  const browser=await createBrowser();
+  const longPath='学习资料/高三复习/圆锥曲线与数列专题/普通课堂笔记整理/StudyFlowPersonalRevisionArchive';
+  const entries=[
+    {kind:'file',id:'notes.txt',name:'数学课程复习笔记_日本語_한국어资料.txt',folderPath:longPath,size:2048,trashedAt:1700000000000,storage:'r2'},
+    {kind:'file',id:'draft.txt',name:'空白草稿.txt',folderPath:'',size:0,trashedAt:1700000000001,storage:'r2'},
+    {kind:'folder',id:'folder:课程资料',name:'课程资料',folderPath:'学习资料/历史归档',trashedAt:1700000000002}
+  ];
+  try {
+    for(const width of [320,390,1440]){
+      const {page,ctx,errors}=await pageFixture(browser,{width,hasTouch:width<960});
+      try {
+        page.setDefaultTimeout(6000);
+        let data=entries,reads=0;
+        await page.route('**/api/manage/trash?*',r=>{
+          assert.equal(r.request().method(),'GET');reads++;
+          return r.fulfill({json:{success:true,entries:data,next:null}});
+        });
+        await page.goto(origin+'/?view=files&tool=trash');
+        const panel=page.locator('.nf-bin-panel'),rows=panel.locator('.nf-bin-row');
+        await rows.first().waitFor();assert.equal(await rows.count(),3);
+        const facts=await rows.evaluateAll(els=>els.map(row=>{
+          const card=row.getBoundingClientRect(),identity=row.querySelector('.nf-identity');
+          const strong=identity.querySelector('strong'),meta=identity.querySelector('small[title]');
+          const range=document.createRange(),bounds=meta.getBoundingClientRect(),nameBounds=strong.getBoundingClientRect();
+          const inside=(r,b)=>r.left>=b.left-1&&r.right<=b.right+1&&r.top>=b.top-1&&r.bottom<=b.bottom+1;
+          range.selectNodeContents(strong);const nameFull=[...range.getClientRects()].every(r=>inside(r,nameBounds));
+          range.selectNodeContents(meta);const pieces=[...range.getClientRects()];
+          const full=pieces.every(r=>inside(r,bounds)),lines=new Set(pieces.map(r=>Math.round(r.top))).size;
+          const sep=meta.textContent.lastIndexOf(' · ');
+          if(sep>=0){range.setStart(meta.firstChild,sep+3);range.setEnd(meta.firstChild,meta.textContent.length);}
+          const sizeFull=sep<0||[...range.getClientRects()].every(r=>inside(r,bounds));
+          const controls=[...row.querySelectorAll('.nf3-actions button')].map(el=>{
+            const r=el.getBoundingClientRect();
+            return {width:r.width,height:r.height,within:inside(r,card)&&r.left>=identity.getBoundingClientRect().right-1};
+          });
+          return {name:strong.textContent,meta:meta.textContent,nameFull,full,sizeFull,lines,controls};
+        }));
+        assert.deepEqual(facts.map(r=>r.name),entries.map(r=>r.name));
+        assert.deepEqual(facts.map(r=>r.meta),[longPath+' · 2 KB','根目录 · 0 B','学习资料/历史归档']);
+        for(const [i,r] of facts.entries()){
+          assert.ok(r.nameFull&&r.full&&r.sizeFull,JSON.stringify(r));
+          assert.ok(r.controls.length===2&&r.controls.every(b=>b.within&&b.width>=44&&b.height>=44),JSON.stringify(r));
+          if(width===1440||i>0)assert.equal(r.lines,1);
+        }
+        assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+1),false);
+        data=[];await page.reload();
+        await panel.getByText('没有可显示的记录。',{exact:true}).waitFor();assert.equal(await rows.count(),0);
+        assert.equal(reads,2);assert.deepEqual(errors,[]);
+      } finally {await ctx.close();}
+    }
+  } finally {await browser.close();}
+});
+
 test('browser: share directory chooser reveals the new folders in forward keyboard order',
   {skip:!enabled,timeout:35_000},async()=>{
   const browser=await createBrowser(),name=i=>'普通学习目录 '+String(i).padStart(2,'0');

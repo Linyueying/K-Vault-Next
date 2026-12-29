@@ -526,7 +526,7 @@ html[data-perf=low] .nf-selection-bar {animation:none}
 .nf-bin-panel .nf3-rows>.nf-bin-row{position:relative;display:grid;align-items:center;grid-template-columns:34px minmax(0,1fr) auto;min-height:64px;gap:var(--sp-3);padding:var(--sp-2) var(--sp-3);border:0}
 .nf-bin-row+.nf-bin-row::before{content:'';position:absolute;inset:0 var(--sp-4) auto 3.5rem;height:1px;background:var(--nv-hairline);pointer-events:none}
 .nf-bin-row .nf3-actions{gap:var(--sp-1)}
-.nf-bin-row .nf-identity :is(strong,.nf-bin-pending){white-space:normal;overflow-wrap:anywhere}
+.nf-bin-row .nf-identity :is(strong,small[title],.nf-bin-pending){white-space:normal;overflow-wrap:anywhere}
 .nf-bin-row .nf-identity .nf-bin-pending{color:var(--c-danger-strong);font-weight:560}
 .nf-bin-panel .nf3-confirm{margin-top:var(--sp-3);padding:var(--sp-4);gap:var(--sp-2);background:var(--nv-panel);border:1px solid var(--nv-hairline);border-radius:var(--r-lg);overflow-wrap:anywhere}
 .nf-bin-panel .nf3-confirm h4,.nf-bin-panel .nf3-confirm .nf-note{margin:0;padding:0}
