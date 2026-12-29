@@ -3796,6 +3796,40 @@ test('browser: lightweight batch bar replaces only the mobile dock and preserves
   }finally{await browser.close();}
 });
 
+test('browser: clearing ordinary selection dismisses only its stale selection-limit notice',
+  {skip:!enabled,timeout:30_000},async()=>{
+  const browser=await createBrowser(),f=await pageFixture(browser,{width:390,theme:'light',hasTouch:true});
+  const {page,ctx,errors}=f;
+  const writes=[];page.on('request',r=>{if(['POST','DELETE','PUT','PATCH'].includes(r.method()))writes.push(r.url());});
+  try {
+    await page.addInitScript(()=>localStorage.setItem('adminViewMode','list'));
+    await page.route('**/api/manage/folders*',r=>r.fulfill({json:{folders:Array.from({length:101},(_,i)=>({path:'目录'+String(i).padStart(3,'0'),fileCount:0}))}}));
+    await page.goto(origin+'/?view=files');
+    const shell=page.locator('.nf-browser');
+    const rows=shell.locator('.nf-content:not([inert]) .nf-entry.nf-dir > .nf-main');
+    await rows.nth(39).waitFor();
+    const moreRows=shell.getByRole('button',{name:'显示更多条目',exact:true});
+    await moreRows.click();await rows.nth(79).waitFor();
+    await moreRows.click();await rows.nth(100).waitFor();
+    assert.equal(await rows.count(),101);
+    await startFileSelection(page);
+    const bar=shell.getByRole('group',{name:'批量操作',exact:true});await bar.waitFor();
+    // Real DOM button events, not model mutation; no pointer long-press is armed.
+    await rows.evaluateAll(els=>els.slice(0,100).forEach(el=>el.click()));
+    await shell.getByText('已选 100 项',{exact:true}).waitFor();
+    assert.equal(await shell.locator('.nf-entry.is-selected').count(),100);
+    await rows.nth(100).click();
+    const notice=shell.getByText('最多选择 100 个条目。',{exact:true});await notice.waitFor();
+    assert.equal(await shell.locator('.nf-entry.is-selected').count(),100);
+    await bar.getByRole('button',{name:'更多批量操作'}).click();
+    await page.getByRole('dialog',{name:'更多批量操作'}).getByRole('button',{name:'清空选择',exact:true}).click();
+    await shell.getByText('选择文件或文件夹',{exact:true}).waitFor();
+    assert.equal(await shell.locator('.nf-entry.is-selected').count(),0);
+    assert.equal(await notice.count(),0,'a cleared selection must not retain the old selection-cap notice');
+    assert.deepEqual(writes,[]);assert.deepEqual(errors,[]);
+  }finally{await ctx.close();await browser.close();}
+});
+
 test('browser: batch recycle exits before HTTP, preserves focus, rolls back only unconfirmed rows and respects motion preferences',
   {skip:!enabled,timeout:45_000},async()=>{
   const browser=await createBrowser();
