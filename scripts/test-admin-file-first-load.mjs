@@ -1092,17 +1092,30 @@ test('browser: revealing ordinary Files rows reuses unchanged size and date labe
   assert.equal(await rows.count(),40);
   await page.evaluate(()=>window.Vue.nextTick());
   const signature=()=>rows.evaluateAll(els=>els.map(el=>({name:el.dataset.qlKey,size:el.querySelector('.nf-col--size').textContent,time:el.querySelector('.nf-col--time').textContent})));
+  const glyphSignature=()=>rows.evaluateAll(els=>els.map(el=>({
+    family:el.querySelector('.nf-icon').dataset.family,
+    iconClass:el.querySelector('.nf-icon > i').className,
+  })));
+  let priorGlyph=await glyphSignature();
+  assert.ok(priorGlyph.every(g=>g.family==='text'&&g.iconClass.split(/\s+/).includes('kv-file-icon--text')));
   const first=await signature(),beforeReads=reads.slice(),address=page.url(),writes=[];
   assert.deepEqual(first.map(r=>r.name),keys.slice().reverse().slice(0,40).map(r=>r.name));
   page.on('request',r=>{if(!['GET','HEAD'].includes(r.method()))writes.push(r.method()+' '+new URL(r.url()).pathname);});
   // Count only ordinary fixture data; preserve the built-in bound formatter.
   await page.evaluate(({baseSize,baseTime})=>{
-    const counts={size:0,time:0};
+    const counts={size:0,time:0,family:0,icon:0};
     const originalSize=window.KVault.formatBytes;
     window.KVault.formatBytes=function(...args){
       if(typeof args[0]==='number'&&args[0]>=baseSize&&args[0]<baseSize+81)counts.size++;
       return originalSize.apply(this,args);
     };
+    for(const [method,key] of [['fileIconFamily','family'],['fileIconClass','icon']]){
+      const original=window.KVault[method];
+      window.KVault[method]=function(...args){
+        if(String(args[0]).startsWith('ordinary-'))counts[key]++;
+        return original.apply(this,args);
+      };
+    }
     const proto=Intl.DateTimeFormat.prototype,descriptor=Object.getOwnPropertyDescriptor(proto,'format'),wrapped=new WeakMap();
     Object.defineProperty(proto,'format',{...descriptor,get:function(){
       const original=descriptor.get.call(this);
@@ -1117,14 +1130,19 @@ test('browser: revealing ordinary Files rows reuses unchanged size and date labe
   },{baseSize,baseTime});
   const metrics=()=>page.evaluate(()=>({...window.fileLabelCounts}));
   const delta=(a,b)=>({size:b.size-a.size,time:b.time-a.time});
-  const steps=[];let prior=first;
+  const steps=[],glyphSteps=[];let prior=first;
   for(const count of [80,81]){
     const before=await metrics();
     await more.click();await rows.nth(count-1).waitFor();await page.evaluate(()=>window.Vue.nextTick());
     const after=await metrics(),current=await signature();steps.push(delta(before,after));
+    glyphSteps.push({family:after.family-before.family,icon:after.icon-before.icon});
     assert.equal(current.length,count);assert.deepEqual(current.slice(0,prior.length),prior,'existing ordinary labels remain identical');
     assert.deepEqual(current.map(r=>r.name),keys.slice().reverse().slice(0,count).map(r=>r.name));
     assert.deepEqual(reads,beforeReads,'paging already loaded rows must not read the API again');assert.equal(page.url(),address);
+    const nextGlyph=await glyphSignature();
+    assert.deepEqual(nextGlyph.slice(0,priorGlyph.length),priorGlyph,'existing glyphs stay the same on local paging');
+    assert.ok(nextGlyph.every(g=>g.family==='text'&&g.iconClass.split(/\s+/).includes('kv-file-icon--text')));
+    priorGlyph=nextGlyph;
     prior=current;
   }
   await more.waitFor({state:'detached'});
@@ -1135,7 +1153,7 @@ test('browser: revealing ordinary Files rows reuses unchanged size and date labe
   },keys.slice().reverse());
   assert.deepEqual(prior,expected);
   // Ordinary refresh of the same ID with new metadata must not reuse old labels.
-  const newest=keys.at(-1),updated={...newest,metadata:{...newest.metadata,fileSize:1234567,TimeStamp:baseTime+86400000}};
+  const newest=keys.at(-1),updated={...newest,metadata:{...newest.metadata,fileSize:1234567,TimeStamp:baseTime+86400000,fileName:'ordinary-renamed.pdf',mimeType:'application/pdf'}};
   keys[keys.length-1]=updated;
   const updatedLabel=await page.evaluate(r=>({name:r.name,size:window.KVault.formatBytes(r.metadata.fileSize),time:new Intl.DateTimeFormat('zh-CN',{year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false}).format(r.metadata.TimeStamp).replaceAll('/','-')}),updated);
   assert.notEqual(updatedLabel.size,first[0].size);assert.notEqual(updatedLabel.time,first[0].time);
@@ -1145,10 +1163,14 @@ test('browser: revealing ordinary Files rows reuses unchanged size and date labe
     return row?.querySelector('.nf-col--size')?.textContent===label.size&&row?.querySelector('.nf-col--time')?.textContent===label.time;
   },updatedLabel);
   await shell.locator('.nf-sheet[aria-busy=false]').waitFor();
+  const updatedGlyph=await rows.first().locator('.nf-icon').evaluate(el=>({family:el.dataset.family,iconClass:el.querySelector('i').className}));
+  assert.equal(updatedGlyph.family,'pdf');
+  assert.ok(updatedGlyph.iconClass.split(/\s+/).includes('kv-file-icon--pdf'),'same-ID replacement must display its new ordinary file type');
   assert.ok(reads.length>beforeReads.length,'the explicitly requested ordinary refresh really read replacement metadata');
   assert.deepEqual(writes,[]);assert.deepEqual(errors,[]);
-  console.log('ordinary Files label formatting:',JSON.stringify({visible:[40,80,81],steps}));
+  console.log('ordinary Files label formatting:',JSON.stringify({visible:[40,80,81],steps,glyphSteps}));
   assert.deepEqual(steps,[{size:40,time:40},{size:1,time:1}],'only newly visible ordinary file labels need formatting during local paging');
+  assert.deepEqual(glyphSteps,[{family:40,icon:40},{family:1,icon:1}],'only newly revealed ordinary rows require glyph formatting');
 });
 
 test('browser: removing the final ordinary all-library facet restores folder search', {
