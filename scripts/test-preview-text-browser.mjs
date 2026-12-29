@@ -747,6 +747,12 @@ test('standalone preview renders text using the real entry', {
       await page.locator('table.table-preview').waitFor();
       assert.equal(await page.locator('table tr').count(), 260);
       assert.equal(await page.locator('thead th').count(), 40);
+      const summary=await page.locator('.data-chip').evaluateAll(els=>Object.fromEntries(els.map(el=>[
+        el.querySelector('strong').textContent,el.querySelector('span').textContent,
+      ])));
+      console.log('ordinary wide CSV summary:',device,JSON.stringify(summary));
+      assert.deepEqual([summary['总行数'],summary['预览行']],['263','260']);
+      assert.equal(summary['列数'],'41','the metadata reports observed columns, not the capped render width');
     });
 
     await t.test('focus on the password gate, retry, authorized download and expired state', async () => {
