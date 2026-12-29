@@ -931,16 +931,16 @@ export const FilesView = {
     const glyphCache=new WeakMap();
     const icon = (row,folder=false,thumbnail=false) => {
       const name=folder?'':displayName(row), mime=folder?'':row.metadata.mimeType;
-      let glyph=glyphCache.get(row);
-      if(!glyph||glyph.name!==name||glyph.mime!==mime||glyph.folder!==folder){
-        glyph={name,mime,folder,family:kv?.fileIconFamily?.(name,mime,folder)||'file',
+      let glyphEntry=glyphCache.get(row);
+      if(!glyphEntry||glyphEntry.name!==name||glyphEntry.mime!==mime||glyphEntry.folder!==folder){
+        glyphEntry={name,mime,folder,family:kv?.fileIconFamily?.(name,mime,folder)||'file',
           className:kv?.fileIconClass?.(name,mime,folder)||'kv-file-icon'};
-        glyphCache.set(row,glyph);
+        glyphCache.set(row,glyphEntry);
       }
-      const family=glyph.family;
+      const family=glyphEntry.family;
       const guarded=!folder&&(row.metadata.sharePasswordHash||row.metadata.shareExpiresAt||row.metadata.shareMaxDownloads);
       return h('span',{class:'nf-icon','data-family':family,'aria-hidden':'true'},[
-        h('i',{class:glyph.className}),
+        h('i',{class:glyphEntry.className}),
         thumbnail&&kv?.thumbUrl&&!guarded&&family==='image'&&!/\.svgz?$/i.test(name)&&h('img',{
           src:kv.thumbUrl(fileHref(row))+'?thumbOnly=1',alt:'',loading:'lazy',decoding:'async',draggable:false,
           onVnodeMounted:({el})=>{if(el.complete&&el.naturalWidth){el.dataset.instant='';el.dataset.ready='';}},

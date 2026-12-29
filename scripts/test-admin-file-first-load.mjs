@@ -1065,7 +1065,7 @@ test('browser: revealing ordinary Files rows reuses unchanged size and date labe
   const origin='https://ordinary-file-label-fixture.invalid',html=readFileSync(new URL('../index.html',import.meta.url));
   const mime={html:'text/html',js:'application/javascript',mjs:'application/javascript',css:'text/css',woff2:'font/woff2',svg:'image/svg+xml'};
   const baseSize=10000,baseTime=1700000000000;
-  const keys=Array.from({length:81},(_,i)=>({name:'ordinary-'+i+'.txt',metadata:{fileName:'ordinary-'+i+'.txt',folderPath:'',storageType:'r2',mimeType:'text/plain',fileSize:baseSize+i,TimeStamp:baseTime+i}}));
+  const keys=Array.from({length:81},(_,i)=>({name:'ordinary-'+i+'.txt',metadata:{fileName:'ordinary-'+i+'.txt',folderPath:'',storageType:'r2',mimeType:'text/plain',fileSize:baseSize+i,TimeStamp:baseTime+i,liked:i===80}}));
   const reads=[],errors=[];
   page.on('pageerror',e=>errors.push(e.message));
   await page.addInitScript(()=>{localStorage.setItem('adminViewMode','list');localStorage.setItem('sort','dateDesc');});
@@ -1095,9 +1095,11 @@ test('browser: revealing ordinary Files rows reuses unchanged size and date labe
   const glyphSignature=()=>rows.evaluateAll(els=>els.map(el=>({
     family:el.querySelector('.nf-icon').dataset.family,
     iconClass:el.querySelector('.nf-icon > i').className,
+    favorite:Boolean(el.querySelector('.nf-favorite-mark svg.nf-glyph')),
   })));
   let priorGlyph=await glyphSignature();
   assert.ok(priorGlyph.every(g=>g.family==='text'&&g.iconClass.split(/\s+/).includes('kv-file-icon--text')));
+  assert.equal(priorGlyph[0].favorite,true);assert.equal(priorGlyph.filter(g=>g.favorite).length,1);
   const first=await signature(),beforeReads=reads.slice(),address=page.url(),writes=[];
   assert.deepEqual(first.map(r=>r.name),keys.slice().reverse().slice(0,40).map(r=>r.name));
   page.on('request',r=>{if(!['GET','HEAD'].includes(r.method()))writes.push(r.method()+' '+new URL(r.url()).pathname);});
@@ -1142,6 +1144,7 @@ test('browser: revealing ordinary Files rows reuses unchanged size and date labe
     const nextGlyph=await glyphSignature();
     assert.deepEqual(nextGlyph.slice(0,priorGlyph.length),priorGlyph,'existing glyphs stay the same on local paging');
     assert.ok(nextGlyph.every(g=>g.family==='text'&&g.iconClass.split(/\s+/).includes('kv-file-icon--text')));
+    assert.equal(nextGlyph.filter(g=>g.favorite).length,1);
     priorGlyph=nextGlyph;
     prior=current;
   }
@@ -1163,9 +1166,10 @@ test('browser: revealing ordinary Files rows reuses unchanged size and date labe
     return row?.querySelector('.nf-col--size')?.textContent===label.size&&row?.querySelector('.nf-col--time')?.textContent===label.time;
   },updatedLabel);
   await shell.locator('.nf-sheet[aria-busy=false]').waitFor();
-  const updatedGlyph=await rows.first().locator('.nf-icon').evaluate(el=>({family:el.dataset.family,iconClass:el.querySelector('i').className}));
+  const updatedGlyph=await rows.first().locator('.nf-icon').evaluate(el=>({family:el.dataset.family,iconClass:el.querySelector('i').className,favorite:Boolean(el.querySelector('.nf-favorite-mark svg.nf-glyph'))}));
   assert.equal(updatedGlyph.family,'pdf');
   assert.ok(updatedGlyph.iconClass.split(/\s+/).includes('kv-file-icon--pdf'),'same-ID replacement must display its new ordinary file type');
+  assert.equal(updatedGlyph.favorite,true,'same-ID refresh keeps the existing favorite bookmark glyph');
   assert.ok(reads.length>beforeReads.length,'the explicitly requested ordinary refresh really read replacement metadata');
   assert.deepEqual(writes,[]);assert.deepEqual(errors,[]);
   console.log('ordinary Files label formatting:',JSON.stringify({visible:[40,80,81],steps,glyphSteps}));
