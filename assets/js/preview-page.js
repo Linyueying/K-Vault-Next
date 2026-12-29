@@ -71,6 +71,7 @@
         skipOfficeOnline: false,
         textLimit: KVaultPreviewRead.INITIAL_BYTES,
         textTruncated: false,
+        textWrap: true,
         fileName: "",
         fileSize: Number(params.get("size") || 0),
         contentType: "",
@@ -933,6 +934,7 @@
         clearViewer();
         const view = KVaultPreviewText.createPlainView(text);
         view.tabIndex = 0;
+        view.classList.toggle("ql-no-wrap", !state.textWrap);
         const toolbar = document.createElement("div");
         toolbar.className = "ql-text-bar";
         const label = document.createElement("span");
@@ -942,11 +944,12 @@
         const wrap = document.createElement("button");
         wrap.type = "button";
         wrap.className = "ql-button";
-        wrap.setAttribute("aria-pressed", "true");
+        wrap.setAttribute("aria-pressed", String(state.textWrap));
         wrap.textContent = "自动换行";
         wrap.onclick = () => {
           const off = view.classList.toggle("ql-no-wrap");
-          wrap.setAttribute("aria-pressed", String(!off));
+          state.textWrap = !off;
+          wrap.setAttribute("aria-pressed", String(state.textWrap));
         };
         const cues = KVaultPreviewText.createCueView(text, state.extension);
         toolbar.append(label, wrap);

@@ -621,9 +621,17 @@ test('standalone preview renders text using the real entry', {
     await t.test('explicit expansion respects both range budgets and drops partial table rows', async () => {
       await open('big.txt');
       assert.equal((await text('pre.text-view')).length, initial);
+      const wrap=page.getByRole('button',{name:'自动换行'});
+      assert.equal(await wrap.getAttribute('aria-pressed'),'true');
+      await wrap.click();
+      assert.equal(await wrap.getAttribute('aria-pressed'),'false');
+      assert.equal(await page.locator('pre.text-view').evaluate(el=>getComputedStyle(el).whiteSpace),'pre');
       await page.getByRole('button', { name: '多看一些' }).click();
       await page.getByRole('button', { name: '下载完整文件' }).waitFor();
       assert.equal((await text('pre.text-view')).length, expanded);
+      assert.equal(await wrap.getAttribute('aria-pressed'),'false','expanding the same file must keep the chosen wrapping mode');
+      assert.equal(await page.locator('pre.text-view').evaluate(el=>getComputedStyle(el).whiteSpace),'pre');
+      await wrap.click();assert.equal(await wrap.getAttribute('aria-pressed'),'true');
       assert.deepEqual(requests.filter(r => r.method === 'GET').map(r => r.range),
         ['bytes=0-' + (initial - 1), 'bytes=0-' + (expanded - 1)]);
       await open('long.csv');
