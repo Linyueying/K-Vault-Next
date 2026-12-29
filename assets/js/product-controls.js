@@ -82,6 +82,14 @@
       trigger.disabled = select.disabled || !select.options.length;
       trigger.setAttribute('aria-expanded', String(open()));
       if (trigger.disabled && open()) panel.hidePopover();
+      else if (open()) {
+        const radios=Array.from(panel.querySelectorAll('input'));
+        const options=Array.from(select.options);
+        // Only update the checkmarks of a panel still describing the same options.
+        if(radios.length===options.length&&radios.every((radio,i)=>
+          radio.parentElement?.querySelector(':scope > span')?.textContent===options[i].text&&radio.disabled===options[i].disabled))
+          radios.forEach((radio,i)=>{radio.checked=options[i].selected;});
+      }
     }
     function close(restoreFocus = false) {
       if (open()) panel.hidePopover();
