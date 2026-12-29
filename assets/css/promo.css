@@ -1244,9 +1244,9 @@
         color: #FFFFFF;
         font-size: 0.86rem;
         font-weight: 740;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
+        min-width: 0;
+        overflow-wrap: anywhere;
+        white-space: normal;
       }
       .hub-route__pill {
         position: relative;
