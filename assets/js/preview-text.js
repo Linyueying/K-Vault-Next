@@ -331,14 +331,14 @@
    */
   function createTableView(text, extension, { truncated, sizeLabel, createPage }) {
     const delimiter = extension === "tsv" ? "\t" : ",";
-    const { rowsRead, maxCols, previewRows } = parseDelimited(text, delimiter, truncated);
+    const { rowsRead, maxCols, maxColsRead, previewRows } = parseDelimited(text, delimiter, truncated);
 
     if (!rowsRead) return null;
     const title = `${extension.toUpperCase()} 表格预览`;
     const wrapper = createPage(title, "只渲染前 260 行和前 40 列，避免大文件阻塞浏览器。", [
       [truncated ? "已读取行数" : "总行数", String(rowsRead)],
       ["预览行", String(previewRows.length)],
-      ["列数", String(maxCols)],
+      ["列数", String(maxColsRead)],
       ["大小", sizeLabel]
     ]);
 
@@ -380,12 +380,12 @@
    * @param {string} text - 表格文本
    * @param {string} delimiter - 分隔符（',' 或 '\t'）
    * @param {boolean} truncated - 是否只读了文件开头
-   * @returns {{rowsRead:number,maxCols:number,previewRows:string[][]}}
+   * @returns {{rowsRead:number,maxCols:number,maxColsRead:number,previewRows:string[][]}}
    */
   function parseDelimited(text, delimiter, truncated) {
     const previewRows = [];
     let rowsRead = 0;
-    let maxCols = 0;
+    let maxColsRead = 0;
     let row = [];
     let cell = "";
     let quoted = false;
@@ -394,7 +394,7 @@
       row.push(cell);
       if (row.some(value => value !== "")) {
         rowsRead++;
-        maxCols = Math.min(40, Math.max(maxCols, row.length));
+        maxColsRead = Math.max(maxColsRead, row.length);
         if (previewRows.length < 260) {
           if (row.length > 40) row.length = 40;
           previewRows.push(row);
@@ -431,7 +431,7 @@
     }
 
     if (!truncated) finishRow();
-    return { rowsRead, maxCols, previewRows };
+    return { rowsRead, maxCols: Math.min(40, maxColsRead), maxColsRead, previewRows };
   }
 
   (/** @type {typeof globalThis & {KVaultPreviewText?: PreviewTextApi}} */ (global)).KVaultPreviewText = { createPlainView, createCueView, createMarkdownView, createJsonView, createTableView, tryFormatJson };
