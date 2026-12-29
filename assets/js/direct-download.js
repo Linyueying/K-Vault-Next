@@ -413,7 +413,7 @@
   if (autoTarget && phase === "idle" && !inApp && canSave) {
     const navigation = /** @type {PerformanceNavigationTiming|undefined} */ (window.performance?.getEntriesByType?.("navigation")?.[0]);
     const needsPicker = needsStorage && canChooseFile;
-    showStatus(needsPicker ? "请选择保存位置后下载。" : "未自动启动，请点击开始下载。");
+    showStatus(needsPicker ? "请选择保存位置后下载。" : "未自动启动，请点击" + startText + "。");
     if (panel.dataset.autoStart !== "true" || window.top !== window || window.location.hash ||
         document.visibilityState !== "visible" || ("prerendering" in document && document.prerendering) ||
         navigation?.type !== "navigate" || needsPicker) return;
