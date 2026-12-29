@@ -2710,6 +2710,58 @@ test('browser: device theme switches immediately and survives reload',
   } finally {await browser.close();}
 });
 
+test('browser: an open theme picker reflects another tab without moving focus',
+  {skip:!enabled,timeout:25_000},async()=>{
+  const browser=await createBrowser();
+  try {
+    const ctx=await browser.newContext({viewport:{width:390,height:844},colorScheme:'light',reducedMotion:'reduce'});
+    try {
+      const a=await pageFixture(browser,{context:ctx,seedTheme:false}),b=await pageFixture(browser,{context:ctx,seedTheme:false});
+      const address=origin+'/?view=settings&group=device';
+      await a.page.goto(address);await b.page.goto(address);
+      const trigger=page=>page.locator('.ns-choice').filter({has:page.locator('#ns-theme')}).locator('.kv-choice-trigger');
+      const at=trigger(a.page),bt=trigger(b.page);
+      await at.waitFor();await bt.waitFor();
+      assert.equal(await at.getAttribute('aria-label'),'外观主题：浅色');
+      assert.equal(await bt.getAttribute('aria-label'),'外观主题：浅色');
+      assert.equal(await b.page.evaluate(()=>typeof window.ThemeManager?.setTheme),'function');
+      await a.page.bringToFront();
+      const writes=[];
+      for(const {page} of [a,b])page.on('request',r=>{if(!['GET','HEAD'].includes(r.method()))writes.push(r.method()+' '+new URL(r.url()).pathname);});
+      // Observe unexpected writes only in A; B is the explicit preference producer.
+      await a.page.evaluate(()=>{
+        const facts={writes:0,changes:0};window.themePickerFacts=facts;
+        const original=Storage.prototype.setItem;
+        Storage.prototype.setItem=function(key,value){if(this===localStorage&&key==='theme')facts.writes++;return original.call(this,key,value);};
+        document.getElementById('ns-theme').addEventListener('change',()=>facts.changes++);
+      });
+      await at.press('ArrowDown');
+      const panel=a.page.locator('.kv-choice-panel[aria-label="外观主题"]');
+      await panel.waitFor();
+      const light=panel.getByRole('radio',{name:'浅色',exact:true}),dark=panel.getByRole('radio',{name:'深色',exact:true});
+      assert.equal(await panel.getAttribute('role'),'radiogroup');
+      assert.equal(await panel.evaluate(el=>el.matches(':popover-open')),true);
+      assert.equal(await light.isChecked(),true);assert.equal(await dark.isChecked(),false);
+      assert.ok(await light.evaluate(el=>el===document.activeElement),'keyboard opening actually focused the old selected radio');
+      // Normal local-only preference change from the second synthetic page; no tab switch.
+      assert.equal(await b.page.evaluate(()=>window.ThemeManager.setTheme('dark')),'dark');
+      await a.page.waitForFunction(()=>document.documentElement.dataset.theme==='dark'&&
+        document.querySelector('.ns-choice:has(#ns-theme) .kv-choice-trigger')?.getAttribute('aria-label')==='外观主题：深色');
+      assert.equal(await a.page.locator('#ns-theme').inputValue(),'dark');
+      assert.equal(await a.page.evaluate(()=>localStorage.getItem('theme')),'dark');
+      assert.equal(await panel.evaluate(el=>el.matches(':popover-open')),true,'normal cross-tab preference event must leave an open chooser in place');
+      const observed={light:await light.isChecked(),dark:await dark.isChecked(),focus:await light.evaluate(el=>el===document.activeElement)};
+      console.log('ordinary theme picker cross-tab state:',JSON.stringify(observed));
+      assert.equal(observed.focus,true,'the original focus remains, independent of the selected value');
+      assert.deepEqual(await a.page.evaluate(()=>window.themePickerFacts),{writes:0,changes:0});
+      assert.deepEqual(writes,[]);assert.deepEqual([...a.errors,...b.errors],[]);
+      assert.deepEqual(observed,{light:false,dark:true,focus:true},'the still-open radio group must show the actual current theme');
+      await a.page.keyboard.press('Escape');await panel.waitFor({state:'hidden'});
+      assert.ok(await at.evaluate(el=>el===document.activeElement));
+    }finally{await ctx.close();}
+  }finally{await browser.close();}
+});
+
 test('browser: local appearance switch reflects the saved value when device storage cannot write',
   {skip:!enabled,timeout:20_000},async t=>{
   const browser=await createBrowser();
