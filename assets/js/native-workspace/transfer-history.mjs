@@ -58,6 +58,19 @@ export const TransferHistory={
     const epoch=p.workspace.auth.epoch, active=()=>p.tx.historyActive(epoch),s=p.tx.state;
     const list=computed(()=>{const kw=query.value.trim().toLowerCase();return s.history.filter(r=>(!kw||[r.name,r.link].some(v=>String(v||'').toLowerCase().includes(kw)))&&(filter.value==='all'||kind(r,win.KVault)===filter.value)).sort((a,b)=>sort.value==='name'?a.name.localeCompare(b.name,'zh-CN'):sort.value==='size'?b.size-a.size:sort.value==='old'?a.uploadTime-b.uploadTime:b.uploadTime-a.uploadTime);});
     const historyList=ref(null), historyTitle=ref(null), keepButton=ref(null), searchInput=ref(null);
+    /** @param {MouseEvent} event */
+    function revealMore(event){
+      const offset=count.value,snapshot=list.value,trigger=event.currentTarget;
+      count.value+=60;
+      if(event.detail!==0)return;
+      void nextTick(()=>{
+        if(!active()||s.tab!=='history'||count.value!==offset+60||list.value!==snapshot||
+          !historyList.value?.isConnected||
+          (document.activeElement!==trigger&&document.activeElement!==document.body))return;
+        const target=historyList.value.children[offset]?.querySelector('input[type=checkbox]');
+        if(target instanceof HTMLInputElement)target.focus();
+      });
+    }
     /** @type {HTMLButtonElement|null} */let reviewOrigin=null;
     watch([query,filter,sort,()=>s.history.length],()=>{
       if(active())win.KVault?.animateListUpdate?.(historyList.value,win.Vue.nextTick);
@@ -124,7 +137,7 @@ export const TransferHistory={
     const visibleRows=computed(()=>list.value.slice(0,count.value).map(r=>({
       r,iconFamily:family(r),iconClass:icon(r),displayDate:formatDate(r.uploadTime)
     })));
-    return {s,family,icon,providerLabel,formatDate,filterOptions,sortOptions,formatOptions,optionsSummary,filtered,historyList,historyTitle,keepButton,searchInput,query,filter,sort,format,count,selected,checked,list,visibleRows,confirm,review,closeReview,remove,all,toggle,clearQuery,resetFilter,save,copy,scanLinks,stop,checking,progress};
+    return {s,family,icon,providerLabel,formatDate,filterOptions,sortOptions,formatOptions,optionsSummary,filtered,historyList,historyTitle,keepButton,searchInput,query,filter,sort,format,count,selected,checked,list,visibleRows,revealMore,confirm,review,closeReview,remove,all,toggle,clearQuery,resetFilter,save,copy,scanLinks,stop,checking,progress};
   },
   template:`<section class="ntx-history" aria-labelledby="ntx-history-title">
     <header class="ntx-history-head">
@@ -245,7 +258,7 @@ export const TransferHistory={
         </li>
       </ol>
       <div v-if="list.length>count" class="ntx-history-more">
-        <button class="ntx-tool-btn ntx-tool-btn--accent" type="button" @click="count+=60">显示更多</button>
+        <button class="ntx-tool-btn ntx-tool-btn--accent" type="button" @click="revealMore">显示更多</button>
       </div>
       <details class="ntx-options ntx-group ntx-history-maint">
         <summary><span><svg class="ntx-glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 5 6v6c0 4.5 3 7.8 7 9 4-1.2 7-4.5 7-9V6l-7-3z"/><path d="m9.5 12.2 1.8 1.8 3.5-3.8"/></svg> <span>维护本机记录</span></span></summary>
