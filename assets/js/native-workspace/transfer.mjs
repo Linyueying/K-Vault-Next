@@ -680,7 +680,7 @@ function transferContent(inline){
               <div class="ntx-line ntx-card__head"><strong class="kv-transfer-card__name" :id="nameId" :title="card.name">{{card.name}}</strong><span class="kv-transfer-card__status" :class="'kv-transfer-card__status--'+tone(r.status)">{{badge}}</span></div>
               <p class="kv-transfer-card__meta ntx-card__meta">{{meta}}</p>
               <progress v-if="['running','done'].includes(r.status) || r.status==='paused' && card.percent!==null" class="kv-transfer-progress" :class="{'is-done':r.status==='done'}" max="100" :value="card.percent ?? undefined" :aria-label="card.name+'传输进度'"></progress>
-              <div class="ntx-card__foot">
+              <div class="ntx-card__foot" :class="{'ntx-card__foot--review':r.status==='unknown'}">
                 <details v-if="r.status==='failed' && foot" class="ntx-options ntx-card__failure">
                   <summary :aria-label="'失败原因：'+card.name">
                     <span class="kv-transfer-card__detail">{{foot}}</span><span class="ntx-card__failure-label">失败原因</span>

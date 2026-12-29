@@ -147,6 +147,10 @@ export const HomeView = {
     const canOpenAir=computed(()=>props.airdrop?.canOpen.value===true);
     const categoryRoute=(key,favorite=false)=>({path:'',q:'',category:key,scope:'all',storage:'',favorite,tool:''});
     const recentContent=ref(/** @type {HTMLElement|null} */(null));
+    const recentEye=ref(/** @type {HTMLElement|null} */(null));
+    watch(()=>props.summary.recentHidden.value,hidden=>{
+      if(hidden&&recentContent.value?.contains(win.document.activeElement))recentEye.value?.focus({preventScroll:true});
+    },{flush:'sync'});
     /** @param {MouseEvent} event */
     function retryRecent(event) {
       // Keep keyboard focus before the retry button is replaced by loading/status content.
@@ -161,7 +165,7 @@ export const HomeView = {
     }
     watch(()=>[w.auth.checking,w.auth.covered,w.route.section],()=>{dragged.value=false;});
     return {w,admin,completed,canUpload,canReceive,canOpenAir,loadingAir,categories,categoryRoute,drag,dragged,
-      ...props.summary,recentRoute,recentContent,retryRecent,receive:()=>props.airdrop?.open(true)};
+      ...props.summary,recentRoute,recentContent,recentEye,retryRecent,receive:()=>props.airdrop?.open(true)};
   },
   template:`
     <article class="nv-home" aria-labelledby="nv-home-title">
@@ -197,7 +201,7 @@ export const HomeView = {
 
         <section v-if="recentAllowed" class="ui-group nv-home-card nv-home-recent" aria-labelledby="nv-recent-heading" data-smoothed-surface>
           <div class="nv-home-section-title"><div class="nv-recent-heading"><h2 id="nv-recent-heading">最近文件</h2>
-            <button type="button" class="nv-recent-toggle" :aria-expanded="!recentHidden" aria-controls="nv-recent-content"
+            <button type="button" class="nv-recent-toggle" ref="recentEye" :aria-expanded="!recentHidden" aria-controls="nv-recent-content"
               :aria-label="recentHidden?'显示最近文件':'隐藏最近文件'" :title="recentHidden?'显示最近文件':'隐藏最近文件'" @click="toggleRecent">
               <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M2 12s3.6-6 10-6 10 6 10 6-3.6 6-10 6S2 12 2 12Z"/><circle cx="12" cy="12" r="2.6"/>
                 <path v-if="recentHidden" d="m4 3 16 18"/></svg>

@@ -114,6 +114,9 @@ html[data-perf=low] .ntx :is(.kv-transfer-drop,.kv-segment__item,.ui-switch span
 /* Live transfer figures must remain readable beside the existing controls. */
 @media (max-width:540px) {
   .ntx .ntx-card__foot>.ntx-card__detail--live { white-space:normal; overflow-wrap:anywhere; text-overflow:clip }
+  .ntx .ntx-card__foot--review { flex-direction:column; align-items:stretch }
+  .ntx .ntx-card__foot--review>.kv-transfer-card__detail { white-space:normal; overflow-wrap:anywhere; text-overflow:clip }
+  .ntx .ntx-card__foot--review>.ntx-card__actions { flex-wrap:wrap; justify-content:flex-end }
 }
 /* Keep the collapsed one-line preview. Native details supplies touch, keyboard
    and screen-reader state without leaving the task or triggering its retry. */

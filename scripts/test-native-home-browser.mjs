@@ -606,12 +606,22 @@ test('browser: mobile Home keeps the recent-file eye in sync across two open tab
       await page.goto(origin+'/');
       await row(page).waitFor();
     }
+    await row(second.page).focus();
+    assert.equal(await row(second.page).evaluate(el=>el===document.activeElement),true);
     await eye(first.page,'隐藏').tap();
     await eye(second.page,'显示').waitFor({timeout:5000});
+    const hiddenFocus=await second.page.evaluate(()=>{
+      const el=document.activeElement;
+      return el===document.body?'BODY':el?.getAttribute('aria-label')||el?.textContent?.trim()||null;
+    });
+    const focusKept=await eye(second.page,'显示').evaluate(el=>el===document.activeElement);
     for(const {page} of tabs)assert.equal(await recent(page).locator('.nv-recent-name').count(),0);
     assert.deepEqual(reads,[1,1],'hiding does not refresh either tab');
+    const homeNav=first.page.locator(layout+' a[data-section="home"]');
+    await homeNav.focus();assert.ok(await homeNav.evaluate(el=>el===document.activeElement));
     await eye(second.page,'显示').tap();
     await Promise.all(tabs.map(({page})=>row(page).waitFor()));
+    const outsideKept=await homeNav.evaluate(el=>el===document.activeElement);
     assert.deepEqual(reads,[2,2],'showing loads exactly one fresh slice per open Home');
 
     secondRole=role.guest;
@@ -623,6 +633,9 @@ test('browser: mobile Home keeps the recent-file eye in sync across two open tab
     assert.equal(await recent(second.page).count(),0);
     assert.deepEqual(reads,[3,2],'a preference change never admits a guest to the recent list');
     assert.deepEqual(tabs.flatMap(tab=>tab.errors),[]);
+    console.log('ordinary recent-file cross-tab focus:',JSON.stringify({hiddenFocus,focusKept,outsideKept}));
+    assert.equal(outsideKept,true,'synchronizing visibility must not steal focus from navigation');
+    assert.equal(focusKept,true,'hiding a focused recent-file region in another tab returns focus to its eye control');
   }finally{await browser.close();}
 });
 
