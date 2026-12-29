@@ -4650,6 +4650,12 @@ test('browser: long-pressing file or folder entries enters multi-select without 
         const done=shell.getByRole('button',{name:'退出选择'});
         const bar=shell.getByRole('group',{name:'批量操作',exact:true});
         await alpha.waitFor();
+        const folderMain=folder.locator('.nf-main');
+        await folderMain.waitFor();
+        const folderButtonState=()=>folderMain.evaluate(el=>({
+          label:el.getAttribute('aria-label'),title:el.getAttribute('title'),pressed:el.getAttribute('aria-pressed'),
+        }));
+        const modeBefore=await folderButtonState();
 
         // Dragging past tolerance cancels long-press and never enters selection mode.
         await alpha.evaluate((el,type)=>{
@@ -4685,6 +4691,8 @@ test('browser: long-pressing file or folder entries enters multi-select without 
         assert.ok(await shell.getByRole('checkbox',{name:'批量选择：alpha.txt'}).isChecked());
         assert.equal(await shell.locator('.nf-selection-header [role=status] > span').first().innerText(),'已选 1 项');
 
+        const modeSelecting=await folderButtonState();
+
         // Tapping another file and a folder adds them to multi-selection.
         await beta.locator('.nf-main').click();
         await folder.locator('.nf-main').click();
@@ -4693,12 +4701,23 @@ test('browser: long-pressing file or folder entries enters multi-select without 
         assert.ok(await shell.getByRole('checkbox',{name:'批量选择：资料'}).isChecked());
         assert.equal(await page.evaluate(()=>window.__openedQuickLook),0);
 
+        const modeChosen=await folderButtonState();
+
         // Exiting selection mode restores normal click-to-preview behavior.
         await done.click();
         await bar.waitFor({state:'detached'});
+        const modeRestored=await folderButtonState();
         await beta.locator('.nf-main').click();
         assert.equal(await page.evaluate(()=>window.__openedQuickLook),1);
         assert.deepEqual(errors,[]);
+        const semanticStates=[modeBefore,modeSelecting,modeChosen,modeRestored];
+        console.log('folder primary action:',width,JSON.stringify(semanticStates));
+        assert.deepEqual(semanticStates,[
+          {label:'打开文件夹 资料',title:'打开 资料',pressed:null},
+          {label:'选择文件夹 资料',title:'选择 资料',pressed:'false'},
+          {label:'选择文件夹 资料',title:'取消选择 资料',pressed:'true'},
+          {label:'打开文件夹 资料',title:'打开 资料',pressed:null},
+        ],'folder primary button must describe its actual selection action and state');
       }finally{await ctx.close();}
     });
   }finally{await browser.close();}
