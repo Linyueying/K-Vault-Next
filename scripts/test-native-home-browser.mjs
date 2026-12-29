@@ -1226,6 +1226,7 @@ test('browser: desktop search clears the real list, restores history and respect
         assert.equal(new URL(page.url()).searchParams.has('q'),false);
         await page.getByText('全部.txt',{exact:true}).first().waitFor();
         assert.equal(await local.inputValue(),'');
+        assert.ok(await top.evaluate(el=>el===document.activeElement));
         assert.equal(await page.locator('[data-global-upload]:visible').count(),0);
         assert.equal(await page.getByRole('button',{name:'上传到当前目录'}).count(),1);
         assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
@@ -1233,6 +1234,19 @@ test('browser: desktop search clears the real list, restores history and respect
         assert.equal(await top.inputValue(),'匹配');assert.equal(await local.inputValue(),'匹配');
         await page.goForward();await page.getByText('全部.txt',{exact:true}).first().waitFor();
         assert.equal(await top.inputValue(),'');
+        // Tab to the top bar's conditional clear button and activate it.
+        await top.fill('匹配');await top.press('Enter');
+        await page.getByText('匹配.txt',{exact:true}).first().waitFor();
+        await top.fill('');await top.press('Tab');
+        const clear=page.locator('.nv-search').getByRole('button',{name:'清除',exact:true});
+        assert.ok(await clear.evaluate(el=>el===document.activeElement));
+        await page.keyboard.press('Enter');
+        await page.getByText('全部.txt',{exact:true}).first().waitFor();
+        assert.equal(new URL(page.url()).searchParams.has('q'),false);
+        assert.equal(await clear.count(),0);
+        assert.equal(await local.inputValue(),'');
+        assert.equal(await top.inputValue(),'');
+        assert.ok(await top.evaluate(el=>el===document.activeElement));
         await page.goto(origin+'/?view=files&scope=all&storage=r2&q=bookmark');
         await local.waitFor();
         assert.equal(await top.inputValue(),'bookmark');
