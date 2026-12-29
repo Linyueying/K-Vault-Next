@@ -115,7 +115,7 @@ export const SettingsView={
     }
     const labels=(label,desc,helpId)=>[h('span',label),desc?h('small',{id:helpId},desc):null];
     const row=(id,label,desc,control)=>h('div',{class:'ns-row'},[
-      h('label',{for:id,class:'ns-row-title'},labels(label,desc)),control]);
+      h('label',{for:id,class:'ns-row-title'},labels(label,desc,id+'-help')),control]);
     const toggleRow=(id,label,desc,checked,fn,disabled=false)=>h('label',{class:'ns-row ns-toggle-row',for:id},[
       h('span',{class:'ns-row-title'},labels(label,desc,id+'-help')),h('span',{class:'switch'},[
         h('input',{id,type:'checkbox',role:'switch','aria-label':label,'aria-describedby':desc?id+'-help':undefined,checked,disabled,onChange:e=>fn(e.target.checked,e.target)}),
@@ -132,7 +132,7 @@ export const SettingsView={
         row('ns-theme','外观主题','',picker({id:'ns-theme','aria-label':'外观主题',value:local.theme,onChange:e=>setLocal('theme',e.target.value)},
           [opt('light','浅色'),opt('dark','深色')])),
         row('ns-default-node','首选上传节点',nodes.length?'只影响本机；上传时仍可单独选择。':'当前权限不提供可选节点。',
-          picker({id:'ns-default-node','aria-label':'首选上传节点',value:local.storageMode,onChange:e=>setLocal('storageMode',e.target.value)},[
+          picker({id:'ns-default-node','aria-label':'首选上传节点','aria-describedby':'ns-default-node-help',value:local.storageMode,onChange:e=>setLocal('storageMode',e.target.value)},[
             opt('','使用可用节点'),...(local.storageMode&&!nodes.includes(local.storageMode)?[opt(local.storageMode,'已保存的节点（当前不可选）',true)]:[]),
             ...nodes.map(k=>opt(k,NODE_LABELS[k]))])),
         ...LOCAL.filter(([k])=>canEditLocal(k)).map(([k,label,desc])=>toggleRow(k==='liveEngine'?'ns-live':'ns-'+k,label,desc,local[k],(v,input)=>{
