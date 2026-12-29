@@ -895,52 +895,93 @@ test('public file glyphs are distinct in share lists, previews and failed Show m
       return geometry.mask;
     };
 
-    const verifySideStyles = async () => {
-      const checked = await page.evaluate(() => {
-        const scope = document.querySelector('.side__actions');
+    const verifySingleStyles = async () => {
+      const scope = page.locator('.single-actions');
+      await scope.waitFor();
+      const checked = await scope.evaluate(scope => {
         const buttons = [...scope.querySelectorAll('button.btn')];
-        const old = '.side__actions .btn:not(.btn--primary):not(.btn--ghost)';
-        const current = '.side .share-card .side__actions .share-action--secondary';
+        const conditional = '.share-card .single-actions .btn:not(.btn--primary):not(.btn--ghost)';
+        const current = '.share-card .single-actions .share-action--secondary';
         const ruleList = [...document.querySelectorAll('style')].flatMap(el => [...el.sheet.cssRules]);
         const normal = ruleList.find(r => r.selectorText === current);
         const hover = ruleList.find(r => r.selectorText === current + ':hover:not(:disabled)');
-        if (!normal || !hover) throw Error('missing share-specific secondary rules');
-        const membership = buttons.map(el => [el.matches(old), el.matches(current)]);
+        if (!normal || !hover) throw Error('missing share-specific single-file secondary styles');
+        const membership = buttons.map(el => [el.matches(conditional), el.matches(current)]);
         const snapshot = () => buttons.map(el => {
           const s = getComputedStyle(el);
           return [s.backgroundColor,s.borderTopColor,s.color,s.opacity,s.cursor,s.borderRadius,s.width,s.height];
         });
+        const bounds = scope.getBoundingClientRect();
+        const fits = scope.scrollWidth <= scope.clientWidth + 1 && buttons.every(el => {
+          const box=el.getBoundingClientRect();
+          return box.width>0 && box.height>0 && box.left>=bounds.left-1 && box.right<=bounds.right+1;
+        });
         const actual = snapshot();
         let previous;
         try {
-          normal.selectorText = old; hover.selectorText = old + ':hover:not(:disabled)';
+          normal.selectorText = conditional; hover.selectorText = conditional + ':hover:not(:disabled)';
           previous = snapshot();
         } finally {
           normal.selectorText = current; hover.selectorText = current + ':hover:not(:disabled)';
         }
-        return {membership,actual,previous};
+        return {membership,actual,previous,fits};
       });
       assert.ok(checked.membership.some(([secondary]) => secondary));
       assert.ok(checked.membership.some(([secondary]) => !secondary));
       assert.ok(checked.membership.every(([before,after]) => before === after));
-      assert.deepEqual(checked.actual,checked.previous,'the new scoped variant must retain the existing button paint and geometry');
+      assert.deepEqual(checked.actual,checked.previous,'the current single-file scoped variant retains the intended secondary paint and geometry');
+      assert.ok(checked.actual.filter((_,i)=>checked.membership[i][0]).every(style=>style[0]==='rgba(0, 0, 0, 0)'),
+        'single-file secondary buttons retain the new transparent style');
+      assert.ok(checked.fits,'the single-file action area must not overflow');
+      await scope.getByRole('button',{name:'下载文件',exact:true}).waitFor();
+      await scope.getByRole('button',{name:'预览',exact:true}).waitFor();
+    };
+    const verifyShareHead = async expected => {
+      const head=page.locator('.share-head');
+      await head.waitFor();
+      const facts=await head.evaluate(el=>{
+        const frame=el.getBoundingClientRect(), title=el.querySelector('.hero__name').getBoundingClientRect();
+        const buttons=[...el.querySelectorAll('.share-head__acts > button.share-icon-btn')];
+        const boxes=buttons.map(el=>el.getBoundingClientRect());
+        return {labels:buttons.map(el=>el.getAttribute('aria-label')),
+          fits:title.width>0 && boxes.every((b,i)=>b.width>=35 && b.height>=35 && b.left>=frame.left-1 && b.right<=frame.right+1 &&
+            (i===0?title.right<=b.left+1:boxes[i-1].right<=b.left+1)),
+          noOverflow:document.documentElement.scrollWidth<=innerWidth+1};
+      });
+      assert.deepEqual(facts.labels,expected);
+      assert.ok(facts.fits&&facts.noOverflow,'the current one-line heading controls must fit without overlap');
     };
 
     await page.goto(origin + '/share.html?s=fixture');
     const pdf = await verifyIcon('.hero__thumb', 'pdf');
-    await verifySideStyles();
+    await verifySingleStyles(); await verifyShareHead(['查看概览','更多选项']);
     await page.goto(origin + '/share.html?b=fixture');
     const folder = await verifyIcon('.hero__thumb', 'folder');
-    await verifySideStyles();
+    await verifyShareHead(['查看概览','搜索文件','更多选项']);
     const archive = await verifyIcon('.blist', 'archive');
     const generic = await verifyIcon('.blist', 'file');
     await verifyIcon('.blist', 'image'); // Both the thumbnail and original failed.
     assert.equal(new Set([pdf, folder, archive, generic]).size, 4);
     await page.waitForFunction(() => document.querySelector('.blist img[alt="healthy.png"]')?.naturalWidth > 0);
-    await page.getByRole('button', { name: '网格视图' }).click();
+    const more=page.locator('.share-head').getByRole('button',{name:'更多选项',exact:true});
+    const menu=page.getByRole('menu',{name:'更多选项',exact:true});
+    const views=menu.getByRole('group',{name:'视图切换',exact:true});
+    await more.click(); await menu.waitFor();
+    assert.equal(await more.getAttribute('aria-expanded'),'true');
+    assert.equal(await views.getByRole('button',{name:'列表',exact:true}).getAttribute('aria-pressed'),'true');
+    assert.equal(await views.getByRole('button',{name:'网格',exact:true}).getAttribute('aria-pressed'),'false');
+    const menuBox=await menu.boundingBox();
+    assert.ok(menuBox && menuBox.width>0 && menuBox.x>=-1 && menuBox.x+menuBox.width<=width+1);
+    await views.getByRole('button',{name:'网格',exact:true}).click();
+    await menu.waitFor({state:'hidden'});
+    assert.equal(await more.getAttribute('aria-expanded'),'false');
     await verifyIcon('.bgrid', 'pdf');
     await verifyIcon('.bgrid', 'archive');
     await page.waitForFunction(() => document.querySelector('.bgrid img[alt="healthy.png"]')?.naturalWidth > 0);
+    await more.click(); await menu.waitFor();
+    assert.equal(await views.getByRole('button',{name:'网格',exact:true}).getAttribute('aria-pressed'),'true');
+    assert.equal(await views.getByRole('button',{name:'列表',exact:true}).getAttribute('aria-pressed'),'false');
+    await more.click(); await menu.waitFor({state:'hidden'});
 
     await page.goto(origin + '/preview.html?file=archive.tar');
     await verifyIcon('.ql-reader-meta', 'archive');
