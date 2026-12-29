@@ -2770,6 +2770,7 @@ test('browser: Files keyboard reveal resumes at the first newly visible entry',
 test('browser: device theme switches immediately and survives reload',
   {skip:!enabled,timeout:35_000},async()=>{
   const browser=await createBrowser();
+  const observedNodeHints=[];
   try {
     for(const width of [390,1440]){
       const hasTouch=width===390;
@@ -2779,6 +2780,21 @@ test('browser: device theme switches immediately and survives reload',
         await page.goto(origin+'/?view=settings');
         await page.getByRole('link',{name:/本机偏好/}).click();
         const trigger=page.locator('.ns-choice').filter({has:page.locator('#ns-theme')}).locator('.kv-choice-trigger');
+        const nodeSelector='.ns-choice:has(#ns-default-node) .kv-choice-trigger';
+        const nodeTrigger=page.locator(nodeSelector),nodeHelp=page.locator('label[for="ns-default-node"] small');
+        await nodeTrigger.waitFor();await nodeHelp.waitFor();
+        const cdp=await ctx.newCDPSession(page);await cdp.send('Accessibility.enable');
+        const nodeHint=async()=>{
+          await nodeTrigger.waitFor();await nodeHelp.waitFor();
+          const {root}=await cdp.send('DOM.getDocument');
+          const {nodeId}=await cdp.send('DOM.querySelector',{nodeId:root.nodeId,selector:nodeSelector});
+          assert.ok(nodeId);
+          const {nodes}=await cdp.send('Accessibility.getPartialAXTree',{nodeId,fetchRelatives:false});
+          return {text:(await nodeHelp.innerText()).trim(),selectRef:await page.locator('#ns-default-node').getAttribute('aria-describedby'),
+            triggerRef:await nodeTrigger.getAttribute('aria-describedby'),helpId:await nodeHelp.getAttribute('id'),
+            name:nodes[0]?.name?.value??null,description:nodes[0]?.description?.value??null};
+        };
+        const initialNodeHint=await nodeHint();
         const choices=page.getByRole('radiogroup',{name:'外观主题',exact:true});
         const card=page.locator('.ns-options');
         const color=()=>card.evaluate(el=>getComputedStyle(el).backgroundColor);
@@ -2811,7 +2827,17 @@ test('browser: device theme switches immediately and survives reload',
         assert.equal(await page.locator('html').getAttribute('data-theme'),'light');
         assert.ok(await trigger.evaluate(el=>document.activeElement===el));
         assert.deepEqual(errors,[]);
+        const restoredNodeHint=await nodeHint();
+        console.log('ordinary device preference hint:',width,JSON.stringify([initialNodeHint,restoredNodeHint]));
+        observedNodeHints.push(initialNodeHint,restoredNodeHint);
       } finally {await ctx.close();}
+    }
+    assert.equal(observedNodeHints.length,4);
+    for(const hint of observedNodeHints){
+      assert.ok(hint.text&&hint.name?.startsWith('首选上传节点：'));
+      assert.deepEqual([hint.selectRef,hint.triggerRef,hint.helpId,hint.description],
+        ['ns-default-node-help','ns-default-node-help','ns-default-node-help',hint.text],
+        'the visible local preference explanation must be the accessible description');
     }
   } finally {await browser.close();}
 });
