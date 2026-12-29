@@ -40,6 +40,8 @@ const files = new Map(Object.entries({
     '['+String(Math.floor(i/60)).padStart(2,'0')+':'+String(i%60).padStart(2,'0')+'.00]记录 '+(i+1)
   ).concat('[13:19.00][13:20.00]最后一项').join('\n'),
   'safe.srt': '1\n00:00:01,000 --> 00:00:03,000\n<i>只读字幕</i>',
+  'long.srt': '1\n00:00:01,000 --> 00:00:03,000\n' + 'x'.repeat(initial + 64) +
+    '\n\n2\n00:00:04,000 --> 00:00:06,000\nSECOND_SYNTHETIC_CUE',
   'source.html': '<script>throw Error(1)</script><h1>只读源码</h1>',
   'pending.txt': 'unread',
   'private.txt': '测试预览',
@@ -720,6 +722,32 @@ test('standalone preview renders text using the real entry', {
       await page.locator('table.table-preview').waitFor();
       assert.deepEqual(await page.locator('thead th').allTextContents(), ['a', 'b']);
       assert.deepEqual(await page.locator('tbody td').allTextContents(), ['1', '2']);
+    });
+
+    await t.test('expanding an ordinary subtitle keeps the chosen source display', async () => {
+      await open('long.srt');
+      const raw=page.locator('pre.text-view'),timeline=page.locator('.ql-cues');
+      const sourceButton=page.getByRole('button',{name:'查看源码',exact:true});
+      const timelineButton=page.getByRole('button',{name:'查看时间轴',exact:true});
+      await timeline.waitFor();
+      await sourceButton.click();
+      assert.equal(await raw.count(),1);
+      assert.equal((await raw.textContent()).length,initial);
+      assert.equal(await timelineButton.isVisible(),true);
+      await page.getByRole('button',{name:'多看一些',exact:true}).click();
+      await page.waitForFunction(()=>document.querySelector('#viewer').textContent.includes('SECOND_SYNTHETIC_CUE'));
+      const after={source:await raw.count(),timeline:await timeline.count(),
+        button:await page.locator('.ql-text-bar .ql-button').last().textContent()};
+      // Confirm expansion and the existing mode control before judging retained presentation.
+      if(!after.source)await sourceButton.click();
+      assert.equal(await raw.textContent(),files.get('long.srt'));
+      await timelineButton.click();
+      assert.equal(await timeline.locator('p').count(),2);
+      assert.ok((await timeline.locator('p').nth(1).textContent()).includes('SECOND_SYNTHETIC_CUE'));
+      assert.deepEqual(requests.filter(r=>r.method==='GET').map(r=>r.range),['bytes=0-'+(initial-1),'bytes=0-'+(expanded-1)]);
+      assert.deepEqual(errors,[]);
+      console.log('ordinary subtitle retained source mode:',device,JSON.stringify(after));
+      assert.deepEqual(after,{source:1,timeline:0,button:'查看时间轴'},'expanding the same subtitle must retain the user-selected source view');
     });
 
     await t.test('explicit expansion respects both range budgets and drops partial table rows', async () => {
