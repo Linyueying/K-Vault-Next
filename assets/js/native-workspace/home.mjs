@@ -5,7 +5,7 @@ import {uploadRole, publicUploadNodes} from './transfer-state.mjs';
 
 /** @typedef {{name:string,label:string,path:string,date:string,iso:string,icon:string}} RecentFile */
 const recentLimit = 3;
-let date;
+let date,yearDate;
 const fileKey = key => typeof key==='string' && key!=='' && key!=='.' && key!=='..' &&
   !/[\\\x00-\x1f\x7f]/u.test(key) && key.length<=2048 && key.trim()===key;
 
@@ -22,6 +22,7 @@ async function readRecentFiles(read,signal,icon) {
   const body=await response.json();
   if(body?.success===false || !Array.isArray(body?.keys) || body.keys.length>recentLimit)throw Error('RECENT_FILES_INVALID');
   const seen=new Set();
+  const year=new Date().getFullYear();
   return body.keys.flatMap(row=>{
     const key=row?.name, meta=row?.metadata, label=meta?.fileName, path=meta?.folderPath??'';
     if(!fileKey(key)||typeof label!=='string'||!label.trim()||!isFolderPath(path)||path.length>2048||
@@ -29,7 +30,10 @@ async function readRecentFiles(read,signal,icon) {
     seen.add(key);
     const timestamp=Number(meta.TimeStamp);
     const time=Number.isFinite(timestamp)&&timestamp>0&&timestamp<=8640000000000000 ? new Date(timestamp) : null;
-    return [{name:key,label,path,icon:icon(label,meta.mimeType),date:time?(date??=new Intl.DateTimeFormat('zh-CN',{month:'numeric',day:'numeric'})).format(time):'',iso:time?time.toISOString():''}];
+    const formatted=time?(time.getFullYear()===year
+      ? (date??=new Intl.DateTimeFormat('zh-CN',{month:'numeric',day:'numeric'}))
+      : (yearDate??=new Intl.DateTimeFormat('zh-CN',{year:'numeric',month:'numeric',day:'numeric'}))).format(time):'';
+    return [{name:key,label,path,icon:icon(label,meta.mimeType),date:formatted,iso:time?time.toISOString():''}];
   });
 }
 
