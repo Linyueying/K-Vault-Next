@@ -64,7 +64,7 @@ export async function createBook(zip, page, signal) {
   content.setAttribute("aria-live", "polite");
   navigation.append(back, select, next);
   page.append(title, navigation, content);
-  const show = async (/** @type {number} */ index) => {
+  const show = async (/** @type {number} */ index, /** @type {HTMLButtonElement|HTMLSelectElement|null} */ focusControl = null) => {
     if (signal.aborted || !chapters[index]) return;
     select.selectedIndex = index;
     back.disabled = next.disabled = select.disabled = true;
@@ -85,11 +85,15 @@ export async function createBook(zip, page, signal) {
       next.disabled = index === chapters.length - 1;
       select.disabled = false;
       if (page.parentElement) page.parentElement.scrollTop = 0;
+      if (focusControl && !signal.aborted && navigation.isConnected &&
+          (document.activeElement === document.body || document.activeElement === focusControl)) {
+        (focusControl.disabled ? select : focusControl).focus({ preventScroll: true });
+      }
     }
   };
-  select.onchange = () => show(select.selectedIndex);
-  back.onclick = () => show(select.selectedIndex - 1);
-  next.onclick = () => show(select.selectedIndex + 1);
+  select.onchange = () => show(select.selectedIndex, document.activeElement === select ? select : null);
+  back.onclick = event => show(select.selectedIndex - 1, event.detail === 0 && document.activeElement === back ? back : null);
+  next.onclick = event => show(select.selectedIndex + 1, event.detail === 0 && document.activeElement === next ? next : null);
   await show(0);
 }
 

@@ -185,6 +185,7 @@
 
   var toastStack;
   var toastRemovers = new Set();
+  var toastActionSerial = 0;
 
   function initToastStack() {
     if (!toastStack) {
@@ -269,6 +270,8 @@
       button.type = "button";
       button.className = "toast__action";
       button.textContent = options.actionLabel || "撤销";
+      label.id = "toast-action-description-" + (++toastActionSerial);
+      button.setAttribute("aria-describedby", label.id);
       button.addEventListener("click", function () {
         if (row.classList.contains("is-leaving")) return;
         dismiss();
