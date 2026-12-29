@@ -408,6 +408,7 @@
     const caption = /** @type {HTMLParagraphElement} */ (dialog.querySelector('.lightbox__text p'));
     caption.textContent = item.caption || '';
     caption.hidden = !item.caption;
+    dialog.querySelector('.lightbox__text').scrollTop = 0;
     dialog.querySelector('.lightbox__count').textContent = (viewing.index + 1) + ' / ' + viewing.items.length;
     /** @type {HTMLElement} */ (dialog.querySelector('.lightbox__controls')).hidden = viewing.items.length < 2;
     if (downloadBtn) downloadBtn.hidden = !(settings.allowDownload && item.src);
