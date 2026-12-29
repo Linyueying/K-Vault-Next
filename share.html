@@ -27,25 +27,25 @@
   /* 设计令牌 / 通用组件 / 动效关键帧统一取自 design-system.css 与 product-controls.css */
 
   :root {
-    --kv-header-max: 1040px;
+    --kv-header-max: 780px;
     --sh-panel: #ffffff;
-    --sh-line: color-mix(in srgb, var(--text-main) 8.5%, transparent);
-    --sh-line-strong: color-mix(in srgb, var(--text-main) 14%, transparent);
-    --sh-well: color-mix(in srgb, var(--text-main) 4.2%, transparent);
-    --sh-hover: color-mix(in srgb, var(--text-main) 3%, transparent);
-    --sh-lift: 0 1px 2px color-mix(in srgb, var(--text-main) 4%, transparent),
-               0 12px 32px -16px color-mix(in srgb, var(--text-main) 11%, transparent);
+    --sh-line: rgba(15, 23, 42, 0.07);
+    --sh-line-strong: rgba(15, 23, 42, 0.13);
+    --sh-well: rgba(15, 23, 42, 0.04);
+    --sh-hover: rgba(2, 132, 199, 0.04);
+    --sh-lift: 0 1px 2px rgba(15, 23, 42, 0.04),
+               0 12px 32px -18px rgba(15, 23, 42, 0.12);
     --sh-accent-ink: var(--primary-dark);
     --sh-accent-soft: rgba(var(--primary-rgb), 0.1);
   }
   html[data-theme="dark"] {
     --sh-panel: rgba(20, 31, 50, 0.92);
-    --sh-line: color-mix(in srgb, var(--text-main) 13%, transparent);
-    --sh-line-strong: color-mix(in srgb, var(--text-main) 20%, transparent);
-    --sh-well: color-mix(in srgb, var(--text-main) 7%, transparent);
-    --sh-hover: color-mix(in srgb, var(--text-main) 5.5%, transparent);
-    --sh-lift: 0 2px 6px rgba(0, 0, 0, 0.32),
-               0 16px 36px -14px rgba(0, 0, 0, 0.56);
+    --sh-line: rgba(255, 255, 255, 0.1);
+    --sh-line-strong: rgba(255, 255, 255, 0.18);
+    --sh-well: rgba(255, 255, 255, 0.07);
+    --sh-hover: rgba(56, 189, 248, 0.08);
+    --sh-lift: 0 2px 6px rgba(0, 0, 0, 0.34),
+               0 18px 38px -16px rgba(0, 0, 0, 0.56);
     --sh-accent-ink: var(--primary-light);
     --sh-accent-soft: rgba(var(--primary-rgb), 0.16);
   }
@@ -73,11 +73,11 @@
     min-width: 0;
   }
 
-  /* ===== 访客极简顶栏：对齐工作台尺度，不暴露后台导航 ===== */
+  /* ===== 访客极简顶栏 ===== */
   .share-header-wrap {
     min-width: 0;
     padding-top: calc(10px + env(safe-area-inset-top, 0px));
-    padding-bottom: 6px;
+    padding-bottom: 4px;
   }
   .share-header-wrap .kv-header {
     min-height: 44px;
@@ -92,54 +92,35 @@
     display: flex;
     align-items: flex-start;
     justify-content: center;
-    padding: 12px max(16px, env(safe-area-inset-left, 0px)) 44px max(16px, env(safe-area-inset-right, 0px));
+    padding: 10px max(16px, env(safe-area-inset-left, 0px)) 40px max(16px, env(safe-area-inset-right, 0px));
     min-width: 0;
   }
 
   .stage {
     width: 100%;
-    max-width: 1040px;
+    max-width: 780px;
     min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
   }
   .stage.center {
-    display: flex;
     align-items: center;
     justify-content: center;
     min-height: 62vh;
   }
 
-  /* ===== 双栏布局 ===== */
-  .layout {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    gap: var(--sp-4);
-    min-width: 0;
-  }
-  @media (min-width: 900px) {
-    .layout {
-      grid-template-columns: minmax(0, 1fr) minmax(300px, 336px);
-      gap: var(--sp-5);
-      align-items: start;
-    }
-    .side {
-      position: sticky;
-      top: 18px;
-    }
-  }
-
-  /* ===== 分享页卡片表面（与原生工作台瓷白/深墨对齐） ===== */
+  /* ===== 主卡片：纯白通透表面（overflow: visible 保证三点菜单不被裁切） ===== */
   .share-card {
     --kv-corner-fill: var(--sh-panel);
     background: var(--kv-corner-fill);
     border: 1px solid var(--sh-line);
     border-radius: var(--r-lg);
     box-shadow: var(--sh-lift);
-    overflow: hidden;
+    overflow: visible;
     min-width: 0;
   }
-  .share-card::before {
-    display: none;
-  }
+  .share-card::before { display: none; }
   html[data-theme="dark"] .share-card {
     --kv-corner-fill: var(--sh-panel);
     background: var(--sh-panel) !important;
@@ -147,7 +128,7 @@
     box-shadow: var(--sh-lift);
   }
 
-  /* ===== 文件类型色调（低饱和克制语义色） ===== */
+  /* ===== 文件类型色调 ===== */
   .tone-image   { --tone: #0891b2; --tone-soft: rgba(8, 145, 178, 0.11); }
   .tone-video   { --tone: #7c3aed; --tone-soft: rgba(124, 58, 237, 0.11); }
   .tone-audio   { --tone: #d97706; --tone-soft: rgba(217, 119, 6, 0.12); }
@@ -160,49 +141,170 @@
   html[data-theme="dark"] .tone-archive { --tone: #94a3b8; --tone-soft: rgba(148, 163, 184, 0.16); }
   html[data-theme="dark"] .tone-bundle  { --tone: #a78bfa; --tone-soft: rgba(167, 139, 250, 0.16); }
 
-  /* ===== 主区：概览头部 ===== */
-  .hero {
+  /* ===== 单行精简标题栏 ===== */
+  .share-head {
+    position: relative;
+    z-index: 20;
     display: flex;
-    align-items: flex-start;
-    gap: var(--sp-4);
-    padding: 22px 24px 18px;
+    align-items: center;
+    gap: 11px;
+    padding: 14px 14px 14px 18px;
+    border-bottom: 1px solid var(--sh-line);
     min-width: 0;
   }
   .hero__thumb {
-    width: 56px;
-    height: 56px;
+    width: 36px;
+    height: 36px;
     flex: none;
-    border-radius: var(--r-md);
+    border-radius: 10px;
     display: grid;
     place-items: center;
-    font-size: 1.55rem;
+    font-size: 1.08rem;
     color: var(--tone, var(--primary));
     background: var(--tone-soft, rgba(var(--primary-rgb), 0.11));
-    border: 1px solid color-mix(in srgb, var(--tone, var(--primary)) 16%, transparent);
-  }
-  .hero__text {
-    min-width: 0;
-    flex: 1;
-    padding-top: 2px;
   }
   .hero__name {
+    flex: 1;
+    min-width: 0;
     margin: 0;
-    font-size: clamp(1.1rem, 2.2vw, 1.32rem);
-    font-weight: 700;
-    line-height: 1.35;
-    letter-spacing: -0.025em;
+    font-size: 1.04rem;
+    font-weight: 680;
+    line-height: 1.3;
+    letter-spacing: -0.02em;
+    color: var(--text-main);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .share-head__acts {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    flex: none;
+  }
+  .share-icon-btn {
+    position: relative;
+    display: inline-grid;
+    place-items: center;
+    width: 36px;
+    height: 36px;
+    padding: 0;
+    border: 0;
+    border-radius: 10px;
+    background: transparent;
+    color: var(--text-sub);
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+  }
+  @media (hover: hover) {
+    .share-icon-btn:hover {
+      color: var(--text-main);
+      background: var(--sh-well);
+    }
+  }
+  .share-icon-btn.is-active,
+  .share-icon-btn[aria-expanded="true"] {
+    color: var(--sh-accent-ink);
+    background: var(--sh-accent-soft);
+  }
+  .share-icon-btn__dot {
+    position: absolute;
+    top: 7px;
+    right: 7px;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--primary);
+    pointer-events: none;
+  }
+
+  /* ===== 三点更多浮层（复用 .kv-command-surface / .cfg-popover / .kv-segment） ===== */
+  .share-menu {
+    top: calc(100% + 6px);
+    right: 0;
+    width: min(236px, calc(100vw - 28px));
+    min-width: 216px;
+    padding: 6px 0;
+    transform-origin: top right;
+  }
+  .share-menu__section {
+    padding: 8px 16px 10px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .share-menu__label {
+    font-size: 0.78rem;
+    font-weight: 600;
+    color: var(--text-muted);
+    white-space: nowrap;
+  }
+  .share-menu__heading {
+    padding: 8px 16px 4px;
+    font-size: 0.72rem;
+    font-weight: 650;
+    color: var(--text-muted);
+    letter-spacing: 0.02em;
+  }
+  .share-menu__divider {
+    height: 1px;
+    margin: 4px 0;
+    background: var(--command-line);
+  }
+  .share-menu__seg {
+    padding: 2px;
+    border-radius: 9px;
+  }
+  .share-menu__seg .kv-segment__item {
+    min-height: 30px;
+    padding: 0 10px;
+    font-size: 0.78rem;
+    border-radius: 7px;
+  }
+  .share-menu .kv-command-item {
+    min-height: 42px;
+    padding: 8px 16px;
+    font-size: 0.88rem;
+  }
+  .share-menu .kv-command-item.is-selected {
+    color: var(--primary);
+    font-weight: 600;
+  }
+  .share-menu .cfg-popover__check {
+    color: var(--primary);
+    stroke: var(--primary);
+    opacity: 1;
+  }
+  .share-menu__val {
+    font-size: 0.78rem;
+    color: var(--text-muted);
+    font-weight: 520;
+  }
+
+  /* ===== 顶部折叠概览区（点击 ⓘ 展开） ===== */
+  .share-summary {
+    padding: 12px 18px 14px;
+    border-bottom: 1px solid var(--sh-line);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .share-summary__title {
+    margin: 0;
+    font-size: 0.88rem;
+    font-weight: 620;
+    line-height: 1.45;
     color: var(--text-main);
     overflow-wrap: anywhere;
     word-break: break-word;
   }
-  .hero__sub {
-    margin-top: 8px;
+  .share-summary__chips {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
     gap: 6px;
-    font-size: var(--fs-xs);
-    color: var(--text-sub);
     font-variant-numeric: tabular-nums;
   }
   .hero__chip {
@@ -216,7 +318,6 @@
     font-size: 0.74rem;
     font-weight: 540;
     line-height: 1.35;
-    max-width: 100%;
   }
   .hero__chip--live {
     background: var(--sh-accent-soft);
@@ -227,157 +328,37 @@
     width: 12px;
     height: 12px;
   }
-
-  /* ===== 分享说明 ===== */
   .hero__desc {
-    margin: 0 24px 16px;
-    padding: 11px 14px;
+    margin: 0;
+    padding: 9px 12px;
     border-radius: var(--r-sm);
     background: var(--sh-well);
-    border: 1px solid var(--sh-line);
-    font-size: var(--fs-sm);
+    font-size: 0.8rem;
     color: var(--text-sub);
-    line-height: 1.65;
+    line-height: 1.6;
     white-space: pre-wrap;
     overflow-wrap: anywhere;
     word-break: break-word;
   }
 
-  /* ===== 过期/阻断提示 ===== */
-  .blocked {
-    display: flex;
-    align-items: center;
-    gap: 9px;
-    margin: 0 24px 16px;
-    padding: 11px 14px;
-    border-radius: var(--r-sm);
-    background: color-mix(in srgb, var(--c-warn) 12%, transparent);
-    border: 1px solid color-mix(in srgb, var(--c-warn) 26%, transparent);
-    color: var(--warn);
-    font-size: var(--fs-sm);
-    font-weight: 560;
-    line-height: 1.5;
-  }
-  .blocked .lucide-ico { flex: none; }
-
-  /* ===== 单文件预览舞台 ===== */
-  .single-stage {
-    padding: 0 24px 22px;
-    display: flex;
-    flex-direction: column;
-    gap: var(--sp-3);
-  }
-  .single-preview-frame {
-    position: relative;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    width: 100%;
-    min-height: 200px;
-    max-height: 440px;
-    padding: 12px;
-    border: 1px solid var(--sh-line);
-    border-radius: var(--r-md);
-    background: var(--sh-well);
-    overflow: hidden;
-    cursor: pointer;
-    appearance: none;
-    color: inherit;
-    font: inherit;
-  }
-  .single-preview-frame:hover {
-    border-color: color-mix(in srgb, var(--primary) 34%, transparent);
-  }
-  .single-preview-frame img {
-    display: block;
-    max-width: 100%;
-    max-height: 416px;
-    width: auto;
-    height: auto;
-    object-fit: contain;
-    border-radius: var(--r-xs);
-  }
-  .single-preview-callout {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--sp-3);
-    flex-wrap: wrap;
-    padding: 14px 16px;
-    border-radius: var(--r-md);
-    background: var(--sh-well);
-    border: 1px solid var(--sh-line);
-  }
-  .single-preview-callout__copy {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    min-width: 0;
-    flex: 1 1 180px;
-  }
-  .single-preview-callout__title {
-    font-size: var(--fs-sm);
-    font-weight: 620;
-    color: var(--text-main);
-  }
-  .single-preview-callout__hint {
-    font-size: var(--fs-xs);
-    color: var(--text-muted);
-    line-height: 1.45;
-  }
-  .preview-bar {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--sp-2);
-    flex-wrap: wrap;
-  }
-  .preview-bar .btn {
-    border-color: var(--sh-line-strong);
-    background: var(--sh-panel);
-    color: var(--text-main);
-  }
-  .preview-bar .btn:hover:not(:disabled) {
-    border-color: rgba(var(--primary-rgb), 0.38);
-    color: var(--sh-accent-ink);
-    background: var(--sh-accent-soft);
-  }
-
-  /* ===== 合集失效成员提示 ===== */
-  .bundle-warn {
+  /* ===== 折叠搜索条（点击 🔍 展开） ===== */
+  .share-search-bar {
+    padding: 10px 18px;
+    border-bottom: 1px solid var(--sh-line);
     display: flex;
     align-items: center;
     gap: 8px;
-    margin: 0 24px 12px;
-    padding: 9px 12px;
-    border-radius: var(--r-sm);
-    background: color-mix(in srgb, var(--c-warn) 11%, transparent);
-    border: 1px solid color-mix(in srgb, var(--c-warn) 22%, transparent);
-    color: var(--warn);
-    font-size: var(--fs-xs);
-    font-weight: 560;
-    line-height: 1.5;
-  }
-
-  /* ===== 合集工具栏（复用 product-controls: kv-choice + kv-segment） ===== */
-  .toolbar {
-    display: flex;
-    align-items: center;
-    gap: var(--sp-2);
-    flex-wrap: wrap;
-    padding: 0 24px 14px;
-    min-width: 0;
   }
   .search {
     position: relative;
     display: flex;
     align-items: center;
-    flex: 1 1 200px;
+    flex: 1;
     min-width: 0;
   }
   .search > .lucide-ico {
     position: absolute;
-    left: 12px;
+    left: 11px;
     top: 50%;
     transform: translateY(-50%);
     width: 15px;
@@ -388,11 +369,11 @@
   .search .input {
     width: 100%;
     height: 36px;
-    padding: 0 32px 0 34px;
+    padding: 0 32px 0 33px;
     border-radius: 10px;
     border: 1px solid var(--sh-line);
     background: var(--sh-well);
-    font-size: 0.84rem;
+    font-size: 0.86rem;
     color: var(--text-main);
   }
   .search .input:focus {
@@ -420,176 +401,152 @@
     color: var(--text-main);
     background: var(--sh-well);
   }
-
-  .toolbar__controls {
-    display: flex;
-    align-items: center;
-    gap: 6px;
+  .share-search-stat {
     flex: none;
-    margin-left: auto;
-  }
-  .share-sort-choice {
-    flex: none;
-  }
-  .share-sort-choice .select {
-    width: auto;
-    height: 36px;
-    padding: 0 10px;
-    border-radius: 10px;
-    border: 1px solid var(--sh-line);
-    background: var(--sh-well);
-    font-size: 0.82rem;
-    color: var(--text-sub);
-  }
-  .share-sort-choice .kv-choice-trigger {
-    min-height: 36px;
-    height: 36px;
-    padding: 0 10px 0 12px;
-    border-radius: 10px;
-    background: var(--sh-well);
-    color: var(--text-sub);
-    font-size: 0.82rem;
-    font-weight: 560;
-    gap: 5px;
-  }
-  .share-sort-choice .kv-choice-trigger:hover {
-    color: var(--text-main);
-  }
-  .toolbar__controls .share-sort-dir {
-    width: 36px;
-    height: 36px;
-    border-radius: 10px;
-    border: 1px solid transparent;
-    background: var(--sh-well);
-    color: var(--text-sub);
-    flex: none;
-  }
-  .toolbar__controls .share-sort-dir:hover {
-    color: var(--text-main);
-    border-color: var(--sh-line);
-    background: var(--sh-well);
-  }
-
-  /* 复用 .kv-segment 视图切换 */
-  .share-view-seg {
-    flex: none;
-    padding: 3px;
-    border-radius: 10px;
-    background: var(--sh-well);
-  }
-  .share-view-seg .kv-segment__item {
-    width: 32px;
-    min-height: 30px;
-    padding: 0;
-    border-radius: 7px;
-  }
-
-  /* ===== 选择与统计条 ===== */
-  .toolbar--split {
-    border-top: 1px solid var(--sh-line);
-    border-bottom: 1px solid var(--sh-line);
-    background: color-mix(in srgb, var(--sh-well) 55%, transparent);
-    padding: 9px 24px;
-    gap: var(--sp-2) var(--sp-3);
-    flex-wrap: nowrap;
-    justify-content: space-between;
-  }
-  .pickline {
-    flex: none;
-    display: inline-flex;
-    align-items: center;
-    gap: 9px;
-    min-height: 28px;
-    font-size: 0.8rem;
-    font-weight: 580;
-    color: var(--text-sub);
-    cursor: pointer;
-    user-select: none;
-    -webkit-tap-highlight-color: transparent;
-  }
-  .pickline:hover { color: var(--text-main); }
-  .pickline .check .lucide-ico {
-    width: 12px;
-    height: 12px;
-    pointer-events: none;
-  }
-  .toolbar__stat {
-    margin-left: auto;
-    min-width: 0;
-    font-size: 0.76rem;
+    font-size: 0.74rem;
     color: var(--text-muted);
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
+  }
+
+  /* 筛选激活但搜索栏收起时的轻量提示 */
+  .share-filter-strip {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 18px;
+    border-bottom: 1px solid var(--sh-line);
+    font-size: 0.76rem;
+    color: var(--sh-accent-ink);
+  }
+  .share-filter-strip__text {
+    min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
+    white-space: nowrap;
   }
-  .toolbar__stat strong {
-    color: var(--sh-accent-ink);
-    font-weight: 660;
+
+  /* ===== 状态提示条 ===== */
+  .blocked,
+  .bundle-warn {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 12px 18px 0;
+    padding: 10px 12px;
+    border-radius: var(--r-sm);
+    background: color-mix(in srgb, var(--c-warn) 11%, transparent);
+    border: 1px solid color-mix(in srgb, var(--c-warn) 24%, transparent);
+    color: var(--warn);
+    font-size: 0.8rem;
+    font-weight: 560;
+    line-height: 1.5;
   }
+  .blocked .lucide-ico,
+  .bundle-warn .lucide-ico { flex: none; }
+
   .share-refresh-note {
     margin: 0;
-    padding: 8px 24px;
+    padding: 8px 18px;
     border-bottom: 1px solid var(--sh-line);
     font-size: var(--fs-xs);
     color: var(--warn);
-    background: color-mix(in srgb, var(--c-warn) 8%, transparent);
   }
 
-  /* ===== 移动端快捷下载已选条（仅 <900px 且有勾选时显示） ===== */
-  .mobile-pickbar {
-    display: none;
+  /* ===== 单文件主体 ===== */
+  .single-body {
+    padding: 16px 18px 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
   }
-  @media (max-width: 899px) {
-    .mobile-pickbar {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: var(--sp-2);
-      padding: 10px 16px;
-      border-bottom: 1px solid var(--sh-line);
-      background: var(--sh-accent-soft);
-    }
-    .mobile-pickbar__meta {
-      min-width: 0;
-      font-size: 0.8rem;
-      font-weight: 600;
-      color: var(--sh-accent-ink);
-      font-variant-numeric: tabular-nums;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
-    .mobile-pickbar .btn {
-      flex: none;
-      height: 32px;
-      padding: 0 14px;
-      font-size: 0.78rem;
-    }
+  .single-preview-frame {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+    min-height: 180px;
+    max-height: 440px;
+    padding: 10px;
+    border: 1px solid var(--sh-line);
+    border-radius: var(--r-md);
+    background: var(--bg-body);
+    overflow: hidden;
+    cursor: pointer;
+    appearance: none;
+    color: inherit;
+    font: inherit;
+  }
+  .single-preview-frame img {
+    display: block;
+    max-width: 100%;
+    max-height: 420px;
+    width: auto;
+    height: auto;
+    object-fit: contain;
+    border-radius: var(--r-xs);
+  }
+  .single-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+  .single-actions .btn {
+    flex: 1 1 150px;
+    justify-content: center;
+    border-radius: var(--r-md);
+  }
+  .share-card .single-actions .share-action--secondary {
+    border-color: var(--sh-line-strong);
+    background: transparent;
+    color: var(--text-main);
+  }
+  .share-card .single-actions .share-action--secondary:hover:not(:disabled) {
+    border-color: rgba(var(--primary-rgb), 0.36);
+    background: var(--sh-accent-soft);
+    color: var(--sh-accent-ink);
+  }
+  .single-actions .btn--fast {
+    flex: 1 1 100%;
   }
 
-  /* ===== 合集文件列表（严格防溢出 Grid 骨架 + Apple 细分隔线） ===== */
+  /* ===== 传输进度卡 ===== */
+  .share-transfer-wrap {
+    min-width: 0;
+    padding: 0 18px 16px;
+  }
+  .share-transfer-wrap .kv-transfer-card__actions {
+    margin-top: var(--sp-2);
+  }
+  .share-transfer-wrap .kv-transfer-card__actions .btn {
+    flex: 1;
+    min-height: 36px;
+    border-radius: 10px;
+  }
+  .share-transfer--paused .progress__val { background: var(--c-warn); }
+
+  /* ===== 纯白通透文件列表（无灰暗底色、无多余复选框、防溢出） ===== */
   .blist {
     list-style: none;
     margin: 0;
-    padding: 4px 0;
+    padding: 4px 0 6px;
     display: flex;
     flex-direction: column;
-    max-height: 68vh;
-    overflow-y: auto;
-    overflow-x: hidden;
-    overscroll-behavior: contain;
+    border-radius: 0 0 var(--r-lg) var(--r-lg);
+    overflow: hidden;
   }
   .bitem {
     position: relative;
     display: grid;
-    grid-template-columns: auto auto minmax(0, 1fr) auto;
+    grid-template-columns: auto minmax(0, 1fr) auto;
     align-items: center;
     gap: 12px;
     width: 100%;
     min-width: 0;
-    min-height: 62px;
-    padding: 10px 24px;
+    min-height: 60px;
+    padding: 10px 14px 10px 18px;
     background: transparent;
     border: 0;
   }
@@ -597,38 +554,27 @@
     content: "";
     position: absolute;
     top: 0;
-    left: 74px;
-    right: 24px;
+    left: 68px;
+    right: 18px;
     height: 1px;
     background: var(--sh-line);
     pointer-events: none;
-  }
-  .bitem .check {
-    cursor: pointer;
-  }
-  .bitem .check::after {
-    width: 34px;
-    height: 34px;
   }
   @media (hover: hover) {
     .bitem:hover {
       background: var(--sh-hover);
     }
   }
-  .bitem.is-picked {
-    background: color-mix(in srgb, var(--primary) 6.5%, transparent);
-    box-shadow: inset 3px 0 0 var(--primary);
-  }
   .bitem__icon {
     width: 38px;
     height: 38px;
     flex: none;
-    border-radius: 11px;
+    border-radius: 10px;
     display: grid;
     place-items: center;
     font-size: 1.05rem;
     color: var(--tone, var(--primary));
-    background: var(--tone-soft, rgba(var(--primary-rgb), 0.11));
+    background: var(--tone-soft, rgba(var(--primary-rgb), 0.1));
     cursor: pointer;
   }
   .bitem__thumb {
@@ -638,25 +584,24 @@
     border-radius: 10px;
     object-fit: cover;
     display: block;
-    background: var(--sh-well);
+    background: var(--bg-body);
     border: 1px solid var(--sh-line);
     cursor: pointer;
   }
   .bitem__main {
     display: flex;
     flex-direction: column;
-    gap: 3px;
+    gap: 2px;
     min-width: 0;
     max-width: 100%;
     overflow: hidden;
     cursor: pointer;
   }
-  /* 关键修复：span 默认 inline 会导致 text-overflow 失效并溢出覆盖右侧按钮 */
   .bitem__name {
     display: block;
     max-width: 100%;
-    font-size: 0.88rem;
-    font-weight: 590;
+    font-size: 0.9rem;
+    font-weight: 580;
     line-height: 1.38;
     color: var(--text-main);
     white-space: nowrap;
@@ -667,57 +612,46 @@
     display: flex;
     align-items: center;
     flex-wrap: wrap;
-    gap: 4px 8px;
+    gap: 6px;
     min-width: 0;
-    font-size: 0.74rem;
+    font-size: 0.75rem;
     color: var(--text-muted);
     font-variant-numeric: tabular-nums;
     line-height: 1.35;
   }
-  .bitem__tag {
-    display: inline-flex;
-    align-items: center;
-    gap: 3px;
-    padding: 1px 6px;
-    border-radius: 5px;
-    background: var(--sh-well);
-    color: var(--text-sub);
-    font-size: 0.68rem;
-    font-weight: 560;
+  .bitem__dot {
+    opacity: 0.45;
   }
-  .bitem__tag--lock {
-    background: color-mix(in srgb, var(--c-warn) 13%, transparent);
+  .bitem__lock {
     color: var(--warn);
+    font-weight: 580;
   }
   .bitem__acts {
     display: flex;
     align-items: center;
-    gap: 4px;
+    gap: 2px;
     flex: none;
   }
   .bitem__acts .btn {
-    width: 34px;
-    height: 34px;
+    width: 36px;
+    height: 36px;
     border-radius: 10px;
-    color: var(--text-muted);
+    color: var(--text-sub);
   }
   .bitem__acts .btn:hover:not(:disabled) {
     color: var(--sh-accent-ink);
     background: var(--sh-accent-soft);
   }
 
-  /* ===== 合集网格视图 ===== */
+  /* ===== 网格视图 ===== */
   .bgrid {
     list-style: none;
     margin: 0;
-    padding: 16px 24px 20px;
+    padding: 14px 18px 18px;
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(144px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(148px, 1fr));
     gap: 12px;
-    max-height: 68vh;
-    overflow-y: auto;
-    overflow-x: hidden;
-    overscroll-behavior: contain;
+    border-radius: 0 0 var(--r-lg) var(--r-lg);
   }
   .bcell {
     position: relative;
@@ -732,19 +666,15 @@
   @media (hover: hover) {
     .bcell:hover {
       border-color: var(--sh-line-strong);
-      box-shadow: 0 6px 18px -10px rgba(15, 23, 42, 0.14);
+      box-shadow: 0 6px 18px -10px rgba(15, 23, 42, 0.12);
     }
-  }
-  .bcell.is-picked {
-    border-color: rgba(var(--primary-rgb), 0.55);
-    background: color-mix(in srgb, var(--primary) 5.5%, var(--sh-panel));
   }
   .bcell__media {
     position: relative;
     width: 100%;
     aspect-ratio: 4 / 3;
     overflow: hidden;
-    background: var(--sh-well);
+    background: var(--bg-body);
     cursor: pointer;
   }
   .bcell__pic {
@@ -770,8 +700,8 @@
   .bcell__name {
     display: block;
     max-width: 100%;
-    font-size: 0.8rem;
-    font-weight: 600;
+    font-size: 0.82rem;
+    font-weight: 590;
     line-height: 1.35;
     color: var(--text-main);
     white-space: nowrap;
@@ -788,24 +718,6 @@
     color: var(--text-muted);
     font-variant-numeric: tabular-nums;
   }
-  .bcell__check {
-    position: absolute;
-    top: 8px;
-    left: 8px;
-    z-index: 2;
-    cursor: pointer;
-    background: rgba(255, 255, 255, 0.88);
-    border-color: rgba(15, 23, 42, 0.25);
-    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.12);
-  }
-  html[data-theme="dark"] .bcell__check {
-    background: rgba(15, 23, 42, 0.78);
-    border-color: rgba(255, 255, 255, 0.34);
-  }
-  .bcell__check.on {
-    background: var(--primary);
-    border-color: var(--primary);
-  }
   .bcell__acts {
     position: absolute;
     top: 7px;
@@ -819,7 +731,7 @@
     width: 28px;
     height: 28px;
     border-radius: 8px;
-    background: rgba(255, 255, 255, 0.9);
+    background: rgba(255, 255, 255, 0.92);
     border: 1px solid rgba(15, 23, 42, 0.08);
     color: var(--text-main);
     box-shadow: 0 2px 6px rgba(15, 23, 42, 0.12);
@@ -829,94 +741,68 @@
     border-color: rgba(255, 255, 255, 0.14);
     color: #f8fafc;
   }
-  .bcell:is(:hover, :focus-within, .is-picked) .bcell__acts { opacity: 1; }
+  .bcell:is(:hover, :focus-within) .bcell__acts { opacity: 1; }
   @media (hover: none) { .bcell__acts { opacity: 1; } }
 
-  /* ===== 侧栏：操作区 ===== */
-  .side__actions {
-    padding: 20px;
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-  }
-  .side__actions .btn {
-    flex: none;
-    width: 100%;
-    justify-content: center;
-    padding: 0 var(--sp-4);
-    border-radius: var(--r-md);
-  }
-  .side .share-card .side__actions .share-action--secondary {
-    border-color: var(--sh-line-strong);
-    background: var(--sh-well);
-    color: var(--text-main);
-  }
-  .side .share-card .side__actions .share-action--secondary:hover:not(:disabled) {
-    border-color: rgba(var(--primary-rgb), 0.35);
-    background: var(--sh-accent-soft);
-    color: var(--sh-accent-ink);
-  }
-  .side__actions .btn i { flex: none; font-size: 0.84rem; }
-  .side__actions .btn .lucide-ico { flex: none; }
-  .side__linkrow {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 8px;
-    margin-top: 2px;
-  }
-  .side__linkrow .btn {
-    width: 100%;
-    height: 36px;
-    border-radius: 10px;
-    font-size: 0.8rem;
-  }
-  .side__actions .kv-transfer-card__actions {
-    margin-top: var(--sp-2);
-  }
-  .side__actions .kv-transfer-card__actions .btn {
-    width: auto;
-    flex: 1;
-    min-height: 36px;
-    border-radius: 10px;
-  }
-  .share-transfer--paused .progress__val { background: var(--c-warn); }
-  .side__hint {
-    margin: 0;
-    font-size: 0.74rem;
-    color: var(--text-muted);
-    text-align: center;
-    line-height: 1.55;
-    font-variant-numeric: tabular-nums;
-  }
-  .side__hint--picked {
-    color: var(--sh-accent-ink);
-    font-weight: 600;
-  }
-
-  /* ===== 侧栏：元信息检查器 ===== */
-  .meta {
-    border-top: 1px solid var(--sh-line);
-    padding: 18px 20px 20px;
-    display: flex;
-    flex-direction: column;
-    gap: 12px;
-  }
-  .meta__title {
+  /* ===== 底部精简胶囊（点击展开分享信息） ===== */
+  .share-foot-bar {
     display: flex;
     align-items: center;
-    gap: 6px;
-    font-size: 0.75rem;
-    font-weight: 680;
-    color: var(--text-muted);
-    letter-spacing: 0.03em;
+    justify-content: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding-top: 2px;
   }
-  .meta__title .lucide-ico {
-    width: 14px;
-    height: 14px;
+  .share-pill {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    height: 34px;
+    padding: 0 14px;
+    border: 1px solid var(--sh-line);
+    border-radius: var(--r-pill);
+    background: var(--sh-panel);
+    color: var(--text-sub);
+    font: inherit;
+    font-size: 0.78rem;
+    font-weight: 560;
+    cursor: pointer;
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
+    -webkit-tap-highlight-color: transparent;
+  }
+  @media (hover: hover) {
+    .share-pill:hover {
+      color: var(--text-main);
+      border-color: var(--sh-line-strong);
+    }
+  }
+  .share-pill[aria-expanded="true"] {
+    color: var(--sh-accent-ink);
+    border-color: rgba(var(--primary-rgb), 0.3);
+    background: var(--sh-accent-soft);
+  }
+  .share-pill__chev {
+    transition: transform var(--dur-fast) var(--ease-fluid);
+  }
+  .share-pill__chev.is-open {
+    transform: rotate(180deg);
+  }
+
+  /* 展开后的分享信息卡片 */
+  .share-meta-card {
+    min-width: 0;
+    margin-top: 2px;
+  }
+  .meta {
+    padding: 16px 20px 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 11px;
   }
   .meta__row {
     display: grid;
-    grid-template-columns: 72px minmax(0, 1fr);
+    grid-template-columns: 74px minmax(0, 1fr);
     gap: var(--sp-3);
     align-items: baseline;
   }
@@ -927,7 +813,7 @@
   }
   .meta__v {
     font-size: 0.84rem;
-    font-weight: 600;
+    font-weight: 580;
     line-height: 1.5;
     color: var(--text-main);
     overflow-wrap: anywhere;
@@ -935,7 +821,7 @@
     font-variant-numeric: tabular-nums;
   }
   .meta__v--muted {
-    font-weight: 520;
+    font-weight: 500;
     color: var(--text-sub);
   }
   .meta__access {
@@ -952,7 +838,7 @@
     display: block;
     margin-top: 2px;
     font-size: 0.74rem;
-    font-weight: 480;
+    font-weight: 460;
     color: var(--text-muted);
     line-height: 1.5;
   }
@@ -961,7 +847,7 @@
   .meta__row--warn .meta__v { color: var(--warn); }
   .meta__row--danger .meta__v { color: var(--c-danger); }
 
-  /* ===== 加载态 ===== */
+  /* ===== 加载 / 错误态 ===== */
   .loading {
     display: flex;
     flex-direction: column;
@@ -975,7 +861,6 @@
     font-weight: 500;
   }
 
-  /* ===== 失效 / 未找到态 ===== */
   .state-box {
     display: flex;
     flex-direction: column;
@@ -1020,7 +905,7 @@
     line-height: 1.6;
   }
 
-  /* ===== 成员解锁与二维码弹窗 ===== */
+  /* ===== 弹窗 ===== */
   dialog.overlay {
     width: 100%;
     height: 100%;
@@ -1084,88 +969,73 @@
     line-height: 1.45;
   }
 
-  /* ===== 触控与窄屏响应 ===== */
+  /* ===== 窄屏与触控适配 ===== */
   @media (pointer: coarse) {
-    .share-sort-choice .kv-choice-trigger,
-    .toolbar__controls .share-sort-dir {
-      min-height: 40px;
+    .share-icon-btn,
+    .bitem__acts .btn {
+      width: 40px;
       height: 40px;
     }
-    .share-view-seg .kv-segment__item {
-      min-height: 36px;
-      width: 36px;
+    .share-menu__seg .kv-segment__item {
+      min-height: 34px;
     }
-    .bitem__acts .btn {
-      width: 38px;
-      height: 38px;
+    .share-pill {
+      min-height: 38px;
     }
   }
 
   @media (max-width: 600px) {
     main {
-      padding: 6px max(12px, env(safe-area-inset-left, 0px)) 32px max(12px, env(safe-area-inset-right, 0px));
+      padding: 4px max(12px, env(safe-area-inset-left, 0px)) 32px max(12px, env(safe-area-inset-right, 0px));
     }
-    .hero {
-      padding: 16px 16px 14px;
-      gap: 12px;
+    .share-head {
+      padding: 12px 10px 12px 14px;
+      gap: 9px;
     }
     .hero__thumb {
-      width: 48px;
-      height: 48px;
-      font-size: 1.35rem;
-      border-radius: 14px;
+      width: 34px;
+      height: 34px;
+      font-size: 1rem;
+      border-radius: 9px;
     }
     .hero__name {
-      font-size: 1.06rem;
+      font-size: 1rem;
     }
-    .hero__desc,
+    .share-summary,
+    .share-search-bar,
+    .share-filter-strip,
+    .share-refresh-note {
+      padding-left: 14px;
+      padding-right: 14px;
+    }
     .blocked,
     .bundle-warn {
-      margin-left: 16px;
-      margin-right: 16px;
+      margin-left: 14px;
+      margin-right: 14px;
     }
-    .single-stage {
-      padding: 0 16px 16px;
+    .single-body {
+      padding: 14px;
     }
-    .toolbar {
-      padding: 0 16px 12px;
-      gap: 8px;
-    }
-    .search {
-      flex: 1 1 100%;
+    .share-transfer-wrap {
+      padding: 0 14px 14px;
     }
     .search .input {
       height: 40px;
       font-size: 0.92rem;
     }
-    .toolbar__controls {
-      width: 100%;
-      margin-left: 0;
-    }
-    .share-sort-choice {
-      margin-right: auto;
-    }
-    .toolbar--split {
-      padding: 9px 16px;
-    }
-    .share-refresh-note {
-      padding: 8px 16px;
-    }
     .bitem {
-      padding: 10px 14px 10px 16px;
+      padding: 10px 10px 10px 14px;
       gap: 10px;
-      min-height: 60px;
     }
     .bitem + .bitem::before {
-      left: 64px;
-      right: 16px;
+      left: 60px;
+      right: 14px;
     }
     .bitem__icon,
     .bitem__thumb {
       width: 36px;
       height: 36px;
     }
-    /* 窄屏允许长文件名折 2 行再省略，既能读清前缀又绝不溢出碰撞按钮 */
     .bitem__name {
       white-space: normal;
       display: -webkit-box;
@@ -1174,43 +1044,34 @@
       overflow: hidden;
       overflow-wrap: anywhere;
       word-break: break-word;
-      font-size: 0.86rem;
-    }
-    .bitem__acts {
-      gap: 2px;
+      font-size: 0.87rem;
     }
     .bgrid {
       padding: 12px 14px 16px;
       grid-template-columns: repeat(2, minmax(0, 1fr));
       gap: 10px;
     }
-    .side__actions {
-      padding: 16px;
-    }
     .meta {
-      padding: 16px;
+      padding: 14px 16px 16px;
     }
     .meta__row {
-      grid-template-columns: 66px minmax(0, 1fr);
+      grid-template-columns: 68px minmax(0, 1fr);
     }
   }
 
   @media (max-width: 360px) {
-    .hero__chip {
-      padding: 2px 7px;
-      font-size: 0.7rem;
+    .share-icon-btn,
+    .bitem__acts .btn {
+      width: 34px;
+      height: 34px;
     }
     .bitem {
-      padding: 10px 10px 10px 12px;
+      padding: 10px 8px 10px 12px;
       gap: 8px;
     }
     .bitem + .bitem::before {
       left: 56px;
       right: 12px;
-    }
-    .bitem__acts .btn {
-      width: 34px;
-      height: 34px;
     }
   }
 
@@ -1218,8 +1079,8 @@
     .share-card,
     .bcell,
     .state-box,
-    .single-preview-frame,
-    .single-preview-callout {
+    .share-pill,
+    .single-preview-frame {
       border: 1px solid CanvasText;
     }
   }
@@ -1294,400 +1155,377 @@
       </div>
     </div>
 
-    <!-- ===== 正常态：双栏详情 ===== -->
+    <!-- ===== 正常态：极简单栏 ===== -->
     <div v-else-if="state === 'ready'" class="stage">
-      <div class="layout">
+      <section class="card share-card">
+        <!-- 单行精简标题栏：标题一行 + 概览 / 搜索 / 三点菜单 -->
+        <div class="share-head" :class="isBundle ? 'tone-bundle' : toneClass">
+          <div class="hero__thumb" aria-hidden="true">
+            <i :class="isBundle ? (folderShare ? iconOf(info, true) : 'fas fa-boxes-stacked') : iconOf(info)"></i>
+          </div>
+          <!-- 标题优先用分享者自定义的名字，没有才回退真实文件名。
+               下载用的始终是真实文件名 —— 展示名只是展示名。 -->
+          <h1 class="hero__name" :title="displayTitle" v-text="displayTitle"></h1>
+          <div class="share-head__acts" ref="menuWrap">
+            <button class="share-icon-btn kv-press" type="button"
+                    @click="toggleSummary"
+                    :aria-expanded="String(summaryOpen)"
+                    title="查看概览" aria-label="查看概览">
+              <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>
+              <span v-if="!summaryOpen && (folderShare || displayDescription)" class="share-icon-btn__dot" aria-hidden="true"></span>
+            </button>
+            <button v-if="isBundle" class="share-icon-btn kv-press" type="button"
+                    :class="{ 'is-active': searchOpen || !!bundleQuery }"
+                    @click="toggleSearch"
+                    :aria-expanded="String(searchOpen)"
+                    title="搜索文件" aria-label="搜索文件">
+              <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="11" cy="11" r="7"/><path d="m16 16 4 4"/></svg>
+              <span v-if="bundleQuery && !searchOpen" class="share-icon-btn__dot" aria-hidden="true"></span>
+            </button>
+            <button class="share-icon-btn kv-press" type="button"
+                    ref="menuTrigger"
+                    @click.stop="toggleMenu"
+                    :aria-expanded="String(menuOpen)"
+                    aria-haspopup="menu"
+                    title="更多选项" aria-label="更多选项">
+              <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="5" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.5" fill="currentColor" stroke="none"/></svg>
+            </button>
 
-        <!-- ---------- 左：主体 ---------- -->
-        <section class="card share-card">
-          <!-- 单文件 -->
-          <template v-if="!isBundle">
-            <div class="hero" :class="toneClass">
-              <div class="hero__thumb" aria-hidden="true"><i :class="iconOf(info)"></i></div>
-              <div class="hero__text">
-                <!-- 标题优先用分享者自定义的名字，没有才回退真实文件名。
-                     下载用的始终是真实文件名 —— 展示名只是展示名。 -->
-                <h1 class="hero__name" :title="displayTitle" v-text="displayTitle"></h1>
-                <div class="hero__sub">
-                  <span class="hero__chip" v-text="typeLabel"></span>
-                  <span class="hero__chip" v-text="formatSize(info.fileSize)"></span>
-                  <span class="hero__chip" v-if="info.uploadTime" v-text="formatRelative(info.uploadTime)"></span>
-                </div>
-              </div>
-            </div>
-
-            <!-- 分享者写的说明。没有就不占位，而不是留一块空白。 -->
-            <div class="hero__desc" v-if="displayDescription" v-text="displayDescription"></div>
-
-            <div class="blocked" v-if="blockReason" role="alert">
-              <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>
-              <span v-text="blockReason"></span>
-            </div>
-
-            <div class="single-stage" v-if="!blockReason">
-              <template v-if="isImage(info) && info.fileUrl && !info._thumbUnavailable">
-                <button class="single-preview-frame" type="button"
-                        @click="openPreview(info, $event.currentTarget)"
-                        :aria-label="'预览 ' + info.fileName">
-                  <img :src="thumbOf(info)" :alt="info.fileName" @error="onThumbError(info)" />
-                </button>
-                <div class="preview-bar">
-                  <span class="single-preview-callout__hint">点击图片或下方按钮可全屏查看原图</span>
-                  <button class="btn btn--sm" type="button" @click="openPreview(info, $event.currentTarget)">
-                    <svg class="lucide-ico lucide-ico--xs" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
-                    <span>全屏预览</span>
-                  </button>
-                </div>
-              </template>
-              <div v-else class="single-preview-callout">
-                <div class="single-preview-callout__copy">
-                  <span class="single-preview-callout__title">在线预览</span>
-                  <span class="single-preview-callout__hint">无需先下载，可在浏览器中直接查看此文件</span>
-                </div>
-                <div class="preview-bar">
-                  <button class="btn btn--sm" type="button" @click="openPreview(info, $event.currentTarget)">
-                    <svg class="lucide-ico lucide-ico--xs" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
-                    <span>预览</span>
-                  </button>
-                </div>
-              </div>
-            </div>
-
-          </template>
-
-          <!-- 合集 -->
-          <template v-else>
-            <div class="hero tone-bundle">
-              <div class="hero__thumb" aria-hidden="true"><i :class="folderShare ? iconOf(info, true) : 'fas fa-boxes-stacked'"></i></div>
-              <div class="hero__text">
-                <h1 class="hero__name" :title="displayTitle" v-text="displayTitle"></h1>
-                <div class="hero__sub">
-                  <span class="hero__chip" v-text="bundleFiles.length + ' 个文件'"></span>
-                  <span class="hero__chip" v-text="'共 ' + formatSize(bundleTotalSize)"></span>
-                  <span class="hero__chip hero__chip--live" v-if="folderShare">
-                    <svg class="lucide-ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
-                    <span>目录实时同步</span>
-                  </span>
-                  <span class="hero__chip" v-if="info.uploadTime" v-text="formatRelative(info.uploadTime)"></span>
-                </div>
-              </div>
-            </div>
-
-            <div class="hero__desc" v-if="displayDescription" v-text="displayDescription"></div>
-
-            <div class="blocked" v-if="blockReason" role="alert">
-              <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>
-              <span v-text="blockReason"></span>
-            </div>
-
-            <!-- 部分成员在上传后被删除：明确提示，不静默少列 -->
-            <div class="bundle-warn" v-if="missingCount > 0">
-              <svg class="lucide-ico lucide-ico--xs" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>
-              <span>有 {{ missingCount }} 个文件已失效，未在下方列出。</span>
-            </div>
-
-            <div class="toolbar">
-              <div class="search">
-                <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="11" cy="11" r="7"/><path d="m16 16 4 4"/></svg>
-                <input class="input" type="search" v-model="bundleQuery" placeholder="搜索文件名" aria-label="搜索文件名" />
-                <button v-if="bundleQuery" type="button" class="search__clear" @click="bundleQuery = ''" aria-label="清空搜索" title="清空搜索">
-                  <svg class="lucide-ico lucide-ico--xs" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M18 6 6 18M6 6l12 12"/></svg>
-                </button>
-              </div>
-              <div class="toolbar__controls">
-                <span class="kv-choice share-sort-choice">
-                  <select class="select" v-model="bundleSort" aria-label="排序方式" v-product-choice>
-                    <option value="name">按名称</option>
-                    <option value="size">按大小</option>
-                    <option value="type">按类型</option>
-                  </select>
-                </span>
-                <button class="btn btn--sm btn--icon share-sort-dir" type="button" @click="toggleSortDir"
-                        :title="bundleSortDir === 'asc' ? '当前升序，点击改降序' : '当前降序，点击改升序'"
-                        :aria-label="bundleSortDir === 'asc' ? '当前升序，点击改降序' : '当前降序，点击改升序'">
-                  <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-                    <path :d="bundleSortDir === 'asc' ? 'M3 14V5m-2 2 2-2 2 2m5 1h4m-4 4h7m-7 4h10' : 'M3 5v9m-2-2 2 2 2-2m5-4h10m-10 4h7m-7 4h4'"/>
-                  </svg>
-                </button>
-                <div class="kv-segment share-view-seg" role="group" aria-label="视图切换">
-                  <button type="button" class="kv-segment__item" :aria-pressed="String(bundleView === 'list')"
-                          @click="switchBundleView('list')" title="列表视图" aria-label="列表视图">
-                    <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M9 6h12M9 12h12M9 18h12M3 6h.01M3 12h.01M3 18h.01"/></svg>
-                  </button>
-                  <button type="button" class="kv-segment__item" :aria-pressed="String(bundleView === 'grid')"
-                          @click="switchBundleView('grid')" title="网格视图" aria-label="网格视图">
-                    <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="4" y="4" width="6" height="6" rx="1"/><rect x="14" y="4" width="6" height="6" rx="1"/><rect x="4" y="14" width="6" height="6" rx="1"/><rect x="14" y="14" width="6" height="6" rx="1"/></svg>
-                  </button>
-                </div>
-              </div>
-            </div>
-
-            <div class="toolbar toolbar--split">
-              <span class="pickline" role="checkbox" tabindex="0" :aria-checked="allFilteredPicked"
-                    @keydown.space.prevent @keyup.space.prevent="toggleSelectAllFiltered" @click="toggleSelectAllFiltered">
-                <span class="check" :class="{ on: allFilteredPicked }">
-                  <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m5 12 4 4L19 6"/></svg>
-                </span>
-                <span>全选</span>
-              </span>
-              <span class="toolbar__stat">
-                已选 <strong>{{ pickedCount }}</strong> · 显示 {{ filteredFiles.length }} / {{ bundleFiles.length }} ·
-                {{ formatSize(filteredTotalSize) }}
-              </span>
-            </div>
-
-            <div v-if="pickedCount > 0 && !blockReason" class="mobile-pickbar kv-feedback">
-              <span class="mobile-pickbar__meta">已选 {{ pickedCount }} 个 · {{ formatSize(pickedTotalSize) }}</span>
-              <button class="btn btn--primary btn--sm" type="button" @click="downloadPicked"
-                      :disabled="fastDl.active || fastDl.preparing || fastDlBatch">
-                <svg class="lucide-ico lucide-ico--xs" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 4v12m0 0-4-4m4 4 4-4M4 20h16"/></svg>
-                <span>下载所选</span>
-              </button>
-            </div>
-
-            <p v-if="bundleRefreshFailed" class="share-refresh-note" role="status">更新暂时失败，仍显示上次读取的文件。</p>
-
-            <!-- 列表视图 -->
-            <ul class="blist kv-reorder" v-if="bundleView === 'list'" ref="bundleResults">
-              <li v-for="f in filteredFiles" :key="f.fileUrl || f.fileName" :data-ql-key="f.fileUrl" class="bitem kv-state" :class="{ 'is-picked': f.selected }">
-                <span class="check" :class="{ on: f.selected }" role="checkbox" tabindex="0" :aria-label="f.fileName" :aria-checked="f.selected"
-                      @keydown.space.prevent @keyup.space.prevent="togglePick(f)" @click.stop="togglePick(f)">
-                  <svg class="lucide-ico lucide-ico--xs" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m5 12 4 4L19 6"/></svg>
-                </span>
-                <img v-if="f.fileUrl && isImage(f) && (!f.memberPasswordRequired || f._memberUnlocked) && !f._thumbUnavailable"
-                     class="bitem__thumb" :src="thumbOf(f)" :alt="f.fileName" loading="lazy"
-                     @click="openPreview(f, $event.currentTarget.closest('li'))" @error="onThumbError(f)" />
-                <span v-else class="bitem__icon" :class="toneOf(f)" aria-hidden="true"
-                      @click="openPreview(f, $event.currentTarget.closest('li'))"><i :class="iconOf(f)"></i></span>
-                <span class="bitem__main" @click="openPreview(f, $event.currentTarget.closest('li'))">
-                  <span class="bitem__name" :title="f.fileName" v-text="f.fileName"></span>
-                  <span class="bitem__sub">
-                    <span v-text="formatSize(f.fileSize)"></span>
-                    <span class="bitem__tag" v-text="labelOf(f)"></span>
-                    <span v-if="f.memberPasswordRequired && !f._memberUnlocked" class="bitem__tag bitem__tag--lock">加密</span>
-                  </span>
-                </span>
-                <span class="bitem__acts">
-                  <button class="btn btn--ghost btn--icon btn--sm" type="button"
-                          @click.stop="openPreview(f, $event.currentTarget.closest('li'))"
-                          title="预览" :aria-label="'预览 ' + f.fileName">
-                    <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
-                  </button>
-                  <button class="btn btn--ghost btn--icon btn--sm" type="button"
-                          @click.stop="downloadShareFile(f)" :disabled="fastDl.active || fastDl.preparing || fastDlBatch"
-                          title="下载" :aria-label="'下载 ' + f.fileName">
-                    <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 4v12m0 0-4-4m4 4 4-4M4 20h16"/></svg>
-                  </button>
-                </span>
-              </li>
-              <li v-if="!filteredFiles.length" class="empty-state empty-state--sm">
-                <i class="fas fa-magnifying-glass" aria-hidden="true"></i>
-                <span v-if="bundleQuery">没有匹配「{{ bundleQuery }}」的文件</span><span v-else>此分享内暂无文件</span>
-                <button v-if="bundleQuery" type="button" class="btn btn--sm" @click="bundleQuery = ''">清除筛选</button>
-              </li>
-            </ul>
-
-            <!-- 网格视图 -->
-            <ul class="bgrid kv-reorder" v-else ref="bundleResults">
-              <li v-for="f in filteredFiles" :key="f.fileUrl || f.fileName" :data-ql-key="f.fileUrl"
-                  class="bcell kv-state" :class="[toneOf(f), { 'is-picked': f.selected }]">
-                <div class="bcell__media" @click="openPreview(f, $event.currentTarget.closest('li'))">
-                  <img v-if="f.fileUrl && isImage(f) && (!f.memberPasswordRequired || f._memberUnlocked) && !f._thumbUnavailable"
-                       class="bcell__pic" :src="thumbOf(f)" :alt="f.fileName" loading="lazy" @error="onThumbError(f)" />
-                  <div v-else class="bcell__ph" aria-hidden="true"><i :class="iconOf(f)"></i></div>
-                </div>
-                <span class="check bcell__check" :class="{ on: f.selected }" role="checkbox" tabindex="0" :aria-label="f.fileName" :aria-checked="f.selected"
-                      @keydown.space.prevent @keyup.space.prevent="togglePick(f)" @click.stop="togglePick(f)">
-                  <svg class="lucide-ico lucide-ico--xs" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m5 12 4 4L19 6"/></svg>
-                </span>
-                <span class="bcell__acts kv-state">
-                  <button class="btn btn--ghost btn--icon btn--sm" type="button"
-                          @click.stop="openPreview(f, $event.currentTarget.closest('li'))"
-                          title="预览" :aria-label="'预览 ' + f.fileName">
-                    <svg class="lucide-ico lucide-ico--xs" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
-                  </button>
-                  <button class="btn btn--ghost btn--icon btn--sm" type="button"
-                          @click.stop="downloadShareFile(f)" :disabled="fastDl.active || fastDl.preparing || fastDlBatch"
-                          title="下载" :aria-label="'下载 ' + f.fileName">
-                    <svg class="lucide-ico lucide-ico--xs" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 4v12m0 0-4-4m4 4 4-4M4 20h16"/></svg>
-                  </button>
-                </span>
-                <div class="bcell__info" @click="openPreview(f, $event.currentTarget.closest('li'))">
-                  <span class="bcell__name" :title="f.fileName" v-text="f.fileName"></span>
-                  <span class="bcell__meta">
-                    <span v-text="formatSize(f.fileSize)"></span>
-                    <span v-text="labelOf(f)"></span>
-                  </span>
-                </div>
-              </li>
-              <li v-if="!filteredFiles.length" class="empty-state empty-state--sm" style="grid-column: 1 / -1;">
-                <i class="fas fa-magnifying-glass" aria-hidden="true"></i>
-                <span v-if="bundleQuery">没有匹配「{{ bundleQuery }}」的文件</span><span v-else>此分享内暂无文件</span>
-                <button v-if="bundleQuery" type="button" class="btn btn--sm" @click="bundleQuery = ''">清除筛选</button>
-              </li>
-            </ul>
-
-          </template>
-        </section>
-
-        <!-- ---------- 右：操作 + 元信息 ---------- -->
-        <aside class="side">
-          <section class="card share-card">
-            <div class="side__actions">
-              <template v-if="!isBundle">
-                <!-- 过期：直接给一个 disabled 按钮，而不是放一条
-                     点了才报 410 的链接 —— 失败原因上面已经写清楚了。 -->
-                <button v-if="blockReason" class="btn btn--lg share-action--secondary" type="button" disabled>
-                  <i class="fas fa-ban" aria-hidden="true"></i> 无法下载
-                </button>
-                <button
-                  v-else
-                  class="btn btn--primary btn--lg"
-                  type="button"
-                  :disabled="fastDl.active || fastDl.preparing"
-                  @click="downloadShareFile(info)"
-                >
-                  <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 4v12m0 0-4-4m4 4 4-4M4 20h16"/></svg>
-                  <span>下载文件</span>
-                </button>
-                <button
-                  v-if="canFastDownload && !preferResumableDownload && !fastDl.active"
-                  class="btn btn--lg share-action--secondary"
-                  type="button"
-                  @click="startFastDownload()"
-                >
-                  <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M13 2 3 14h9l-1 8 10-12h-9l1-8Z"/></svg>
-                  <span>多路断点加速下载</span>
-                </button>
-                <div class="side__linkrow">
-                  <button class="btn btn--sm share-action--secondary" type="button" @click="copyShareLink">
-                    <svg class="lucide-ico lucide-ico--xs" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
-                    <span>复制链接</span>
-                  </button>
-                  <button class="btn btn--sm share-action--secondary" type="button" @click="openQr" aria-haspopup="dialog">
-                    <svg class="lucide-ico lucide-ico--xs" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect width="5" height="5" x="3" y="3" rx="1"/><rect width="5" height="5" x="16" y="3" rx="1"/><rect width="5" height="5" x="3" y="16" rx="1"/><path d="M21 16h-3a2 2 0 0 0-2 2v3M21 21v.01M12 7v3a2 2 0 0 1-2 2H7M3 12h.01M12 3h.01M12 16v.01M16 12h1M21 12v.01M12 21v-1"/></svg>
-                    <span>二维码</span>
-                  </button>
-                </div>
-              </template>
-              <template v-else>
-                <button class="btn btn--primary btn--lg" type="button" @click="downloadPicked" :disabled="!pickedCount || fastDl.active || fastDl.preparing || fastDlBatch">
-                  <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 4v12m0 0-4-4m4 4 4-4M4 20h16"/></svg>
-                  <span v-text="pickedCount ? '下载所选（' + pickedCount + '）' : '下载所选'"></span>
-                </button>
-                <button class="btn btn--lg share-action--secondary" type="button" @click="downloadAll" :disabled="!bundleFiles.length || fastDl.active || fastDl.preparing || fastDlBatch">
-                  <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m12 2 9 4.5-9 4.5L3 6.5 12 2Z"/><path d="m3 12 9 4.5 9-4.5"/><path d="m3 17.5 9 4.5 9-4.5"/></svg>
-                  <span>下载全部（{{ bundleFiles.length }}）</span>
-                </button>
-                <p class="side__hint side__hint--picked" v-if="pickedCount">
-                  已选 {{ pickedCount }} 个 · 共 {{ formatSize(pickedTotalSize) }}
-                </p>
-                <p class="side__hint">
-                  多个文件会依次触发下载，浏览器可能会询问是否允许。
-                </p>
-                <div class="side__linkrow">
-                  <button class="btn btn--sm share-action--secondary" type="button" @click="copyShareLink">
-                    <svg class="lucide-ico lucide-ico--xs" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
-                    <span>复制链接</span>
-                  </button>
-                  <button class="btn btn--sm share-action--secondary" type="button" @click="openQr" aria-haspopup="dialog">
-                    <svg class="lucide-ico lucide-ico--xs" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect width="5" height="5" x="3" y="3" rx="1"/><rect width="5" height="5" x="16" y="3" rx="1"/><rect width="5" height="5" x="3" y="16" rx="1"/><path d="M21 16h-3a2 2 0 0 0-2 2v3M21 21v.01M12 7v3a2 2 0 0 1-2 2H7M3 12h.01M12 3h.01M12 16v.01M16 12h1M21 12v.01M12 21v-1"/></svg>
-                    <span>二维码</span>
-                  </button>
-                </div>
-              </template>
-              <div v-if="fastDl.active" class="kv-transfer-card kv-feedback" :class="{ 'share-transfer--paused': fastDl.paused }">
-                <span class="kv-transfer-card__icon" aria-hidden="true"><i class="fas fa-arrow-down"></i></span>
-                <div class="kv-transfer-card__body">
-                  <p class="kv-transfer-card__name">文件下载</p>
-                  <p class="kv-transfer-card__meta" v-if="fastDl.total > 0">{{ formatSize(fastDl.loaded) }} / {{ formatSize(fastDl.total) }}</p>
-                  <div class="progress kv-transfer-progress" role="progressbar" aria-label="下载进度" :aria-valuenow="fastDl.percent">
-                    <div class="progress__val" :style="{ transform: 'scaleX(' + (fastDl.percent / 100) + ')' }"></div>
-                  </div>
-                  <p class="kv-transfer-card__detail" v-text="fastDlSummary"></p>
-                  <div class="kv-transfer-card__actions">
-                    <button class="btn btn--sm share-action--secondary" type="button" @click="toggleFastDownloadPause">
-                      <i class="fas" :class="fastDl.paused ? 'fa-play' : 'fa-pause'" aria-hidden="true"></i>
-                      <span v-text="fastDl.paused ? '继续' : '暂停'"></span>
-                    </button>
-                    <button class="btn btn--sm btn--ghost" type="button" @click="cancelFastDownload">
-                      <i class="fas fa-xmark" aria-hidden="true"></i> 取消
-                    </button>
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            <div class="meta">
-              <div class="meta__title">
-                <svg class="lucide-ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>
-                <span>分享信息</span>
-              </div>
-
-              <div class="meta__row">
-                <span class="meta__k">类型</span>
-                <span class="meta__v" v-text="isBundle ? (folderShare ? '目录分享' : '合集分享') : typeLabel"></span>
-              </div>
-
-              <!-- 自定义标题 ≠ 文件名：下载下来的是后者，必须在元信息里留一份，
-                   否则"我明明要的是 A，怎么存下来叫 B"。 -->
-              <div class="meta__row" v-if="!isBundle && displayTitle !== info.fileName">
-                <span class="meta__k">文件名</span>
-                <span class="meta__v meta__v--muted" v-text="info.fileName"></span>
-              </div>
-
-              <div class="meta__row" v-if="isBundle">
-                <span class="meta__k">文件数</span>
-                <span class="meta__v">
-                  {{ bundleFiles.length }} 个
-                  <span class="meta__note" v-if="bundleTypeSummary" v-text="bundleTypeSummary"></span>
-                </span>
-              </div>
-
-              <div class="meta__row">
-                <span class="meta__k">大小</span>
-                <span class="meta__v" v-text="formatSize(isBundle ? bundleTotalSize : info.fileSize)"></span>
-              </div>
-
-              <div class="meta__row" v-if="info.uploadTime">
-                <span class="meta__k">分享时间</span>
-                <span class="meta__v meta__v--muted">
-                  {{ formatDate(info.uploadTime) }}
-                  <span class="meta__note" v-text="formatRelative(info.uploadTime)"></span>
-                </span>
-              </div>
-
-              <div class="meta__row" :class="expiryRowTone">
-                <span class="meta__k">有效期</span>
-                <span class="meta__v">
-                  <template v-if="!expiryInfo">永久有效</template>
-                  <template v-else-if="expiryInfo.expired">已过期</template>
-                  <template v-else>
-                    还剩 {{ formatDuration(expiryInfo.remain) }}
-                    <span class="meta__note" v-text="'截止 ' + formatDate(expiryInfo.abs)"></span>
-                  </template>
-                  <div class="meta__meter" v-if="expiryInfo && !expiryInfo.expired && expiryInfo.usedPct > 0">
-                    <div class="progress">
-                      <div class="progress__val" :style="{ transform: 'scaleX(' + (expiryInfo.usedPct / 100) + ')' }"></div>
+            <transition name="cfg-pop">
+              <div v-if="menuOpen" class="kv-command-surface cfg-popover share-menu" role="menu" aria-label="更多选项" @click.stop>
+                <template v-if="isBundle">
+                  <div class="share-menu__section">
+                    <span class="share-menu__label">视图</span>
+                    <div class="kv-segment share-menu__seg" role="group" aria-label="视图切换">
+                      <button type="button" class="kv-segment__item" :aria-pressed="String(bundleView === 'list')"
+                              @click="switchBundleView('list'); closeMenu()">列表</button>
+                      <button type="button" class="kv-segment__item" :aria-pressed="String(bundleView === 'grid')"
+                              @click="switchBundleView('grid'); closeMenu()">网格</button>
                     </div>
                   </div>
-                </span>
+                  <div class="share-menu__divider"></div>
+                  <div class="share-menu__heading">排序</div>
+                  <button type="button" class="kv-command-item" role="menuitemradio"
+                          :aria-checked="String(bundleSort === 'name')"
+                          :class="{ 'is-selected': bundleSort === 'name' }"
+                          @click="setBundleSort('name')">
+                    <span>按名称</span>
+                    <svg v-if="bundleSort === 'name'" class="cfg-popover__check" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m5 12 4 4L19 6"/></svg>
+                  </button>
+                  <button type="button" class="kv-command-item" role="menuitemradio"
+                          :aria-checked="String(bundleSort === 'size')"
+                          :class="{ 'is-selected': bundleSort === 'size' }"
+                          @click="setBundleSort('size')">
+                    <span>按大小</span>
+                    <svg v-if="bundleSort === 'size'" class="cfg-popover__check" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m5 12 4 4L19 6"/></svg>
+                  </button>
+                  <button type="button" class="kv-command-item" role="menuitemradio"
+                          :aria-checked="String(bundleSort === 'type')"
+                          :class="{ 'is-selected': bundleSort === 'type' }"
+                          @click="setBundleSort('type')">
+                    <span>按类型</span>
+                    <svg v-if="bundleSort === 'type'" class="cfg-popover__check" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m5 12 4 4L19 6"/></svg>
+                  </button>
+                  <button type="button" class="kv-command-item" role="menuitem" @click="toggleSortDir">
+                    <span>排序方向</span>
+                    <span class="share-menu__val" v-text="bundleSortDir === 'asc' ? '升序 ↑' : '降序 ↓'"></span>
+                  </button>
+                  <div class="share-menu__divider"></div>
+                </template>
+                <button type="button" class="kv-command-item" role="menuitem" @click="copyShareLink(); closeMenu()">
+                  <span>复制链接</span>
+                  <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+                </button>
+                <button type="button" class="kv-command-item" role="menuitem" @click="openQrFromMenu" aria-haspopup="dialog">
+                  <span>扫码打开</span>
+                  <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect width="5" height="5" x="3" y="3" rx="1"/><rect width="5" height="5" x="16" y="3" rx="1"/><rect width="5" height="5" x="3" y="16" rx="1"/><path d="M21 16h-3a2 2 0 0 0-2 2v3M21 21v.01M12 7v3a2 2 0 0 1-2 2H7M3 12h.01M12 3h.01M12 16v.01M16 12h1M21 12v.01M12 21v-1"/></svg>
+                </button>
               </div>
+            </transition>
+          </div>
+        </div>
 
-              <div class="meta__row">
-                <span class="meta__k">访问密码</span>
-                <span class="meta__v meta__v--muted">
-                  <span class="meta__access">
-                    <svg v-if="info.passwordProtected" class="lucide-ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
-                    <svg v-else class="lucide-ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 9.9-1"/></svg>
-                    <span v-text="info.passwordProtected ? '需要密码' : '公开访问'"></span>
-                  </span>
-                </span>
+        <!-- 点击 ⓘ 展开：完整标题 + 数量 / 体积 / 实时同步 / 时间 + 说明 -->
+        <transition name="collapse">
+          <div class="collapse" v-if="summaryOpen">
+            <div class="collapse__inner">
+              <div class="share-summary">
+                <p class="share-summary__title" v-text="displayTitle"></p>
+                <div class="share-summary__chips">
+                  <template v-if="isBundle">
+                    <span class="hero__chip" v-text="bundleFiles.length + ' 个文件'"></span>
+                    <span class="hero__chip" v-text="'共 ' + formatSize(bundleTotalSize)"></span>
+                    <span class="hero__chip hero__chip--live" v-if="folderShare">
+                      <svg class="lucide-ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
+                      <span>目录实时同步</span>
+                    </span>
+                    <span class="hero__chip" v-if="info.uploadTime" v-text="formatRelative(info.uploadTime)"></span>
+                  </template>
+                  <template v-else>
+                    <span class="hero__chip" v-text="typeLabel"></span>
+                    <span class="hero__chip" v-text="formatSize(info.fileSize)"></span>
+                    <span class="hero__chip" v-if="info.uploadTime" v-text="formatRelative(info.uploadTime)"></span>
+                  </template>
+                </div>
+                <p class="hero__desc" v-if="displayDescription" v-text="displayDescription"></p>
               </div>
             </div>
-          </section>
-        </aside>
+          </div>
+        </transition>
+
+        <!-- 点击 🔍 展开搜索条 -->
+        <transition name="collapse">
+          <div class="collapse" v-if="isBundle && searchOpen">
+            <div class="collapse__inner">
+              <div class="share-search-bar">
+                <div class="search">
+                  <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="11" cy="11" r="7"/><path d="m16 16 4 4"/></svg>
+                  <input ref="searchInput" class="input" type="search" v-model="bundleQuery" placeholder="搜索文件名" aria-label="搜索文件名" @keydown.esc="closeSearch" />
+                  <button v-if="bundleQuery" type="button" class="search__clear" @click="bundleQuery = ''" aria-label="清空搜索" title="清空搜索">
+                    <svg class="lucide-ico lucide-ico--xs" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M18 6 6 18M6 6l12 12"/></svg>
+                  </button>
+                </div>
+                <span class="share-search-stat">{{ filteredFiles.length }} / {{ bundleFiles.length }}</span>
+              </div>
+            </div>
+          </div>
+        </transition>
+
+        <div v-if="isBundle && !searchOpen && bundleQuery" class="share-filter-strip">
+          <span class="share-filter-strip__text">筛选「{{ bundleQuery }}」· {{ filteredFiles.length }} / {{ bundleFiles.length }}</span>
+          <button type="button" class="text-btn" @click="bundleQuery = ''">清除</button>
+        </div>
+
+        <div class="blocked" v-if="blockReason" role="alert">
+          <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>
+          <span v-text="blockReason"></span>
+        </div>
+
+        <!-- 部分成员在上传后被删除：明确提示，不静默少列 -->
+        <div class="bundle-warn" v-if="isBundle && missingCount > 0">
+          <svg class="lucide-ico lucide-ico--xs" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>
+          <span>有 {{ missingCount }} 个文件已失效，未在下方列出。</span>
+        </div>
+
+        <p v-if="isBundle && bundleRefreshFailed" class="share-refresh-note" role="status">更新暂时失败，仍显示上次读取的文件。</p>
+
+        <!-- 单文件主体 -->
+        <div v-if="!isBundle" class="single-body">
+          <button v-if="!blockReason && isImage(info) && info.fileUrl && !info._thumbUnavailable"
+                  class="single-preview-frame" type="button"
+                  @click="openPreview(info, $event.currentTarget)"
+                  :aria-label="'预览 ' + info.fileName">
+            <img :src="thumbOf(info)" :alt="info.fileName" @error="onThumbError(info)" />
+          </button>
+          <div class="single-actions">
+            <!-- 过期：直接给一个 disabled 按钮，而不是放一条点了才报 410 的链接 -->
+            <button v-if="blockReason" class="btn btn--lg share-action--secondary" type="button" disabled>
+              <i class="fas fa-ban" aria-hidden="true"></i> 无法下载
+            </button>
+            <template v-else>
+              <button class="btn btn--primary btn--lg" type="button"
+                      :disabled="fastDl.active || fastDl.preparing"
+                      @click="downloadShareFile(info)">
+                <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 4v12m0 0-4-4m4 4 4-4M4 20h16"/></svg>
+                <span>下载文件</span>
+              </button>
+              <button class="btn btn--lg share-action--secondary" type="button"
+                      @click="openPreview(info, $event.currentTarget)">
+                <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
+                <span>预览</span>
+              </button>
+              <button v-if="canFastDownload && !preferResumableDownload && !fastDl.active"
+                      class="btn btn--lg btn--fast share-action--secondary" type="button"
+                      @click="startFastDownload()">
+                <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M13 2 3 14h9l-1 8 10-12h-9l1-8Z"/></svg>
+                <span>多路断点加速下载</span>
+              </button>
+            </template>
+          </div>
+        </div>
+
+        <!-- 合集：纯白文件列表 / 网格视图 -->
+        <template v-else>
+          <ul class="blist kv-reorder" v-if="bundleView === 'list'" ref="bundleResults">
+            <li v-for="f in filteredFiles" :key="f.fileUrl || f.fileName" :data-ql-key="f.fileUrl" class="bitem kv-state">
+              <img v-if="f.fileUrl && isImage(f) && (!f.memberPasswordRequired || f._memberUnlocked) && !f._thumbUnavailable"
+                   class="bitem__thumb" :src="thumbOf(f)" :alt="f.fileName" loading="lazy"
+                   @click="openPreview(f, $event.currentTarget.closest('li'))" @error="onThumbError(f)" />
+              <span v-else class="bitem__icon" :class="toneOf(f)" aria-hidden="true"
+                    @click="openPreview(f, $event.currentTarget.closest('li'))"><i :class="iconOf(f)"></i></span>
+              <span class="bitem__main" @click="openPreview(f, $event.currentTarget.closest('li'))">
+                <span class="bitem__name" :title="f.fileName" v-text="f.fileName"></span>
+                <span class="bitem__sub">
+                  <span v-text="formatSize(f.fileSize)"></span>
+                  <span class="bitem__dot" aria-hidden="true">·</span>
+                  <span v-text="labelOf(f)"></span>
+                  <template v-if="f.memberPasswordRequired && !f._memberUnlocked">
+                    <span class="bitem__dot" aria-hidden="true">·</span>
+                    <span class="bitem__lock">加密</span>
+                  </template>
+                </span>
+              </span>
+              <span class="bitem__acts">
+                <button class="btn btn--ghost btn--icon btn--sm" type="button"
+                        @click.stop="openPreview(f, $event.currentTarget.closest('li'))"
+                        title="预览" :aria-label="'预览 ' + f.fileName">
+                  <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
+                </button>
+                <button class="btn btn--ghost btn--icon btn--sm" type="button"
+                        @click.stop="downloadShareFile(f)" :disabled="fastDl.active || fastDl.preparing || fastDlBatch"
+                        title="下载" :aria-label="'下载 ' + f.fileName">
+                  <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 4v12m0 0-4-4m4 4 4-4M4 20h16"/></svg>
+                </button>
+              </span>
+            </li>
+            <li v-if="!filteredFiles.length" class="empty-state empty-state--sm">
+              <i class="fas fa-magnifying-glass" aria-hidden="true"></i>
+              <span v-if="bundleQuery">没有匹配「{{ bundleQuery }}」的文件</span><span v-else>此分享内暂无文件</span>
+              <button v-if="bundleQuery" type="button" class="btn btn--sm" @click="bundleQuery = ''">清除筛选</button>
+            </li>
+          </ul>
+
+          <ul class="bgrid kv-reorder" v-else ref="bundleResults">
+            <li v-for="f in filteredFiles" :key="f.fileUrl || f.fileName" :data-ql-key="f.fileUrl"
+                class="bcell kv-state" :class="toneOf(f)">
+              <div class="bcell__media" @click="openPreview(f, $event.currentTarget.closest('li'))">
+                <img v-if="f.fileUrl && isImage(f) && (!f.memberPasswordRequired || f._memberUnlocked) && !f._thumbUnavailable"
+                     class="bcell__pic" :src="thumbOf(f)" :alt="f.fileName" loading="lazy" @error="onThumbError(f)" />
+                <div v-else class="bcell__ph" aria-hidden="true"><i :class="iconOf(f)"></i></div>
+              </div>
+              <span class="bcell__acts kv-state">
+                <button class="btn btn--ghost btn--icon btn--sm" type="button"
+                        @click.stop="openPreview(f, $event.currentTarget.closest('li'))"
+                        title="预览" :aria-label="'预览 ' + f.fileName">
+                  <svg class="lucide-ico lucide-ico--xs" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
+                </button>
+                <button class="btn btn--ghost btn--icon btn--sm" type="button"
+                        @click.stop="downloadShareFile(f)" :disabled="fastDl.active || fastDl.preparing || fastDlBatch"
+                        title="下载" :aria-label="'下载 ' + f.fileName">
+                  <svg class="lucide-ico lucide-ico--xs" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 4v12m0 0-4-4m4 4 4-4M4 20h16"/></svg>
+                </button>
+              </span>
+              <div class="bcell__info" @click="openPreview(f, $event.currentTarget.closest('li'))">
+                <span class="bcell__name" :title="f.fileName" v-text="f.fileName"></span>
+                <span class="bcell__meta">
+                  <span v-text="formatSize(f.fileSize)"></span>
+                  <span v-text="labelOf(f)"></span>
+                </span>
+              </div>
+            </li>
+            <li v-if="!filteredFiles.length" class="empty-state empty-state--sm" style="grid-column: 1 / -1;">
+              <i class="fas fa-magnifying-glass" aria-hidden="true"></i>
+              <span v-if="bundleQuery">没有匹配「{{ bundleQuery }}」的文件</span><span v-else>此分享内暂无文件</span>
+              <button v-if="bundleQuery" type="button" class="btn btn--sm" @click="bundleQuery = ''">清除筛选</button>
+            </li>
+          </ul>
+        </template>
+
+        <!-- 传输进度卡（仅下载进行中时显示） -->
+        <div v-if="fastDl.active" class="share-transfer-wrap">
+          <div class="kv-transfer-card kv-feedback" :class="{ 'share-transfer--paused': fastDl.paused }">
+            <span class="kv-transfer-card__icon" aria-hidden="true"><i class="fas fa-arrow-down"></i></span>
+            <div class="kv-transfer-card__body">
+              <p class="kv-transfer-card__name">文件下载</p>
+              <p class="kv-transfer-card__meta" v-if="fastDl.total > 0">{{ formatSize(fastDl.loaded) }} / {{ formatSize(fastDl.total) }}</p>
+              <div class="progress kv-transfer-progress" role="progressbar" aria-label="下载进度" :aria-valuenow="fastDl.percent">
+                <div class="progress__val" :style="{ transform: 'scaleX(' + (fastDl.percent / 100) + ')' }"></div>
+              </div>
+              <p class="kv-transfer-card__detail" v-text="fastDlSummary"></p>
+              <div class="kv-transfer-card__actions">
+                <button class="btn btn--sm" type="button" @click="toggleFastDownloadPause">
+                  <i class="fas" :class="fastDl.paused ? 'fa-play' : 'fa-pause'" aria-hidden="true"></i>
+                  <span v-text="fastDl.paused ? '继续' : '暂停'"></span>
+                </button>
+                <button class="btn btn--sm btn--ghost" type="button" @click="cancelFastDownload">
+                  <i class="fas fa-xmark" aria-hidden="true"></i> 取消
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 底部精简胶囊：点击展开分享信息 -->
+      <div class="share-foot-bar">
+        <button type="button" class="share-pill kv-press"
+                :aria-expanded="String(metaOpen)"
+                @click="metaOpen = !metaOpen">
+          <svg class="lucide-ico lucide-ico--xs" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>
+          <span>分享信息</span>
+          <svg class="lucide-ico lucide-ico--xs share-pill__chev" :class="{ 'is-open': metaOpen }" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m6 9 6 6 6-6"/></svg>
+        </button>
       </div>
+
+      <transition name="collapse">
+        <div class="collapse" v-if="metaOpen">
+          <div class="collapse__inner">
+            <section class="card share-card share-meta-card">
+              <div class="meta">
+                <div class="meta__row">
+                  <span class="meta__k">类型</span>
+                  <span class="meta__v" v-text="isBundle ? (folderShare ? '目录分享' : '合集分享') : typeLabel"></span>
+                </div>
+
+                <!-- 自定义标题 ≠ 文件名：下载下来的是后者，必须在元信息里留一份 -->
+                <div class="meta__row" v-if="!isBundle && displayTitle !== info.fileName">
+                  <span class="meta__k">文件名</span>
+                  <span class="meta__v meta__v--muted" v-text="info.fileName"></span>
+                </div>
+
+                <div class="meta__row" v-if="isBundle">
+                  <span class="meta__k">文件数</span>
+                  <span class="meta__v">
+                    {{ bundleFiles.length }} 个
+                    <span class="meta__note" v-if="bundleTypeSummary" v-text="bundleTypeSummary"></span>
+                  </span>
+                </div>
+
+                <div class="meta__row">
+                  <span class="meta__k">大小</span>
+                  <span class="meta__v" v-text="formatSize(isBundle ? bundleTotalSize : info.fileSize)"></span>
+                </div>
+
+                <div class="meta__row" v-if="info.uploadTime">
+                  <span class="meta__k">分享时间</span>
+                  <span class="meta__v meta__v--muted">
+                    {{ formatDate(info.uploadTime) }}
+                    <span class="meta__note" v-text="formatRelative(info.uploadTime)"></span>
+                  </span>
+                </div>
+
+                <div class="meta__row" :class="expiryRowTone">
+                  <span class="meta__k">有效期</span>
+                  <span class="meta__v">
+                    <template v-if="!expiryInfo">永久有效</template>
+                    <template v-else-if="expiryInfo.expired">已过期</template>
+                    <template v-else>
+                      还剩 {{ formatDuration(expiryInfo.remain) }}
+                      <span class="meta__note" v-text="'截止 ' + formatDate(expiryInfo.abs)"></span>
+                    </template>
+                    <div class="meta__meter" v-if="expiryInfo && !expiryInfo.expired && expiryInfo.usedPct > 0">
+                      <div class="progress">
+                        <div class="progress__val" :style="{ transform: 'scaleX(' + (expiryInfo.usedPct / 100) + ')' }"></div>
+                      </div>
+                    </div>
+                  </span>
+                </div>
+
+                <div class="meta__row">
+                  <span class="meta__k">访问密码</span>
+                  <span class="meta__v meta__v--muted">
+                    <span class="meta__access">
+                      <svg v-if="info.passwordProtected" class="lucide-ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+                      <svg v-else class="lucide-ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 9.9-1"/></svg>
+                      <span v-text="info.passwordProtected ? '需要密码' : '公开访问'"></span>
+                    </span>
+                  </span>
+                </div>
+              </div>
+            </section>
+          </div>
+        </div>
+      </transition>
     </div>
 
     <!-- 单个成员的独立密码不等于合集密码；不会写入文件 URL。 -->
@@ -1879,6 +1717,12 @@ setTimeout(function () {
         // 二维码浮层
         qrVisible: false,
         qrSource: null,
+
+        // 折叠面板与三点菜单状态
+        summaryOpen: false,
+        searchOpen: false,
+        menuOpen: false,
+        metaOpen: false,
 
         theme: 'light',
         // 有效期倒计时的触发源
@@ -2105,6 +1949,21 @@ setTimeout(function () {
 
     mounted: function () {
       this.initTheme();
+      this._onDocClick = function (event) {
+        if (!this.menuOpen) return;
+        var wrap = this.$refs.menuWrap;
+        if (wrap && wrap.contains(event.target)) return;
+        this.menuOpen = false;
+      }.bind(this);
+      this._onDocKeydown = function (event) {
+        if (event.key === 'Escape' && this.menuOpen) {
+          event.preventDefault();
+          this.closeMenu(true);
+        }
+      }.bind(this);
+      document.addEventListener('click', this._onDocClick);
+      document.addEventListener('keydown', this._onDocKeydown);
+
       var target = this.readShareTarget();
       this.shareId = target.value;
       this.isBundle = target.isBundle;
@@ -2128,6 +1987,8 @@ setTimeout(function () {
       if (this.memberUnlock) this.finishMemberUnlock(false);
       if (this.tickTimer) clearInterval(this.tickTimer);
       if (this.bundleRefreshTimer) clearInterval(this.bundleRefreshTimer);
+      if (this._onDocClick) document.removeEventListener('click', this._onDocClick);
+      if (this._onDocKeydown) document.removeEventListener('keydown', this._onDocKeydown);
       if (this._onThemeChange) window.removeEventListener('theme:change', this._onThemeChange);
       if (this.fastDl && this.fastDl.controller) {
         try { this.fastDl.controller.cancel(); } catch (e) {}
@@ -2135,6 +1996,35 @@ setTimeout(function () {
     },
 
     methods: {
+      toggleSummary: function () {
+        this.menuOpen = false;
+        this.summaryOpen = !this.summaryOpen;
+      },
+      toggleSearch: function () {
+        this.menuOpen = false;
+        this.searchOpen = !this.searchOpen;
+        if (this.searchOpen) {
+          this.$nextTick(function () {
+            if (this.$refs.searchInput) this.$refs.searchInput.focus();
+          }.bind(this));
+        }
+      },
+      closeSearch: function () {
+        this.searchOpen = false;
+      },
+      toggleMenu: function () {
+        this.menuOpen = !this.menuOpen;
+      },
+      closeMenu: function (restoreFocus) {
+        this.menuOpen = false;
+        if (restoreFocus && this.$refs.menuTrigger && this.$refs.menuTrigger.isConnected) {
+          this.$refs.menuTrigger.focus({ preventScroll: true });
+        }
+      },
+      setBundleSort: function (next) {
+        this.bundleSort = next;
+        this.closeMenu();
+      },
       moveBundleRows: function () {
         KVault.animateListUpdate?.(this.$refs.bundleResults, Vue.nextTick);
       },
@@ -2146,6 +2036,11 @@ setTimeout(function () {
       },
       openQr: function (event) {
         this.qrSource = event.currentTarget;
+        this.qrVisible = true;
+      },
+      openQrFromMenu: function () {
+        this.menuOpen = false;
+        this.qrSource = this.$refs.menuTrigger || null;
         this.qrVisible = true;
       },
       presentQr: function (panel) {

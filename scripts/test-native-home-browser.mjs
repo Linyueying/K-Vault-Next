@@ -4285,7 +4285,7 @@ test('browser: local tab markers follow rapid keyboard changes and history reord
   } finally {await browser.close();}
 });
 
-test('browser: bundle sort moves retained items and keeps the selected file in both layouts',
+test('browser: bundle sort moves retained files in both layouts without a selection interface',
   {skip:!enabled,timeout:25_000},async()=>{
   const browser=await createBrowser();
   const {ctx,page,errors}=await pageFixture(browser,{width:390,hasTouch:true});
@@ -4295,17 +4295,66 @@ test('browser: bundle sort moves retained items and keeps the selected file in b
     await page.route('**/api/share-info?*',r=>r.fulfill({json:{bundle:true,files:
       ['alpha.txt','beta.txt'].map(fileName=>({fileName,fileUrl:'/file/'+fileName,fileSize:42}))}}));
     await page.goto(origin+'/share.html?b=fixture');
-    await page.getByRole('checkbox',{name:'alpha.txt'}).tap();
+    const card=page.locator('.share-card');
+    const more=card.getByRole('button',{name:'更多选项',exact:true});
+    const menu=page.getByRole('menu',{name:'更多选项',exact:true});
+    const views=menu.getByRole('group',{name:'视图切换',exact:true});
+    const direction=menu.getByRole('menuitem',{name:/排序方向/});
+    const openMenu=async()=>{
+      await more.tap();await menu.waitFor();
+      assert.equal(await more.getAttribute('aria-expanded'),'true');
+    };
+    const closeMenu=async()=>{
+      await more.tap();await menu.waitFor({state:'hidden'});
+      assert.equal(await more.getAttribute('aria-expanded'),'false');
+    };
+    const verifySurface=async(list,expected)=>{
+      const names=list.locator('.bitem__name,.bcell__name');
+      await names.nth(1).waitFor();
+      assert.deepEqual(await names.allTextContents(),expected);
+      assert.equal(await card.getByRole('checkbox').count(),0,'bundle no longer exposes per-file or select-all controls');
+      assert.equal(await card.getByText('全选',{exact:true}).count(),0);
+      assert.equal(await card.getByText(/已选\s*\d+/).count(),0,'no selection feedback remains');
+      assert.equal(await card.getByRole('button',{name:/下载所选/}).count(),0);
+      for(const name of expected){
+        for(const action of ['预览','下载']){
+          const button=list.getByRole('button',{name:action+' '+name,exact:true});
+          assert.equal(await button.isVisible(),true,'ordinary individual file controls remain available');
+          assert.ok(await button.evaluate(el=>Number(getComputedStyle(el).opacity)>0&&Number(getComputedStyle(el.parentElement).opacity)>0),
+            'the individual action must be painted, not just present in a hidden overlay');
+        }
+      }
+    };
+    let expected=['alpha.txt','beta.txt'];
     for(const selector of ['.blist','.bgrid']){
-      if(selector==='.bgrid')await page.getByTitle('网格视图').tap();
-      const result=await page.locator(selector).evaluate(async list=>{
-        const first=list.firstElementChild;
-        document.querySelector('button[title*="点击改"]').click();
+      if(selector==='.bgrid'){
+        await openMenu();
+        assert.equal(await views.getByRole('button',{name:'列表',exact:true}).getAttribute('aria-pressed'),'true');
+        await views.getByRole('button',{name:'网格',exact:true}).tap();
+        await menu.waitFor({state:'hidden'});
+        assert.equal(await more.getAttribute('aria-expanded'),'false');
+      }
+      const list=page.locator(selector);
+      await verifySurface(list,expected);
+      await openMenu();
+      assert.equal(await views.getByRole('button',{name:selector==='.blist'?'列表':'网格',exact:true}).getAttribute('aria-pressed'),'true');
+      assert.equal(await views.getByRole('button',{name:selector==='.blist'?'网格':'列表',exact:true}).getAttribute('aria-pressed'),'false');
+      assert.match(await direction.innerText(),expected[0]==='alpha.txt'?/升序/:/降序/);
+      const result=await list.evaluate(async list=>{
+        const [first,second]=list.children;
+        const command=[...document.querySelectorAll('.share-menu [role=menuitem]')]
+          .find(el=>el.textContent.includes('排序方向'));
+        if(!command)throw Error('visible sort direction action is missing');
+        command.click();
         await new Promise(requestAnimationFrame);
-        return [first===list.lastElementChild,first.getAnimations().some(a=>a.transitionProperty==='translate')];
+        return [first===list.lastElementChild,second===list.firstElementChild,first.getAnimations().some(a=>a.transitionProperty==='translate')];
       });
-      assert.deepEqual(result,[true,true]);
-      assert.equal(await page.getByRole('checkbox',{name:'alpha.txt'}).getAttribute('aria-checked'),'true');
+      assert.deepEqual(result,[true,true,true],'sorting must reuse both DOM rows and animate the moved item');
+      expected=expected.slice().reverse();
+      await verifySurface(list,expected);
+      assert.equal(await more.getAttribute('aria-expanded'),'true');
+      assert.match(await direction.innerText(),expected[0]==='alpha.txt'?/升序/:/降序/);
+      await closeMenu();
     }
     assert.deepEqual(errors,[]);
   } finally {await ctx.close();await browser.close();}
