@@ -306,6 +306,56 @@ test('Markdown preview starts a new list when ordinary bullet type changes', {
   });
 });
 
+test('Markdown preview wraps long ordinary labels without losing independent fenced text scrolling', {
+  skip: !enabled && 'Set KVAULT_PREVIEW_BROWSER=1 or KVAULT_PLAYWRIGHT_MODULE to run Chromium',
+}, async t => {
+  const { chromium } = await import(process.env.KVAULT_PLAYWRIGHT_MODULE || 'playwright-core');
+  const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH,
+    args: ['--no-sandbox', '--disable-dev-shm-usage'] });
+  t.after(() => browser.close());
+  const id='StudyFlowPersonalRevisionArchiveChapterSevenPracticeSet',name='ordinary-wrapping.md';
+  const prose=[id,'普通短句。','课程资料标识 '+id,'普通行内标识 '+id+'。',id,'课堂资料 '+id,'复习索引 '+id];
+  files.set(name,['# '+id,'',prose[1],'',prose[2],'','普通行内标识 `'+id+'`。','','- '+prose[5],'','> '+prose[6],'','```',id,'```'].join('\n'));
+  t.after(()=>files.delete(name));
+  const { server, requests, origin } = await serveFixtures();
+  t.after(() => { server.closeAllConnections(); return new Promise(resolve => server.close(resolve)); });
+  for(const width of [320,390,1440]) await t.test(String(width),async()=>{
+    const page=await browser.newPage({viewport:{width,height:800}}),errors=[];
+    try {
+      page.on('pageerror',error=>errors.push(error.message));
+      await page.route('**/*',route=>{
+        if(new URL(route.request().url()).origin===origin)return route.continue();
+        errors.push('non-local request');return route.abort();
+      });
+      requests.length=0;
+      await page.goto(origin+'/preview.html?file='+name);
+      const article=page.locator('article.markdown-page');
+      await article.locator('h1').waitFor();
+      const facts=await article.evaluate(el=>{
+        const page=el.getBoundingClientRect(),view=el.closest('.markdown-view'),range=document.createRange();
+        const prose=[...el.querySelectorAll('h1,p,li,blockquote,.inline-code')].map(node=>{
+          range.selectNodeContents(node);const rects=[...range.getClientRects()];
+          return {text:node.textContent,full:rects.every(b=>b.left>=page.left-1&&b.right<=page.right+1),
+            lines:new Set(rects.map(b=>Math.round(b.top))).size};
+        });
+        const pre=el.querySelector('pre'),max=pre.scrollWidth-pre.clientWidth;pre.scrollLeft=max;
+        return {prose,readerFull:view.scrollWidth<=view.clientWidth+1,
+          fence:{text:pre.textContent,wrap:getComputedStyle(pre).whiteSpace,scroll:max,position:pre.scrollLeft},
+          documentFull:document.documentElement.scrollWidth<=innerWidth+1};
+      });
+      assert.deepEqual(facts.prose.map(r=>r.text),prose);
+      assert.ok(facts.prose.every(r=>r.full)&&facts.readerFull&&facts.documentFull,JSON.stringify(facts));
+      assert.equal(facts.prose[1].lines,1);
+      if(width===1440)assert.equal(facts.prose[0].lines,1);
+      assert.equal(facts.fence.text,id);assert.equal(facts.fence.wrap,'pre');
+      if(width<960)assert.ok(facts.fence.scroll>0&&facts.fence.position>0);
+      assert.deepEqual(requests.map(r=>[r.method,r.preview,r.range]),
+        [['HEAD','1',undefined],['GET',null,'bytes=0-'+(initial-1)]]);
+      assert.deepEqual(errors,[]);
+    } finally { await page.close(); }
+  });
+});
+
 test('JSON preview keeps the original text when numeric precision cannot be retained', {
   skip: !enabled && 'Set KVAULT_PREVIEW_BROWSER=1 or KVAULT_PLAYWRIGHT_MODULE to run Chromium',
 }, async t => {
