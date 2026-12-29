@@ -1067,6 +1067,7 @@ test('Show keeps cover, filters, pagination and preview in sync across display s
   const item = (id, tag) => ({ id, tag, title: '作品' + id, kind: 'image', src: '/file/healthy.png?' + id,
     caption: [3, 4].includes(id) ? ('作品'+id+' 的长篇普通说明，包含场景与摄影记录。 ').repeat(80) : '' });
   const captionStates = [];
+  const pageFocusStates=[];
   for (const [style, width] of [['journal', 1280], ['gallery', 390], ['filmstrip', 320]]) {
     const page = await browser.newPage({ viewport: { width, height: 800 }, reducedMotion: 'reduce' });
     t.after(() => page.close());
@@ -1092,12 +1093,20 @@ test('Show keeps cover, filters, pagination and preview in sync across display s
     assert.equal(await page.locator('html').getAttribute('data-show-style'), style);
     assert.equal(await page.locator('#share-page').isVisible(), false);
     await page.locator('#show-filter-bar button').filter({ hasText: 'all' }).click();
-    await page.locator('#more-work').click();
+    const more=page.locator('#more-work');
+    await more.focus();await page.keyboard.press('Enter');
     await page.locator('#more-work').waitFor({ state: 'hidden' });
     assert.equal(await page.locator('#show-stat-works').textContent(), '04');
     assert.equal(await page.locator('#journal-grid [aria-haspopup="dialog"]:visible').count(), 2);
     assert.equal(await page.locator('#show-filter-bar [aria-pressed=true]').count(), 1);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+    const added=page.locator('#journal-grid').getByRole('button',{name:'放大 作品4',exact:true});
+    await added.waitFor();
+    const focused=await added.evaluate(el=>el===document.activeElement);
+    const focusLabel=await page.evaluate(()=>document.activeElement===document.body?'BODY':
+      document.activeElement?.getAttribute('aria-label')||document.activeElement?.textContent?.trim()||null);
+    pageFocusStates.push(focused);
+    console.log('ordinary Show pagination focus:',style,width,JSON.stringify({focused,focusLabel}));
     await cover.click();
     assert.equal(await page.locator('#lightbox-title').textContent(), '作品3');
     assert.equal(await page.locator('#lightbox-download').isVisible(), style === 'gallery');
@@ -1131,4 +1140,5 @@ test('Show keeps cover, filters, pagination and preview in sync across display s
     captionStates.push(switched.top);
   }
   assert.deepEqual(captionStates,[0,0,0],'a new work starts its own caption at the top');
+  assert.deepEqual(pageFocusStates,[true,true,true],'keyboard paging must focus the first newly visible work in the current tag');
 });

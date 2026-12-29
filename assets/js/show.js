@@ -480,8 +480,12 @@
     stepViewer(event.key === 'ArrowLeft' ? -1 : 1);
   });
 
-  async function loadWorks() {
+  /** @param {MouseEvent} [event] */
+  async function loadWorks(event) {
     if (loading) return;
+    const previous = event?.detail === 0 && event.currentTarget === more && document.activeElement === more
+      ? new Set(currentItems()) : null;
+    const previousGroup = selectedGroup;
     loading = true;
     more.disabled = true;
     status.textContent = '正在加载作品…';
@@ -537,6 +541,13 @@
     } finally {
       more.disabled = false;
       loading = false;
+      if (previous && selectedGroup === previousGroup &&
+          (document.activeElement === document.body || document.activeElement === more)) {
+        const firstNew = currentItems().find(item => !previous.has(item));
+        const card = firstNew && cards.get(firstNew.id);
+        if (card?.isConnected && !card.closest('[hidden]')) card.focus();
+        else if (!more.hidden && more.isConnected) more.focus({ preventScroll: true });
+      }
     }
   }
 
