@@ -1318,6 +1318,20 @@ test('browser: ordinary upload progress updates do not recount the entire pendin
   await header.getByText('2 项待处理',{exact:true}).waitFor();
   await page.evaluate(async()=>{fixture.s.tasks=[];fixture.s.observed=[];await Vue.nextTick();});
   assert.equal(await header.getByRole('status').count(),0,'replacing the displayed queues cannot retain a stale count');
+  await page.evaluate(async()=>{fixture.s.observed=[{id:'ordinary-download',kind:'download',name:'普通下载.txt',status:'running',local:true,total:4,bytes:2,progress:50}];await Vue.nextTick();});
+  const transfers=page.locator('details.ntx-group').filter({has:page.locator('ol[aria-label="下载与其他传输"]')});
+  const ordinary=transfers.getByText('普通下载.txt',{exact:true});await ordinary.waitFor();
+  assert.equal(await transfers.evaluate(el=>el.open),true);
+  const summary=transfers.locator('summary');await summary.click();
+  assert.equal(await transfers.evaluate(el=>el.open),false);
+  await page.evaluate(async()=>{fixture.s.observed[0].bytes=3;fixture.s.observed[0].progress=75;await Vue.nextTick();});
+  assert.equal(await transfers.evaluate(el=>el.open),false,'byte progress must not override a manual collapse');
+  await summary.click();
+  for(const status of ['paused','running','done']){
+    await page.evaluate(async status=>{Object.assign(fixture.s.observed[0],{status,...(status==='done'?{bytes:4,progress:100}: {})});await Vue.nextTick();},status);
+    assert.equal(await transfers.evaluate(el=>el.open),true,'open status group must not collapse upon '+status);
+  }
+  assert.equal(await transfers.getByText('已完成',{exact:true}).isVisible(),true);
   assert.deepEqual(unexpected,[]);assert.deepEqual(errors,[]);
 });
 
