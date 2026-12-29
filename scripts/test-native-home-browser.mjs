@@ -2794,6 +2794,39 @@ test('browser: Files keyboard reveal resumes at the first newly visible entry',
   }finally{await browser.close();}
 });
 
+test('browser: settings return has a full mobile touch target', {skip:!enabled,timeout:40_000},async()=>{
+  const browser=await createBrowser();
+  try {
+    for(const [width,theme] of [[320,'dark'],[390,'light'],[800,'light'],[1440,'light']]){
+      const hasTouch=width<960;
+      const {page,ctx,errors}=await pageFixture(browser,{width,theme,hasTouch});
+      try {
+        page.setDefaultTimeout(5000);
+        await page.goto(origin+'/?view=settings');
+        const pane=page.locator('.native-settings'),device=pane.getByRole('link',{name:/本机偏好/});
+        await device.waitFor();
+        if(hasTouch)await device.tap();else await device.click();
+        const back=pane.getByRole('link',{name:'‹ 全部设置',exact:true});
+        await back.waitFor();
+        const geometry=await back.evaluate(el=>{
+          const r=el.getBoundingClientRect(),x=r.left+r.width/2,y=r.top+r.height/2;
+          return {width:r.width,height:r.height,x,y,
+            hits:[-20,0,20].map(d=>document.elementFromPoint(x,y+d)?.closest('.ns-back')===el),
+            overflow:document.documentElement.scrollWidth>innerWidth+1};
+        });
+        assert.equal(geometry.overflow,false);
+        if(hasTouch){
+          assert.ok(geometry.width>=44&&geometry.height>=44,JSON.stringify(geometry));
+          assert.deepEqual(geometry.hits,[true,true,true]);
+          await page.touchscreen.tap(geometry.x,geometry.y+20);
+        }else await back.click();
+        await device.waitFor();
+        assert.deepEqual(errors,[]);
+      } finally {await ctx.close();}
+    }
+  } finally {await browser.close();}
+});
+
 test('browser: device theme switches immediately and survives reload',
   {skip:!enabled,timeout:35_000},async()=>{
   const browser=await createBrowser();
