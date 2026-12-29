@@ -62,6 +62,19 @@ const previewTar = Buffer.concat([
   }),
   Buffer.alloc(1024),
 ]);
+const notesTar = Buffer.concat([
+  ...Array.from({length:24},(_,i)=>{
+    const name='note-'+String(i+1).padStart(2,'0')+'.txt';
+    const body=Buffer.from('普通合成笔记 '+(i+1));
+    const header=Buffer.alloc(512);
+    header.write(name);header.write(body.length.toString(8).padStart(11,'0'),124);
+    header.write('        ',148);header.write('0',156);header.write('ustar',257);
+    const checksum=header.reduce((sum,byte)=>sum+byte,0);
+    header.write(checksum.toString(8).padStart(6,'0')+'\0 ',148);
+    return [header,body,Buffer.alloc(512-body.length)];
+  }).flat(),
+  Buffer.alloc(1024),
+]);
 const previewMail = [
   'Subject: Fixture', 'Content-Type: multipart/mixed; boundary=fixture', '',
   '--fixture', 'Content-Type: text/plain', '', 'Example message', '--fixture',
@@ -120,6 +133,11 @@ async function serveFixtures() {
       if (pathname === '/file/archive.tar') {
         return res.writeHead(200, { 'Content-Type': 'application/x-tar',
           'Content-Length': previewTar.length }).end(req.method === 'HEAD' ? undefined : previewTar);
+      }
+      if (pathname === '/file/notes.tar') {
+        requests.push({ method: req.method, range: req.headers.range, preview: searchParams.get('preview') });
+        return res.writeHead(200, { 'Content-Type': 'application/x-tar', 'Content-Length': notesTar.length })
+          .end(req.method === 'HEAD' ? undefined : notesTar);
       }
       if (pathname === '/quick-look') {
         res.writeHead(200, { 'Content-Type': 'text/html' }).end(
@@ -587,6 +605,40 @@ test('standalone preview renders text using the real entry', {
       await page.goto(origin + '/preview.html?file=' + id);
     };
     const text = sel => page.locator(sel).textContent();
+
+
+    await t.test('previewing the first item of a long ordinary archive reveals the actual text', async () => {
+      requests.length=0;
+      await page.goto(origin+'/preview.html?file=notes.tar&title=notes.tar');
+      const rows=page.locator('.archive-list .archive-row');
+      await rows.nth(23).waitFor({state:'attached'});
+      assert.equal(await rows.count(),24);
+      const first=rows.first().getByRole('button',{name:'预览',exact:true});
+      await first.waitFor();
+      const viewport=()=>page.evaluate(()=>{
+        const viewer=document.querySelector('#viewer').getBoundingClientRect();
+        const archive=document.querySelector('.archive-view').getBoundingClientRect();
+        const top=Math.max(0,viewer.top,archive.top),bottom=Math.min(innerHeight,viewer.bottom,archive.bottom);
+        const header=document.querySelector('.archive-entry-preview header')?.getBoundingClientRect();
+        const body=document.querySelector('.archive-entry-preview pre')?.getBoundingClientRect();
+        return {top,bottom,headerTop:header?.top??null,headerBottom:header?.bottom??null,
+          bodyTop:body?.top??null,bodyBottom:body?.bottom??null};
+      });
+      await first.click();
+      const result=page.locator('.archive-entry-preview pre');
+      await result.waitFor({state:'attached'});
+      assert.equal(await result.textContent(),'普通合成笔记 1');
+      assert.equal(await page.locator('.archive-entry-preview header').textContent(),'note-01.txt');
+      await page.evaluate(()=>new Promise(requestAnimationFrame));
+      const position=await viewport();
+      assert.equal(await rows.count(),24,'revealing a result never removes the archive listing');
+      assert.deepEqual(requests.map(r=>[r.method,r.range]),[['GET',undefined]],'entry preview adds no file read request');
+      assert.deepEqual(errors,[]);
+      console.log('ordinary archive preview viewport:',device,JSON.stringify(position));
+      assert.ok(position.headerTop>=position.top-1 && position.headerBottom<=position.bottom+1 &&
+        position.bodyTop>=position.top-1 && position.bodyBottom<=position.bottom+1,
+        'the clicked ordinary archive entry must bring its short text result into the visible reader');
+    });
 
     await t.test('a cold ordinary image keeps a visible loading status until decoded', async () => {
       const fixtureUrl = origin + '/file/healthy.png';

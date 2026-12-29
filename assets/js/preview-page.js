@@ -1238,6 +1238,8 @@
           const pre = document.createElement("pre");
           pre.textContent = error.message || "内部文件预览失败。";
           previewBox.appendChild(pre);
+        } finally {
+          if (header.isConnected) previewBox.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" });
         }
       }
 
