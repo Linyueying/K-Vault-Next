@@ -8,6 +8,8 @@ import { emitOperationalEvent } from '../utils/operational-events.js';
 import { getRuntimeConfig } from '../utils/runtime-config.js';
 import { parseSignedTelegramFileId, readTelegramManifest } from '../utils/telegram.js';
 import { getRecordWithKey, verifyBundleAccess, verifyShareAccess } from '../utils/file-delivery/access.js';
+import { inferStorageType } from '../utils/file-list.js';
+import { previewHeadResponse } from '../utils/file-delivery/metadata.js';
 import {
   conditionalFromByteCache,
   isImmutablePublic,
@@ -41,9 +43,7 @@ import { handleR2File } from '../utils/file-delivery/r2.js';
 import {
   applyDownloadDisposition,
   errorResponse,
-  getMimeType,
   handleOptions,
-  headOnlyResponse,
   isExplicitDownload,
   isolateDownload,
   stripBodyForHead,
@@ -354,29 +354,4 @@ async function handleRequest(context,bundleMember) {
     console.error('File route failed', { ray: readDownloadRay(request) });
     return errorResponse('File proxy error', 502);
   }
-}
-
-function inferStorageType(name, metadata = {}) {
-  const explicit = metadata.storageType || metadata.storage;
-  if (explicit) return String(explicit).toLowerCase();
-
-  const keyName = String(name || '');
-  if (keyName.startsWith('r2:')) return 'r2';
-  if (keyName.startsWith('s3:')) return 's3';
-  if (keyName.startsWith('discord:')) return 'discord';
-  if (keyName.startsWith('hf:')) return 'huggingface';
-  if (keyName.startsWith('webdav:')) return 'webdav';
-  if (keyName.startsWith('github:')) return 'github';
-  return 'telegram';
-}
-
-async function previewHeadResponse(context, name, size, metadata, key) {
-  const response = headOnlyResponse(name, getMimeType(name), size);
-  response.headers.set('Cache-Control', 'private, no-store');
-  // A description is not a storage probe. Range support is learned from actual byte responses.
-  response.headers.delete('Accept-Ranges');
-  if (metadata) {
-    response.headers.set('ETag', await entityTagFor(metadata, key || requestFileId(context)));
-  }
-  return response;
 }
