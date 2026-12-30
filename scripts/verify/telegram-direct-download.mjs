@@ -1,12 +1,16 @@
 // @ts-check
 // Real /file handler and landing page with SQLite, a paced loopback Bot API and Chromium.
 // --writer substitutes a private file for the OS picker, using the browser's actual createWritable().
+// --http2 uses a temporary OpenSSL certificate for Chromium only. The Bot API stays on HTTP/1.1.
+// --share clicks the single-file share page. Pair --baseline with --baseline-share=<old share.html> if needed.
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import { createHash, X509Certificate } from 'node:crypto';
 import { once } from 'node:events';
 import { createReadStream } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
+import { createSecureServer } from 'node:http2';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -19,11 +23,16 @@ const narrow = process.argv.includes('--narrow'), opfs = process.argv.includes('
 const writer = process.argv.includes('--writer');
 const prefetch = process.argv.includes('--prefetch');
 const transfers = process.argv.includes('--transfers'), stall = process.argv.includes('--stall');
+const share = process.argv.includes('--share');
+assert.ok(!share || !transfers, 'choose --share or --transfers');
 const interrupt = process.argv.includes('--interrupt');
 const originRange = process.argv.includes('--origin-range');
+const http2 = process.argv.includes('--http2');
 assert.ok(!opfs || !writer, 'choose --opfs or --writer');
 assert.ok(!interrupt || !(opfs || writer), '--interrupt exercises Blob recovery');
-const blockMs = stall ? 200 : process.argv.includes('--fast') ? 25 : 100;
+const pacing = process.argv.find(arg => arg.startsWith('--block-ms='))?.slice('--block-ms='.length);
+const blockMs = pacing === undefined ? (stall ? 200 : process.argv.includes('--fast') ? 25 : 100) : Number(pacing);
+assert.ok(Number.isSafeInteger(blockMs) && blockMs > 0, 'use a positive delay in ms per MiB');
 const MiB = 1024 ** 2, span = 18 * MiB, size = (interrupt ? 18 : opfs || writer ? 256 : stall ? 72 : 180) * MiB + 37;
 const checkpoint = 12 * MiB, cutAt = checkpoint + 37;
 const chunks = Array.from({ length: Math.ceil(size / span) }, (_, i) => ({
@@ -34,10 +43,30 @@ const root = new URL('../../', import.meta.url);
 const current = await readFile(new URL('assets/js/download-engine.js', root));
 const basePath = process.argv.find(arg => arg.startsWith('--baseline='))?.slice('--baseline='.length);
 const baseline = basePath ? await readFile(basePath) : null;
+const baseSharePath = process.argv.find(arg => arg.startsWith('--baseline-share='))?.slice('--baseline-share='.length);
+assert.ok(!baseSharePath || (share && baseline), '--baseline-share requires --share and --baseline');
+const currentShare = share ? await readFile(new URL('share.html', root)) : null;
+const baselineShare = baseSharePath ? await readFile(baseSharePath) : currentShare;
 const mime = { css: 'text/css', js: 'text/javascript', mjs: 'text/javascript', woff2: 'font/woff2', svg: 'image/svg+xml' };
 const expected = createHash('sha256');
 for (const { i, size } of chunks) expected.update(Buffer.alloc(size, i + 1));
 const sha256 = expected.digest('hex');
+
+// Keep the key in memory and trust just this certificate's public key for this run.
+const pem = http2 ? execFileSync('openssl', [
+  'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', '-', '-out', '-', '-days', '1',
+  '-subj', '/CN=localhost', '-addext', 'subjectAltName=IP:127.0.0.1',
+], { stdio: ['ignore', 'pipe', 'ignore'] }) : null;
+const spki = pem && createHash('sha256').update(
+  new X509Certificate(pem).publicKey.export({ type: 'spki', format: 'der' })).digest('base64');
+
+async function listen(server, scheme) {
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  return scheme + '://127.0.0.1:' + address.port;
+}
 
 async function measure(browser, version, engine) {
   const env = { ...makeMigratedEnv(), TG_BOT_TOKEN: 'fixture', CUSTOM_BOT_API_URL: '',
@@ -48,10 +77,22 @@ async function measure(browser, version, engine) {
   clearTgFilePathMemoryCache();
   const stats = { version, heads: 0, ranges: 0, peak: 0, paths: 0, bodies: 0 };
   const errors = [], background = [], seen = new Set();
-  let active = 0, tag, firstRangeAt;
+  let active = 0, tag, firstRangeAt, origin;
   async function serve(req, res) {
-    const url = new URL(req.url, env.CUSTOM_BOT_API_URL), path = url.pathname;
+    const url = new URL(req.url, origin), path = url.pathname;
+    const bot = path === '/botfixture/getFile' || path.startsWith('/file/botfixture/part-');
+    assert.equal(req.httpVersion, http2 && !bot ? '2.0' : '1.1');
     res.setHeader('Cache-Control', 'no-store');
+    if (share && path === '/share.html') {
+      res.setHeader('Content-Type', 'text/html;charset=utf-8');
+      return res.end(version === 'baseline' ? baselineShare : currentShare);
+    }
+    if (share && path === '/api/share-info') {
+      assert.equal(url.searchParams.get('s'), 'fixture');
+      res.setHeader('Content-Type', 'application/json');
+      return res.end(JSON.stringify({ success: true, fileName: 'fixture.bin', fileSize: size,
+        fileType: 'document', fileUrl: route, telegramChunked: true }));
+    }
     if (transfers && path === '/') {
       res.setHeader('Content-Type', 'text/html');
       return res.end(await readFile(new URL('index.html', root)));
@@ -117,8 +158,10 @@ async function measure(browser, version, engine) {
       }
       res.once('close', () => { active--; });
     }
+    // HTTP/2 pseudo-headers belong to the transport, not the Fetch Headers object.
+    const headers = Object.fromEntries(Object.entries(req.headers).filter(([name]) => !name.startsWith(':')));
     const response = await onRequest({ env, params: { path: key }, waitUntil(p) { background.push(p); },
-      request: new Request(url, { method: req.method, headers: req.headers }) });
+      request: new Request(url, { method: req.method, headers }) });
     if (req.method === 'HEAD') {
       stats.heads++;
       tag = response.headers.get('ETag');
@@ -145,14 +188,13 @@ async function measure(browser, version, engine) {
     if (response.body) await pipeline(Readable.fromWeb(response.body), res);
     else res.end();
   }
-  const server = createServer((req, res) => serve(req, res).catch(err => { errors.push(err); res.destroy(); }));
+  const handler = (req, res) => serve(req, res).catch(err => { errors.push(err); res.destroy(); });
+  const server = createServer(handler);
+  const secure = pem && createSecureServer({ key: pem, cert: pem }, handler);
   const context = await browser.newContext({ viewport: { width: narrow ? 390 : 1440, height: 900 }, acceptDownloads: true });
   try {
-    server.listen(0, '127.0.0.1');
-    await once(server, 'listening');
-    const address = server.address();
-    assert.ok(address && typeof address !== 'string');
-    env.CUSTOM_BOT_API_URL = 'http://127.0.0.1:' + address.port;
+    env.CUSTOM_BOT_API_URL = await listen(server, 'http');
+    origin = secure ? await listen(secure, 'https') : env.CUSTOM_BOT_API_URL;
     const page = await context.newPage();
     page.on('pageerror', e => errors.push(e));
     await page.addInitScript(memory => Object.defineProperty(navigator, 'deviceMemory', { value: memory }), narrow ? 4 : 8);
@@ -160,9 +202,16 @@ async function measure(browser, version, engine) {
       Reflect.set(window, 'showSaveFilePicker', async () =>
         (await navigator.storage.getDirectory()).getFileHandle('picked.bin', { create: true }));
     });
-    if (opfs && transfers) await page.addInitScript(() => Reflect.set(window, 'showSaveFilePicker', undefined));
-    await page.goto(env.CUSTOM_BOT_API_URL + (transfers ? '/?view=files' : route));
+    if (opfs && (transfers || share)) await page.addInitScript(() => Reflect.set(window, 'showSaveFilePicker', undefined));
+    await page.goto(origin + (transfers ? '/?view=files' : share ? '/share.html?s=fixture' : route));
+    stats.protocol = await page.evaluate(() =>
+      /** @type {PerformanceNavigationTiming} */ (performance.getEntriesByType('navigation')[0]).nextHopProtocol);
+    assert.equal(stats.protocol, http2 ? 'h2' : 'http/1.1');
     if (transfers) await page.locator('.nf-entry .nf-more').click({ timeout: 10000 });
+    const button = transfers ? page.getByRole('dialog').getByRole('button', { name: '下载', exact: true })
+      : share ? page.getByRole('button', { name: '下载文件', exact: true })
+      : page.locator(opfs ? '#download-browser-save:visible, #download-start:visible' : '#download-start').last();
+    if (share) await button.waitFor({ timeout: 10000 });
     assert.equal(stats.paths + stats.bodies + stats.heads, 0);
     await page.evaluate(() => {
       const scope = /** @type {any} */ (window);
@@ -173,8 +222,6 @@ async function measure(browser, version, engine) {
         return result;
       };
     });
-    const button = transfers ? page.getByRole('dialog').getByRole('button', { name: '下载', exact: true })
-      : page.locator(opfs ? '#download-browser-save:visible, #download-start:visible' : '#download-start').last();
     const start = performance.now();
     const event = writer ? null : page.waitForEvent('download', { timeout: 150000 });
     await button.click();
@@ -215,8 +262,8 @@ async function measure(browser, version, engine) {
     assert.equal(outcome.metrics.retries, Number(interrupt));
     if (version === 'current') {
       const { peakLanes, peakWindowBytes } = outcome.metrics;
-      assert.ok(peakLanes > 0 && peakLanes <= (narrow ? 3 : 6));
-      const cap = opfs || writer ? 2 * peakLanes : narrow ? 36 : 108;
+      assert.ok(peakLanes > 0 && peakLanes <= (narrow ? 3 : http2 ? 12 : 6));
+      const cap = opfs || writer ? 2 * peakLanes : narrow ? 36 : http2 ? 216 : 108;
       assert.ok(peakWindowBytes > 0 && peakWindowBytes <= cap * MiB);
     }
     if (writer) {
@@ -236,6 +283,7 @@ async function measure(browser, version, engine) {
     console.log(JSON.stringify({ ...stats, ...outcome.metrics, diskMs, MiBps: +(size / MiB * 1000 / diskMs).toFixed(2) }));
   } finally {
     await context.close();
+    secure?.close();
     server.closeAllConnections();
     server.close();
     env._db.close();
@@ -243,9 +291,10 @@ async function measure(browser, version, engine) {
 }
 
 const { chromium } = await loadPlaywright();
-const browser = await chromium.launch({ executablePath: findChrome(), headless: true });
+const browser = await chromium.launch({ executablePath: findChrome(), headless: true,
+  args: spki ? ['--ignore-certificate-errors-spki-list=' + spki] : [] });
 try {
-  console.log(JSON.stringify({ browser: browser.version(), opfs, writer, narrow, prefetch, transfers, stall, interrupt, originRange, size, blockMs, sha256 }));
+  console.log(JSON.stringify({ browser: browser.version(), opfs, writer, narrow, prefetch, transfers, share, stall, interrupt, originRange, size, blockMs, sha256 }));
   for (let i = 0; i < (baseline && !stall ? 3 : 1); i++) {
     if (baseline) await measure(browser, 'baseline', baseline);
     await measure(browser, 'current', current);

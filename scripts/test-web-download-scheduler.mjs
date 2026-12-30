@@ -498,6 +498,55 @@ test('the admin card cannot finish until the file writer closes; switching secti
   assert.deepEqual(page.calls.map(call => call.method), ['HEAD', 'GET', 'GET', 'GET']);
 });
 
+test('single Telegram web downloads grow only on pinned bodies and respect transport and caller limits', async () => {
+  const MiB = 1024 ** 2, span = 18 * MiB, size = 13 * span;
+  for (const [source, protocol, cap, expected, pinned = true] of [
+    ['share', 'http/1.1', undefined, 6],
+    ['share', 'h2', undefined, 3, false],
+    ['preview', 'h2', undefined, 12],
+    ['show', 'h3', 5, 5],
+    ['admin', 'h3', undefined, 12],
+    ['home', '', undefined, 6],
+  ]) {
+    const readers = [];
+    const page = testPage({ respond(req) {
+      const common = { ...(pinned && { ETag: etag }), 'Accept-Ranges': 'bytes', 'X-KVault-Storage': 'telegram-chunked',
+        'X-KVault-Path-Prefetch': '1' };
+      if (req.method === 'HEAD') return new Response(null, { headers: {
+        ...common, 'Content-Length': String(size), 'X-KVault-Chunk-Size': String(span),
+      } });
+      const start = readers.length * span;
+      return new Response(new ReadableStream({ start(c) { readers.push(c); } }), { status: 206,
+        headers: { ...common, 'Content-Range': `bytes ${start}-${start + span - 1}/${size}` } });
+    } });
+    page.window.performance = { getEntriesByType: type => type === 'navigation' ? [{ nextHopProtocol: protocol }] : [] };
+    let job;
+    const result = page.run({ url: fileUrl(), source, telegram: source !== 'show', maxConcurrency: cap,
+      onJob(handle) { job = handle; } });
+    await new Promise(setImmediate);
+    try {
+      assert.equal(readers.length, 3, 'no extra requests before data arrives');
+      // No body finishes. Each newly admitted lane has to provide its own sample.
+      for (let i = 0; i < readers.length; i++) {
+        readers[i].enqueue(new Uint8Array(MiB));
+        await new Promise(setImmediate);
+      }
+      assert.equal(readers.length, expected, source);
+      assert.equal(page.calls[0].headers['X-KVault-Download-Start'], source === 'show' ? undefined : '1');
+      for (const [i, req] of page.calls.slice(1).entries()) {
+        assertAuth(req.url);
+        assert.equal(req.headers.Range, `bytes=${i * span}-${(i + 1) * span - 1}`);
+        assert.equal(req.headers['If-Range'], pinned ? etag : undefined);
+        const distance = req.headers['X-KVault-Path-Prefetch'];
+        if (distance !== undefined) assert.match(distance, /^[1-6]$/);
+      }
+    } finally { job.cancel(); }
+    assert.equal((await result).kind, 'cancelled');
+    assert.ok(page.calls.slice(1).every(call => call.signal.aborted));
+    assert.equal(page.anchors.length, 0);
+  }
+});
+
 test('a single Telegram download in the transfer list overlaps 18 MiB parts on low-memory devices', async () => {
   const MiB = 1024 ** 2, span = 18 * MiB, size = 4 * span;
   for (const source of ['admin', 'home']) {
@@ -514,6 +563,7 @@ test('a single Telegram download in the transfer list overlaps 18 MiB parts on l
       return new Response(new ReadableStream({ start(c) { readers.push(c); } }), { status: 206,
         headers: { ...common, 'Content-Range': `bytes ${start}-${end}/${size}` } });
     } });
+    page.window.performance = { getEntriesByType: () => [{ nextHopProtocol: 'h2' }] };
     page.window.document = { getElementById: () => ({ dataset: { authState: 'admin' }, hasAttribute: () => true }) };
     const input = { url: '/file/telegram:large.bin', source, file: { storageMode: 'telegram', size },
       maxConcurrency: 3, allowStart: () => true, observeNativeAdmin: () => true };

@@ -14,7 +14,9 @@ Cloudflare Workers Free 每次调用允许 50 个外部子请求。Cache API 与
 
 首个有界 Range 仍会独立鉴权、验证版本和区间。同一 Worker 实例会直接复用正在进行的 `getFile`，省去再次查询边缘缓存的等待。相同路径的预取如遇 429，前台会收到剩余冷却时间。同一节点的其他实例可以使用已写入边缘缓存的路径，写入前仍可能重复查询。首片启动与 `TG_DOWNLOAD_PATH_PREFETCH` 控制的后续分片预取相互独立。
 
-普通 Telegram 文件的元数据标明大小超过 8 MiB 时，会略过无法命中的整文件字节缓存。普通文件和虚拟分片遇到路径失效时，同一实例内对同一文件 ID 的并发请求共用一次刷新。旧路径清理和查询新路径可以并行，清理完成后再写回，避免读到刚删除的旧值。
+普通 Telegram 文件的元数据标明大小超过 8 MiB 时，会略过无法命中的整文件字节缓存。完整 GET 收到未压缩、长度可信且超过 8 MiB 的响应时，直接转发原流。普通文件的回源 HEAD 仅在上游声明支持字节范围，或省略该声明但配置了 `TG_FILE_RANGE=1` 时返回 `Accept-Ranges: bytes`。这样网页探测器遇到不支持分段的上游时只发一次完整 GET。明确指定 Range 的客户端仍可请求区间。
+
+普通文件和虚拟分片遇到路径失效时，同一实例内对同一文件 ID 的并发请求共用一次刷新。旧路径清理和查询新路径可以并行，清理完成后再写回，避免读到刚删除的旧值。
 
 验收时，固定文件、网络、并发数和保存方式，分别用冷缓存和热缓存对比引擎的 `metrics.firstByteMs`。首个 Range 的 `Server-Timing` 中可查看 `tgPath` 和 `tgOpen`，并核对 HEAD 和 Range 合计的 `getFile` 次数。
 
@@ -28,13 +30,13 @@ Cloudflare Workers Free 每次调用允许 50 个外部子请求。Cache API 与
 
 ## 超过 18 MiB 的单文件直链
 
-从工作台的文件或传输历史下载单个文件，或在浏览器打开 `/file/…` 后点击普通下载，HEAD 确认强 ETag、总大小超过 18 MiB 和多片布局时，支持流式读取的浏览器自动启用以下调度。仍以实际清单划分每个 Range，适用于旧的不等长分片，无需重新上传。
+从工作台、传输历史、分享、预览、展廊或直链页下载单个同源 `/file/…` 文件时，HEAD 确认 Telegram 分片、强 ETag、总大小超过 18 MiB 和多片布局后，支持流式读取的浏览器自动启用以下调度。仍以实际清单划分每个 Range，适用于旧的不等长分片，无需重新上传。
 
-- 桌面 Blob 和用户选择的文件以最多 3 路启动。专用 OPFS 写入器就绪后可从 2 路启动，普通 OPFS 写入器先用 1 路。每个 Range 最多带动新增一路，桌面上限为 6 路，并服从调用方更低的 `maxConcurrency`。开启路径预取时，扩容会跳过当前可同时派发的分片，连续准备后续路径。
+- 桌面 Blob 和用户选择的文件以最多 3 路启动。专用 OPFS 写入器就绪后可从 2 路启动，普通 OPFS 写入器先用 1 路。每个 Range 最多带动新增一路。浏览器报告页面使用 HTTP/2 或 HTTP/3 时，桌面上限为 12 路，HTTP/1.1 或协议未知时仍为 6 路。调用方指定的更低 `maxConcurrency` 始终有效。可选路径预取最多向后看 6 片。
 - Blob 每封装 1 MiB 就保留一个续传点，第一批即可触发提速。写盘在本次请求成功写入 2 MiB 后开始判断，较短的分片等到完成。写入耗时已经包含排队时间。当前并发为 n 时，只有该路累计写入耗时乘以 `(n + 1) / n` 仍不超过正文接收时长，才允许增加一路。接收时长扣除等待上一批写完的时间。
-- Blob 从最早未完成分片起，连同后面已完成的分片，桌面窗口由 64 MiB 增至最多 108 MiB。移动端和报告内存不超过 4 GB 的设备由 32 MiB 增至 36 MiB，足够并行两片 18 MiB，保持原有最多 3 路、OPFS 最多 2 路。整文件 Blob 预算仍为 256 MiB。写盘每路仅预留两批各 1 MiB，六路合计最多 12 MiB。浏览器内部缓冲和进程内存另计。
+- Blob 窗口从最早未完成分片起算，包含后面已完成的分片。桌面 6 路最多 108 MiB，12 路最多 216 MiB。移动端和报告内存不超过 4 GB 的设备最多 36 MiB，足够并行两片 18 MiB，保持原有最多 3 路、OPFS 最多 2 路。整文件 Blob 预算仍为 256 MiB。写盘每路仅预留两批各 1 MiB，12 路合计最多 24 MiB。浏览器内部缓冲和进程内存另计。
 - 手动暂停不算网络故障，继续时先限制到常规并发，收到新数据后可再次提速。断网中断或重试后停止快速增加并发，恢复原窗口。收到 429 或 503 后等在途请求结束，按单路恢复，429 还遵循同源冷却和 `Retry-After`。连续成功后逐步恢复到常规上限。批量下载、实验流式下载、收件检查和其他后端保持原有调度。
-- 成功结果的 `metrics.peakLanes` 记录实际同时在途的 Range 峰值，`metrics.peakWindowBytes` 记录 Blob 窗口或写盘预留峰值。每个 Range 仍独立鉴权，验证版本、字节区间、长度与 EOF。要回退本次更新，一并恢复上一版 `assets/js/download-engine.js` 和 `assets/js/direct-download.js` 即可。既有数据、链接和配置均无需迁移。
+- 成功结果的 `metrics.peakLanes` 记录实际同时在途的 Range 峰值，`metrics.peakWindowBytes` 记录 Blob 窗口或写盘预留峰值。每个 Range 仍独立鉴权，验证版本、字节区间、长度与 EOF。回退时一并恢复上一版下载引擎、分享页、首页、传输历史和 Telegram 文件交付模块。既有数据、链接和配置均无需迁移。
 
 ### 传输列表中的分片交接
 
@@ -56,9 +58,33 @@ node scripts/verify/telegram-direct-download.mjs --transfers --narrow --stall --
 node scripts/verify/telegram-direct-download.mjs --transfers --narrow --stall --opfs --baseline="$baseline"
 ```
 
+### 桌面 HTTP/2 单文件测速
+
+在 Linux 上用 Chromium 156.0.8078.79 分别点击直链页和分享页的普通下载按钮。每组交替运行 `e70e6bf` 与新版各三次，使用默认调度，同一个 180 MiB + 37 B 文件、同一套 `/file/` 处理器和 SQLite 模拟 D1。浏览器到站点使用本机 HTTP/2，回环 Bot API 每片等待 120 ms 查询路径、60 ms 打开文件，各连接独立按表中节奏发送最多 1 MiB。每轮清空路径缓存，关闭可选路径预取。
+
+| 入口 | 每块等待 | 点击至落盘中位数，旧版 → 新版 | 耗时减少 |
+| --- | ---: | ---: | ---: |
+| 分享页 | 350 ms | 28.500 → 10.186 秒 | 64.3% |
+| 直链页 | 350 ms | 15.945 → 10.744 秒 | 32.6% |
+| 直链页 | 100 ms | 7.699 → 7.124 秒 | 7.5% |
+
+每轮校验落盘 SHA-256，均为 1 次 HEAD、11 个 Range、11 次 `getFile` 和 11 次正文 GET，未发生重试。新旧版传输字节数相同。上游单路速度较低时并发收益更大。真实 Telegram 限流、共享带宽和本机处理速度都会影响结果。
+
+复测需安装 Chromium、项目开发依赖和 OpenSSL。`--http2` 使用仅本轮有效的本地测试证书，`--block-ms` 控制每块发送前的等待时间。
+
+```sh
+baseline=$(mktemp)
+share=$(mktemp)
+git show e70e6bf:assets/js/download-engine.js > "$baseline"
+git show e70e6bf:share.html > "$share"
+node scripts/verify/telegram-direct-download.mjs --http2 --baseline="$baseline" --block-ms=350 --share --baseline-share="$share"
+node scripts/verify/telegram-direct-download.mjs --http2 --baseline="$baseline" --block-ms=350
+node scripts/verify/telegram-direct-download.mjs --http2 --baseline="$baseline"
+```
+
 ### 单文件直链测速
 
-同一台 Linux 机器上用 Chromium 156.0.8078.79 点击实际直链下载页，交替运行 `7aa1afc` 与本版各三次，取中位数。两版均使用同一 `/file/` 处理器、SQLite 模拟 D1、默认并发和相同文件，每轮清空路径缓存。回环 Bot API 每片等待 120 ms 解析路径、60 ms 打开文件，各连接独立按表中节奏传输，每块最多 1 MiB。仅下表窄屏组开启路径预取。
+以下是此前六路调度的历史对照。同一台 Linux 机器上用 Chromium 156.0.8078.79 点击实际直链下载页，交替运行 `7aa1afc` 与当时的改进版各三次，取中位数。两版均使用同一 `/file/` 处理器、SQLite 模拟 D1、默认并发和相同文件，每轮清空路径缓存。回环 Bot API 每片等待 120 ms 解析路径、60 ms 打开文件，各连接独立按表中节奏传输，每块最多 1 MiB。仅下表窄屏组开启路径预取。
 
 | 保存方式 | 每块等待 | 首字节，原版 → 本版 | 点击至落盘，原版 → 本版 | 落盘耗时减少 |
 | --- | ---: | ---: | ---: | ---: |

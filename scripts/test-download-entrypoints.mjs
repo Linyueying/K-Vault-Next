@@ -240,6 +240,7 @@ for (const entry of ENTRIES) {
     assert.equal(h.prepared[1][4].useBrowserStorage, true);
     assert.equal(h.jobs.length, 1);
     assert.equal(h.jobs[0].settings.requireTelegramChunks, true);
+    assert.equal(h.jobs[0].settings.maxConcurrency, undefined, 'let the engine pick the Telegram single-file limit');
     assertAuth(h.jobs[0].url, entry);
     h.assertIdle();
   });

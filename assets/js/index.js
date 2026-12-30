@@ -2594,7 +2594,8 @@
         const url = this.getCleanFileUrl(file);
         const fileName = this.getDisplayName(file);
         return {
-          url, fileName, file, source: "home", maxConcurrency: 3, trackTransfer: this.isAuthenticated === true,
+          url, fileName, file, source: "home", trackTransfer: this.isAuthenticated === true,
+          maxConcurrency: KVault.isChunkedTelegramDownload?.(file, url) ? undefined : 3,
           notify: (message, type, options) => this.showToast(message, type, options),
           onMissing: () => this.markHistoryAsMissing(url),
           onPrepare: (size) => {

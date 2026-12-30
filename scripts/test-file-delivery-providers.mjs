@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { onRequest } from '../functions/file/[[path]].js';
+import { BYTE_CACHE_MAX_BYTES } from '../functions/utils/byte-cache.js';
 import { registerFileRecord } from '../functions/utils/file-record.js';
 import { requireOperationalD1 } from '../functions/utils/d1-authority.js';
 import { makeMigratedEnv } from './test-utils.mjs';
@@ -273,6 +274,61 @@ test('ordinary S3 D1+KV: normal resume selects the complete replacement when the
     await partial(await read('GET', headers, ['GET', 'second.bin', 'bytes=4-']), newBytes, newTag);
   }
   await full(await read('GET', {}, ['GET', 'second.bin', null]), newBytes, newTag);
+});
+
+function ordinaryTelegramRequest(key, size, init, rangeSetting) {
+  const metadata = { storageType: 'telegram', fileName: key, fileSize: size, updatedAt, telegramFileId: key };
+  const env = { TG_BOT_TOKEN: 'fixture', TG_FILE_RANGE: rangeSetting, img_url: {
+    async getWithMetadata() { return { value: '', metadata }; },
+    async get(id) { return id === 'tgpath:' + key ? key : null; },
+  } };
+  return onRequest({ env, params: { path: key }, request: new Request('https://vault.test/file/' + key, init) });
+}
+
+test('ordinary Telegram: HEAD advertises only supported ranges and explicit GET ranges still reach the origin', async t => {
+  const key = 'ordinary-ranges.bin';
+  let advertised;
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    if (init.method === 'HEAD') return new Response(null, { headers: {
+      'Content-Length': String(bytes.length), ...(advertised && { 'Accept-Ranges': advertised }),
+    } });
+    assert.equal(init.headers.get('Range'), 'bytes=2-5');
+    return new Response(bytes.slice(2, 6), { status: 206, headers: { 'Content-Range': 'bytes 2-5/10' } });
+  });
+  for (const [origin, setting, expected] of [
+    [null, undefined, null], ['Bytes', undefined, 'bytes'], [null, '1', 'bytes'], ['none', '1', 'none'],
+  ]) {
+    advertised = origin;
+    const head = await ordinaryTelegramRequest(key, bytes.length, { method: 'HEAD' }, setting);
+    assert.equal(head.status, 200);
+    assert.equal(head.headers.get('Accept-Ranges'), expected);
+  }
+  const response = await ordinaryTelegramRequest(key, bytes.length, { headers: { Range: 'bytes=2-5' } });
+  assert.equal(response.status, 206);
+  assert.equal(response.headers.get('Content-Range'), 'bytes 2-5/10');
+  assert.equal(await response.text(), '2345');
+});
+
+test('ordinary Telegram: a large identity GET keeps the original fixed-length body', async t => {
+  const size = BYTE_CACHE_MAX_BYTES + 1;
+  const upstream = new Response(new Uint8Array(size).fill(23), {
+    headers: { 'Content-Length': String(size), 'Content-Encoding': 'identity' },
+  });
+  t.mock.method(globalThis, 'fetch', async () => upstream);
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'FixedLengthStream');
+  Object.defineProperty(globalThis, 'FixedLengthStream', { configurable: true, value: class {
+    constructor() { assert.fail('large Telegram GET should not be piped through FixedLengthStream'); }
+  } });
+  t.after(() => {
+    if (original) Object.defineProperty(globalThis, 'FixedLengthStream', original);
+    else delete globalThis.FixedLengthStream;
+  });
+  const response = await ordinaryTelegramRequest('ordinary-large.bin', size);
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('Content-Length'), String(size));
+  assert.equal(response.headers.get('X-KVault-Byte-Cache'), 'BYPASS');
+  assert.equal(response.body, upstream.body);
+  assert.equal((await response.arrayBuffer()).byteLength, size);
 });
 
 test('ordinary Telegram: a resume with an old validator reads the complete new version', async t => {

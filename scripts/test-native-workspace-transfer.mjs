@@ -1021,15 +1021,17 @@ test('guest advanced URL and history remain manual in-page acts with the public 
 });
 
 test('history downloads use the existing scheduler and only current ordinary links; mount/epoch loss fences the rest',async()=>{
-  const ordinary={id:'a',name:'good',url:'/file/a',uploadTime:1,storageMode:'telegram'};
+  const ordinary={id:'a',name:'good',url:'/file/a',uploadTime:1,storageMode:'telegram',size:128*1024**2};
   const protectedRow={id:'b',name:'secret',url:'/file/never',uploadTime:2,sharePath:'/s/only',shareProtected:true};
   const changed={id:'c',name:'changed',url:'/file/changed',uploadTime:3};const got=[];
   const f=rig({existing:{uploadHistory:JSON.stringify([ordinary,protectedRow,changed])}});
-  let cancelled=0;f.win.KVault={scheduleDownload:async entries=>{got.push(...entries);entries[0].onJob({cancel:()=>cancelled++});return {kind:'handed-off'};}};
+  let cancelled=0;f.win.KVault={isChunkedTelegramDownload:file=>file.storageMode==='telegram'&&file.size===ordinary.size,
+    scheduleDownload:async entries=>{got.push(...entries);entries[0].onJob({cancel:()=>cancelled++});return {kind:'handed-off'};}};
   f.tx.open('history');const ids=f.tx.state.history.map(r=>r.identity);
   f.prefs.set('uploadHistory',JSON.stringify([ordinary,protectedRow,{...changed,shareRequested:true}]));
   assert.equal(await f.tx.downloadHistory(ids,1),true);assert.deepEqual(got.map(x=>x.url),[origin+'/file/a']);
   assert.equal(got[0].source,'home');assert.equal(got[0].file.storageMode,'telegram');assert.equal(got[0].allowStart(),true);
+  assert.equal(got[0].maxConcurrency,undefined,'one large Telegram receipt uses the engine limit');
   f.tx.close();f.ws.route.section='settings';assert.equal(got[0].allowStart(),true);
   f.ws.auth=auth('guest',2);f.tx.syncSession();assert.equal(got[0].allowStart(),false);assert.equal(cancelled,1);
   assert.equal(f.tx.observeDownload(),false);assert.equal(await f.tx.downloadHistory(ids,1),false);

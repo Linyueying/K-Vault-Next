@@ -196,7 +196,9 @@ export function createWorkspaceTransfers(workspace, hooks = {}) {
       // and rechecks allowStart for each waiting item and any user-driven retry.
       const outcome=await win.KVault.scheduleDownload(rows.map(r=>{
         let handle=null;
-        return {url:r.url,fileName:r.name,file:{size:r.size,storageMode:r.storageMode},source:'home',maxConcurrency:3,
+        const file={size:r.size,storageMode:r.storageMode};
+        return {url:r.url,fileName:r.name,file,source:'home',
+          maxConcurrency:win.KVault.isChunkedTelegramDownload?.(file,r.url)?undefined:3,
           allowStart,trackTransfer:admin,...(admin&&{observeNativeAdmin:observeDownload}),
           onJob:job=>{if(!allowStart()){job.cancel();return;}handle=job;owner.historyJobs.add(job);},
           onSettled:()=>{if(handle)owner.historyJobs.delete(handle);},

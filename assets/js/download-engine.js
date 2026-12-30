@@ -55,6 +55,7 @@
  * @property {boolean} [autoSave]
  * @property {boolean} [offerSaveLocation]
  * @property {boolean} [requireTelegramChunks]
+ * @property {boolean} [singleFileDownload] - One same-origin /file/ transfer from the web scheduler.
  * @property {boolean} [workspaceDownload] - Single file started from Files or transfer history.
  * @property {boolean} [reportSaving]
  * @property {boolean} [liveTelegram]
@@ -136,6 +137,7 @@
 
   var ENGINE_VERSION = "2.0.0";
   var DL_MAX_CONCURRENCY = 6;
+  var TELEGRAM_MULTIPLEXED_LANES = 12;
   var DL_DEFAULT_MAX_BLOB_BYTES = 256 * 1024 * 1024;
   var TELEGRAM_WRITE_BYTES = 1024 * 1024;
   var TELEGRAM_BATCH_BYTES = 4 * TELEGRAM_WRITE_BYTES;
@@ -1284,8 +1286,18 @@
   // writes happen by position. Pause keeps committed data; version changes
   // rebuild at most once; commit only runs after full verification.
 
-  function downloadConcurrency(opts) {
-    return Math.max(1, Math.min(DL_MAX_CONCURRENCY, Math.floor(Number(opts.maxConcurrency) || DL_MAX_CONCURRENCY)));
+  function downloadConcurrency(opts, ceiling = DL_MAX_CONCURRENCY) {
+    return Math.max(1, Math.min(ceiling, Math.floor(Number(opts.maxConcurrency) || ceiling)));
+  }
+
+  // The same-origin navigation is a hint, never a reason to probe the network.
+  // HTTP/1.1 and browsers without timing data keep the six-connection ceiling.
+  function directTelegramConcurrency(ctx) {
+    var navigation = /** @type {PerformanceNavigationTiming | undefined} */ (
+      window.performance?.getEntriesByType?.("navigation")[0]
+    );
+    return navigation?.nextHopProtocol === "h2" || navigation?.nextHopProtocol === "h3"
+      ? downloadConcurrency(ctx.opts, TELEGRAM_MULTIPLEXED_LANES) : ctx.maxConcurrency;
   }
 
   function telegramConcurrency(ctx) {
@@ -1512,7 +1524,8 @@
     // The same /file URL can be opened from Files or transfer history. Changing
     // workspace sections while the picker is open must not change the policy.
     var workspace = ctx.opts.workspaceDownload === true;
-    var direct = sameOriginFile && (workspace || (ctx.opts.requireTelegramChunks && target.pathname === page.pathname)) &&
+    var direct = sameOriginFile && (ctx.opts.singleFileDownload || workspace ||
+      (ctx.opts.requireTelegramChunks && target.pathname === page.pathname)) &&
       !ctx.liveMode && !ctx.batch && !ctx.openingLimit && typeof ReadableStream === "function";
     if (sameOriginFile && ctx.opts.requireTelegramChunks) {
       probeHeaders = Object.assign({}, ctx.baseHeaders, { "X-KVault-Download-Start": "1" });
@@ -1656,7 +1669,7 @@
     var direct = telegram && meta.direct && meta.etag && !ctx.batch && !ctx.openingLimit &&
       ctx.total > TELEGRAM_PART_BYTES && count > 1;
     var baseLanes = Math.min(count, telegram ? telegramConcurrency(ctx) : ctx.maxConcurrency);
-    var lanes = direct && !constrained ? Math.min(count, ctx.maxConcurrency) : baseLanes;
+    var lanes = direct && !constrained ? Math.min(count, directTelegramConcurrency(ctx)) : baseLanes;
     var recovering = telegram && (ctx.rateHits || ctx.batch?.recovery);
     var fastSpool = ctx.spool && meta.etag && !recovering && !constrained;
     var limit = ctx.spool || recovering ? 1 : baseLanes;
@@ -1783,7 +1796,8 @@
               nextWarm = Math.max(nextWarm, seg.index + Math.max(1, ahead - ctx.active + 1));
               ahead = nextWarm++ - seg.index;
             }
-            if (ahead > 0 && seg.index + ahead < count) headers["X-KVault-Path-Prefetch"] = String(ahead);
+            // The server only accepts one manifest path up to six parts ahead.
+            if (ahead > 0 && ahead <= 6 && seg.index + ahead < count) headers["X-KVault-Path-Prefetch"] = String(ahead);
           }
           var timeout = Math.max(telegram ? 60000 : 30000, estimateDownloadTimeout(remaining, laneSpeed));
           blob = await ctx.request("GET", headers, timeout, async function (res, touch, check, signal, abort) {
@@ -2958,6 +2972,7 @@
           ...(live ? { liveTelegram: true, liveAttachment: attachment, headers: input.headers, credentials: input.credentials } : {}),
           maxConcurrency: input.maxConcurrency,
           requireTelegramChunks: transport === "telegram",
+          singleFileDownload: fileRoute && !batch,
           workspaceDownload: fileRoute && !batch && (input.source === "admin" || input.source === "home"),
           reportSaving: true,
           onProgress: input.onProgress || observation ? function (progress) {

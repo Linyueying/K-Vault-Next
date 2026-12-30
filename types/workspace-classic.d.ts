@@ -22,6 +22,7 @@ interface KVaultClassicApi {
     downloadBlobBudget: number;
     canOfferTelegramLive(attachment?: boolean): boolean;
     canStageTelegramDownload(): boolean;
+    isChunkedTelegramDownload(file: KVaultDownloadFile, url: string | URL): boolean;
     detectInAppBrowser(): {
         key: string;
         name: string;

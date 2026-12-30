@@ -2419,7 +2419,7 @@ setTimeout(function () {
         var self = this;
         return {
           url: this.fileStreamUrl(file), fileName: file.fileName, file: file,
-          guideUrl: guide.href, source: 'share', maxConcurrency: 6, accelerated,
+          guideUrl: guide.href, source: 'share', accelerated,
           notify: (message, type, options) => self.toast(message, type, options),
           onPrepare: function (size) {
             Object.assign(self.fastDl, { preparing: true, paused: false, percent: 0,

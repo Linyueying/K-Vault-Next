@@ -1,6 +1,7 @@
 // @ts-check
 /// <reference path="../../../types/worker-file-fetch.d.ts" />
 // Telegram file readers: ordinary, signed and manifest-backed. Public gates stay in the route.
+import { BYTE_CACHE_MAX_BYTES } from '../byte-cache.js';
 import { collectTelegramEnv } from '../collect-telegram-storage.js';
 import { putKvFileMetadata, putRecordIndex } from '../file-record.js';
 import { buildTelegramFileUrl, shouldWriteTelegramMetadata } from '../telegram.js';
@@ -74,6 +75,20 @@ async function serveTelegramFile(context, env, fileId, fileName, mimeType) {
     if (upstream.ok) {
       const headers = new Headers();
       addResponseHeaders(headers, fileName, mimeType, upstream);
+      // An optimistic HEAD would make the downloader request several copies
+      // of the full file from an origin that ignores Range.
+      if (context.request.method === 'HEAD') {
+        const ranges = upstream.headers.get('Accept-Ranges')?.toLowerCase();
+        const supportsBytes = ranges?.split(',').some(unit => unit.trim() === 'bytes') ?? (env.TG_FILE_RANGE === '1');
+        if (ranges === 'none') headers.set('Accept-Ranges', 'none');
+        else if (!supportsBytes) headers.delete('Accept-Ranges');
+      }
+      // For 200, addResponseHeaders only copies a valid identity-encoded
+      // length. Above the cache cap no transform is needed on the original stream.
+      if (context.request.method === 'GET' && upstream.status === 200 && upstream.body &&
+          !headers.has('Content-Range') && Number(headers.get('Content-Length')) > BYTE_CACHE_MAX_BYTES) {
+        context.__kvTelegramPassthrough = true;
+      }
       return new Response(upstream.body, { status: upstream.status, statusText: upstream.statusText, headers });
     }
 
