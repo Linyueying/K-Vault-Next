@@ -508,10 +508,6 @@
     background: var(--sh-accent-soft);
     color: var(--sh-accent-ink);
   }
-  .single-actions .btn--fast {
-    flex: 1 1 100%;
-  }
-
   /* ===== 传输进度卡 ===== */
   .share-transfer-wrap {
     min-width: 0;
@@ -1334,12 +1330,6 @@
                 <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
                 <span>预览</span>
               </button>
-              <button v-if="canFastDownload && !preferResumableDownload && !fastDl.active"
-                      class="btn btn--lg btn--fast share-action--secondary" type="button"
-                      @click="startFastDownload()">
-                <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M13 2 3 14h9l-1 8 10-12h-9l1-8Z"/></svg>
-                <span>多路断点加速下载</span>
-              </button>
             </template>
           </div>
         </div>
@@ -1728,7 +1718,7 @@ setTimeout(function () {
         // 有效期倒计时的触发源
         now: Date.now(),
         tickTimer: null,
-        // 多路断点加速下载状态
+        // 网页接管的分片下载状态
         fastDlBatch: false,
         fastDl: {
           preparing: false,
@@ -1905,16 +1895,6 @@ setTimeout(function () {
         if (!this.expiryInfo) return '';
         return this.expiryInfo.expired ? 'meta__row--danger' : (this.expiryInfo.usedPct > 75 ? 'meta__row--warn' : '');
       },
-      preferResumableDownload: function () {
-        return typeof KVault !== 'undefined' && KVault.isChunkedTelegramDownload(this.info, this.info.fileUrl);
-      },
-      canFastDownload: function () {
-        if (this.isBundle || this.blockReason) return false;
-        if (typeof KVault === 'undefined' || typeof KVault.scheduleDownload !== 'function') return false;
-        if (this.preferResumableDownload) return true;
-        if (typeof KVault.detectInAppBrowser === 'function' && KVault.detectInAppBrowser()) return false;
-        return Number(this.info.fileSize) >= 8 * 1024 * 1024;
-      },
       fastDlSummary: function () {
         if (this.fastDl.paused) return '已暂停 · ' + this.fastDl.percent + '%';
         if (this.fastDl.cooldownSec > 0) {
@@ -1936,7 +1916,7 @@ setTimeout(function () {
           }
         }
         var lanes = this.fastDl.lanes > 1 ? (' · ' + this.fastDl.lanes + ' 路并发') : '';
-        return '加速下载中 ' + this.fastDl.percent + '%' + speed + eta + lanes;
+        return '下载中 ' + this.fastDl.percent + '%' + speed + eta + lanes;
       }
     },
 
@@ -2177,7 +2157,7 @@ setTimeout(function () {
             fileSize: Number(data.fileSize) || 0,
             fileType: data.fileType || 'document',
             fileUrl: data.fileUrl || '',
-            telegramChunked: Boolean(data.telegramChunked),
+            telegramChunked: data.telegramChunked,
             filePasswordRequired: Boolean(data.filePasswordRequired),
             expiresAt: data.expiresAt || null,
             passwordProtected: Boolean(data.passwordProtected),
@@ -2202,7 +2182,7 @@ setTimeout(function () {
                 fileType: f.fileType || 'document',
                 fileUrl: f.fileUrl || '',
                 memberPasswordRequired: Boolean(f.memberPasswordRequired),
-                telegramChunked: Boolean(f.telegramChunked),
+                telegramChunked: f.telegramChunked,
                 _memberUnlocked: prevUnlocked[f.fileUrl] || false,
                 selected: prevPicked[f.fileUrl] || false
               };
@@ -2413,13 +2393,14 @@ setTimeout(function () {
         });
       },
 
-      shareDownloadRequest: function (file, accelerated) {
+      /** @param {KVaultDownloadFile & {fileName:string, fileUrl:string}} file 已授权的分享条目 @returns {KVaultDownloadRequest} */
+      shareDownloadRequest: function (file) {
         var guide = new URL('/share.html', window.location.href);
         guide.searchParams.set(this.isBundle ? 'b' : 's', this.shareId);
         var self = this;
         return {
           url: this.fileStreamUrl(file), fileName: file.fileName, file: file,
-          guideUrl: guide.href, source: 'share', maxConcurrency: 6, accelerated,
+          guideUrl: guide.href, source: 'share',
           notify: (message, type, options) => self.toast(message, type, options),
           onPrepare: function (size) {
             Object.assign(self.fastDl, { preparing: true, paused: false, percent: 0,
@@ -2442,16 +2423,14 @@ setTimeout(function () {
         };
       },
 
-      downloadShareFile: function (file, accelerated = false, authorized = false) {
-        if (!file || this.blockReason || this.fastDl.active || this.fastDl.preparing || this.fastDlBatch) return;
-        if (file.memberPasswordRequired && !authorized) {
-          return this.ensureMemberAccess(file).then(ok => { if (ok) return this.downloadShareFile(file,accelerated,true); });
-        }
-        return KVault.scheduleDownload(this.shareDownloadRequest(file, accelerated));
-      },
-
-      startFastDownload: function () {
-        if (this.canFastDownload) return this.downloadShareFile(this.info, true);
+      /** @param {KVaultDownloadFile & {fileName:string, fileUrl:string, memberPasswordRequired?:boolean}} file 分享条目
+       * @returns {Promise<KVaultSingleDownloadOutcome | undefined>} */
+      downloadShareFile: async function (file) {
+        const blocked = () => this.blockReason || this.fastDl.active || this.fastDl.preparing || this.fastDlBatch;
+        if (!file || blocked()) return;
+        // Keep the original gesture unless this member needs its own unlock.
+        if (file.memberPasswordRequired && (!await this.ensureMemberAccess(file) || blocked())) return;
+        return KVault.scheduleDownload(this.shareDownloadRequest(file));
       },
 
       toggleFastDownloadPause: function () {
@@ -2479,7 +2458,7 @@ setTimeout(function () {
           for (const file of files) {
             if (file.memberPasswordRequired && !await this.ensureMemberAccess(file)) return;
           }
-          return await KVault.scheduleDownload(files.map(file => this.shareDownloadRequest(file, false)));
+          return await KVault.scheduleDownload(files.map(file => this.shareDownloadRequest(file)));
         } finally {
           this.fastDlBatch = false;
         }

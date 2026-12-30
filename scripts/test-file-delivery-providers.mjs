@@ -141,8 +141,7 @@ for (const [c, authoritative] of cases.flatMap(c => c.store === 'telegram' ? [[c
     assert.equal(head.body, null);
     assert.equal(head.headers.get('Content-Length'), '10');
     assert.equal(head.headers.get('ETag'), tag);
-    // GitHub Contents provides a GET body; the outer route still strips it for HEAD.
-    if (c.store !== 'github') assert.deepEqual(reads.at(-1), ['HEAD', null]);
+    assert.deepEqual(reads.at(-1), ['HEAD', null]);
 
     const before = fetchMock.mock.callCount();
     const beforeReads = reads.length;
@@ -423,7 +422,10 @@ for (const tag of ['', 'configured-release']) {
         if (method === 'HEAD') assert.equal(response.body, null);
         else if (status === 200) assert.equal(await response.text(), 'abcd');
         else if (status !== 404) assert.equal(await response.text(), 'File proxy error');
-        assert.deepEqual(calls, status === 200 ? [['GET', lookup], ['GET', listed], ['GET', binary]]
+        if (status === 200) assert.equal(response.headers.get('Content-Length'), '4');
+        const expected = [['GET', lookup], ['GET', listed]];
+        if (method === 'GET') expected.push(['GET', binary]);
+        assert.deepEqual(calls, status === 200 ? expected
           : [['GET', lookup]], 'only successful lookup may open an asset; reads never create a release');
       }
     }
@@ -438,6 +440,57 @@ for (const tag of ['', 'configured-release']) {
     assert.deepEqual(calls, [['GET', listed], ['GET', binary]]);
   });
 }
+
+test('GitHub release reads skip redundant metadata, keep Range on redirect and resolve stale IDs once', async t => {
+  const key = 'github:asset.bin';
+  const metadata = { storageType: 'github', githubMode: 'releases', githubAssetId: 99, githubReleaseId: 77,
+    githubAssetName: 'asset.bin', fileName: 'asset.bin', fileSize: 4 };
+  const env = { GITHUB_API_BASE: 'https://github.fixture.invalid', GITHUB_REPO: 'fixture/repo',
+    GITHUB_TOKEN: 'fixture', img_url: { async getWithMetadata() { return { value: '', metadata }; } } };
+  const calls = [];
+  const controller = new AbortController();
+  const binarySignals = [];
+  const read = (method, headers = {}) => onRequest({ env, params: { path: key },
+    request: new Request('https://vault.test/file/' + key, { method, headers, signal: controller.signal }) });
+  let status = 200;
+  t.mock.method(console, 'error', () => {});
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    const req = new Request(url, init);
+    const path = new URL(url).pathname.split('/releases/').at(-1);
+    calls.push([req.method, path, req.headers.get('Range')]);
+    if (path === '/binary') {
+      assert.equal(req.headers.has('Authorization'), false);
+      binarySignals.push(init.signal);
+      return new Response('bc', { status: 206, headers: { 'Content-Range': 'bytes 1-2/4' } });
+    }
+    assert.equal(req.headers.get('Authorization'), 'Bearer fixture');
+    if (path === '77/assets') return Response.json([{ id: 100, size: 4, name: 'asset.bin' }]);
+    if (path === 'assets/99' && status !== 200) return new Response(null, { status });
+    if (req.headers.get('Accept') !== 'application/octet-stream') return Response.json({ id: 99, size: 4 });
+    return Response.redirect('https://cdn.fixture.invalid/binary', 302);
+  });
+  const head = await read('HEAD');
+  assert.equal(head.status, 200);
+  assert.equal(head.headers.get('Content-Length'), '4');
+  assert.deepEqual(calls.splice(0), [['GET', 'assets/99', null]]);
+  const range = 'bytes=1-2';
+  for (status of [200, 404, 403]) {
+    const res = await read('GET', { Range: range });
+    const expected = [['GET', 'assets/99', range]];
+    if (status === 404) expected.push(['GET', '77/assets', null], ['GET', 'assets/100', range]);
+    if (status === 403) assert.equal(res.status, 502);
+    else {
+      assert.equal(res.status, 206);
+      assert.equal(await res.text(), 'bc');
+      expected.push(['GET', '/binary', range]);
+    }
+    assert.deepEqual(calls.splice(0), expected);
+  }
+  assert.equal(binarySignals.length, 2);
+  assert.ok(binarySignals.every(signal => signal && !signal.aborted));
+  controller.abort();
+  assert.ok(binarySignals.every(signal => signal.aborted), 'client cancellation propagates to redirected bodies');
+});
 
 test('GitHub upload may still create its configured release before writing a new asset', async t => {
   const origin = 'https://github.fixture.invalid';

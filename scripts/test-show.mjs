@@ -68,6 +68,7 @@ test('Show only exposes curated media and rechecks file restrictions after publi
   assert.deepEqual(items.map(item => item.kind), ['video', 'image']);
   assert.deepEqual(items.map(item => item.tag), ['山间 周末', '山间 周末']);
   assert.deepEqual(items.map(item => item.src), ['/file/s3%3Alegacy.webm', '/file/r2%3Aphoto.png']);
+  assert.deepEqual(items.map(item => item.telegramChunked), [false, false]);
   assert.ok(items.every(item => !Object.hasOwn(item, 'fileKey')));
   const photo = items[1];
   assert.equal(photo.title, '新的展示名称');

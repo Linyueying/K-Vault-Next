@@ -28,13 +28,32 @@ Cloudflare Workers Free 每次调用允许 50 个外部子请求。Cache API 与
 
 ## 超过 18 MiB 的单文件直链
 
-从工作台的文件或传输历史下载单个文件，或在浏览器打开 `/file/…` 后点击普通下载，HEAD 确认强 ETag、总大小超过 18 MiB 和多片布局时，支持流式读取的浏览器自动启用以下调度。仍以实际清单划分每个 Range，适用于旧的不等长分片，无需重新上传。
+工作台、分享页、独立预览、展廊和 `/file/…` 落地页的普通单文件下载共用下列调度。浏览器需支持流式读取，HEAD 需确认强 ETag、总大小超过 18 MiB 和多片布局。每个 Range 仍按实际清单划分，旧的不等长分片无需重新上传。
 
 - 桌面 Blob 和用户选择的文件以最多 3 路启动。专用 OPFS 写入器就绪后可从 2 路启动，普通 OPFS 写入器先用 1 路。每个 Range 最多带动新增一路，桌面上限为 6 路，并服从调用方更低的 `maxConcurrency`。开启路径预取时，扩容会跳过当前可同时派发的分片，连续准备后续路径。
 - Blob 每封装 1 MiB 就保留一个续传点，第一批即可触发提速。写盘在本次请求成功写入 2 MiB 后开始判断，较短的分片等到完成。写入耗时已经包含排队时间。当前并发为 n 时，只有该路累计写入耗时乘以 `(n + 1) / n` 仍不超过正文接收时长，才允许增加一路。接收时长扣除等待上一批写完的时间。
 - Blob 从最早未完成分片起，连同后面已完成的分片，桌面窗口由 64 MiB 增至最多 108 MiB。移动端和报告内存不超过 4 GB 的设备由 32 MiB 增至 36 MiB，足够并行两片 18 MiB，保持原有最多 3 路、OPFS 最多 2 路。整文件 Blob 预算仍为 256 MiB。写盘每路仅预留两批各 1 MiB，六路合计最多 12 MiB。浏览器内部缓冲和进程内存另计。
 - 手动暂停不算网络故障，继续时先限制到常规并发，收到新数据后可再次提速。断网中断或重试后停止快速增加并发，恢复原窗口。收到 429 或 503 后等在途请求结束，按单路恢复，429 还遵循同源冷却和 `Retry-After`。连续成功后逐步恢复到常规上限。批量下载、实验流式下载、收件检查和其他后端保持原有调度。
 - 成功结果的 `metrics.peakLanes` 记录实际同时在途的 Range 峰值，`metrics.peakWindowBytes` 记录 Blob 窗口或写盘预留峰值。每个 Range 仍独立鉴权，验证版本、字节区间、长度与 EOF。要回退本次更新，一并恢复上一版 `assets/js/download-engine.js` 和 `assets/js/direct-download.js` 即可。既有数据、链接和配置均无需迁移。
+
+### 分享页单文件测速
+
+在同一台 Linux 机器上用 Chromium 156.0.8078.79 点击分享页的「下载文件」，只替换下载引擎，交替运行 `e70e6bf` 和新版各三次。文件为 180 MiB + 37 B，共 11 片。使用模拟分享信息、SQLite 模拟 D1 和实际 `/file/` 处理器。回环 Bot API 每片等待 120 ms 查询路径、60 ms 打开文件，每条连接独立按 25 ms 发送最多 1 MiB。每轮清空路径缓存，关闭可选路径预取。
+
+| 模拟设备 | 原版落盘中位数 | 新版落盘中位数 | 耗时减少 |
+|---|---:|---:|---:|
+| 桌面 1440 px，8 GB | 3.433 秒 | 2.251 秒 | 34.4% |
+| 窄屏 390 px，4 GB | 7.506 秒 | 4.088 秒 | 45.5% |
+
+每轮均核对落盘 SHA-256，发出 1 次 HEAD、11 次 Range，上游各有 11 次 `getFile` 和正文 GET。没有重试或 429。另在窄屏用 18 MiB + 37 B 文件断流，首片接收 12 MiB + 37 B 后重试一次，从字节 12582912 继续，浏览器只多收 37 B，散列匹配。上述结果仅反映回环模拟，真实手机、公网带宽和 Telegram 限流会影响耗时。
+
+```sh
+baseline=$(mktemp)
+git show e70e6bf:assets/js/download-engine.js > "$baseline"
+node scripts/verify/telegram-direct-download.mjs --share --fast --baseline="$baseline"
+node scripts/verify/telegram-direct-download.mjs --share --fast --narrow --baseline="$baseline"
+node scripts/verify/telegram-direct-download.mjs --share --fast --narrow --interrupt
+```
 
 ### 传输列表中的分片交接
 

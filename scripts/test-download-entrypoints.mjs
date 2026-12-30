@@ -161,14 +161,16 @@ function mount(entry, options = {}) {
       section(shareSource, '      toast: function', '\n    }\n  });')
     ), {
       fastDl: { active: false, preparing: false, paused: false, controller: null },
-      canFastDownload: true, fastDlBatch: false,
+      fastDlBatch: false,
       info: { ...file, fileUrl: FILE.split('&password=')[0], filePasswordRequired: true },
       passwordValue: PASSWORD,
     });
     const target = app.readShareTarget();
     app.shareId = target.value;
     app.isBundle = target.isBundle;
-    start = () => options.telegram === false ? app.startFastDownload() : app.downloadShareFile(app.info);
+    start = () => options.legacyAccelerated
+      ? kv.scheduleDownload({ ...app.shareDownloadRequest(app.info), accelerated: true })
+      : app.downloadShareFile(app.info);
   } else {
     vm.runInNewContext(directSource, context);
     start = browser => ui(browser ? 'browser-save' : 'start').click();
@@ -418,7 +420,8 @@ test('share native fallback also hands the real guard a credential-free page', a
 });
 
 test('share click binding and MouseEvent cannot accidentally opt into browser storage', async () => {
-  assert.equal((shareSource.match(/@click="startFastDownload\(\)"/g) || []).length, 1);
+  assert.equal((shareSource.match(/@click="downloadShareFile\(info\)"/g) || []).length, 1);
+  assert.doesNotMatch(shareSource, /startFastDownload|canFastDownload|多路断点加速下载/);
   assert.match(shareSource, /@click="downloadShareFile\(info\)"/);
   let picked = 0;
   const h = mount('share', {
@@ -431,10 +434,24 @@ test('share click binding and MouseEvent cannot accidentally opt into browser st
   assert.equal(typeof h.browserAction(), 'function', 'real share toast wrapper must forward action options');
 });
 
-test('share ordinary accelerated download remains an ordinary single-response request', async () => {
+test('the single share action hands an ordinary large file directly to the browser in the original gesture', async () => {
+  const h = mount('share', { telegram: false });
+  const task = h.start();
+  assert.equal(h.native.length, 1);
+  const target = new URL(h.native[0]);
+  assert.equal(target.searchParams.get('dl'), '1');
+  assert.equal(target.searchParams.get('password'), PASSWORD);
+  assert.equal(target.searchParams.get('b'), 'test-bundle');
+  assert.equal((await task).kind, 'handed-off');
+  assert.deepEqual(h.prepared, []);
+  assert.deepEqual(h.jobs, []);
+  h.assertIdle();
+});
+
+test('legacy accelerated API with a share request remains an ordinary single-response request', async () => {
   const requests = [];
   const h = mount('share', {
-    size: 12, telegram: false,
+    size: 12, telegram: false, legacyAccelerated: true,
     fetch: async (_url, request) => {
       requests.push(request);
       return request.method === 'HEAD'
@@ -453,7 +470,7 @@ test('share ordinary accelerated download remains an ordinary single-response re
 for (const reason of ['exceeds-blob-budget', 'stream-unavailable']) {
   test('share ordinary storage permits ' + reason + ' native fallback with authentication', async () => {
     const h = mount('share', {
-      size: 12, telegram: false,
+      size: 12, telegram: false, legacyAccelerated: true,
       download: () => ({ promise: Promise.resolve({ fallbackNative: true, reason, storageHint: 'r2' }) }),
     });
     await h.start();
@@ -535,6 +552,21 @@ test('standalone preview button routes its protected URL through HEAD and three 
   assert.deepEqual(h.native, []);
 });
 
+test('preview reuses an authorized description only as a routing hint for the current file', async () => {
+  const preview = source('assets/js/preview-page.js');
+  const h = mount('home');
+  const state = { fileUrl: FILE, authUrl: FILE, fileName: 'sample.bin' };
+  const run = h.run(section(preview, '      async function hydrateFileInfo()', '      function previewAccessError()') +
+    section(preview, '      function downloadFile()', '    })();') + '\n({hydrateFileInfo, downloadFile})', {
+    state, getLocalFileId: () => 'sample.bin', previewRequests: new AbortController(), handleAccessResponse: () => false,
+    parseContentDisposition: () => '', fetch: () => new Response(null, { headers: { 'X-KVault-Download-Mode': 'native' } }),
+  });
+  await run.hydrateFileInfo();
+  assert.equal((await run.downloadFile()).kind, 'handed-off');
+  assert.deepEqual(h.jobs, []);
+  assert.equal(new URL(h.native[0]).searchParams.get('password'), PASSWORD);
+});
+
 test('actual Show button keeps the permission gate and closes with the normal lifecycle', async () => {
   const show = source('assets/js/show.js');
   const handler = section(show, "  downloadBtn?.addEventListener('click'", '  function openViewer');
@@ -542,7 +574,7 @@ test('actual Show button keeps the permission gate and closes with the normal li
   const downloadBtn = { hidden: false, addEventListener(_event, cb) { click = cb; } };
   const settings = { allowDownload: false };
   const fixture = {
-    downloadBtn, settings, viewing: { index: 0, items: [{ src: '/file/ordinary?id=demo', fileName: 'demo' }] },
+    downloadBtn, settings, viewing: { index: 0, items: [{ src: '/file/ordinary?id=demo', fileName: 'demo', telegramChunked: false }] },
     window: { KVault: { scheduleDownload(value) { calls.push(['schedule', value]); } } },
     closeViewer() { calls.push(['close']); }, closing: false,
   };
@@ -553,6 +585,7 @@ test('actual Show button keeps the permission gate and closes with the normal li
   click();
   assert.deepEqual(calls.map(a => a[0]), ['close', 'schedule']);
   assert.equal(calls[1][1].source, 'show');
+  assert.equal(calls[1][1].file.telegramChunked, false);
 });
 
 for (const page of ['index2.html']) {

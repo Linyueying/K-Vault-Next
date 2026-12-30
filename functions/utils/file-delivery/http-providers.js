@@ -207,7 +207,7 @@ export async function handleGitHubFile(context, fileId, record) {
     githubStorageKey,
     record.metadata || {},
     env,
-    rangeHeader ? { range: rangeHeader } : {}
+    { method: isHeadRequest(request) ? 'HEAD' : 'GET', range: rangeHeader || '', signal: request.signal }
   );
 
   if (!upstream) return errorResponse('File not found on GitHub', 404);

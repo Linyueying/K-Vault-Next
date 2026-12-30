@@ -81,7 +81,9 @@ async function protectedDownload(t, kind) {
       const result = await readShareInfo({env,request:new Request('https://vault.test/api/share-info?b=protected-download-bundle',{headers:{'X-Share-Password':password}})});
       assert.equal(result.status,200);
       cookie=result.headers.get('Set-Cookie').split(';')[0];
-      address=new URL((await result.json()).files[0].fileUrl,address);
+      const member = (await result.json()).files[0];
+      assert.equal(member.telegramChunked, true);
+      address=new URL(member.fileUrl,address);
       address.searchParams.set('dl','1');
       address.searchParams.set('downloadSource','share');
     } else address.searchParams.set('b', 'protected-download-bundle');

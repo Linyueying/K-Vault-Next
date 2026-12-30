@@ -118,7 +118,7 @@ npm run pages:deploy
 
 在管理后台的文件列表打开 Telegram 文件的「更多操作 → 移动到 R2」。此操作使用文件索引 `DB` 和主存储桶 `R2_BUCKET`。传输由服务端完成，分片进度保存在 D1，中断后可再次点击继续。超过一天未推进的任务会在后续发起迁移时分批回收。校验成功后，原链接和分享设置随原记录保留。Telegram 源副本进入回收站，彻底删除时才会尝试清理频道消息。
 
-常规 Telegram 分片下载一次只读取一个分片并直接透传上游响应体，跨片由下载页按分片大小逐段 Range 请求完成。自建 Telegram 文件代理支持 HTTP Range 时，可设置 `TG_FILE_RANGE=1` 减少冷读取流量。
+[网页下载](docs/reference/web-download-scheduler.md)自动选择传输方式。普通文件交给浏览器保存，分享页无需手选下载模式。工作台、分享、预览、展廊和直链下载单个 Telegram 分片文件时，浏览器按网络与设备能力调节并发。每次 Range 只读取一个分片并透传上游响应体。自建 Telegram 文件代理支持 HTTP Range 时，可设置 `TG_FILE_RANGE=1` 减少冷读取流量。
 
 网页下载写盘时可同时接收下一批数据。桌面浏览器支持时，浏览器私有存储（OPFS）由独立 Worker 写入。可选的 `TG_DOWNLOAD_PATH_PREFETCH=1` 会提前解析后续分片路径，默认关闭。启用前建议在预览环境对比耗时和限流情况，详见[下载验证与回退](docs/telegram-download-verification.md)。
 

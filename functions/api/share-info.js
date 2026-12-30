@@ -35,6 +35,7 @@
  */
 
 import { bundleMemberUrl } from '../utils/bundle-member.js';
+import { needsTelegramRanges } from '../utils/file-delivery/metadata.js';
 import { issueBundleVisitor, visitorPassword } from '../utils/bundle-visitor.js';
 import { readBundleVisitorKey } from '../utils/bundle-visitor-key.js';
 import { deriveIndexId, getRecordWithKey, tryReadAuthoritativeBundleMembers } from '../utils/file-record.js';
@@ -159,7 +160,7 @@ export async function onRequest(context) {
       fileSize: shareRecord.fileSize,
       fileType: shareRecord.fileType,
       fileUrl,
-      telegramChunked: metadata.telegramChunked === true,
+      telegramChunked: needsTelegramRanges(kvKey, metadata),
       // 展示文案：标题为空时由前端回退到真实文件名，描述为空则不渲染描述块。
       // 刻意与 fileName 分开返回 —— 分享页要能"显示标题但下载时用真名"。
       title: String(metadata.shareTitle || ''),
@@ -277,7 +278,7 @@ async function respondBundle(env, slug, url, request) {
           fileName: member.metadata.fileName || '未命名文件',
           fileSize: Number(member.metadata.fileSize) || 0,
           fileType: member.metadata.fileType || 'document',
-          telegramChunked: member.metadata.telegramChunked === true,
+          telegramChunked: needsTelegramRanges(member.name, member.metadata),
           memberPasswordRequired: Boolean(member.metadata.sharePasswordHash),
           fileUrl: await bundleMemberUrl(env,bundle,member.name,member.bundleRow ? 'd'+member.bundleRow : 'k'+index,visitorKey),
         });
@@ -298,7 +299,7 @@ async function respondBundle(env, slug, url, request) {
             fileName: record.metadata.fileName || '未命名文件',
             fileSize: Number(record.metadata.fileSize) || 0,
             fileType: record.metadata.fileType || 'document',
-            telegramChunked: record.metadata.telegramChunked === true,
+            telegramChunked: needsTelegramRanges(fileId, record.metadata),
             memberPasswordRequired: Boolean(record.metadata.sharePasswordHash),
             fileUrl: await bundleMemberUrl(env,bundle,fileId,'s'+index,visitorKey),
           });

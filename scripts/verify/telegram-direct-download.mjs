@@ -19,6 +19,8 @@ const narrow = process.argv.includes('--narrow'), opfs = process.argv.includes('
 const writer = process.argv.includes('--writer');
 const prefetch = process.argv.includes('--prefetch');
 const transfers = process.argv.includes('--transfers'), stall = process.argv.includes('--stall');
+const share = process.argv.includes('--share');
+assert.ok(!share || !transfers, 'choose --share or --transfers');
 const interrupt = process.argv.includes('--interrupt');
 const originRange = process.argv.includes('--origin-range');
 assert.ok(!opfs || !writer, 'choose --opfs or --writer');
@@ -52,6 +54,15 @@ async function measure(browser, version, engine) {
   async function serve(req, res) {
     const url = new URL(req.url, env.CUSTOM_BOT_API_URL), path = url.pathname;
     res.setHeader('Cache-Control', 'no-store');
+    if (share && path === '/share.html') {
+      res.setHeader('Content-Type', 'text/html;charset=utf-8');
+      return res.end(await readFile(new URL('share.html', root)));
+    }
+    if (share && path === '/api/share-info') {
+      res.setHeader('Content-Type', 'application/json');
+      return res.end(JSON.stringify({ success: true, fileName: 'fixture.bin', fileSize: size,
+        fileType: 'document', fileUrl: route, telegramChunked: true }));
+    }
     if (transfers && path === '/') {
       res.setHeader('Content-Type', 'text/html');
       return res.end(await readFile(new URL('index.html', root)));
@@ -160,8 +171,8 @@ async function measure(browser, version, engine) {
       Reflect.set(window, 'showSaveFilePicker', async () =>
         (await navigator.storage.getDirectory()).getFileHandle('picked.bin', { create: true }));
     });
-    if (opfs && transfers) await page.addInitScript(() => Reflect.set(window, 'showSaveFilePicker', undefined));
-    await page.goto(env.CUSTOM_BOT_API_URL + (transfers ? '/?view=files' : route));
+    if (opfs && (transfers || share)) await page.addInitScript(() => Reflect.set(window, 'showSaveFilePicker', undefined));
+    await page.goto(env.CUSTOM_BOT_API_URL + (transfers ? '/?view=files' : share ? '/share.html?s=fixture' : route));
     if (transfers) await page.locator('.nf-entry .nf-more').click({ timeout: 10000 });
     assert.equal(stats.paths + stats.bodies + stats.heads, 0);
     await page.evaluate(() => {
@@ -174,7 +185,13 @@ async function measure(browser, version, engine) {
       };
     });
     const button = transfers ? page.getByRole('dialog').getByRole('button', { name: '下载', exact: true })
+      : share ? page.getByRole('button', { name: '下载文件', exact: true })
       : page.locator(opfs ? '#download-browser-save:visible, #download-start:visible' : '#download-start').last();
+    if (share) {
+      await button.waitFor({ timeout: 10000 });
+      assert.equal(await page.locator('.single-actions button:visible').count(), 2, 'download and preview');
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    }
     const start = performance.now();
     const event = writer ? null : page.waitForEvent('download', { timeout: 150000 });
     await button.click();
@@ -245,7 +262,7 @@ async function measure(browser, version, engine) {
 const { chromium } = await loadPlaywright();
 const browser = await chromium.launch({ executablePath: findChrome(), headless: true });
 try {
-  console.log(JSON.stringify({ browser: browser.version(), opfs, writer, narrow, prefetch, transfers, stall, interrupt, originRange, size, blockMs, sha256 }));
+  console.log(JSON.stringify({ browser: browser.version(), opfs, writer, narrow, prefetch, transfers, share, stall, interrupt, originRange, size, blockMs, sha256 }));
   for (let i = 0; i < (baseline && !stall ? 3 : 1); i++) {
     if (baseline) await measure(browser, 'baseline', baseline);
     await measure(browser, 'current', current);

@@ -14,7 +14,8 @@ test('preview HEAD uses authorized metadata and does not call storage or populat
   const id = 'r2:preview.txt';
   const base = { fileName: '文档.txt', fileSize: 200000, storageType: 'r2', r2Key: 'preview.txt', contentVersion: 'test-v1' };
   const metadata = {
-    ...base, shareMaxDownloads: 2, sharePasswordSalt: 'salt',
+    ...base, telegramChunked: true, // Stale upload hint left on an ordinary R2 file.
+    shareMaxDownloads: 2, sharePasswordSalt: 'salt',
     sharePasswordHash: createHash('sha256').update('salt:example-password').digest('hex'),
   };
   const env = {
@@ -45,6 +46,7 @@ test('preview HEAD uses authorized metadata and does not call storage or populat
   assert.match(description.headers.get('Server-Timing'), /metadata;dur=/);
   assert.doesNotMatch(description.headers.get('Server-Timing'), /storage;dur=/);
   assert.equal(description.headers.get('Accept-Ranges'), null);
+  assert.equal(description.headers.get('X-KVault-Download-Mode'), 'native');
   assert.equal((await head('&password=example-password')).headers.get('ETag'), description.headers.get('ETag'));
   metadata.shareDownloadCount = 2;
   assert.equal((await head('&password=example-password')).status, 200);
@@ -52,6 +54,19 @@ test('preview HEAD uses authorized metadata and does not call storage or populat
   const expired = await head('&password=example-password');
   assert.equal(expired.status, 410);
   assert.equal(expired.headers.get('Content-Disposition'), null);
+  assert.equal(expired.headers.get('X-KVault-Download-Mode'), null);
+});
+
+test('a Telegram preview description identifies the transfer without claiming a validated layout', async () => {
+  const id = 'telegram:preview.bin';
+  const env = { img_url: { async getWithMetadata() {
+    return { value: '', metadata: { storageType: 'telegram', telegramChunked: true, fileSize: 9, fileName: 'preview.bin' } };
+  } } };
+  const response = await file({ env, params: { path: id },
+    request: new Request(origin + '/file/' + id + '?preview=1', { method: 'HEAD' }) });
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('X-KVault-Download-Mode'), 'telegram-chunked');
+  for (const key of ['Accept-Ranges', 'X-KVault-Chunk-Size', 'X-KVault-Chunk-Lengths']) assert.equal(response.headers.get(key), null);
 });
 
 test('thumbnail-only mode does not redirect to the original file when a thumbnail is missing', async () => {

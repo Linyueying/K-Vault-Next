@@ -1,6 +1,7 @@
 // @ts-check
 ﻿import { base64RequestBody } from './upload-byte-stream.js';
 import { GITHUB_CONTENTS_UPLOAD_LIMIT } from './chunk-limits.js';
+import { parseByteLength } from './download-length.js';
 
 function normalizeToken(value) {
   if (!value) return '';
@@ -146,8 +147,9 @@ async function uploadViaContents(config, { arrayBuffer, storageKey, fileName }) 
   };
 }
 
-async function getReleaseByTag(config, tag, createIfMissing = false) {
+async function getReleaseByTag(config, tag, createIfMissing = false, signal = undefined) {
   const response = await fetch(repoApi(config, `/releases/tags/${encodeURIComponent(tag)}`), {
+    signal,
     headers: authHeaders(config),
   });
 
@@ -162,8 +164,9 @@ async function getReleaseByTag(config, tag, createIfMissing = false) {
   return response.json();
 }
 
-async function getLatestRelease(config, createIfMissing = false) {
+async function getLatestRelease(config, createIfMissing = false, signal = undefined) {
   const response = await fetch(repoApi(config, '/releases/latest'), {
+    signal,
     headers: authHeaders(config),
   });
 
@@ -204,8 +207,9 @@ async function ensureRelease(config) {
   return getLatestRelease(config, true);
 }
 
-async function listReleaseAssets(config, releaseId) {
+async function listReleaseAssets(config, releaseId, signal) {
   const response = await fetch(repoApi(config, `/releases/${releaseId}/assets?per_page=100`), {
+    signal,
     headers: authHeaders(config),
   });
 
@@ -216,8 +220,8 @@ async function listReleaseAssets(config, releaseId) {
   return response.json();
 }
 
-async function findReleaseAsset(config, releaseId, assetName) {
-  const assets = await listReleaseAssets(config, releaseId);
+async function findReleaseAsset(config, releaseId, assetName, signal = undefined) {
+  const assets = await listReleaseAssets(config, releaseId, signal);
   return assets.find((asset) => asset.name === assetName) || null;
 }
 
@@ -285,37 +289,35 @@ async function uploadViaReleases(config, { arrayBuffer, byteLength, storageKey, 
   };
 }
 
-async function resolveReleaseAsset(config, storageKey, metadata = {}) {
-  if (metadata.githubAssetId) {
-    const response = await fetch(repoApi(config, `/releases/assets/${metadata.githubAssetId}`), {
-      headers: authHeaders(config),
-    });
-
-    if (response.ok) {
-      return response.json();
-    }
-    if (response.status !== 404) {
-      const detail = await parseErrorBody(response);
-      throw new Error(`GitHub release asset lookup failed (${response.status}): ${detail}`);
-    }
-  }
-
+async function resolveLegacyReleaseAsset(config, storageKey, metadata, signal) {
   let releaseId = metadata.githubReleaseId;
   // A download (including HEAD) may resolve an existing release for legacy
   // records, but only upload can create a missing release.
   if (!releaseId) {
     const release = config.releaseTag
-      ? await getReleaseByTag(config, config.releaseTag, false)
-      : await getLatestRelease(config, false);
+      ? await getReleaseByTag(config, config.releaseTag, false, signal)
+      : await getLatestRelease(config, false, signal);
     if (release === null) return null;
     if (!release?.id) throw new Error('GitHub release lookup did not return an id.');
     releaseId = release.id;
   }
   const assetName = metadata.githubAssetName || releaseAssetName(config, storageKey);
-  return findReleaseAsset(config, releaseId, assetName);
+  return findReleaseAsset(config, releaseId, assetName, signal);
 }
 
-async function downloadViaContents(config, storageKey, metadata = {}, range = '') {
+// Bound the wait for response headers. The client signal remains attached
+// through body consumption, without imposing a total duration on the file.
+async function openGitHubDownload(url, options, signal) {
+  const opening = new AbortController();
+  const timer = setTimeout(() => opening.abort(), 20_000);
+  try {
+    return await fetch(url, { ...options, signal: signal ? AbortSignal.any([signal, opening.signal]) : opening.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function downloadViaContents(config, storageKey, metadata, { method, range, signal }) {
   const pathInRepo = metadata.githubPath || contentsStoragePath(config, storageKey);
   if (!pathInRepo) return null;
 
@@ -323,10 +325,11 @@ async function downloadViaContents(config, storageKey, metadata = {}, range = ''
   if (range) headers.Range = range;
 
   const branch = config.branch ? '?ref=' + encodeURIComponent(config.branch) : '';
-  const response = await fetch(repoApi(config, `/contents/${encodePath(pathInRepo)}${branch}`), {
+  const response = await openGitHubDownload(repoApi(config, `/contents/${encodePath(pathInRepo)}${branch}`), {
+    method,
     headers: authHeaders(config, headers, 'application/vnd.github.raw'),
     redirect: 'follow',
-  });
+  }, signal);
 
   if (!response.ok && response.status !== 206) {
     if (response.status === 404) return null;
@@ -337,28 +340,67 @@ async function downloadViaContents(config, storageKey, metadata = {}, range = ''
   return response;
 }
 
-async function downloadViaReleases(config, storageKey, metadata = {}, range = '') {
-  const asset = await resolveReleaseAsset(config, storageKey, metadata);
-  if (!asset?.id) return null;
+async function downloadViaReleases(config, storageKey, metadata, options) {
+  // Each GET (including Range) can request the recorded asset directly.
+  // HEAD needs only GitHub's current JSON size, never its binary download.
+  const id = metadata.githubAssetId;
+  const { method, signal } = options;
+  if (id && method === 'GET') {
+    const binary = await readReleaseBinary(config, id, options);
+    if (binary) return binary;
+  }
 
+  const timeout = AbortSignal.timeout(12_000);
+  const lookup = signal ? AbortSignal.any([timeout, signal]) : timeout;
+  let asset;
+  if (id && method === 'HEAD') {
+    const response = await fetch(repoApi(config, `/releases/assets/${id}`), { headers: authHeaders(config), signal: lookup });
+    if (response.ok) {
+      asset = await response.json();
+      if (!asset?.id || String(asset.id) !== String(id)) throw new Error('GitHub release asset lookup returned an invalid ID.');
+    } else if (response.status === 404) {
+      await response.body?.cancel();
+    } else {
+      const detail = await parseErrorBody(response);
+      throw new Error(`GitHub release asset lookup failed (${response.status}): ${detail}`);
+    }
+  }
+  // Only a missing ID or a confirmed 404 permits the legacy name lookup.
+  if (!asset) asset = await resolveLegacyReleaseAsset(config, storageKey, metadata, lookup);
+  if (!asset?.id) return null;
+  if (method === 'HEAD') {
+    const size = parseByteLength(asset.size);
+    if (size !== null) return new Response(null, { headers: { 'Content-Length': String(size) } });
+  }
+  if (method === 'GET' && String(asset.id) === String(id)) return null;
+  return readReleaseBinary(config, asset.id, options);
+}
+
+async function readReleaseBinary(config, id, { method, range, signal }) {
   const headers = { 'Accept-Encoding': 'identity' };
   if (range) headers.Range = range;
 
-  const assetApiResponse = await fetch(repoApi(config, `/releases/assets/${asset.id}`), {
+  const assetApiResponse = await openGitHubDownload(repoApi(config, `/releases/assets/${id}`), {
+    method,
     headers: authHeaders(config, headers, 'application/octet-stream'),
     redirect: 'manual',
-  });
+  }, signal);
 
-  if (assetApiResponse.status === 404) return null;
+  if (assetApiResponse.status === 404) {
+    await assetApiResponse.body?.cancel();
+    return null;
+  }
   if (assetApiResponse.status === 301 || assetApiResponse.status === 302) {
     const redirectUrl = assetApiResponse.headers.get('location');
+    await assetApiResponse.body?.cancel();
     if (!redirectUrl) {
       throw new Error('GitHub release download redirect URL is missing.');
     }
-    const response = await fetch(redirectUrl, {
+    const response = await openGitHubDownload(redirectUrl, {
+      method,
       headers,
       redirect: 'follow',
-    });
+    }, signal);
     if (!response.ok && response.status !== 206) {
       throw new Error(`GitHub release download failed (${response.status}).`);
     }
@@ -447,6 +489,13 @@ export async function uploadToGitHub(arrayBuffer, storageKey, fileName, contentT
   return uploadViaReleases(config, { arrayBuffer, byteLength, storageKey, fileName, contentType });
 }
 
+/**
+ * @param {string} storageKey
+ * @param {import('./metadata-d1.js').FileMetadata} [metadata]
+ * @param {Record<string, unknown>} [env]
+ * @param {{method?: 'HEAD' | 'GET', range?: string, signal?: AbortSignal}} [options]
+ * @returns {Promise<Response | null>}
+ */
 export async function getGitHubFile(storageKey, metadata = {}, env = {}, options = {}) {
   const config = getGitHubConfig(env);
   if (!config.repo || !config.token) {
@@ -454,11 +503,14 @@ export async function getGitHubFile(storageKey, metadata = {}, env = {}, options
   }
 
   const mode = String(metadata.githubMode || config.mode || 'releases').toLowerCase();
+  const method = options.method === 'HEAD' ? 'HEAD' : 'GET';
+  const range = method === 'HEAD' ? '' : options.range || '';
+  const request = { method, range, signal: options.signal };
   if (mode === 'contents') {
-    if (metadata.githubBranch) config.branch = metadata.githubBranch;
-    return downloadViaContents(config, storageKey, metadata, options.range || '');
+    if (typeof metadata.githubBranch === 'string' && metadata.githubBranch) config.branch = metadata.githubBranch;
+    return downloadViaContents(config, storageKey, metadata, request);
   }
-  return downloadViaReleases(config, storageKey, metadata, options.range || '');
+  return downloadViaReleases(config, storageKey, metadata, request);
 }
 
 export async function deleteGitHubFile(storageKey, metadata = {}, env = {}) {

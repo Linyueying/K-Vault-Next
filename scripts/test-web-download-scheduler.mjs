@@ -229,6 +229,56 @@ test('known ordinary storage is handed directly to the browser with authorizatio
   assert.equal(assertAuth(page.anchors[0].href).searchParams.get('dl'), '1');
 });
 
+test('a complete probe for an unclassified ordinary file hands off once without buffering or opening a picker', async () => {
+  for (const headers of [{}, { 'X-KVault-Storage': 'r2', 'Content-Length': '8388608', 'Accept-Ranges': 'bytes', ETag: etag }]) {
+    let picked = 0;
+    const page = testPage({
+      picker: () => { picked++; throw new DOMException('closed', 'AbortError'); },
+      respond: () => new Response(null, { headers }),
+    });
+    const input = { url: fileUrl(), source: 'preview', size: largeFile, fileName: 'demo.bin' };
+    const result = await page.run(input);
+    assert.deepEqual([result.kind, result.method, result.reason], ['handed-off', 'native', 'ordinary']);
+    assert.equal(picked, 0, 'a size hint alone cannot select a writer');
+    assert.equal((await page.run(input)).kind, 'duplicate');
+    assert.equal((await page.run({ ...input, file: { telegramChunked: false } })).kind, 'duplicate');
+    assert.deepEqual(page.calls.map(c => c.method), ['HEAD']);
+    assert.equal(page.anchors.length, 1);
+    assert.equal(assertAuth(page.anchors[0].href).searchParams.get('dl'), '1');
+    assert.equal(page.objects.size, 0);
+  }
+});
+
+test('a probe cannot authorize a late handoff after revocation, cancellation or an incomplete HEAD', async () => {
+  for (const mode of ['revoked', 'cancelled', 'partial', 'missing-marker', 'denied']) {
+    const gate = Promise.withResolvers();
+    let allowed = true, job;
+    const page = testPage({ respond: () => gate.promise });
+    const result = page.run({ url: fileUrl(), allowStart: () => allowed, onJob: value => { job = value; } });
+    await new Promise(setImmediate);
+    if (mode === 'revoked') allowed = false;
+    if (mode === 'cancelled') job.cancel();
+    gate.resolve(new Response(null, { status: mode === 'denied' ? 403 : 200,
+      headers: mode === 'partial' ? { 'Content-Range': 'bytes 0-1/9' }
+        : mode === 'missing-marker' ? { 'X-KVault-Chunk-Lengths': '2,4,3' } : {} }));
+    assert.equal((await result).kind, ['revoked', 'cancelled'].includes(mode) ? 'cancelled' : 'failed', mode);
+    assert.deepEqual(page.calls.map(c => c.method), ['HEAD']);
+    assert.deepEqual(page.anchors, []);
+  }
+});
+
+test('storage hints agree for migrated files, legacy aliases and small explicit Telegram manifests', async () => {
+  const page = testPage({ respond: telegramResponse });
+  const strategy = file => page.window.KVaultDownloadEngine.downloadStrategy({ file }, new URL(fileUrl()));
+  assert.equal(strategy({ storageMode: 'telegram', metadata: { targetMode: 'r2', telegramChunked: true } }), 'native');
+  assert.equal(strategy({ storageType: 'kv', size: largeFile }), 'telegram');
+  assert.equal(strategy({ metadata: { storageMode: 'telegram-chunked' } }), 'telegram');
+  assert.equal(strategy({ storageType: 'telegram-chunked', telegramChunked: false }), 'native');
+  assert.equal(strategy({ storageType: 'telegram', size: 9 }), 'probe');
+  assert.equal((await page.run({ url: fileUrl(), file: { storageType: 'telegram-chunked' } })).kind, 'saved');
+  assert.equal(page.calls[0].headers['X-KVault-Download-Start'], '1');
+});
+
 test('unknown storage probes once and saves Telegram bytes using the manifest boundaries', async () => {
   const page = testPage({ respond: telegramResponse });
   const result = await page.run({ url: fileUrl(), source: 'share', fileName: 'complete.bin', maxConcurrency: 1 });
@@ -498,11 +548,12 @@ test('the admin card cannot finish until the file writer closes; switching secti
   assert.deepEqual(page.calls.map(call => call.method), ['HEAD', 'GET', 'GET', 'GET']);
 });
 
-test('a single Telegram download in the transfer list overlaps 18 MiB parts on low-memory devices', async () => {
+test('single-file Telegram downloads overlap 18 MiB parts on low-memory devices across entry points', async () => {
   const MiB = 1024 ** 2, span = 18 * MiB, size = 4 * span;
-  for (const source of ['admin', 'home']) {
+  for (const source of ['admin', 'home', 'share', 'preview', 'show']) {
     const center = downloadHistory(), readers = [];
-    const page = testPage({ path: '/admin/files', center, navigator: { deviceMemory: 4 }, respond(req) {
+    const workspace = ['admin', 'home'].includes(source);
+    const page = testPage({ path: workspace ? '/admin/files' : '/' + source + '.html', center, navigator: { deviceMemory: 4 }, respond(req) {
       const common = { ETag: etag, 'Accept-Ranges': 'bytes', 'X-KVault-Storage': 'telegram-chunked',
         'X-KVault-Path-Prefetch': '1' };
       if (req.method === 'HEAD') return new Response(null, { headers: {
@@ -515,22 +566,25 @@ test('a single Telegram download in the transfer list overlaps 18 MiB parts on l
         headers: { ...common, 'Content-Range': `bytes ${start}-${end}/${size}` } });
     } });
     page.window.document = { getElementById: () => ({ dataset: { authState: 'admin' }, hasAttribute: () => true }) };
+    let handle, received;
     const input = { url: '/file/telegram:large.bin', source, file: { storageMode: 'telegram', size },
-      maxConcurrency: 3, allowStart: () => true, observeNativeAdmin: () => true };
+      maxConcurrency: 3, allowStart: () => true, observeNativeAdmin: () => true,
+      onJob: job => { handle = job; }, onProgress: p => { received = p.loaded; } };
     const job = page.run(source === 'home' ? [input] : input);
     await new Promise(setImmediate);
-    page.window.location.pathname = '/admin/transfers';
+    if (workspace) page.window.location.pathname = '/admin/transfers';
     const row = center.rows[0];
     try {
       assert.equal(readers.length, 1, 'offset the two cold starts until the first response produces bytes');
       readers[0].enqueue(new Uint8Array(MiB));
       await new Promise(setImmediate);
-      assert.equal(row.bytes, MiB);
+      if (workspace) assert.equal(row.bytes, MiB);
+      assert.equal(received, MiB);
       assert.equal(readers.length, 2, 'start the adjacent Range without waiting for the first EOF');
       assert.equal(page.calls[0].headers['X-KVault-Path-Prefetch'], '2');
       assert.equal(page.calls[1].headers['X-KVault-Path-Prefetch'], '2', 'warm the next window, not the delayed sibling');
-      assert.equal(center.rows.length, 1);
-    } finally { row.onCancel(); }
+      assert.equal(center.rows.length, workspace ? 1 : 0);
+    } finally { if (workspace) row.onCancel(); else handle.cancel(); }
     assert.equal((await job).kind, 'cancelled');
     assert.ok(page.calls.slice(1).every(call => call.signal.aborted));
     assert.equal(page.anchors.length, 0);

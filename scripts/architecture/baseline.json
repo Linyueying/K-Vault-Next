@@ -1,7 +1,6 @@
 {
   "version": 1,
   "entries": [
-    {"rule":"request-timeout","path":"assets/js/download-engine.js","key":"366f5d7e037132c57bb160d1","count":1},
     {"rule":"request-timeout","path":"assets/js/download-engine.js","key":"f59ad3601e3661720bd91ac3","count":1},
     {"rule":"request-timeout","path":"functions/api/airdrop/upload.js","key":"9e192ed18a07ce1e2cfd890c","count":1},
     {"rule":"request-timeout","path":"functions/api/v1/import.js","key":"9599afe58fbc4299c9c2262e","count":1},
@@ -17,15 +16,8 @@
     {"rule":"request-timeout","path":"functions/utils/file-delivery/telegram-origin.js","key":"bae0e9c969a1ceeab3cc737a","count":1},
     {"rule":"request-timeout","path":"functions/utils/file-delivery/telegram.js","key":"756ca6c27704627f4f5ab3ca","count":1},
     {"rule":"request-timeout","path":"functions/utils/github.js","key":"0ccd9c9574af4217881cbd0d","count":1},
-    {"rule":"request-timeout","path":"functions/utils/github.js","key":"3101f9bf3c54d80f9713069f","count":1},
-    {"rule":"request-timeout","path":"functions/utils/github.js","key":"502a25d96193969d0884a830","count":1},
-    {"rule":"request-timeout","path":"functions/utils/github.js","key":"751a737950f1444d9367d4df","count":1},
     {"rule":"request-timeout","path":"functions/utils/github.js","key":"7793ca6a672c22a264aa3afd","count":1},
     {"rule":"request-timeout","path":"functions/utils/github.js","key":"7f2fc8b6c1cfe20dca274993","count":1},
-    {"rule":"request-timeout","path":"functions/utils/github.js","key":"a60fece1f39adefce08ee31e","count":1},
-    {"rule":"request-timeout","path":"functions/utils/github.js","key":"bc658c2d5873d3935dc9e0e4","count":1},
-    {"rule":"request-timeout","path":"functions/utils/github.js","key":"c5986b9815b01d6d6840aef1","count":1},
-    {"rule":"request-timeout","path":"functions/utils/github.js","key":"caac8dd4ee58d53877f3f22b","count":1},
     {"rule":"request-timeout","path":"functions/utils/github.js","key":"d506d70eac76554d94bb887b","count":1},
     {"rule":"request-timeout","path":"functions/utils/huggingface.js","key":"0cf4b9f650ce200650efbdfa","count":1},
     {"rule":"request-timeout","path":"functions/utils/huggingface.js","key":"4854f5e0f345c0141e4549ef","count":1},

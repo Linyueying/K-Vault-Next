@@ -37,6 +37,14 @@ npx wrangler pages dev ./ \
 - 启动参数只为本次本地运行提供凭据。线上 Cloudflare Pages 仍使用控制台变量与绑定。
 - 不传 `BASIC_USER` / `BASIC_PASS` 时，管理接口默认 Fail-Closed 返回 `503`（生产环境必须配置）。
 
+### 网页下载提示和兼容性
+
+分享接口继续返回 `telegramChunked`。Show 对已有 `src` 的可见条目增加同名布尔值。同源 `/file/…?preview=1` 的授权描述 HEAD 通过 `X-KVault-Download-Mode` 返回 `native` 或 `telegram-chunked`，仍使用 `private, no-store`。这些字段只帮助[网页调度器](reference/web-download-scheduler.md)选择下载方式，不能证明 Range 可用或代替后续鉴权。明确迁入 R2 等存储的记录优先使用当前后端，即使旧键或历史字段仍指向 Telegram。旧响应省略提示时，同源网页按需探测。
+
+GitHub Contents 的 HEAD 直接请求上游 HEAD。Releases 的 HEAD 优先用资产元数据读取长度。带资产 ID 的 GET 和 Range 直接请求二进制，只有缺少 ID 或资产接口明确返回 404 才按名称查找。下载不创建 Release。重定向到附件地址时只传递读取所需的请求头，不转发仓库令牌。
+
+文件、分享地址、配置及数据格式保持兼容，无需迁移。回退时一并恢复上一版 Pages Functions、下载引擎及分享、预览和 Show 页面脚本。
+
 ### 合集成员的下载、预览和缩略图
 
 `/s/:slug` → `/api/share-info?b=:slug` 返回的是**合集成员地址**，不是独立文件直链。拿到地址不等于已经通过密码验证。每次读取（包括 HEAD、Range、条件请求和缩略图）都按当前合集的密码、有效期、成员关系及文件自己的保护条件判断，不走共享字节缓存。不同合集开在不同标签页互不覆盖。浏览器在分享页输入密码，凭据不写进成员 URL；同时设有独立密码的文件需要单独解锁。面向 API 的调用方也可分别使用 `X-Share-Password`（合集）和 `X-File-Password`（成员文件）请求自有文件；非 ASCII 值可通过同名的 `X-KVault-Share-Password` / `X-KVault-File-Password` 头传入 `encodeURIComponent` 后的值。单文件分享接口保持原契约。

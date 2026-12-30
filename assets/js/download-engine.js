@@ -56,6 +56,8 @@
  * @property {boolean} [offerSaveLocation]
  * @property {boolean} [requireTelegramChunks]
  * @property {boolean} [workspaceDownload] - Single file started from Files or transfer history.
+ * @property {boolean} [singleFile] - Scheduler permits adaptive concurrency for a single confirmed Telegram manifest.
+ * @property {boolean} [nativeForOrdinary] - Request a browser handoff if a foreground HEAD confirms an ordinary file.
  * @property {boolean} [reportSaving]
  * @property {boolean} [liveTelegram]
  * @property {boolean} [liveAttachment] - Probe a bounded HTTP attachment for a separate download manager.
@@ -66,7 +68,7 @@
  */
 
 /**
- * @typedef {"storage-moved" | "exceeds-blob-budget" | "stream-unavailable"} KVaultDownloadFallbackReason
+ * @typedef {"ordinary" | "storage-moved" | "exceeds-blob-budget" | "stream-unavailable"} KVaultDownloadFallbackReason
  * @typedef {(
  *   { ok: true, size: number, etag: string | null, lanes: number, metrics: Record<string, number | null>, blob?: Blob | null, liveStream?: true }
  *   | { liveAttachment: true, etag: string, size: number }
@@ -85,7 +87,7 @@
  * @property {string} [source]
  * @property {string | URL} [guideUrl]
  * @property {boolean} [telegram]
- * @property {boolean} [accelerated]
+ * @property {boolean} [accelerated] - Compatibility opt-in for callers managing ordinary files in the page.
  * @property {boolean} [quiet]
  * @property {boolean} [trackTransfer]
  * @property {() => boolean} [observeNativeAdmin] - Verified native owner opts in to sanitized transfer observation; never a download permission.
@@ -193,33 +195,34 @@
     }
   }
 
-  function isChunkedTelegramDownload(file, url) {
-    if (!file || typeof file !== "object") return false;
-    var meta = (file.metadata && typeof file.metadata === "object") ? file.metadata : {};
-    /* 后端类型可能出现在条目顶层（列表 / share-info）或 metadata 里（本地历史）。
-       键名会骗人：从 Telegram 迁移到 R2 的对象仍以 telegram: 开头，所以只要
-       storage 明确且不是 Telegram，就必须直接否定，不能再看 URL 前缀。 */
+  /**
+   * Classify once for the click, queued probes and the legacy predicate. A
+   * migrated object can retain both its telegram: key and stale upload hints.
+   * @param {KVaultDownloadFile | undefined} file
+   * @param {string | URL} url
+   * @returns {"ordinary" | "telegram-chunked" | "telegram" | "unknown"}
+   */
+  function classifyDownloadFile(file, url) {
+    if (!file || typeof file !== "object") return "unknown";
+    var meta = file.metadata || {};
     var storages = [
       file.storageType, file.storageMode, file.storage, file.targetMode,
       meta.storageType, meta.storageMode, meta.storage, meta.targetMode,
-    ]
-      .filter(function (value) { return Boolean(value); })
-      .map(function (value) { return String(value).toLowerCase(); });
-    /* 任意一处明确写着非 Telegram 后端，就以它为准（历史条目可能保留旧的
-       storageMode=telegram，而文件其实已经迁移到 R2）。 */
-    if (storages.some(function (value) { return value !== "telegram" && value !== "telegram-chunked"; })) {
-      return false;
-    }
-    var storage = storages[0] || "";
+    ].filter(Boolean).map(function (value) { return String(value).trim().toLowerCase(); });
+    var chunked = file.telegramChunked ?? meta.telegramChunked;
+    if (chunked === false || storages.some(function (value) {
+      return ["r2", "s3", "discord", "huggingface", "hf", "webdav", "github"].includes(value);
+    })) return "ordinary";
+    if (chunked === true || storages.includes("telegram-chunked")) return "telegram-chunked";
+    var telegram = storages.includes("telegram") || storages.includes("kv");
+    if (listedDownloadSize({ file: file }) > 20 * 1024 * 1024 &&
+        (telegram || /\/file\/telegram(?::|%3a)/i.test(String(url)))) return "telegram-chunked";
+    return telegram ? "telegram" : "unknown";
+  }
 
-    /* 元数据写明的结论次之：telegramChunked 是上传/迁移时落库的事实 */
-    var chunked = file.telegramChunked !== undefined ? file.telegramChunked : meta.telegramChunked;
-    if (chunked === true) return true;
-    if (chunked === false) return false;
-
-    var size = Number(file.size || file.fileSize || meta.fileSize || meta.size) || 0;
-    return size > 20 * 1024 * 1024 &&
-      (storage === "telegram" || /\/file\/telegram(?::|%3a)/i.test(String(url || "")));
+  /** @param {KVaultDownloadFile} file @param {string | URL} url @returns {boolean} */
+  function isChunkedTelegramDownload(file, url) {
+    return classifyDownloadFile(file, url) === "telegram-chunked";
   }
 
   function webDownloadUrl(raw) {
@@ -260,31 +263,32 @@
     return guide.href;
   }
 
-  function downloadStorageHint(file) {
-    var meta = file?.metadata;
-    return String(meta?.storageType || meta?.storage || file?.storageType ||
-      file?.storageMode || file?.storage || file?.targetMode || "").toLowerCase();
+  /**
+   * One policy for foreground clicks and speculative batch admission. Only
+   * /file/ and the authenticated review landing can use the Range engine.
+   * @param {KVaultDownloadPresentation} input
+   * @param {URL} url
+   * @returns {{transport: "native" | "probe" | "telegram", fileRoute: boolean, reviewRoute: boolean, telegramBatch: boolean}}
+   */
+  function planWebDownload(input, url) {
+    var local = url.origin === window.location.origin;
+    var fileRoute = local && url.pathname.startsWith("/file/");
+    var reviewRoute = local && url.pathname === "/api/manage/collect" && url.searchParams.has("download");
+    if (!fileRoute) {
+      var review = reviewRoute && input.telegram && input.source === "direct";
+      return { transport: review ? "telegram" : "native", fileRoute, reviewRoute, telegramBatch: false };
+    }
+    var kind = classifyDownloadFile(input.file, url);
+    var chunked = input.telegram || kind === "telegram-chunked";
+    return {
+      transport: chunked ? "telegram" : kind === "ordinary" && !input.accelerated ? "native" : "probe",
+      fileRoute, reviewRoute, telegramBatch: chunked || kind === "telegram",
+    };
   }
 
-  /**
-   * Chooses a local strategy; the downloader still probes ambiguous metadata
-   * before relying on storage classification or attempting native fallback.
-   * @param {Pick<KVaultDownloadPresentation, "file" | "telegram" | "accelerated">} input
-   * @param {URL} url
-   * @returns {"native" | "probe" | "telegram"}
-   */
+  /** @param {KVaultDownloadPresentation} input @param {URL} url @returns {"native" | "probe" | "telegram"} */
   function downloadStrategy(input, url) {
-    if (url.origin !== window.location.origin || !url.pathname.startsWith("/file/")) return "native";
-    if (input.telegram || isChunkedTelegramDownload(input.file, url.href)) return "telegram";
-    if (input.accelerated) return "probe";
-    var file = input.file || {};
-    var meta = file.metadata || {};
-    var hint = downloadStorageHint(file);
-    var explicit = file.telegramChunked ?? meta.telegramChunked;
-    // In particular, old upload history, Show and URL-only preview have no
-    // reliable classification. Unknown is not the same as ordinary storage.
-    if (explicit === false || (hint && hint !== "telegram" && hint !== "telegram-chunked")) return "native";
-    return "probe";
+    return planWebDownload(input, url).transport;
   }
 
   function resolveDownloadSegmentSize(totalBytes) {
@@ -321,7 +325,7 @@
       result.storageHint !== "telegram-chunked" &&
       (result.reason === "storage-moved" || (
         !requireTelegramChunks &&
-        (result.reason === "exceeds-blob-budget" || result.reason === "stream-unavailable")
+        (result.reason === "ordinary" || result.reason === "exceeds-blob-budget" || result.reason === "stream-unavailable")
       ))
     );
   }
@@ -1440,7 +1444,7 @@
         };
         if (method === "HEAD") init.cache = "no-store";
         var fetching = fetch(url, init);
-        res = ctx.liveMode || ctx.telegram ? await untilDownloadAbort(fetching, ctrl.signal, function () {
+        res = method === "HEAD" || ctx.liveMode || ctx.telegram ? await untilDownloadAbort(fetching, ctrl.signal, function () {
           return new Error(timedOut ? "下载请求超时" : "下载已中止");
         }, function (late) { late?.body?.cancel?.().catch(function () {}); }) : await fetching;
         check();
@@ -1509,10 +1513,10 @@
     var target = new URL(ctx.url, page);
     var probeHeaders = ctx.baseHeaders;
     var sameOriginFile = target.origin === page.origin && target.pathname.startsWith("/file/");
-    // The same /file URL can be opened from Files or transfer history. Changing
-    // workspace sections while the picker is open must not change the policy.
-    var workspace = ctx.opts.workspaceDownload === true;
-    var direct = sameOriginFile && (workspace || (ctx.opts.requireTelegramChunks && target.pathname === page.pathname)) &&
+    // A single click keeps the same policy across navigation. Standalone
+    // downloadResumable callers retain their existing direct-link behavior.
+    var single = ctx.opts.singleFile === true || ctx.opts.workspaceDownload === true;
+    var direct = sameOriginFile && (single || (ctx.opts.requireTelegramChunks && target.pathname === page.pathname)) &&
       !ctx.liveMode && !ctx.batch && !ctx.openingLimit && typeof ReadableStream === "function";
     if (sameOriginFile && ctx.opts.requireTelegramChunks) {
       probeHeaders = Object.assign({}, ctx.baseHeaders, { "X-KVault-Download-Start": "1" });
@@ -1528,7 +1532,7 @@
       if (ctx.opts.liveAttachment && res.status === 422) throw liveUnavailable("文件不支持系统流式下载。", "metadata");
       ctx.checkStatus(res);
       var headers = res.headers;
-      if (res.status !== 200 || headers.has("Content-Range")) {
+      if (res.status !== 200 || headers.has("Content-Range") || (sameOriginFile && res.redirected)) {
         throw downloadError("探测响应不是完整文件", "invalid");
       }
       var tag = headers.get("ETag");
@@ -1541,9 +1545,10 @@
         supportsRange: (headers.get("Accept-Ranges") || "").toLowerCase() === "bytes",
         contentType: headers.get("Content-Type") || "application/octet-stream",
         storageHint: (headers.get("X-KVault-Storage") || "").toLowerCase(),
+        hasChunkSpan: headers.has("X-KVault-Max-Chunk-Span"),
         liveAttachment: headers.get("X-KVault-Telegram-Attachment") === "1",
         direct: direct,
-        workspace: workspace,
+        single: single,
         pathPrefetch: headers.get("X-KVault-Path-Prefetch") === "1",
         lengths: headers.get("X-KVault-Chunk-Lengths"),
         chunkSize: headers.get("X-KVault-Chunk-Size"),
@@ -1676,7 +1681,7 @@
     // mobile, three for history), start its last lane on the first byte.
     // Each refill can then open while another body is still arriving.
     var windowLanes = !streamToDisk && !lengths ? Math.min(lanes, Math.floor(budget / chunkSize)) : 0;
-    var stagger = direct && meta.workspace && !recovering && windowLanes > 1 &&
+    var stagger = direct && meta.single && !recovering && windowLanes > 1 &&
       limit >= windowLanes && count > windowLanes;
     if (stagger) limit = windowLanes - 1;
     var reserved = 0;
@@ -2292,6 +2297,27 @@
     return startResumableDownload(url, options || {});
   }
 
+  // A complete foreground HEAD is the only decision point for unknown files.
+  // Explicit downloadResumable clients can still request verified bytes or a
+  // writer. A normal web click has no reason to materialize an ordinary file.
+  function planProbedDownload(ctx, meta) {
+    if (meta.storageHint === "telegram-chunked") {
+      return { telegram: true, layout: telegramDownloadLayout(meta) };
+    }
+    // A speculative storage move gets a fresh foreground HEAD first. Never
+    // hand off a response that still advertises part boundaries.
+    if (meta.lengths !== null || meta.chunkSize !== null || meta.hasChunkSpan) {
+      throw downloadError("下载探测响应缺少分片存储标记", "invalid");
+    }
+    if (ctx.opts.requireTelegramChunks || ctx.spool) return { native: "storage-moved" };
+    if (!ctx.writable) {
+      if (ctx.opts.nativeForOrdinary) return { native: "ordinary" };
+      if (ctx.total > ctx.maxBlobBytes) return { native: "exceeds-blob-budget" };
+    }
+    var ranged = meta.supportsRange && meta.etag && ctx.total > DL_MIN_SEGMENT_BYTES;
+    return { telegram: false, layout: ranged ? { lengths: null, chunkSize: resolveDownloadSegmentSize(ctx.total) } : null };
+  }
+
   function startResumableDownload(url, opts, batch, opening) {
     var ctx = opening ? opening.owner : createTransferContext(url, opts);
     ctx.batch = batch;
@@ -2314,17 +2340,11 @@
         ctx.tracker.resetForAttempt();
         var meta = version === 0 && opening ? opening.meta : await probeDownloadTarget(ctx);
         ctx.checkCancelled();
-        var telegram = meta.storageHint === "telegram-chunked";
-        ctx.telegram = telegram;
         ctx.total = meta.length || 0;
-        // A previously unknown target can move after we opened its Telegram
-        // spool. Release it in finally, just as for a known Telegram link.
-        if ((opts.requireTelegramChunks || ctx.spool) && !telegram) return fallback("storage-moved", meta);
-        var layout = telegram
-          ? telegramDownloadLayout(meta)
-          : { lengths: null, chunkSize: resolveDownloadSegmentSize(ctx.total) };
-        if (!ctx.writable && ctx.total > ctx.maxBlobBytes) {
-          if (!telegram) return fallback("exceeds-blob-budget", meta);
+        var plan = planProbedDownload(ctx, meta);
+        if (plan.native) return fallback(plan.native, meta);
+        ctx.telegram = plan.telegram;
+        if (ctx.telegram && !ctx.writable && ctx.total > ctx.maxBlobBytes) {
           if (opts.autoSave !== false) ctx.spool = await openTelegramDownloadSpool(ctx.total);
           if (!ctx.spool && ctx.openingLimit) {
             // A competing spool can make preparation fail despite an earlier
@@ -2341,9 +2361,8 @@
         ctx.checkCancelled();
         var result;
         try {
-          var ranges = telegram || (meta.supportsRange && meta.etag && ctx.total > DL_MIN_SEGMENT_BYTES);
-          result = ranges
-            ? await runSegmentedRangeTransfer(ctx, meta, telegram, layout.lengths, layout.chunkSize)
+          result = plan.layout
+            ? await runSegmentedRangeTransfer(ctx, meta, ctx.telegram, plan.layout.lengths, plan.layout.chunkSize)
             : await runSingleStreamTransfer(ctx, meta);
         } catch (err) {
           ctx.checkCancelled();
@@ -2352,7 +2371,7 @@
             continue;
           }
           if (err.kind === "budget") return fallback("exceeds-blob-budget", meta);
-          if (err.kind === "no-stream" && !telegram) return fallback("stream-unavailable", meta);
+          if (err.kind === "no-stream" && !ctx.telegram) return fallback("stream-unavailable", meta);
           throw err;
         }
         return await commitDownloadResult(ctx, meta, result);
@@ -2628,11 +2647,6 @@
     if (["tg-live", "tg-attachment"].includes(url.searchParams.get("downloadMode"))) url.searchParams.delete("downloadMode");
   }
 
-  function telegramBatchTarget(input, transport) {
-    return transport === "telegram" || (transport === "probe" &&
-      ["telegram", "telegram-chunked"].includes(downloadStorageHint(input.file)));
-  }
-
   // Borrow only idle lanes at the tail of a Telegram transfer. The adjacent
   // file can start a bounded prefix after its own authenticated HEAD. Only a
   // private spool may open early. Neither sink can save ahead of turn.
@@ -2658,11 +2672,11 @@
     function target(input) {
       if (input.blob != null || input.loadBlob || input.liveTelegram) return null;
       var url = webDownloadUrl(input.url);
-      if (!url || url.origin !== window.location.origin || !url.pathname.startsWith("/file/")) return null;
-      var transport = downloadStrategy(input, url);
-      if (!telegramBatchTarget(input, transport) || (input.allowStart && input.allowStart() !== true)) return null;
+      if (!url) return null;
+      var plan = planWebDownload(input, url);
+      if (!plan.telegramBatch || (input.allowStart && input.allowStart() !== true)) return null;
       cleanDownloadParams(url);
-      return { href: resumableUrl(url.href, input.source), chunked: transport === "telegram" };
+      return { href: resumableUrl(url.href, input.source), chunked: plan.transport === "telegram" };
     }
 
     async function openPrefix(head, meta, ctx, spare) {
@@ -2862,6 +2876,35 @@
         try { input.onStart?.(); } catch (ignored) { /* presentation only */ }
       }
 
+      // Key on the original authorized URL, before adding dl/downloadSource.
+      // Native clicks and later HEAD decisions share one deduplication window.
+      function handoff(target, probe) {
+        if (probe) {
+          if (input.allowStart && input.allowStart() !== true) return result("cancelled");
+          if (guardDownload(guide)) return result("guided");
+        } else {
+          observation?.begin(reviewRoute ? "正在打开下载检查" : "正在交给浏览器");
+        }
+        if (fileRoute || probe) target.searchParams.set("dl", "1");
+        handOffDownload(target.href, fileName, reviewRoute);
+        rememberHandoff(handoffKey);
+        if (!probe) {
+          started();
+          if (fileRoute && input.onMissing) {
+            var ctrl = new AbortController();
+            var timeout = setTimeout(function () { ctrl.abort(); }, 20000);
+            fetch(target.href, { method: "HEAD", credentials: "include", cache: "no-store", signal: ctrl.signal }).then(function (response) {
+              if (response.status === 404 || response.status === 410) input.onMissing();
+            }).catch(function () {}).finally(function () { clearTimeout(timeout); });
+          }
+        }
+        var message = reviewRoute ? "已打开下载检查" : probe?.reason === "storage-moved"
+          ? "文件已不在 Telegram，已切换浏览器原生下载" : "已交给浏览器，请查看下载记录";
+        note(message, "info", undefined, true);
+        return result("handed-off", { method: "native", ...(probe && { reason: probe.reason, message }) },
+          probe?.reason === "storage-moved" ? undefined : probe?.totalBytes);
+      }
+
       try {
         if (input.allowStart && input.allowStart() !== true) return result("cancelled");
         if (input.blob != null || typeof input.loadBlob === "function") {
@@ -2884,44 +2927,23 @@
           observation?.begin("正在检查下载地址");
           throw new Error("无效的文件下载地址");
         }
-        var fileRoute = url.origin === window.location.origin && url.pathname.startsWith("/file/");
-        var reviewRoute = url.origin === window.location.origin &&
-          url.pathname === "/api/manage/collect" && url.searchParams.has("download");
-        var transport = reviewRoute && input.telegram && input.source === "direct"
-          ? "telegram"
-          : downloadStrategy(input, url);
+        var { fileRoute, reviewRoute, transport, telegramBatch } = planWebDownload(input, url);
         if (fileRoute || reviewRoute) cleanDownloadParams(url);
         var guide = downloadGuideUrl(reviewRoute ? "/admin/shares" : input.guideUrl, url.href);
         if (/^https?:$/.test(url.protocol) && guardDownload(guide)) return result("guided");
 
-        if (transport === "native") {
-          if (fileRoute) url.searchParams.set("dl", "1");
-          var now = Date.now();
-          var previous = nativeDownloadHandoffs.get(url.href);
-          if (previous > now) {
-            note("下载已开始，请查看浏览器下载栏", "info");
-            return result("duplicate");
-          }
-          observation?.begin(reviewRoute ? "正在打开下载检查" : "正在交给浏览器");
-          handOffDownload(url.href, fileName, reviewRoute);
-          rememberHandoff(url.href);
-          started();
-          if (fileRoute && input.onMissing) {
-            fetch(url.href, { method: "HEAD", credentials: "include", cache: "no-store" }).then(function (response) {
-              if (response.status === 404 || response.status === 410) input.onMissing();
-            }).catch(function () {});
-          }
-          note(reviewRoute ? "已打开下载检查" : "已交给浏览器，请查看下载记录", "info", undefined, true);
-          return result("handed-off", { method: "native" });
-        }
-
-        key = url.href;
-        if (scheduledDownloads.size) {
-          var sameFile = scheduledDownloads.has(key);
-          key = null;
-          note(sameFile ? "此文件正在下载" : "已有文件下载正在进行", "info");
+        var handoffKey = url.href;
+        if (nativeDownloadHandoffs.get(handoffKey) > Date.now() || scheduledDownloads.has(handoffKey)) {
+          note(scheduledDownloads.has(handoffKey) ? "此文件正在下载" : "下载已开始，请查看浏览器下载栏", "info");
           return result("duplicate");
         }
+        if (transport === "native") return handoff(url);
+
+        if (scheduledDownloads.size) {
+          note("已有文件下载正在进行", "info");
+          return result("duplicate");
+        }
+        key = handoffKey;
         scheduledDownloads.add(key);
 
         // Only the explicit button on the single-file landing opts in. Blank,
@@ -2930,7 +2952,6 @@
           fileRoute && new URL(window.location.href).pathname === url.pathname && transport === "telegram" &&
           !input.useBrowserStorage && !input.writable && input.autoSave !== false;
         var attachment = live && input.liveAttachment === true;
-        if (attachment && nativeDownloadHandoffs.get(key) > Date.now()) return result("duplicate");
         observation?.begin("正在准备下载");
         input.onPrepare?.(size);
         if (live && !canOfferTelegramLive(attachment)) {
@@ -2947,7 +2968,8 @@
           url.searchParams.set("downloadSource", "direct");
           url.searchParams.set("downloadMode", "tg-live");
         }
-        var prepared = live ? { url: url.href, writable: null } : await prepare(url.href, fileName, batch ? 0 : size, input.source, {
+        var mayPick = !batch && (transport === "telegram" || input.accelerated);
+        var prepared = live ? { url: url.href, writable: null } : await prepare(url.href, fileName, mayPick ? size : 0, input.source, {
           useBrowserStorage: input.useBrowserStorage === true,
         });
         writable = prepared.writable;
@@ -2958,7 +2980,10 @@
           ...(live ? { liveTelegram: true, liveAttachment: attachment, headers: input.headers, credentials: input.credentials } : {}),
           maxConcurrency: input.maxConcurrency,
           requireTelegramChunks: transport === "telegram",
-          workspaceDownload: fileRoute && !batch && (input.source === "admin" || input.source === "home"),
+          singleFile: fileRoute && !batch,
+          // Legacy Telegram batches keep their serial, verified single-response
+          // delivery so a queued HEAD can never launch a browser attachment.
+          nativeForOrdinary: transport === "probe" && !input.accelerated && !(batch && telegramBatch),
           reportSaving: true,
           onProgress: input.onProgress || observation ? function (progress) {
             observation?.progress(progress);
@@ -2966,8 +2991,7 @@
           } : undefined,
           offerSaveLocation: true,
         };
-        var useBatch = batch && fileRoute && prepare === prepareResumableDownload && engine === downloadResumable &&
-          telegramBatchTarget(input, transport);
+        var useBatch = batch && telegramBatch && prepare === prepareResumableDownload && engine === downloadResumable;
         if (batch && !useBatch) batch.discard();
         job = useBatch
           ? batch.adopt(prepared.url, options) || startResumableDownload(prepared.url, options, batch)
@@ -3028,21 +3052,12 @@
           if (!canFallbackToNativeDownload(answer, transport === "telegram")) {
             throw new Error("当前浏览器无法保存此文件，请换用支持文件写入的浏览器");
           }
-          var nativeUrl = new URL(prepared.url, window.location.href);
-          nativeUrl.searchParams.set("dl", "1");
-          if (guardDownload(guide)) return result("guided");
-          handOffDownload(nativeUrl.href, fileName, reviewRoute);
-          var explanation = answer.reason === "storage-moved"
-            ? "文件已不在 Telegram，已切换浏览器原生下载"
-            : "已切换浏览器原生下载，请查看浏览器下载记录";
-          note(explanation, "info", undefined, true);
-          return result("handed-off", { method: "native", reason: answer.reason, message: explanation },
-            answer.reason === "exceeds-blob-budget" ? answer.totalBytes : undefined);
+          return handoff(new URL(prepared.url, window.location.href), answer);
         }
         note("下载完成", "success", undefined, true);
         // The browser already owns the object URL. Retaining every Blob in
         // outcomes would keep the whole selection alive after URL revocation.
-        var details = useBatch && answer.blob ? Object.assign({}, answer, { blob: null }) : answer;
+        var details = batch && answer.blob ? Object.assign({}, answer, { blob: null }) : answer;
         return result("saved", { size: answer.size, details: details });
       } catch (error) {
         if (job) {

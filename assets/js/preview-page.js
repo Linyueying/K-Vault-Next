@@ -68,6 +68,7 @@
         authUrl: "",
         password: String(params.get("password") || ""),
         requiresDescription: false,
+        downloadFileHint: undefined,
         skipOfficeOnline: false,
         textLimit: KVaultPreviewRead.INITIAL_BYTES,
         textTruncated: false,
@@ -217,6 +218,9 @@
         if (handleAccessResponse(response)) throw previewAccessError();
         if (!response.ok) throw new Error("无法获取文件信息：HTTP " + response.status);
         state.requiresDescription = false;
+        const mode = getLocalFileId(url.href) && !response.redirected && response.headers.get("X-KVault-Download-Mode");
+        state.downloadFileHint = mode === "native" || mode === "telegram-chunked"
+          ? { telegramChunked: mode === "telegram-chunked" } : undefined;
         state.contentType = response.headers.get("Content-Type") || "";
         const size = Number(response.headers.get("Content-Length"));
         if (size > 0 && Number.isSafeInteger(size)) state.fileSize = size;
@@ -267,6 +271,7 @@
       }
 
       function setFilePassword(password) {
+        state.downloadFileHint = undefined;
         state.password = String(password || "");
         state.authUrl = buildAuthedUrl(state.fileUrl, state.password);
       }
@@ -1972,7 +1977,7 @@
         if (!state.fileUrl) return;
         return KVault.scheduleDownload({
           url: state.authUrl || state.fileUrl, guideUrl: state.fileUrl,
-          fileName: state.fileName || "download", size: state.fileSize, source: "preview",
+          fileName: state.fileName || "download", size: state.fileSize, source: "preview", file: state.downloadFileHint,
         });
       }
 
