@@ -574,7 +574,7 @@ test('actual Show button keeps the permission gate and closes with the normal li
   const downloadBtn = { hidden: false, addEventListener(_event, cb) { click = cb; } };
   const settings = { allowDownload: false };
   const fixture = {
-    downloadBtn, settings, viewing: { index: 0, items: [{ src: '/file/ordinary?id=demo', fileName: 'demo', telegramChunked: false }] },
+    downloadBtn, settings, viewing: { index: 0, items: [{ src: '/file/ordinary?id=demo', fileName: 'demo', downloadMode: 'native' }] },
     window: { KVault: { scheduleDownload(value) { calls.push(['schedule', value]); } } },
     closeViewer() { calls.push(['close']); }, closing: false,
   };
@@ -585,7 +585,7 @@ test('actual Show button keeps the permission gate and closes with the normal li
   click();
   assert.deepEqual(calls.map(a => a[0]), ['close', 'schedule']);
   assert.equal(calls[1][1].source, 'show');
-  assert.equal(calls[1][1].file.telegramChunked, false);
+  assert.equal(calls[1][1].file.downloadMode, 'native');
 });
 
 for (const page of ['index2.html']) {

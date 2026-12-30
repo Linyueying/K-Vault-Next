@@ -220,7 +220,7 @@
         state.requiresDescription = false;
         const mode = getLocalFileId(url.href) && !response.redirected && response.headers.get("X-KVault-Download-Mode");
         state.downloadFileHint = mode === "native" || mode === "telegram-chunked"
-          ? { telegramChunked: mode === "telegram-chunked" } : undefined;
+          ? { downloadMode: mode } : undefined;
         state.contentType = response.headers.get("Content-Type") || "";
         const size = Number(response.headers.get("Content-Length"));
         if (size > 0 && Number.isSafeInteger(size)) state.fileSize = size;

@@ -419,7 +419,7 @@
     if (closing || downloadBtn.hidden || !settings.allowDownload || !item?.src) return;
     void closeViewer();
     window.KVault.scheduleDownload({ url: item.src, fileName: item.fileName || item.title, source: 'show',
-      file: { telegramChunked: item.telegramChunked } });
+      file: { downloadMode: item.downloadMode } });
   });
 
   function openViewer(items, index, trigger) {

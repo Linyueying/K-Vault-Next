@@ -2158,6 +2158,7 @@ setTimeout(function () {
             fileType: data.fileType || 'document',
             fileUrl: data.fileUrl || '',
             telegramChunked: data.telegramChunked,
+            downloadMode: data.downloadMode,
             filePasswordRequired: Boolean(data.filePasswordRequired),
             expiresAt: data.expiresAt || null,
             passwordProtected: Boolean(data.passwordProtected),
@@ -2183,6 +2184,7 @@ setTimeout(function () {
                 fileUrl: f.fileUrl || '',
                 memberPasswordRequired: Boolean(f.memberPasswordRequired),
                 telegramChunked: f.telegramChunked,
+                downloadMode: f.downloadMode,
                 _memberUnlocked: prevUnlocked[f.fileUrl] || false,
                 selected: prevPicked[f.fileUrl] || false
               };

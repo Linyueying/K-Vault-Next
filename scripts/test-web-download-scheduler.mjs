@@ -271,6 +271,8 @@ test('storage hints agree for migrated files, legacy aliases and small explicit 
   const page = testPage({ respond: telegramResponse });
   const strategy = file => page.window.KVaultDownloadEngine.downloadStrategy({ file }, new URL(fileUrl()));
   assert.equal(strategy({ storageMode: 'telegram', metadata: { targetMode: 'r2', telegramChunked: true } }), 'native');
+  assert.equal(strategy({ telegramChunked: true, downloadMode: 'native' }), 'native');
+  assert.equal(strategy({ downloadMode: 'telegram-chunked' }), 'telegram');
   assert.equal(strategy({ storageType: 'kv', size: largeFile }), 'telegram');
   assert.equal(strategy({ metadata: { storageMode: 'telegram-chunked' } }), 'telegram');
   assert.equal(strategy({ storageType: 'telegram-chunked', telegramChunked: false }), 'native');

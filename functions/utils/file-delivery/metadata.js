@@ -14,12 +14,12 @@ import { STORAGE_MODES } from '../storage-capabilities.js';
  * The /file reader also treats unrecognized legacy storage names as Telegram.
  * @param {string} key
  * @param {FileMetadata | null} metadata
- * @returns {boolean}
+ * @returns {'native' | 'telegram-chunked'}
  */
-export function needsTelegramRanges(key, metadata) {
-  if (metadata?.telegramChunked !== true) return false;
+export function fileDownloadMode(key, metadata) {
+  if (metadata?.telegramChunked !== true) return 'native';
   const storage = inferStorageType(key, metadata);
-  return storage === 'telegram' || !STORAGE_MODES.includes(storage);
+  return storage === 'telegram' || !STORAGE_MODES.includes(storage) ? 'telegram-chunked' : 'native';
 }
 
 /**
@@ -36,7 +36,7 @@ export async function previewHeadResponse(context, name, size, metadata, key) {
   // A description is not a storage probe. Range support is learned from actual byte responses.
   response.headers.delete('Accept-Ranges');
   const fileKey = key || requestFileId(context);
-  response.headers.set('X-KVault-Download-Mode', needsTelegramRanges(fileKey, metadata) ? 'telegram-chunked' : 'native');
+  response.headers.set('X-KVault-Download-Mode', fileDownloadMode(fileKey, metadata));
   if (metadata) {
     response.headers.set('ETag', await entityTagFor(metadata, fileKey));
   }

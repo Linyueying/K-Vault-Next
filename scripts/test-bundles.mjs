@@ -1231,6 +1231,9 @@ async function main() {
       normal.body.files[1]?.fileType === 'audio' && normal.body.files[1]?.telegramChunked === true &&
       /^\/file\/__kvault_internal\/bundle\/batch-members\/s1\.[a-f0-9]{64}$/.test(normal.body.files[1]?.fileUrl) &&
       !JSON.stringify(normal.body.files).includes('r2%3Afirst'));
+    check('两个别名都保留历史分片字段，并按当前 R2 存储选择原生下载',
+      [1, 2].every(index => normal.body.files[index]?.telegramChunked === true &&
+        normal.body.files[index]?.downloadMode === 'native'));
     env._db.prepare('UPDATE files SET storage_extra = NULL, file_name = ? WHERE id = ?').run('updated', 'first');
     check('下次打开立即读取新名称，不复用旧结果', (await read()).body.files[1]?.fileName === 'updated');
     failBatch = true;

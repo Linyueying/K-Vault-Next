@@ -1,5 +1,5 @@
 // @ts-check
-import { needsTelegramRanges } from './file-delivery/metadata.js';
+import { fileDownloadMode } from './file-delivery/metadata.js';
 import { isD1Required } from './d1-authority.js';
 import { deriveIndexId } from './file-record.js';
 import { inferFileType } from './file-type.js';
@@ -267,7 +267,7 @@ export async function confirmShowSource(env, id, stamp) {
  * @property {number} publishedAt
  * @property {string} [src]
  * @property {string} [fileName]
- * @property {boolean} [telegramChunked] Download routing hint for visible files only.
+ * @property {'native' | 'telegram-chunked'} [downloadMode] Routing hint for visible files only.
  * @property {string} [fileKey]
  * @property {string} [customTitle]
  * @property {boolean} [sourcePending]
@@ -317,7 +317,7 @@ export async function showPage(env, before, admin = false, pageSize = PAGE_SIZE)
       caption: source.caption,
       tag: source.tag,
       publishedAt: source.published_at,
-      ...(kind ? { src: '/file/' + encodeURIComponent(file_key), fileName, telegramChunked: needsTelegramRanges(file_key, metadata) } : {}),
+      ...(kind ? { src: '/file/' + encodeURIComponent(file_key), fileName, downloadMode: fileDownloadMode(file_key, metadata) } : {}),
       ...(admin ? { fileKey: file_key, fileName, customTitle: source.title } : {}),
       ...(sourcePending ? { sourcePending, candidate } : {}),
     });

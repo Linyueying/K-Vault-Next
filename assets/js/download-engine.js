@@ -78,7 +78,7 @@
  * @typedef {{ promise: Promise<KVaultDownloadResult>, pause: () => void, resume: () => void, cancel: () => void }} KVaultDownloadJob
  *
  * @typedef {{ size?: number | string, fileSize?: number | string, storageType?: string, storageMode?: string, storage?: string, targetMode?: string, telegramChunked?: boolean }} KVaultDownloadFileFields
- * @typedef {KVaultDownloadFileFields & { metadata?: KVaultDownloadFileFields }} KVaultDownloadFile
+ * @typedef {KVaultDownloadFileFields & { metadata?: KVaultDownloadFileFields, downloadMode?: "native" | "telegram-chunked" }} KVaultDownloadFile
  *
  * @typedef {object} KVaultDownloadPresentation
  * @property {string} [fileName]
@@ -209,7 +209,8 @@
       file.storageType, file.storageMode, file.storage, file.targetMode,
       meta.storageType, meta.storageMode, meta.storage, meta.targetMode,
     ].filter(Boolean).map(function (value) { return String(value).trim().toLowerCase(); });
-    var chunked = file.telegramChunked ?? meta.telegramChunked;
+    var chunked = file.downloadMode === "native" ? false : file.downloadMode === "telegram-chunked" ? true
+      : file.telegramChunked ?? meta.telegramChunked;
     if (chunked === false || storages.some(function (value) {
       return ["r2", "s3", "discord", "huggingface", "hf", "webdav", "github"].includes(value);
     })) return "ordinary";

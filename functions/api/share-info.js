@@ -35,7 +35,7 @@
  */
 
 import { bundleMemberUrl } from '../utils/bundle-member.js';
-import { needsTelegramRanges } from '../utils/file-delivery/metadata.js';
+import { fileDownloadMode } from '../utils/file-delivery/metadata.js';
 import { issueBundleVisitor, visitorPassword } from '../utils/bundle-visitor.js';
 import { readBundleVisitorKey } from '../utils/bundle-visitor-key.js';
 import { deriveIndexId, getRecordWithKey, tryReadAuthoritativeBundleMembers } from '../utils/file-record.js';
@@ -53,6 +53,20 @@ import {
   readBundle,
 } from '../utils/share-bundle.js';
 import { checkBundlePassword, checkFilePassword } from '../utils/public-share-password.js';
+
+/**
+ * Preserve the stored flag for existing clients. Only publish an override
+ * when a migrated record needs a different transfer than its flag implies.
+ * @param {string} key
+ * @param {import('../utils/metadata-d1.js').FileMetadata} metadata
+ * @returns {{telegramChunked: boolean, downloadMode?: 'native'}}
+ */
+function shareDownloadFields(key, metadata) {
+  const telegramChunked = metadata.telegramChunked === true;
+  return telegramChunked && fileDownloadMode(key, metadata) === 'native'
+    ? { telegramChunked, downloadMode: 'native' }
+    : { telegramChunked };
+}
 
 export async function onRequest(context) {
   const { request, env } = context;
@@ -160,7 +174,7 @@ export async function onRequest(context) {
       fileSize: shareRecord.fileSize,
       fileType: shareRecord.fileType,
       fileUrl,
-      telegramChunked: needsTelegramRanges(kvKey, metadata),
+      ...shareDownloadFields(kvKey, metadata),
       // 展示文案：标题为空时由前端回退到真实文件名，描述为空则不渲染描述块。
       // 刻意与 fileName 分开返回 —— 分享页要能"显示标题但下载时用真名"。
       title: String(metadata.shareTitle || ''),
@@ -278,7 +292,7 @@ async function respondBundle(env, slug, url, request) {
           fileName: member.metadata.fileName || '未命名文件',
           fileSize: Number(member.metadata.fileSize) || 0,
           fileType: member.metadata.fileType || 'document',
-          telegramChunked: needsTelegramRanges(member.name, member.metadata),
+          ...shareDownloadFields(member.name, member.metadata),
           memberPasswordRequired: Boolean(member.metadata.sharePasswordHash),
           fileUrl: await bundleMemberUrl(env,bundle,member.name,member.bundleRow ? 'd'+member.bundleRow : 'k'+index,visitorKey),
         });
@@ -299,7 +313,7 @@ async function respondBundle(env, slug, url, request) {
             fileName: record.metadata.fileName || '未命名文件',
             fileSize: Number(record.metadata.fileSize) || 0,
             fileType: record.metadata.fileType || 'document',
-            telegramChunked: needsTelegramRanges(fileId, record.metadata),
+            ...shareDownloadFields(hit?.kvKey || fileId, record.metadata),
             memberPasswordRequired: Boolean(record.metadata.sharePasswordHash),
             fileUrl: await bundleMemberUrl(env,bundle,fileId,'s'+index,visitorKey),
           });

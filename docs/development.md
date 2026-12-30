@@ -39,7 +39,7 @@ npx wrangler pages dev ./ \
 
 ### 网页下载提示和兼容性
 
-分享接口继续返回 `telegramChunked`。Show 对已有 `src` 的可见条目增加同名布尔值。同源 `/file/…?preview=1` 的授权描述 HEAD 通过 `X-KVault-Download-Mode` 返回 `native` 或 `telegram-chunked`，仍使用 `private, no-store`。这些字段只帮助[网页调度器](reference/web-download-scheduler.md)选择下载方式，不能证明 Range 可用或代替后续鉴权。明确迁入 R2 等存储的记录优先使用当前后端，即使旧键或历史字段仍指向 Telegram。旧响应省略提示时，同源网页按需探测。
+分享接口继续原样返回历史布尔字段 `telegramChunked`。若文件已迁移且历史分片标记仍为真，额外返回 `downloadMode: "native"`，网页优先使用当前下载方式。Show 对已有 `src` 的可见条目返回 `downloadMode`，取值为 `native` 或 `telegram-chunked`。同源 `/file/…?preview=1` 的授权描述 HEAD 通过 `X-KVault-Download-Mode` 返回同一提示，仍使用 `private, no-store`。这些字段只帮助[网页调度器](reference/web-download-scheduler.md)选择下载方式，不能证明 Range 可用或代替后续鉴权。旧响应省略提示时，同源网页按需探测。
 
 GitHub Contents 的 HEAD 直接请求上游 HEAD。Releases 的 HEAD 优先用资产元数据读取长度。带资产 ID 的 GET 和 Range 直接请求二进制，只有缺少 ID 或资产接口明确返回 404 才按名称查找。下载不创建 Release。重定向到附件地址时只传递读取所需的请求头，不转发仓库令牌。
 
