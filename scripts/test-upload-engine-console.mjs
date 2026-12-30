@@ -204,6 +204,8 @@ async function uploadDirectoryFixture(href, authenticated, handlers = {}, center
   const ctx = {
     location, document: { location }, URL, URLSearchParams, performance, AbortController, TextDecoder, setTimeout, clearTimeout,
     localStorage: { getItem: key => preferences.get(key) ?? null, setItem: (key, value) => preferences.set(key, value) },
+    // Like the page, expose app-core; this upload-only fixture omits download helpers.
+    KVault: {},
     Vue: { reactive: value => value, createApp(value) { options = value; return { mount() {} }; } },
     KVaultTransferRecords: { idPattern: /^retry-fixture$/, read: () => ({ folderPath: 'retry-original' }) },
     async fetch(path, init) {
