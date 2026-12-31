@@ -508,9 +508,6 @@
     background: var(--sh-accent-soft);
     color: var(--sh-accent-ink);
   }
-  .single-actions .btn--fast {
-    flex: 1 1 100%;
-  }
 
   /* ===== 传输进度卡 ===== */
   .share-transfer-wrap {
@@ -1232,6 +1229,11 @@
                   </button>
                   <div class="share-menu__divider"></div>
                 </template>
+                <button v-if="canFastDownload && !preferResumableDownload && !fastDl.active"
+                        type="button" class="kv-command-item" role="menuitem" @click="startFastDownload()">
+                  <span>在网页中下载</span>
+                  <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 4v12m0 0-4-4m4 4 4-4M4 20h16"/></svg>
+                </button>
                 <button type="button" class="kv-command-item" role="menuitem" @click="copyShareLink(); closeMenu()">
                   <span>复制链接</span>
                   <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
@@ -1333,12 +1335,6 @@
                       @click="openPreview(info, $event.currentTarget)">
                 <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
                 <span>预览</span>
-              </button>
-              <button v-if="canFastDownload && !preferResumableDownload && !fastDl.active"
-                      class="btn btn--lg btn--fast share-action--secondary" type="button"
-                      @click="startFastDownload()">
-                <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M13 2 3 14h9l-1 8 10-12h-9l1-8Z"/></svg>
-                <span>多路断点加速下载</span>
               </button>
             </template>
           </div>
@@ -2451,6 +2447,7 @@ setTimeout(function () {
       },
 
       startFastDownload: function () {
+        if (this.menuOpen) this.closeMenu(true);
         if (this.canFastDownload) return this.downloadShareFile(this.info, true);
       },
 
