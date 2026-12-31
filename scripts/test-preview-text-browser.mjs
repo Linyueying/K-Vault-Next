@@ -101,12 +101,18 @@ const shareFiles = ['report.PDF', 'archive.ZIP', 'opaque.bin', 'healthy.png', 'b
   fileName, fileSize: 32, fileUrl: '/file/' + fileName, fileType: fileName.endsWith('.png') ? 'image' : 'document',
 }));
 
-async function serveFixtures() {
+async function serveFixtures(ordinaryShareBytes) {
   const requests = [], pending = new EventEmitter();
   const server = createServer(async (req, res) => {
     try {
       const { pathname, searchParams } = new URL(req.url, 'http://localhost');
       if (pathname === '/api/share-info') {
+        if (ordinaryShareBytes && searchParams.get('s') === 'ordinary-menu') {
+          return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
+            fileName: 'ordinary.bin', fileUrl: '/file/ordinary.bin', fileSize: ordinaryShareBytes.length,
+            telegramChunked: false,
+          }));
+        }
         const payload = searchParams.has('b')
           ? { bundle: true, folderName: 'Fixture folder.zip', folderShare: true, files: shareFiles }
           : shareFiles[0];
@@ -116,6 +122,13 @@ async function serveFixtures() {
         return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
           settings: { style: 'gallery' }, items: [{ id: 'broken', kind: 'image', title: 'Broken fixture', src: '/file/broken.png' }],
         }));
+      }
+      if (ordinaryShareBytes && pathname === '/file/ordinary.bin') {
+        requests.push({ method: req.method });
+        return res.writeHead(200, { 'Content-Type': 'application/octet-stream',
+          'Cache-Control': 'no-store', 'Content-Length': ordinaryShareBytes.length,
+          'Content-Disposition': 'attachment; filename="ordinary.bin"', 'X-KVault-Storage': 'r2',
+        }).end(req.method === 'HEAD' ? undefined : ordinaryShareBytes);
       }
       if (pathname === '/file/healthy.png') return res.writeHead(200, { 'Content-Type': 'image/png' }).end(imageBytes);
       if (pathname === '/file/message.eml') {
@@ -1004,6 +1017,83 @@ test('Quick Look: image fitting, inert source and paired M4S playback', {
   });
   assert.equal(released, true);
   assert.deepEqual(errors, []);
+});
+
+test('ordinary single-file share keeps the browser download and an in-page option in More', {
+  skip: !enabled && 'Set KVAULT_PREVIEW_BROWSER=1 or KVAULT_PLAYWRIGHT_MODULE to run Chromium',
+}, async t => {
+  const { chromium } = await import(process.env.KVAULT_PLAYWRIGHT_MODULE || 'playwright-core');
+  const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH,
+    args: ['--no-sandbox', '--disable-dev-shm-usage'] });
+  t.after(() => browser.close());
+  const bytes = Buffer.alloc(8 * 1024 * 1024, 0x5a);
+  bytes[bytes.length - 1] = 0x42;
+  const { server, origin, requests } = await serveFixtures(bytes);
+  t.after(() => { server.closeAllConnections(); return new Promise(resolve => server.close(resolve)); });
+  for (const width of [1280, 390]) await t.test(String(width), async t => {
+    const touch = width === 390;
+    const page = await browser.newPage({ viewport: { width, height: 800 }, hasTouch: touch });
+    t.after(() => page.close());
+    page.setDefaultTimeout(7000);
+    await page.route('**/*', route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
+    await page.goto(origin + '/share.html?s=ordinary-menu');
+    const actions = page.locator('.single-actions');
+    const primary = actions.getByRole('button', { name: '下载文件', exact: true });
+    await primary.waitFor();
+    assert.deepEqual(await actions.getByRole('button').allTextContents().then(items => items.map(s => s.trim())),
+      ['下载文件', '预览']);
+    const checkDownload = async (activate, methods) => {
+      const before = requests.length;
+      const [download] = await Promise.all([page.waitForEvent('download'), activate()]);
+      assert.equal(download.suggestedFilename(), 'ordinary.bin');
+      assert.ok((await readFile(await download.path())).equals(bytes));
+      assert.deepEqual(requests.slice(before).map(req => req.method), methods);
+    };
+    await checkDownload(() => touch ? primary.tap() : primary.press('Enter'), ['GET']);
+    const more = page.getByRole('button', { name: '更多选项' });
+    const option = page.getByRole('menuitem', { name: '在网页中下载' });
+    if (touch) await more.tap();
+    else {
+      await more.press('Enter');
+      await page.keyboard.press('Tab');
+      assert.ok(await option.evaluate(el => el === document.activeElement));
+      await page.keyboard.press('Escape');
+      assert.ok(await more.evaluate(el => el === document.activeElement));
+      await more.press('Enter');
+      await page.keyboard.press('Tab');
+    }
+    const bounds = await option.boundingBox();
+    assert.ok(bounds && bounds.x >= 0 && bounds.x + bounds.width <= width + 1);
+    // Hold the local probe just long enough to observe the real page-owned controls.
+    let release;
+    const held = new Promise(resolve => { release = resolve; });
+    await page.route('**/file/ordinary.bin*', async route => {
+      if (route.request().method() === 'HEAD') await held;
+      await route.continue();
+    });
+    await checkDownload(async () => {
+      try {
+        if (touch) await option.tap(); else await page.keyboard.press('Enter');
+        await page.getByRole('button', { name: '暂停', exact: true }).waitFor();
+        assert.ok(await page.getByRole('button', { name: '取消', exact: true }).isVisible());
+        assert.equal(await more.getAttribute('aria-expanded'), 'false');
+        assert.ok(await more.evaluate(el => el === document.activeElement && !el.disabled));
+        assert.ok(await primary.isDisabled());
+        await more.press('Enter');
+        await page.getByRole('menuitem', { name: '复制链接' }).waitFor();
+        assert.equal(await option.count(), 0, 'do not offer a second job while the first is active');
+        await page.keyboard.press('Escape');
+      } finally { release(); }
+    }, ['HEAD', 'GET']);
+    assert.equal(await more.getAttribute('aria-expanded'), 'false');
+    assert.ok(await more.evaluate(el => el === document.activeElement));
+
+    await page.goto(origin + '/share.html?s=small');
+    await primary.waitFor();
+    await more.click();
+    await page.getByRole('menuitem', { name: '复制链接' }).waitFor();
+    assert.equal(await option.count(), 0, 'a small ordinary share must not gain a managed-download option');
+  });
 });
 
 test('public file glyphs are distinct in share lists, previews and failed Show media', {
