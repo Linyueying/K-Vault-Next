@@ -1724,6 +1724,166 @@ function mountDirectDownload(KVault, fileSize = 1024, windowOptions = {}, panelD
   return Object.assign((name) => elements['download-' + name], { document });
 }
 
+for (const phase of ['quota', 'registration', 'activation', 'directory']) {
+  test('direct page cancellation releases pending temporary storage preparation: ' + phase, { timeout: 5000 }, async () => {
+    const size = 300 * 1024 * 1024, spool = testSpool();
+    const { storage, serviceWorker } = spool.globals.navigator;
+    const ready = Promise.withResolvers(), entered = Promise.withResolvers();
+    const register = serviceWorker.register, getDirectory = storage.getDirectory;
+    const calls = [], events = [], listeners = new Set();
+    storage.estimate = async () => {
+      if (phase === 'quota') { entered.resolve(); await ready.promise; }
+      return { quota: size * 2, usage: 0 };
+    };
+    serviceWorker.register = async () => {
+      if (phase === 'registration') { entered.resolve(); await ready.promise; }
+      if (phase === 'activation') {
+        const worker = (await register()).active;
+        worker.state = 'installing';
+        worker.addEventListener = (_type, listener) => { listeners.add(listener); entered.resolve(); };
+        worker.removeEventListener = (_type, listener) => listeners.delete(listener);
+        ready.promise.then(() => { worker.state = 'activated'; for (const listener of listeners) listener(); });
+        return { installing: worker };
+      }
+      return register();
+    };
+    if (phase === 'directory') storage.getDirectory = async () => {
+      entered.resolve();
+      await ready.promise;
+      const root = await getDirectory();
+      return { getDirectoryHandle(...args) { events.push('late-directory'); return root.getDirectoryHandle(...args); } };
+    };
+    spool.globals.Worker = class {
+      constructor() { events.push('start'); }
+      postMessage(message) {
+        events.push(message.type);
+        queueMicrotask(() => this.onmessage({ data: { ...message, ok: true } }));
+      }
+      terminate() { events.push('terminate'); }
+    };
+    const KVault = schedulerPage(async (_url, req) => {
+      calls.push(req.method);
+      assert.equal(req.method, 'HEAD');
+      const head = telegramHead(size);
+      head.headers.set('X-KVault-Chunk-Size', String(18 * 1024 * 1024));
+      return head;
+    }, { globals: spool.globals });
+    const ui = mountDirectDownload(KVault, size);
+    const transfer = ui('start').click();
+    try {
+      await entered.promise;
+      assert.equal(ui('cancel').disabled, false);
+      ui('cancel').click();
+      await downloadTick();
+      assert.equal(ui('status').textContent, '已取消下载',
+        'the UI must return to idle without waiting for a browser preparation promise');
+      assert.equal(ui('start').disabled, false);
+      assert.equal(listeners.size, 0);
+      // The old scheduler entry has settled before any browser promise resumes.
+      // A new explicit same-file action must acquire its own job, not return duplicate.
+      let nextStarted = false;
+      const retry = await KVault.scheduleDownload({
+        url: directUrl, fileName: 'video.mp4', telegram: true, size, quiet: true,
+        onJob(job) { nextStarted = true; job.cancel(); },
+      });
+      assert.equal(nextStarted, true);
+      assert.equal(retry.kind, 'cancelled');
+      assert.deepEqual(events, phase === 'quota' ? [] : ['start', 'terminate']);
+      assert.deepEqual(calls, ['HEAD']);
+      assert.equal(spool.files.size, 0);
+    } finally {
+      ready.resolve();
+      await transfer;
+    }
+    await downloadTick(); // late browser readiness must not start work or create a spool
+    assert.equal(listeners.size, 0);
+    assert.deepEqual(events, phase === 'quota' ? [] : ['start', 'terminate']);
+    assert.deepEqual(calls, ['HEAD']);
+    assert.equal(spool.files.size, 0);
+    assert.equal(spool.removed.length, 0);
+    assert.equal(spool.getSaved(), undefined);
+  });
+}
+
+test('cancellation waits for an already requested temporary file before reporting cleanup', { timeout: 5000 }, async () => {
+  const size = 300 * 1024 * 1024, spool = testSpool();
+  const { storage } = spool.globals.navigator, getDirectory = storage.getDirectory;
+  const ready = Promise.withResolvers(), entered = Promise.withResolvers();
+  storage.getDirectory = async () => {
+    const root = await getDirectory();
+    return { async getDirectoryHandle(...args) {
+      const directory = await root.getDirectoryHandle(...args);
+      return { ...directory, async getFileHandle(...fileArgs) {
+        const handle = await directory.getFileHandle(...fileArgs);
+        entered.resolve();
+        await ready.promise;
+        return handle;
+      } };
+    } };
+  };
+  const calls = [];
+  const KVault = schedulerPage(async (_url, req) => {
+    calls.push(req.method);
+    const head = telegramHead(size);
+    head.headers.set('X-KVault-Chunk-Size', String(18 * 1024 * 1024));
+    return head;
+  }, { globals: spool.globals });
+  const ui = mountDirectDownload(KVault, size);
+  const transfer = ui('start').click();
+  try {
+    await entered.promise;
+    assert.equal(spool.files.size, 1);
+    ui('cancel').click();
+    await downloadTick();
+    assert.equal(ui('status').textContent, '正在取消…', 'do not free the slot while a temporary file can remain');
+    assert.equal(ui('start').disabled, true);
+  } finally { ready.resolve(); await transfer; }
+  assert.equal(ui('status').textContent, '已取消下载');
+  assert.equal(spool.files.size, 0);
+  assert.equal(spool.removed.length, 1);
+  assert.equal(spool.writes.length, 0);
+  assert.deepEqual(calls, ['HEAD']);
+});
+
+test('cancelling before a batch spool opens releases the batch and stops untouched files', { timeout: 5000 }, async () => {
+  const size = 300 * 1024 * 1024, spool = testSpool();
+  const { serviceWorker } = spool.globals.navigator;
+  const ready = Promise.withResolvers(), entered = Promise.withResolvers(), register = serviceWorker.register;
+  serviceWorker.register = async () => { entered.resolve(); await ready.promise; return register(); };
+  const calls = [];
+  const KVault = schedulerPage(async (url, req) => {
+    calls.push([new URL(url).pathname, req.method]);
+    const head = telegramHead(size);
+    head.headers.set('X-KVault-Chunk-Size', String(18 * 1024 * 1024));
+    return head;
+  }, { globals: spool.globals });
+  let first;
+  const files = ['a', 'b'].map(name => ({
+    url: '/file/' + name, fileName: name, source: 'admin', telegram: true, size, quiet: true,
+    onJob(job) { first = job; },
+  }));
+  const transfer = KVault.scheduleDownload(files);
+  try {
+    await entered.promise;
+    let outcome;
+    transfer.then(value => { outcome = value; });
+    first.cancel();
+    await downloadTick();
+    assert.equal(outcome?.kind, 'batch');
+    assert.equal(outcome.outcomes[0].kind, 'cancelled');
+    assert.equal(outcome.notStarted, 1);
+    const next = await KVault.scheduleDownload(files.map(file => ({ ...file, allowStart: () => false })));
+    assert.equal(next.kind, 'batch', 'a new batch must no longer be blocked by the cancelled batch');
+    assert.equal(next.outcomes[0].kind, 'cancelled');
+    assert.equal(next.notStarted, 1);
+    assert.deepEqual(calls, [['/file/a', 'HEAD']]);
+  } finally { ready.resolve(); await transfer; }
+  await downloadTick();
+  assert.deepEqual(calls, [['/file/a', 'HEAD']]);
+  assert.equal(spool.files.size, 0);
+  assert.equal(spool.removed.length, 0);
+});
+
 test('direct live control is a separate explicit choice, with delivered/verified/received counts and honest handoff text', async () => {
   let options, finish; let starts = 0, pauses = 0, resumes = 0;
   const ui = mountDirectDownload({
