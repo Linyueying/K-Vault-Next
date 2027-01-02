@@ -10,7 +10,8 @@ import { actionsState, createFileActions } from './files3-actions.mjs';
 /** @typedef {{kind:'create'|'rename-folder'|'move-folder',path:string}|{kind:'rename-file'|'move-file',row:FileEntry}} Operation */
 /** @typedef {{mayFile:(r:FileEntry)=>boolean, has:(p:string)=>boolean,
  * children:(p:string)=>import('./files2-controller.mjs').FolderEntry[], crumbs:(p:string,enter:(p:string)=>void)=>any,
- * ready:()=>boolean, load:()=>Promise<unknown>, refresh:()=>Promise<unknown>, listReady:()=>boolean}} Context */
+ * ready:()=>boolean, folderLoading?:()=>boolean, folderError?:()=>string,
+ * load:()=>Promise<unknown>, refresh:()=>Promise<unknown>, listReady:()=>boolean}} Context */
 const titles={'move-set':'批量移动',create:'新建文件夹','rename-folder':'重命名文件夹','move-folder':'移动文件夹','rename-file':'重命名文件','move-file':'移动文件'};
 const adding='确认后将在这个目录下新建一个空文件夹。';
 const moving='移动后，若目标目录已分享，能访问该分享的人也可能看到移入的内容。';
@@ -243,7 +244,8 @@ export function useFileOrganizer(ws,ctx){
   }
   const cancel=()=>close();
   function folderPicker(cfg){
-    if(!ctx.ready())return folderPickerBody({ready:false,here:'',term:'',limit:limit.value,matches:[],confirmLabel:'移动到此处',
+    if(!ctx.ready())return folderPickerBody({ready:false,loading:ctx.folderLoading?.(),error:ctx.folderError?.(),
+      here:'',term:'',limit:limit.value,matches:[],confirmLabel:'移动到此处',
       onEnter:()=>{},onFilter:()=>{},onMore:()=>{},onReload:()=>ctx.load(),onCancel:cancel,onConfirm:stage});
     const here=dest.value,term=filter.value.trim().toLowerCase();
     const batch=cfg.kind==='move-set',folder=cfg.kind==='move-folder';

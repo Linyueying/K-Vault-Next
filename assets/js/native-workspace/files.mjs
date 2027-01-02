@@ -515,7 +515,7 @@ export const FilesView = {
     }
     const organizer=useFileOrganizer(workspace,{mayFile:io.mayOpen,has:io.hasFolder,
       children:p=>children.value.get(p)||[],crumbs:(p,enter)=>crumbs(p,enter,'目标路径'),
-      ready:directoryReady,load:io.retryFolders,refresh:reload,
+      ready:directoryReady,folderLoading:()=>state.folderBusy,folderError:()=>state.folderError,load:io.retryFolders,refresh:reload,
       listReady:()=>io.current()&&state.listReady&&!state.listError});
     const {received,receipts}=props.shelf||createReceiptShelf(workspace,location.origin,Vue);
     const allowDrop = () => io.mayUpload();
