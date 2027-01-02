@@ -41,6 +41,7 @@
  *
  * 运行：node scripts/test-kvault-upload.mjs
  */
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -1285,6 +1286,22 @@ console.log('\n[16] main share 子命令');
     });
     eq('revoke+参数退出 2', code, EXIT_USAGE);
     eq('未发出任何请求', f.calls.length, 0);
+  }
+}
+
+// 直接运行的入口必须能识别包含空格和中文的安装路径；此处的参数均不发起请求。
+{
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'K-Vault 测试-'));
+  try {
+    const cli = path.join(dir, 'kvault-upload.mjs');
+    fs.copyFileSync(new URL('./kvault-upload.mjs', import.meta.url), cli);
+    const help = spawnSync(process.execPath, [cli, '--help'], { encoding: 'utf8' });
+    eq('带空格和中文路径下 --help 退出 0', help.status, EXIT_OK);
+    check('真实 CLI 入口打印帮助', help.stdout?.includes('用法:'));
+    const missing = spawnSync(process.execPath, [cli, 'upload'], { encoding: 'utf8' });
+    eq('真实 CLI 入口缺少文件时退出 2', missing.status, EXIT_USAGE);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 }
 
