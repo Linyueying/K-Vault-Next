@@ -4616,6 +4616,70 @@ test('browser: lightweight batch bar replaces only the mobile dock and preserves
   }finally{await browser.close();}
 });
 
+test('browser: refreshed file rows can be selected on the first click without losing paged selections',
+  {skip:!enabled,timeout:45_000},async t=>{
+  const browser=await createBrowser();
+  const head=Array.from({length:15},(_,i)=>({name:'item-'+i,metadata:{
+    fileName:'学习资料 '+i+'.txt',folderPath:'',TimeStamp:100-i,fileSize:10,storageType:'r2'}}));
+  const tail={name:'tail',metadata:{fileName:'后一批.txt',folderPath:'',TimeStamp:2,fileSize:10,storageType:'r2'}};
+  try{
+    for(const width of [390,1440])await t.test(String(width),async()=>{
+      const {page,ctx,errors}=await pageFixture(browser,{width,hasTouch:width===390});
+      try{
+        page.setDefaultTimeout(5000);
+        const writes=[];
+        page.on('request',r=>{if(!['GET','HEAD'].includes(r.method()))writes.push(new URL(r.url()).pathname);});
+        let heads=0,pages=0,failNext=true;
+        await page.route('**/api/manage/list?*',r=>{
+          if(new URL(r.request().url()).searchParams.has('after')){
+            pages++;
+            if(failNext){failNext=false;return r.fulfill({status:503,json:{success:false}});}
+            return r.fulfill({json:{keys:[tail],after:null}});
+          }
+          heads++;return r.fulfill({json:{keys:head,after:'d:more'}});
+        });
+        await page.goto(origin+'/?view=files');
+        const shell=page.locator('.nf-browser'),sheet=shell.locator('.nf-sheet');
+        const row=i=>shell.getByRole('checkbox',{name:'批量选择：学习资料 '+i+'.txt',exact:true});
+        const total=()=>shell.locator('.nf-selection-header [role=status] > span').first().innerText();
+        const next=shell.getByRole('button',{name:'读取下一批',exact:true});
+        const bar=shell.getByRole('group',{name:'批量操作',exact:true});
+        await shell.locator('.nf-entry[data-file-origin=index]').first().waitFor();
+        await startFileSelection(page);
+        await row(0).check();await row(1).check();
+        assert.equal(await total(),'已选 2 项');
+        await next.click();await shell.getByText('下一批文件未能读取，已显示的文件不受影响。',{exact:true}).waitFor();
+        assert.ok(await row(0).isChecked()&&await row(1).isChecked());
+        await shell.getByRole('button',{name:'重试',exact:true}).click();
+        await shell.getByText('后一批.txt',{exact:true}).waitFor();await next.waitFor({state:'detached'});
+        assert.ok(await row(0).isChecked()&&await row(1).isChecked());
+        assert.equal(await total(),'已选 2 项');
+        await shell.getByRole('button',{name:'刷新文件列表',exact:true}).click();
+        await next.and(page.locator(':enabled')).waitFor();
+        await sheet.and(page.locator('[aria-busy=false]')).waitFor();
+        await shell.locator('.nf-content:not([inert])').waitFor();
+        assert.equal(await total(),'选择文件或文件夹');
+        assert.ok(!(await row(0).isChecked())&&!(await row(1).isChecked()));
+        assert.ok(await bar.getByRole('button',{name:'更多批量操作',exact:true}).isDisabled());
+        await row(1).click();
+        assert.ok(await row(1).isChecked(),'a fresh row must be selected on the first click');
+        assert.equal(await total(),'已选 1 项');
+        await bar.getByRole('button',{name:'更多批量操作',exact:true}).click();
+        const menu=page.getByRole('dialog',{name:'更多批量操作'});
+        assert.ok(await menu.getByRole('button',{name:'分享所选（1）',exact:true}).isDisabled());
+        await page.keyboard.press('Escape');
+        await menu.waitFor({state:'detached'});
+        await row(0).click();assert.equal(await total(),'已选 2 项');
+        await bar.getByRole('button',{name:'更多批量操作',exact:true}).click();
+        assert.ok(await menu.getByRole('button',{name:'分享所选（2）',exact:true}).isEnabled());
+        await page.keyboard.press('Escape');
+        assert.equal(heads,2);assert.equal(pages,2);
+        assert.deepEqual(writes,[]);assert.deepEqual(errors,[]);
+      }finally{await ctx.close();}
+    });
+  }finally{await browser.close();}
+});
+
 test('browser: clearing ordinary selection dismisses only its stale selection-limit notice',
   {skip:!enabled,timeout:30_000},async()=>{
   const browser=await createBrowser(),f=await pageFixture(browser,{width:390,theme:'light',hasTouch:true});
