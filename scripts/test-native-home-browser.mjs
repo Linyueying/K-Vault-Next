@@ -2677,6 +2677,83 @@ test('browser: Files commands float above list and grid, restore focus and retir
   } finally {await browser.close();}
 });
 
+test('browser: move destination directory pagination keeps keyboard focus in the new folders',
+  {skip:!enabled,timeout:45_000},async t=>{
+  const browser=await createBrowser(),name=i=>'学习目录 '+String(i).padStart(2,'0');
+  const parent='资料归档';
+  const folders=[{path:parent,fileCount:0},...Array.from({length:83},(_,i)=>({path:parent+'/'+name(i+1),fileCount:0}))];
+  try {
+    for(const width of [390,1440])await t.test(String(width),async()=>{
+      const {page,ctx,errors}=await pageFixture(browser,{width,hasTouch:width===390});
+      try {
+        page.setDefaultTimeout(5000);
+        let reads=0;const writes=[];
+        const file={name:'item-1',metadata:{fileName:'讲义.pdf',fileSize:4,folderPath:'',TimeStamp:1700000000000,storageType:'r2'}};
+        await page.route('**/api/manage/folders*',r=>{reads++;return r.fulfill({json:{folders}});});
+        await page.route('**/api/manage/list?*',r=>r.fulfill({json:{keys:[file],after:null}}));
+        await page.route('**/api/manage/files/move-folder',r=>{writes.push(r.request().method());return r.abort();});
+        await page.addInitScript(()=>localStorage.setItem('adminViewMode','list'));
+        await page.goto(origin+'/?view=files');
+        const moreFile=page.locator('.nf-entry[data-file-origin] .nf-more');
+        await moreFile.waitFor();
+        await moreFile.press('Enter');
+        const menu=page.locator('dialog.file-action-dialog[open]');
+        await menu.getByRole('button',{name:'移动到…',exact:true}).press('Enter');
+        const dialog=page.getByRole('dialog',{name:'移动文件',exact:true});
+        const list=dialog.getByRole('group',{name:'选择目标目录'}),more=list.getByRole('button',{name:'显示更多目录',exact:true});
+        const rows=list.locator('.kv-command-item'),confirm=dialog.getByRole('button',{name:'移动到此处',exact:true});
+        await list.getByRole('button',{name:parent,exact:true}).waitFor();
+        assert.ok(await confirm.isDisabled());
+        await list.getByRole('button',{name:parent,exact:true}).press('Enter');
+        await more.waitFor();const issued=reads,url=page.url();
+        assert.equal(await rows.count(),40);
+        assert.ok(await confirm.isEnabled());
+        for(const n of [41,81]){
+          await more.press('Enter');
+          const first=list.getByRole('button',{name:name(n),exact:true});
+          await first.waitFor();
+          assert.ok(await first.evaluate(el=>{
+            const row=el.getBoundingClientRect(),container=el.closest('.nf-folder-list').getBoundingClientRect();
+            return el===document.activeElement&&row.top>=container.top-1&&row.bottom<=container.bottom+1;
+          }),'first newly revealed folder must own focus and fit the scroll window');
+          await page.keyboard.press('Tab');
+          assert.ok(await list.getByRole('button',{name:name(n+1),exact:true}).evaluate(el=>el===document.activeElement));
+        }
+        assert.equal(await rows.count(),83);assert.equal(await more.count(),0);
+        assert.equal(await dialog.locator('[aria-current=location]').innerText(),parent);
+        assert.ok(await confirm.isEnabled(),'paging does not change the selected destination');
+        await page.keyboard.press('Enter');
+        await dialog.locator('[aria-current=location]').getByText(name(82),{exact:true}).waitFor();
+        assert.ok(await confirm.isEnabled());
+        await dialog.getByRole('button',{name:'返回上级',exact:true}).click();
+        await more.waitFor();
+        await more.click();
+        assert.equal(await rows.count(),80);
+        assert.equal(await list.getByRole('button',{name:name(41),exact:true}).evaluate(el=>el===document.activeElement),false,
+          'pointer activation must not move focus to a new folder');
+        const field=dialog.getByRole('searchbox',{name:'筛选目标目录'});
+        await field.fill(name(83));await field.fill('');
+        await more.waitFor();
+        await more.evaluate(async el=>{
+          el.focus();el.click(); // Keyboard-style activation; before Vue replaces the list, the user changes focus.
+          const field=el.closest('dialog').querySelector('input[type=search]');
+          field.focus();await window.Vue.nextTick();
+        });
+        assert.ok(await field.evaluate(el=>el===document.activeElement),'an already focused search box must not lose focus');
+        assert.equal(await rows.count(),80);
+        // Closing during the final render must not focus a detached folder button.
+        await more.evaluate(async el=>{
+          el.focus();el.click();el.closest('dialog').dispatchEvent(new Event('cancel',{cancelable:true}));
+          await window.Vue.nextTick();
+        });
+        await dialog.waitFor({state:'detached'});
+        assert.ok(await moreFile.evaluate(el=>el===document.activeElement),'cancel returns focus to original command button');
+        assert.equal(page.url(),url);assert.equal(reads,issued);assert.deepEqual(writes,[]);assert.deepEqual(errors,[]);
+      }finally{await ctx.close();}
+    });
+  }finally{await browser.close();}
+});
+
 test('browser: Files keeps the original glyphs and order across layouts, selection and library navigation',
   {skip:!enabled,timeout:60_000},async()=>{
   const browser=await createBrowser();
