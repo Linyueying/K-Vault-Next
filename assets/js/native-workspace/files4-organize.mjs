@@ -259,10 +259,27 @@ export function useFileOrganizer(ws,ctx){
     const target=folder?join(here,leaf(cfg.path)):here;
     const hint=same?'请选择其他位置':!ctx.has(here)?'目录已失效':!path(target)?'目标路径过长':
       folder&&ctx.has(target)?'此处已有同名文件夹':'';
+    /** @param {MouseEvent} [event] */
+    const revealFolders=event=>{
+      const start=limit.value,origin=event?.currentTarget,el=dialog.value,n=stamp,search=filter.value;
+      const keyboard=event?.detail===0&&origin instanceof HTMLButtonElement&&document.activeElement===origin;
+      const list=keyboard?origin.closest('.nf-folder-list'):null;
+      limit.value+=40;
+      if(!list)return;
+      // New directories precede More, which may disappear on the last page.
+      // Resume keyboard traversal without stealing pointer or newer focus.
+      void nextTick(()=>{
+        if(!panel.value||!admitted()||stamp!==n||op.value!==cfg||dialog.value!==el||!el?.open||
+            !list.isConnected||dest.value!==here||filter.value!==search||limit.value!==start+40||
+            (document.activeElement!==origin&&document.activeElement!==document.body))return;
+        const first=list.querySelectorAll('.kv-command-item')[start];
+        if(first instanceof HTMLButtonElement)first.focus();
+      });
+    };
     return folderPickerBody({
       ready:true,here,term:filter.value,limit:limit.value,matches,hint,crumbs:ctx.crumbs(here,enter),
       confirmLabel:'移动到此处',confirmDisabled:Boolean(hint),
-      onEnter:enter,onFilter:v=>{filter.value=v;limit.value=40;},onMore:()=>{limit.value+=40;},
+      onEnter:enter,onFilter:v=>{filter.value=v;limit.value=40;},onMore:revealFolders,
       onReload:()=>ctx.load(),onCancel:cancel,onConfirm:stage
     });
   }

@@ -414,6 +414,70 @@ test('browser: recycle confirmation identifies same-name entries by their origin
   } finally {await browser.close();}
 });
 
+test('browser: resizing share rows keeps keyboard focus on the intended action and record',
+  {skip:!enabled,timeout:45_000},async t=>{
+  const browser=await createBrowser();
+  try {
+    for(const bundle of [false,true])await t.test(bundle?'collections':'files',async()=>{
+      const {page,ctx,errors}=await pageFixture(browser,{width:1200,hasTouch:true});
+      try {
+        page.setDefaultTimeout(5000);
+        const path=bundle?'**/api/manage/share-bundles*':'**/api/manage/shares*';
+        const rows=['first','second'].map(name=>bundle?{slug:name,title:name,fileCount:3,active:true}:
+          {kvKey:name+'.txt',fileName:name,shareSlug:name,active:true});
+        const requests=[],writes=[];
+        page.on('request',r=>{if(r.method()!=='GET')writes.push(r.method());});
+        await page.route(path,r=>{
+          requests.push(r.request().method());return r.fulfill({json:{success:true,[bundle?'bundles':'shares']:rows}});
+        });
+        await page.goto(origin+'/?view=shares&tab='+(bundle?'bundles':'files'));
+        const app=page.locator('.nshare'),row=app.locator('.ns-row').nth(1),layout=row.locator('.ns-row-actions');
+        const action=name=>layout.locator('[aria-label="'+name+'"]');
+        const resize=async compact=>{
+          await page.setViewportSize({width:compact?390:1200,height:800});
+          await row.locator(compact?'.ns-compact':'.ns-row-actions:not(.ns-compact)').waitFor();
+          await page.evaluate(()=>window.Vue.nextTick());
+        };
+        const focused=()=>page.evaluate(()=>({name:document.activeElement.closest('.ns-row')?.querySelector('.ns-name')?.textContent,
+          action:document.activeElement.getAttribute('aria-label')}));
+        const primary=['复制链接','编辑'],secondary=['查看分享','查看分享二维码','撤销分享'];
+        for(const name of [...primary,...secondary]){
+          await action(name).focus();await resize(true);
+          assert.deepEqual(await focused(),{name:'second',action:primary.includes(name)?name:'更多操作'});
+          // Open disclosure with the keyboard, and exercise widening while focus is on a secondary action.
+          if(secondary.includes(name)){
+            await page.keyboard.press('Enter');await action(name).waitFor();await action(name).focus();
+          }
+          await resize(false);
+          assert.deepEqual(await focused(),{name:'second',action:name});
+        }
+        await resize(true);
+        const more=action('更多操作');await more.focus();await resize(false);
+        assert.deepEqual(await focused(),{name:'second',action:'查看分享'});
+        // Closing a different row's disclosure must not move this row's focus.
+        await resize(true);
+        await app.locator('.ns-row').first().getByRole('button',{name:'更多操作'}).press('Enter');
+        await action('复制链接').focus();await resize(false);
+        assert.deepEqual(await focused(),{name:'second',action:'复制链接'});
+        // Filtering away the previously expanded row must not steal search focus.
+        await resize(true);await more.press('Enter');
+        const search=app.locator('.ns-search input');await search.fill('first');
+        await row.waitFor({state:'detached'});assert.equal(await app.locator('.ns-row').count(),1);
+        await page.setViewportSize({width:1200,height:800});
+        await app.locator('.ns-row-actions:not(.ns-compact)').waitFor();
+        assert.ok(await search.evaluate(el=>el===document.activeElement));
+        // A share editor can be open without its originating row in the live UI.
+        await app.getByRole('button',{name:'编辑',exact:true}).click();
+        const title=app.getByLabel('分享标题',{exact:true});await title.focus();
+        await page.setViewportSize({width:390,height:800});
+        await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+        assert.ok(await title.evaluate(el=>el===document.activeElement));
+        assert.deepEqual(requests,['GET']);assert.deepEqual(writes,[]);assert.deepEqual(errors,[]);
+      } finally {await ctx.close();}
+    });
+  } finally {await browser.close();}
+});
+
 test('browser: share directory chooser reveals the new folders in forward keyboard order',
   {skip:!enabled,timeout:35_000},async()=>{
   const browser=await createBrowser(),name=i=>'普通学习目录 '+String(i).padStart(2,'0');
@@ -2611,6 +2675,83 @@ test('browser: Files commands float above list and grid, restore focus and retir
       } finally {await ctx.close();}
     }
   } finally {await browser.close();}
+});
+
+test('browser: move destination directory pagination keeps keyboard focus in the new folders',
+  {skip:!enabled,timeout:45_000},async t=>{
+  const browser=await createBrowser(),name=i=>'学习目录 '+String(i).padStart(2,'0');
+  const parent='资料归档';
+  const folders=[{path:parent,fileCount:0},...Array.from({length:83},(_,i)=>({path:parent+'/'+name(i+1),fileCount:0}))];
+  try {
+    for(const width of [390,1440])await t.test(String(width),async()=>{
+      const {page,ctx,errors}=await pageFixture(browser,{width,hasTouch:width===390});
+      try {
+        page.setDefaultTimeout(5000);
+        let reads=0;const writes=[];
+        const file={name:'item-1',metadata:{fileName:'讲义.pdf',fileSize:4,folderPath:'',TimeStamp:1700000000000,storageType:'r2'}};
+        await page.route('**/api/manage/folders*',r=>{reads++;return r.fulfill({json:{folders}});});
+        await page.route('**/api/manage/list?*',r=>r.fulfill({json:{keys:[file],after:null}}));
+        await page.route('**/api/manage/files/move-folder',r=>{writes.push(r.request().method());return r.abort();});
+        await page.addInitScript(()=>localStorage.setItem('adminViewMode','list'));
+        await page.goto(origin+'/?view=files');
+        const moreFile=page.locator('.nf-entry[data-file-origin] .nf-more');
+        await moreFile.waitFor();
+        await moreFile.press('Enter');
+        const menu=page.locator('dialog.file-action-dialog[open]');
+        await menu.getByRole('button',{name:'移动到…',exact:true}).press('Enter');
+        const dialog=page.getByRole('dialog',{name:'移动文件',exact:true});
+        const list=dialog.getByRole('group',{name:'选择目标目录'}),more=list.getByRole('button',{name:'显示更多目录',exact:true});
+        const rows=list.locator('.kv-command-item'),confirm=dialog.getByRole('button',{name:'移动到此处',exact:true});
+        await list.getByRole('button',{name:parent,exact:true}).waitFor();
+        assert.ok(await confirm.isDisabled());
+        await list.getByRole('button',{name:parent,exact:true}).press('Enter');
+        await more.waitFor();const issued=reads,url=page.url();
+        assert.equal(await rows.count(),40);
+        assert.ok(await confirm.isEnabled());
+        for(const n of [41,81]){
+          await more.press('Enter');
+          const first=list.getByRole('button',{name:name(n),exact:true});
+          await first.waitFor();
+          assert.ok(await first.evaluate(el=>{
+            const row=el.getBoundingClientRect(),container=el.closest('.nf-folder-list').getBoundingClientRect();
+            return el===document.activeElement&&row.top>=container.top-1&&row.bottom<=container.bottom+1;
+          }),'first newly revealed folder must own focus and fit the scroll window');
+          await page.keyboard.press('Tab');
+          assert.ok(await list.getByRole('button',{name:name(n+1),exact:true}).evaluate(el=>el===document.activeElement));
+        }
+        assert.equal(await rows.count(),83);assert.equal(await more.count(),0);
+        assert.equal(await dialog.locator('[aria-current=location]').innerText(),parent);
+        assert.ok(await confirm.isEnabled(),'paging does not change the selected destination');
+        await page.keyboard.press('Enter');
+        await dialog.locator('[aria-current=location]').getByText(name(82),{exact:true}).waitFor();
+        assert.ok(await confirm.isEnabled());
+        await dialog.getByRole('button',{name:'返回上级',exact:true}).click();
+        await more.waitFor();
+        await more.click();
+        assert.equal(await rows.count(),80);
+        assert.equal(await list.getByRole('button',{name:name(41),exact:true}).evaluate(el=>el===document.activeElement),false,
+          'pointer activation must not move focus to a new folder');
+        const field=dialog.getByRole('searchbox',{name:'筛选目标目录'});
+        await field.fill(name(83));await field.fill('');
+        await more.waitFor();
+        await more.evaluate(async el=>{
+          el.focus();el.click(); // Keyboard-style activation; before Vue replaces the list, the user changes focus.
+          const field=el.closest('dialog').querySelector('input[type=search]');
+          field.focus();await window.Vue.nextTick();
+        });
+        assert.ok(await field.evaluate(el=>el===document.activeElement),'an already focused search box must not lose focus');
+        assert.equal(await rows.count(),80);
+        // Closing during the final render must not focus a detached folder button.
+        await more.evaluate(async el=>{
+          el.focus();el.click();el.closest('dialog').dispatchEvent(new Event('cancel',{cancelable:true}));
+          await window.Vue.nextTick();
+        });
+        await dialog.waitFor({state:'detached'});
+        assert.ok(await moreFile.evaluate(el=>el===document.activeElement),'cancel returns focus to original command button');
+        assert.equal(page.url(),url);assert.equal(reads,issued);assert.deepEqual(writes,[]);assert.deepEqual(errors,[]);
+      }finally{await ctx.close();}
+    });
+  }finally{await browser.close();}
 });
 
 test('browser: Files keeps the original glyphs and order across layouts, selection and library navigation',

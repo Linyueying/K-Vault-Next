@@ -721,13 +721,12 @@ function fileListScope(options) {
   const storage = normalizeStorageFilter(options.storage);
   if (storage) { where.push('storage = ?'); params.push(storage); }
   if (options.folderPath !== undefined) {
-    // 省略目录表示全部；显式空串表示根目录，其 folder_path 存为 NULL。
-    // Compatibility prefix lists used normalizeFolderPath and included both
-    // persisted root encodings. Keep that behavior for the new prefix path.
-    if (options.prefix && options.folderPath === '') where.push("(folder_path IS NULL OR folder_path = '')");
+    // 省略目录表示全部；显式空串表示根目录。与工作台及 prefix 列表一致，
+    // 两种已存在的根目录编码（NULL / 空字符串）均须匹配。
+    if (options.folderPath === '') where.push("(folder_path IS NULL OR folder_path = '')");
     else {
       where.push('folder_path IS ?');
-      params.push(options.folderPath === '' ? null : String(options.folderPath));
+      params.push(String(options.folderPath));
     }
   }
   addRecordKeyPrefix(where, params, options.prefix);
