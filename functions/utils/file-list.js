@@ -356,21 +356,19 @@ export function nodesFromFolderMap(folderMap = {}, markers = []) {
     if (path) paths.add(path);
   }
 
-  return [...paths]
-    .sort((a, b) => {
-      const depthA = a.split('/').length;
-      const depthB = b.split('/').length;
-      if (depthA !== depthB) return depthA - depthB;
-      return a.localeCompare(b, 'en', { sensitivity: 'base' });
-    })
-    .map((pathValue) => {
-      const parts = pathValue.split('/');
-      return {
-        path: pathValue,
-        name: parts[parts.length - 1] || pathValue,
-        parentPath: parts.length > 1 ? parts.slice(0, -1).join('/') : '',
-        depth: parts.length,
-        fileCount: folderMap[pathValue]?.count || 0,
-      };
-    });
+  const nodes = Array.from(paths, (pathValue) => {
+    const parts = pathValue.split('/');
+    return {
+      path: pathValue,
+      name: parts[parts.length - 1] || pathValue,
+      parentPath: parts.length > 1 ? parts.slice(0, -1).join('/') : '',
+      depth: parts.length,
+      fileCount: folderMap[pathValue]?.count || 0,
+    };
+  });
+  if (nodes.length > 1) {
+    const collator = new Intl.Collator('en', { sensitivity: 'base' });
+    nodes.sort((a, b) => a.depth - b.depth || collator.compare(a.path, b.path));
+  }
+  return nodes;
 }
