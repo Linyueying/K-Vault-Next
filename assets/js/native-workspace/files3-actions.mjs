@@ -95,7 +95,11 @@ export function fileAction(kind,target,form={}) {
   if(!trashing)body.trashedAt=target.trashedAt;
   if(kind==='trash-folder')body.operation='tree:'+crypto.randomUUID(); // Generated once per accepted intent, never on a retry timer.
   const label=String(target.label||target.name||id);
-  return {kind,subject:label,target:id,warning:kind==='purge'||(kind==='resume'&&target.operation==='purge')?'永久删除后无法撤销。Telegram 原频道消息清理以服务端独立回执为准。':trashing?'此项将移入回收站，正常文件列表不再显示。':kind==='resume'?'继续已核对的同一个目录任务，不重新启动删除。':'按服务器保存的位置恢复。如位置冲突，以返回的实际路径为准。',
+  const warning=kind==='purge'||(kind==='resume'&&target.operation==='purge')?'永久删除后无法撤销。Telegram 原频道消息清理以服务端独立回执为准。':trashing?'此项将移入回收站，正常文件列表不再显示。':kind==='resume'?'继续已核对的同一个目录任务，不重新启动删除。':'按服务器保存的位置恢复。如位置冲突，以返回的实际路径为准。';
+  // A folder row already contains its full path; a file row names its parent. Older undo receipts may omit this field.
+  const original=!trashing&&typeof target.folderPath==='string'
+    ? (entryKind==='folder'?target.folderPath:[target.folderPath,target.name||id].filter(Boolean).join('/')):'';
+  return {kind,subject:label,target:id,warning:original?warning+' 原位置：/'+original:warning,
     lock:'trash:'+entryKind+':'+id,url:'/api/manage/trash',body,success(b){insist(b?.success===true);
       if(b.pending){const e=b.entry;const continuation=e?.kind==='folder'&&e.processing===true&&treeId(e.id)&&finite(e.trashedAt,1,Number.MAX_SAFE_INTEGER)
         ? {id:e.id,trashedAt:e.trashedAt}:null;

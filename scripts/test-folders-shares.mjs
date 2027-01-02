@@ -41,7 +41,7 @@ import {
 } from '../functions/utils/file-record.js';
 import { makeMigratedEnv } from './test-utils.mjs';
 import { onRequest as shareList } from '../functions/api/manage/shares.js';
-import { invalidateFileList } from '../functions/utils/file-list.js';
+import { invalidateFileList, nodesFromFolderMap } from '../functions/utils/file-list.js';
 
 let pass = 0;
 let fail = 0;
@@ -117,6 +117,20 @@ async function main() {
     check('docs 无标记', map.docs?.marker === false);
     check('根目录文件不计入任何目录', Object.keys(map).every((k) => k !== ''));
     check('总数不受影响（folderFileCounts 只数文件）', map.photos.count + map['photos/2024'].count + map.docs.count === 4);
+  }
+
+  {
+    // Depth before English base collation. Equal keys retain insertion order,
+    // including markers appended after file-bearing directories.
+    const folders = { 'é/资料': { count: 2 }, é: { count: 0 }, E: { count: 1 }, a: { count: 1 } };
+    const nodes = nodesFromFolderMap(folders, [{ path: 'e\u0301' }, { path: 'é/资料' }]);
+    const actual = nodes.map(n => [n.path, n.name, n.parentPath, n.depth, n.fileCount]);
+    const expected = [
+      ['a', 'a', '', 1, 1], ['é', 'é', '', 1, 0], ['E', 'E', '', 1, 1],
+      ['e\u0301', 'e\u0301', '', 1, 0], ['é/资料', '资料', 'é', 2, 2],
+    ];
+    check('目录节点按深度和名称稳定排序，保留等价标签、空标记及直接计数',
+      JSON.stringify(actual) === JSON.stringify(expected), JSON.stringify(actual));
   }
 
   // ==========================================================================
