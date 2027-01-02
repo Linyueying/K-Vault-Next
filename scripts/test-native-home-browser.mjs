@@ -3722,6 +3722,87 @@ test('browser: Telegram file rate waits for a new progress sample after channel 
   }finally{await ctx.close();await browser.close();}
 });
 
+test('browser: late clipboard results cannot replace a newer URL transfer draft or cancel its probe',
+  {skip:!enabled,timeout:30_000},async()=>{
+  const browser=await createBrowser();
+  const {page,ctx,errors}=await pageFixture(browser,{width:390});
+  const release=Promise.withResolvers(),probing=Promise.withResolvers();
+  try {
+    page.setDefaultTimeout(5000);
+    const writes=[];
+    page.on('request',r=>{if(r.method()==='POST')writes.push(new URL(r.url()).pathname);});
+    await page.addInitScript(()=>{
+      window.clipReads=[];
+      Object.defineProperty(navigator,'clipboard',{configurable:true,value:{
+        readText:()=>new Promise((resolve,reject)=>window.clipReads.push({resolve,reject}))
+      }});
+    });
+    await page.route('**/api/manage/upload/options',r=>r.fulfill({json:{options:[{
+      id:'r2',label:'R2',maxBytes:1048576,directThreshold:65536,supportsChunkUpload:true}]}}));
+    await page.route('**/api/manage/upload/url',async r=>{
+      const body=r.request().postDataJSON();probing.resolve(body);
+      await release.promise;
+      await r.fulfill({json:{ok:true,size:3,storage:'r2',fileName:'manual.txt'}}).catch(()=>{});
+    });
+    await page.goto(origin+'/?view=transfers');
+    const view=page.locator('[data-native-transfer-view]');
+    const urlTab=view.getByRole('tab',{name:'URL 转存',exact:true});
+    await urlTab.click();
+    const draft=view.getByLabel('文件直链'),paste=view.getByRole('button',{name:'粘贴链接',exact:true});
+    async function startPaste(index){
+      await paste.click();
+      await page.waitForFunction(i=>window.clipReads.length===i+1,index);
+    }
+    function finish(index,text,deny=false){
+      return page.evaluate(async({index,text,deny})=>{
+        const read=window.clipReads[index];
+        if(deny)read.reject(new DOMException('fixture permission denied','NotAllowedError'));
+        else read.resolve(text);
+        await Promise.resolve();await window.Vue.nextTick();
+      },{index,text,deny});
+    }
+    await startPaste(0);
+    await finish(0,'https://cdn.test/first https://cdn.test/first https://cdn.test/second');
+    assert.equal(await draft.inputValue(),'https://cdn.test/first\nhttps://cdn.test/second');
+    await startPaste(1);await startPaste(2);
+    await finish(2,'https://cdn.test/new');
+    await finish(1,'https://cdn.test/obsolete');
+    assert.equal(await draft.inputValue(),'https://cdn.test/new','an older clipboard result cannot replace a newer paste');
+    await startPaste(3);
+    await draft.fill('https://cdn.test/manual');
+    await finish(3,'https://cdn.test/stale');
+    assert.equal(await draft.inputValue(),'https://cdn.test/manual','manual typing supersedes a pending paste');
+    await startPaste(4);
+    await view.getByRole('button',{name:'预检链接',exact:true}).click();
+    assert.equal((await probing.promise).url,'https://cdn.test/manual');
+    await finish(4,'https://cdn.test/old-before-probe');
+    assert.equal(await draft.inputValue(),'https://cdn.test/manual');
+    await view.getByRole('button',{name:'预检中…',exact:true}).waitFor();
+    release.resolve();
+    await view.getByText(/可按单请求转存.*manual.txt/).waitFor();
+    await startPaste(5);
+    await view.getByRole('tab',{name:'队列',exact:true}).click();await urlTab.click();
+    await finish(5,'https://cdn.test/stale-on-return');
+    assert.equal(await draft.inputValue(),'https://cdn.test/manual');
+    await startPaste(6);
+    await page.locator(layout+' a[data-section="home"]').click();
+    await page.locator(layout+' a[data-section="transfers"]').click();await urlTab.click();
+    await finish(6,'https://cdn.test/stale-after-navigation');
+    assert.equal(await draft.inputValue(),'https://cdn.test/manual');
+    await startPaste(7);await draft.fill('https://cdn.test/later');
+    await finish(7,'',true);
+    const denial=view.getByText('未获剪贴板权限，请直接粘贴。',{exact:true});
+    assert.equal(await denial.count(),0,'a stale read failure cannot replace current feedback');
+    assert.equal(await draft.inputValue(),'https://cdn.test/later');
+    await startPaste(8);await finish(8,'',true);
+    await denial.waitFor();
+    assert.equal(await draft.inputValue(),'https://cdn.test/later');
+    assert.deepEqual(writes,['/api/manage/upload/url'],'only the explicit probe requests data');
+    assert.equal(await view.locator('.kv-transfer-card').count(),0);
+    assert.deepEqual(errors,[]);
+  }finally{release.resolve();await ctx.close();await browser.close();}
+});
+
 test('browser: URL queue shows the live filename and confirmed parts before completion',
   {skip:!enabled,timeout:30_000},async()=>{
   const browser=await createBrowser();

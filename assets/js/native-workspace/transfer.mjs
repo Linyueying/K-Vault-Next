@@ -374,7 +374,7 @@ function transferSurface(inline){
       window.addEventListener('dragover',over);window.addEventListener('drop',onDrop);window.addEventListener('paste',paste);
     });
     onBeforeUnmount(()=>{
-      tx.bindPicker(null);if(clock)clearInterval(clock);
+      tx.bindPicker(null);if(clock)clearInterval(clock);invalidatePaste();
       if(inline&&ws.revealDownloadQueue===revealDownloadQueue)ws.revealDownloadQueue=null;
       // Presentation is a document capability, not this admission's lifetime.
       // Keep its fail-closed guest deep-link policy across logout / re-admission.
@@ -409,13 +409,20 @@ function transferSurface(inline){
       s.message=ok?feedback('已复制链接'):'浏览器未允许复制，请长按结果链接。';
     }
     const exclusive=computed(()=>s.entry && !(s.entry.kind==='folder'&&s.entry.ready));
+    let pasteGeneration=0;
+    const invalidatePaste=()=>{++pasteGeneration;};
+    // Clipboard permission/read can outlive the intended draft and even a
+    // round trip through another tab. Only the latest still-current action wins.
+    watch(()=>[ws.auth.epoch,ws.auth.checking,ws.auth.covered,ws.route.section,ws.route.transferTab,s.open,s.tab,s.entry,s.urlText],invalidatePaste,{flush:'sync'});
     async function pasteUrls(){
-      const epoch=ws.auth.epoch;
-      try{const text=await navigator.clipboard.readText();if(epoch!==ws.auth.epoch||ws.auth.checking||!s.open||s.tab!=='url')return;
+      const epoch=ws.auth.epoch,generation=++pasteGeneration;
+      const current=()=>generation===pasteGeneration&&epoch===ws.auth.epoch&&!ws.auth.checking&&!ws.auth.covered&&
+        s.open&&s.tab==='url'&&(!inline||ws.route.section==='transfers');
+      try{const text=await navigator.clipboard.readText();if(!current())return;
         const urls=[];for(const token of text.split(/\s+/)){try{const u=new URL(token);if(['http:','https:'].includes(u.protocol)&&!u.username&&!u.password&&!urls.includes(u.href))urls.push(u.href);}catch{} if(urls.length===21)break;}
         if(!urls.length){s.message='剪贴板里没有 HTTP/HTTPS 文件链接。';return;}
         tx.cancelProbe();s.urlText=urls.slice(0,20).join('\n');s.message=urls.length>20?'只填入前 20 个链接，尚未提交。':feedback('已填入 '+urls.length+' 个链接，尚未提交','info');
-      }catch{if(epoch===ws.auth.epoch)s.message='未获剪贴板权限，请直接粘贴。';}
+      }catch{if(current())s.message='未获剪贴板权限，请直接粘贴。';}
     }
     function bulk(verb){
       const ids=tx.urlBatch(verb),epoch=ws.auth.epoch;if(!ids.length)return;
@@ -574,7 +581,7 @@ function transferSurface(inline){
     },{flush:'sync'});
     onBeforeUnmount(()=>closeFolderPicker(false));
 
-    const bindings={tx,s,ws,inline,tabTrack,isAdmin,node,pendingCount,cards,taskList,observed,urlActions,dragging,drag,leave,dropClick,invalid,icon,family,tone,batch,bulk,doBatch,pasteUrls,exclusive,chooseOriginal,chooseFolder,tabFirst,phases,bytes,mayPause,mayRetry,mayInspect,copy,limit,observedLimit,pageSize,
+    const bindings={tx,s,ws,inline,tabTrack,isAdmin,node,pendingCount,cards,taskList,observed,urlActions,dragging,drag,leave,dropClick,invalid,icon,family,tone,batch,bulk,doBatch,pasteUrls,invalidatePaste,exclusive,chooseOriginal,chooseFolder,tabFirst,phases,bytes,mayPause,mayRetry,mayInspect,copy,limit,observedLimit,pageSize,
       queueTitle,clearButton,keepButton,downloadDisclosure,clearable,clearing,clearNotice,reviewClear,closeClear,openFolderPicker,renderFolderDialog,tab:name=>tx.selectSurfaceTab(name)};
     return {bindings,tx,s,dialog,picker,picked};
   },
@@ -622,9 +629,9 @@ function transferContent(inline){
             <div class="ntx-actions"><button class="btn btn--primary" type="button" :disabled="s.path===null" @click="tx.choose(s.path)">选择文件</button>
               <button class="btn" type="button" :disabled="s.path===null" @click="chooseFolder">选择文件夹</button></div>
           </section>
-          <form v-if="s.tab==='url'" id="ntx-url-form" class="ntx-url" aria-labelledby="ntx-url-heading" @invalid.capture="invalid" @submit.prevent="tx.addLinks(s.urlText,s.path)">
+          <form v-if="s.tab==='url'" id="ntx-url-form" class="ntx-url" aria-labelledby="ntx-url-heading" @invalid.capture="invalid" @submit.prevent="invalidatePaste();tx.addLinks(s.urlText,s.path)">
             <h2 class="ntx-section-title" id="ntx-url-heading">从链接转存</h2>
-            <label>文件直链<textarea v-model="s.urlText" @input="tx.cancelProbe()" rows="4" placeholder="每行一个 HTTP/HTTPS 链接，最多 20 个" required></textarea></label>
+            <label>文件直链<textarea v-model="s.urlText" @input="invalidatePaste();tx.cancelProbe()" rows="4" placeholder="每行一个 HTTP/HTTPS 链接，最多 20 个" required></textarea></label>
             <details class="ntx-options"><summary>可选参数</summary>
             <label>自定义文件名<input v-model="s.urlName" @input="tx.cancelProbe()" maxlength="255" placeholder="单个链接可用"></label>
             <label>来源页 Referer<input v-model="s.referer" @input="tx.cancelProbe()" placeholder="可选" type="url"></label></details>
@@ -734,7 +741,7 @@ function transferContent(inline){
               </li></ol><button class="btn btn--sm" v-if="s.observed.length>observedLimit" type="button" @click="observedLimit+=pageSize">显示更多任务</button>
             </details>
           </template>
-          <div v-else-if="s.tab==='url'" class="ntx-actions ntx-url-actions"><button class="btn btn--sm" type="button" @click="pasteUrls">粘贴链接</button><button class="btn btn--sm" type="button" :disabled="s.probing || !s.urlText.trim()" @click="tx.probe()">{{s.probing?'预检中…':'预检链接'}}</button>
+          <div v-else-if="s.tab==='url'" class="ntx-actions ntx-url-actions"><button class="btn btn--sm" type="button" @click="pasteUrls">粘贴链接</button><button class="btn btn--sm" type="button" :disabled="s.probing || !s.urlText.trim()" @click="invalidatePaste();tx.probe()">{{s.probing?'预检中…':'预检链接'}}</button>
             <button class="btn btn--primary" type="submit" form="ntx-url-form" :disabled="s.path===null || !s.urlText.trim()">加入转存队列</button></div>
           <transfer-history v-else :tx="tx" :workspace="ws" :bytes="bytes"/>
           </div></template>
