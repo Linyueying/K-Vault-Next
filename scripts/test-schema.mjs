@@ -665,6 +665,32 @@ async function main() {
       const unmapped = runGenerator();
       check('[16g] 未解析的 ID 映射不允许静默遗漏', unmapped.status === 1 &&
         unmapped.stderr.includes('0002_fixture') && isDeepStrictEqual(snapshot(), before));
+
+      // 同一 statements 数组里混用模板字符串和普通字符串时，不能只留下模板那条。
+      writeFileSync(schema, fixtureSource('  `CREATE TABLE changed_first(id INTEGER)`,',
+        "  `CREATE TABLE kept_second(id INTEGER)`,\n  'CREATE TABLE dropped_second(id INTEGER)',"));
+      const mixed = runGenerator();
+      check('[16h] statements 数组混用普通字符串明确报错且不改文件', mixed.status === 1 &&
+        mixed.stderr.includes('0002_fixture') && mixed.stderr.includes('M0002_FIXTURE') &&
+        isDeepStrictEqual(snapshot(), before),
+        `退出码 ${mixed.status}；${(mixed.stderr || mixed.stdout).trim()}`);
+
+      writeFileSync(schema, fixtureSource('  `CREATE TABLE changed_first(id INTEGER)`,',
+        '  `CREATE TABLE changed_second(id INTEGER)`,').replace("id: '0002_fixture'", 'id: `0002_fixture`'));
+      const templateId = runGenerator();
+      check('[16i] 模板字符串迁移 ID 不允许静默遗漏', templateId.status === 1 &&
+        templateId.stderr.includes('0002_fixture') && isDeepStrictEqual(snapshot(), before),
+        `退出码 ${templateId.status}；${(templateId.stderr || templateId.stdout).trim()}`);
+
+      writeFileSync(schema, fixtureSource('  `CREATE TABLE order_first(id INTEGER)`,',
+        '  `CREATE TABLE order_second(id INTEGER)`,')
+        .replace("{ id: '0002_fixture', statements: M0002_FIXTURE },",
+          '{ statements: M0002_FIXTURE, id: \'0002_fixture\' },'));
+      const reordered = runGenerator();
+      check('[16j] statements 写在 id 前仍完整生成两条迁移', reordered.status === 0 &&
+        readFileSync(join(target, '0001_fixture.sql'), 'utf8').includes('CREATE TABLE order_first(id INTEGER);') &&
+        readFileSync(join(target, '0002_fixture.sql'), 'utf8').includes('CREATE TABLE order_second(id INTEGER);'),
+        `退出码 ${reordered.status}；${(reordered.stderr || reordered.stdout).trim()}`);
     } finally {
       rmSync(fixture, { recursive: true, force: true });
     }

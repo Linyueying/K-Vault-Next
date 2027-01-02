@@ -159,39 +159,241 @@ TITLES = {
 }
 
 
-def strip_js_comments(text: str) -> str:
-    """
-    去掉 JS 的行注释与块注释。
 
-    ## 为什么必须做这一步
 
-    常量数组里的 SQL 是用反引号包起来的字符串，但**注释里也常有反引号**
-    （写文档时习惯用反引号标出键名、列名）。之前的实现直接对整个数组体
-    `re.findall(r"`(.*?)`")`，于是注释中的反引号片段会被当成一条 SQL 语句
-    抽出去。
+class SchemaParseError(Exception):
+    pass
 
-    这个 bug 的表现很有迷惑性：生成的 .sql 里多出一行垃圾（例如
-    `token_stat:<id>;`），而 **schema.js 本身完全正常** —— 运行时懒迁移
-    不读 .sql，所以线上毫无症状；只有本地测试加载 migrations/ 时才炸，
-    报一个和真实原因毫无关系的语法错误。
 
-    先剥注释再抽字符串，从源头消除这类误判。
-    注意：SQL 字符串内部按约定不使用 `//` 与 `/* */`，因此可以安全地
-    全文剥离（不做词法分析）。
-    """
-    # 块注释（非贪婪，支持跨行）
-    text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
-    # 行注释：仅当 // 不在反引号字符串内时才剥离。
-    # 逐行处理并跟踪反引号配对状态，避免误伤 SQL 里的字符串字面量。
-    out_lines = []
-    for line in text.split("\n"):
-        in_tick = line.count("`") % 2 == 1
-        idx = line.find("//")
-        if idx != -1 and not in_tick:
-            out_lines.append(line[:idx])
+def skip_js_comments(text: str, i: int) -> int:
+    """跳过空白、行注释与块注释，返回下一个有效字符位置。"""
+    n = len(text)
+    while i < n:
+        if text[i].isspace():
+            i += 1
+        elif text.startswith("//", i):
+            j = text.find("\n", i + 2)
+            i = n if j < 0 else j + 1
+        elif text.startswith("/*", i):
+            j = text.find("*/", i + 2)
+            if j < 0:
+                raise SchemaParseError("未闭合的块注释")
+            i = j + 2
         else:
-            out_lines.append(line)
-    return "\n".join(out_lines)
+            break
+    return i
+
+
+def read_template_literal(text: str, i: int):
+    """读取一个反引号模板字符串，返回 (内容, 结束位置)。"""
+    if i >= len(text) or text[i] != "`":
+        raise SchemaParseError("需要模板字符串")
+    i += 1
+    out = []
+    while i < len(text):
+        c = text[i]
+        if c == "\\":
+            if i + 1 >= len(text):
+                raise SchemaParseError("未闭合的模板字符串")
+            out.append(text[i:i + 2])
+            i += 2
+            continue
+        if c == "`":
+            return "".join(out), i + 1
+        if c == "$" and i + 1 < len(text) and text[i + 1] == "{":
+            raise SchemaParseError("模板字符串包含 ${} 插值，无法静态生成")
+        out.append(c)
+        i += 1
+    raise SchemaParseError("未闭合的模板字符串")
+
+
+def skip_js_string(text: str, i: int) -> int:
+    quote = text[i]
+    i += 1
+    n = len(text)
+    while i < n:
+        c = text[i]
+        if c == "\\":
+            i += 2
+            continue
+        if c == quote:
+            return i + 1
+        if c == "\n":
+            raise SchemaParseError("字符串未闭合")
+        i += 1
+    raise SchemaParseError("字符串未闭合")
+
+
+def parse_template_array(body: str, label: str):
+    """严格解析只含模板字符串的语句数组；遇到其他表达式直接报错。"""
+    items = []
+    i = skip_js_comments(body, 0)
+    n = len(body)
+    while i < n:
+        if body[i] != "`":
+            snippet = body[i:i + 36].replace("\n", "\\n")
+            raise SchemaParseError(f"{label} 数组只允许模板字符串，遇到：{snippet}")
+        value, i = read_template_literal(body, i)
+        value = value.strip()
+        if value:
+            items.append(value)
+        i = skip_js_comments(body, i)
+        if i >= n:
+            break
+        if body[i] != ",":
+            snippet = body[i:i + 36].replace("\n", "\\n")
+            raise SchemaParseError(f"{label} 数组元素之间缺少逗号，遇到：{snippet}")
+        i = skip_js_comments(body, i + 1)
+    return items
+
+
+def split_top_level_objects(body: str):
+    """按花括号切出 MIGRATIONS 数组的每个对象条目。"""
+    objects = []
+    i = skip_js_comments(body, 0)
+    n = len(body)
+    while i < n:
+        if body[i] != "{":
+            snippet = body[i:i + 40].replace("\n", "\\n")
+            raise SchemaParseError(f"MIGRATIONS 条目格式无法解析，遇到：{snippet}")
+        start = i
+        depth = 0
+        while i < n:
+            c = body[i]
+            if c == "`":
+                _, i = read_template_literal(body, i)
+                continue
+            if c in "'\"":
+                i = skip_js_string(body, i)
+                continue
+            if body.startswith("//", i) or body.startswith("/*", i):
+                i = skip_js_comments(body, i)
+                continue
+            if c == "{":
+                depth += 1
+                i += 1
+                continue
+            if c == "}":
+                depth -= 1
+                i += 1
+                if depth == 0:
+                    objects.append(body[start:i])
+                    break
+                continue
+            i += 1
+        else:
+            raise SchemaParseError("MIGRATIONS 条目未闭合")
+        i = skip_js_comments(body, i)
+        if i < n:
+            if body[i] != ",":
+                raise SchemaParseError("MIGRATIONS 条目之间缺少逗号")
+            i = skip_js_comments(body, i + 1)
+    if not objects:
+        raise SchemaParseError("MIGRATIONS 清单为空")
+    return objects
+
+
+def parse_migration_fields(entry: str):
+    """解析对象条目的顶层字段，字段顺序任意，嵌套对象不打断解析。"""
+    body = entry[1:-1]
+    fields = {}
+    i = skip_js_comments(body, 0)
+    n = len(body)
+    while i < n:
+        m = re.match(r"[A-Za-z_$][\w$]*", body[i:])
+        if not m:
+            raise SchemaParseError(f"MIGRATIONS 条目字段无法解析：{body[i:i + 30]!r}")
+        key = m.group(0)
+        i = skip_js_comments(body, i + len(key))
+        if i >= n or body[i] != ":":
+            raise SchemaParseError(f"MIGRATIONS 字段 {key} 缺少冒号")
+        i = skip_js_comments(body, i + 1)
+        start = i
+        depth = 0
+        while i < n:
+            c = body[i]
+            if c == "`":
+                _, i = read_template_literal(body, i)
+                continue
+            if c in "'\"":
+                i = skip_js_string(body, i)
+                continue
+            if body.startswith("//", i) or body.startswith("/*", i):
+                i = skip_js_comments(body, i)
+                continue
+            if c in "([{":
+                depth += 1
+                i += 1
+                continue
+            if c in ")]}":
+                depth -= 1
+                i += 1
+                continue
+            if c == "," and depth == 0:
+                break
+            i += 1
+        fields[key] = body[start:i].strip()
+        i = skip_js_comments(body, i)
+        if i < n:
+            if body[i] != ",":
+                raise SchemaParseError(f"MIGRATIONS 字段 {key} 之后无法解析")
+            i = skip_js_comments(body, i + 1)
+    return fields
+
+
+def parse_migrations(src: str):
+    m = re.search(r"export\s+const\s+MIGRATIONS\s*=\s*\[", src)
+    if not m:
+        raise SchemaParseError("无法解析 MIGRATIONS 迁移清单")
+    i = m.end()
+    n = len(src)
+    depth = 0
+    start = i
+    body = None
+    while i < n:
+        c = src[i]
+        if c == "`":
+            _, i = read_template_literal(src, i)
+            continue
+        if c in "'\"":
+            i = skip_js_string(src, i)
+            continue
+        if src.startswith("//", i) or src.startswith("/*", i):
+            i = skip_js_comments(src, i)
+            continue
+        if c == "[":
+            depth += 1
+            i += 1
+            continue
+        if c == "]":
+            if depth == 0:
+                body = src[start:i]
+                break
+            depth -= 1
+            i += 1
+            continue
+        i += 1
+    if body is None:
+        raise SchemaParseError("MIGRATIONS 迁移清单未闭合")
+
+    order = []
+    for entry in split_top_level_objects(body):
+        fields = parse_migration_fields(entry)
+        raw_id = fields.get("id")
+        if raw_id is None:
+            raise SchemaParseError("MIGRATIONS 条目缺少 id")
+        id_match = re.fullmatch(r"'([^'\\\n]+)'", raw_id)
+        if not id_match:
+            raise SchemaParseError(f"MIGRATIONS 条目的 id 只能使用单引号字符串：{raw_id}")
+        mig_id = id_match.group(1)
+        raw_statements = fields.get("statements")
+        if raw_statements is None:
+            raise SchemaParseError(f"迁移 {mig_id} 缺少 statements")
+        stmts_match = re.fullmatch(r"([A-Za-z_$][\w$]*)", raw_statements)
+        if not stmts_match:
+            raise SchemaParseError(f"迁移 {mig_id} 的 statements 无法解析：{raw_statements}")
+        order.append((mig_id, stmts_match.group(1)))
+    return order
 
 
 def main():
@@ -199,45 +401,36 @@ def main():
 
     # 提取形如 const M0001_FILES = [ `...`, `...` ]; 的数组
     blocks = {}
+    block_errors = {}
     for m in re.finditer(r"const (M\d{4}_\w+)\s*=\s*\[(.*?)\n\];", src, re.S):
         name, body = m.group(1), m.group(2)
-        # 先剥注释，再抽反引号字符串 —— 否则注释里的反引号会被误当成 SQL
-        stmts = re.findall(r"`(.*?)`", strip_js_comments(body), re.S)
-        blocks[name] = [s.strip() for s in stmts if s.strip()]
+        try:
+            blocks[name] = parse_template_array(body, name)
+        except SchemaParseError as e:
+            block_errors[name] = str(e)
 
-    # 迁移清单在数组体外，但同样可能被注释干扰（如 guard 字段的说明），
-    # 一并剥离后再解析顺序。
-    src_for_order = strip_js_comments(src)
+    # 严格解析迁移清单：任意条目/字段无法识别都直接失败，不静默跳过。
+    try:
+        order = parse_migrations(src)
+    except SchemaParseError as e:
+        raise SystemExit(f"{e}；未写入迁移文件")
 
-    # 提取 MIGRATIONS 清单的顺序与 id
-    # 注意：条目可能带 guard 字段（如 0002），所以 id 与 statements 之间
-    # 可能有任意内容，不能假设两者相邻。
-    mig_match = re.search(r"export const MIGRATIONS = \[(.*?)\n\];", src_for_order, re.S)
-    if not mig_match:
-        raise SystemExit("无法解析 MIGRATIONS 迁移清单；未写入迁移文件")
-    mig_src = mig_match.group(1)
-    order = []
-    for m in re.finditer(r"\{\s*id:\s*'([^']+)'.*?statements:\s*(\w+)", mig_src, re.S):
-        order.append((m.group(1), m.group(2)))
-
-    # 写任何文件之前核对完整清单。若某个数组无法解析，不能留下新旧 SQL 混杂，
-    # 也不能让两个迁移 ID 静默覆盖同一个输出文件。
     if not order:
         raise SystemExit("没有解析到 MIGRATIONS 迁移条目；未写入迁移文件")
-    declared_ids = [
-        m.group(2) for m in re.finditer(r'''\{\s*id:\s*(['"])([^'"\n]+)\1''', mig_src)
-    ]
-    parsed_ids = [mig_id for mig_id, _ in order]
-    if declared_ids != parsed_ids:
-        unmapped = ", ".join(mig_id for mig_id in declared_ids if mig_id not in parsed_ids)
-        raise SystemExit(f"MIGRATIONS 的 statements 映射未完整解析：{unmapped or '清单不一致'}；未写入迁移文件")
     seen = set()
     for mig_id, const_name in order:
         if mig_id in seen:
             raise SystemExit(f"重复迁移 ID {mig_id}；未写入迁移文件")
         seen.add(mig_id)
+        if const_name in block_errors:
+            raise SystemExit(
+                f"迁移 {mig_id} 无法解析 {const_name} 的 SQL 内容：{block_errors[const_name]}；未写入迁移文件"
+            )
         if not blocks.get(const_name):
             raise SystemExit(f"迁移 {mig_id} 无法解析 {const_name} 的 SQL 内容；未写入迁移文件")
+    if block_errors:
+        name, err = next(iter(block_errors.items()))
+        raise SystemExit(f"常量 {name} 的 SQL 内容无法解析：{err}；未写入迁移文件")
 
     os.makedirs(OUT_DIR, exist_ok=True)
 
