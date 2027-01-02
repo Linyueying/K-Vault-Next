@@ -212,18 +212,37 @@ def main():
     # 提取 MIGRATIONS 清单的顺序与 id
     # 注意：条目可能带 guard 字段（如 0002），所以 id 与 statements 之间
     # 可能有任意内容，不能假设两者相邻。
-    mig_src = re.search(r"export const MIGRATIONS = \[(.*?)\n\];", src_for_order, re.S).group(1)
+    mig_match = re.search(r"export const MIGRATIONS = \[(.*?)\n\];", src_for_order, re.S)
+    if not mig_match:
+        raise SystemExit("无法解析 MIGRATIONS 迁移清单；未写入迁移文件")
+    mig_src = mig_match.group(1)
     order = []
     for m in re.finditer(r"\{\s*id:\s*'([^']+)'.*?statements:\s*(\w+)", mig_src, re.S):
         order.append((m.group(1), m.group(2)))
 
+    # 写任何文件之前核对完整清单。若某个数组无法解析，不能留下新旧 SQL 混杂，
+    # 也不能让两个迁移 ID 静默覆盖同一个输出文件。
+    if not order:
+        raise SystemExit("没有解析到 MIGRATIONS 迁移条目；未写入迁移文件")
+    declared_ids = [
+        m.group(2) for m in re.finditer(r'''\{\s*id:\s*(['"])([^'"\n]+)\1''', mig_src)
+    ]
+    parsed_ids = [mig_id for mig_id, _ in order]
+    if declared_ids != parsed_ids:
+        unmapped = ", ".join(mig_id for mig_id in declared_ids if mig_id not in parsed_ids)
+        raise SystemExit(f"MIGRATIONS 的 statements 映射未完整解析：{unmapped or '清单不一致'}；未写入迁移文件")
+    seen = set()
+    for mig_id, const_name in order:
+        if mig_id in seen:
+            raise SystemExit(f"重复迁移 ID {mig_id}；未写入迁移文件")
+        seen.add(mig_id)
+        if not blocks.get(const_name):
+            raise SystemExit(f"迁移 {mig_id} 无法解析 {const_name} 的 SQL 内容；未写入迁移文件")
+
     os.makedirs(OUT_DIR, exist_ok=True)
 
     for mig_id, const_name in order:
-        stmts = blocks.get(const_name)
-        if not stmts:
-            print(f"⚠️  找不到 {const_name} 的内容，跳过")
-            continue
+        stmts = blocks[const_name]
 
         filename = f"{mig_id}.sql"
         content = HEADER.format(
