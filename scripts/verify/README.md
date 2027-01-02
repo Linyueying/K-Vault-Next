@@ -48,7 +48,7 @@ npx playwright install chromium
 
 | 脚本 | 覆盖范围 |
 | :--- | :--- |
-| `smoke.mjs` | 全部 10 个活跃页面（`index` / `upload` / `admin` / `show` / `vault` / `share` / `preview` / `webdav` / `login` / `promo`）桌面 + 移动双视口：零 `pageerror`、零死选择器、主题切换可用（`show.html` 使用独立预设跳过 `ThemeManager`）。 |
+| `smoke.mjs` | 当前 10 个实际静态活跃文档（`index` / `index2` / `collect` / `show` / `vault` / `share` / `preview` / `webdav` / `login` / `promo`）桌面 + 移动双视口：主文档 HTTP 成功、零 `pageerror`、零死选择器、主题切换可用（`show.html` 使用独立预设跳过 `ThemeManager`）。旧 `/admin*`、`/upload*` 路由另由 [phase4-route-compatibility.mjs](phase4-route-compatibility.mjs) 在真实本地 Pages 验证；静态冒烟不替代原生页面业务和路由验收。 |
 | `audit-theme-toggle.mjs` | 盘点全部加载 `theme.js` 的 9 个活跃页，确认 `data-own-theme-toggle` 页面不被重复注入浮动按钮、其余页面恰好 1 个开关。 |
 | `guest-banner-login.mjs` | `upload.html` 与 `login.html`：访客上传开关提示、站点品牌标题、键盘登录与登录后回跳原地址。 |
 | `airdrop-ui.mjs` | `upload.html` 隔空投送面板全流程 UI 回归：发/收配对、小屏（`360×570`）命中、云端选文件、下载回执（`X-KVault-Download-Receipt` + `POST` ACK）、风险提示门与减弱动效。 |
