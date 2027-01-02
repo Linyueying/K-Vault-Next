@@ -28,8 +28,8 @@
 快速定位：
 
 ```bash
-rg -n 'picker:showStyle|picker:adminUploadStorage|toggleCfgPicker|cfg-popover__check' admin.html
-rg -n 'openAdminUploadStorageByKeyboard|navigateAdminUploadStorage|closeAdminUploadStorage' assets/js/admin-upload-ui.js
+rg -n '展示样式|function picker|ntx-node|product-choice' assets/js/native-workspace/{settings-model.mjs,settings.mjs,transfer.mjs}
+rg -n 'function mountChoice|kv-choice-panel|cfg-popover__check|Escape' assets/js/product-controls.js
 rg -n 'Design Tokens|focus-visible|prefers-reduced-motion' assets/css/design-system.css
 ```
 
@@ -41,7 +41,7 @@ rg -n 'Design Tokens|focus-visible|prefers-reduced-motion' assets/css/design-sys
 | --- | --- | --- |
 | 全站令牌、基础组件、关键帧 | [assets/css/design-system.css](assets/css/design-system.css) | 使用现有 CSS 变量；公共 `@keyframes` 只在这里定义，HTML 内联样式不新增关键帧。公共视觉有意变更时检查所有使用页面。 |
 | 主题与兼容 | [assets/js/theme.js](assets/js/theme.js)、[assets/css/theme.css](assets/css/theme.css) | `theme.js` 以根元素的 `data-theme` 驱动亮/暗色、保存同一偏好并同步标签页；没有偏好时现行为亮色。用 `ThemeManager`，不要发明第二个存储键或给已有切换器的页面再注入一个。`theme.css` 是旧样式兼容层，不是新主题令牌的落点。 |
-| 后台设置与管理交互 | [admin.html](admin.html) 的 `.cfg-*`、`.tool-btn` 等当前实现 | 设置以同页对应组件为准，复用分组、行、元信息、控制区和浮层；不要套用同文件中不等价的历史样式。 |
+| 后台设置与管理交互 | [settings.mjs](assets/js/native-workspace/settings.mjs) 的 `.ns-*`、[files.mjs](assets/js/native-workspace/files.mjs) 的文件工具栏，及 [product-controls.js](assets/js/product-controls.js) 的共享控件 | 设置以同页对应组件为准，复用分组、行、元信息、控制区和浮层；不要套用同文件中不等价的历史样式。 |
 | 传输视觉 | [assets/css/transfer-console.css](assets/css/transfer-console.css) | 复用 `.kv-transfer-card`、`.kv-transfer-drop`、`.kv-transfer-progress`。状态、授权和协议由入口实现。 |
 | 领域页面与资源 | [assets/css](assets/css)、[assets/js](assets/js)、[assets/vendor](assets/vendor) | 保留已有样式入口。字体、图标和第三方脚本沿用本地资源，不接外部 CDN，不为新界面放宽 CSP。 |
 
@@ -87,7 +87,7 @@ rg -n 'Design Tokens|focus-visible|prefers-reduced-motion' assets/css/design-sys
 
 ### 后台交互动效：复用并补齐进出场
 
-- **浮层入场和出场成对。** 排序等单选浮层复用 [product-controls.css](assets/css/product-controls.css) 的 `cfg-pop` 动效，以触发器侧为锚点，面板按高度逐步揭开，文字不拉伸；关闭时反向收拢并淡出，含向上翻转。点击选择、重复点击触发器、点外部和 Esc 都要正常关闭。支持顶层离场过渡时，先停止接收点击和焦点，再播完离场；不为动效替换原生关闭行为。
+- **浮层入场和出场成对。** 排序等单选浮层复用 [product-controls.css](assets/css/product-controls.css) 的白卡浮层动效（当前 `.kv-choice-panel`，历史 `cfg-pop`），以触发器侧为锚点，面板按高度逐步揭开，文字不拉伸；关闭时反向收拢并淡出，含向上翻转。点击选择、重复点击触发器、点外部和 Esc 都要正常关闭。支持顶层离场过渡时，先停止接收点击和焦点，再播完离场；不为动效替换原生关闭行为。
 - **改变布局就让相邻内容跟随。** 筛选抽屉和筛选标签行复用 [design-system.css](assets/css/design-system.css) 的 `collapse` 高度过渡，把间距放进随高度收放的区域。下面的文件列表应跟随推开和收回，不要只给面板做淡入、让列表硬跳。选项变动涉及文件重排时，复用 [files-motion.mjs](assets/js/native-workspace/files-motion.mjs) 已有的条目位置过渡，不重复挂载列表。
 - **原生折叠区只动正文。** 工作台中占据文档流的 `details` 复用[原生折叠过渡](assets/css/native-workspace-motion.css)：高度按 `--dur-base` 和 `--ease-fluid` 在零与内容实际高度间过渡，淡入淡出用 `--dur-fast`。不拦截 `summary`、延迟切换 `open` 或重建内容；默认展开不播入场，反复点击从当前高度折返，收起时正文立即停止接收点击和焦点。减弱动效、低性能或能力不完整时直接使用原生展开。账户浮层、菜单和侧栏不套用此规则。
 - **目录切换不等于文件命令。** 浮层使用根目录、文件夹图标和层级缩进定位，当前目录用勾标及底色；点击目录名进入，点展开箭头只显示下一级，不改变查询或页面滚动。大目录只在浮层内滚动，Escape 收起并归还焦点。
@@ -100,11 +100,11 @@ rg -n 'Design Tokens|focus-visible|prefers-reduced-motion' assets/css/design-sys
 - **保留原样与回退**：圆形、胶囊、特殊描边或半径放不下平滑段时保留原画法；SVG 兼容路径也不会替换图片缩略图和复杂背景。脚本禁用、浏览器能力不足、打印或强制配色时保留 CSS；支持则使用 `superellipse(1.5849625)`（`n = 3`），否则沿用 `border-radius`。宣传页不加载引擎。
 - **验收**：`npm run test:corners` 检查路径与曲率，并随 `npm test` 运行。用原生和兼容渲染各验证一遍文件列表、弹窗、浅深色与焦点；不以某一原生系统的所有组件为像素级几何参照。
 
-### 选项加载微过渡（复用删除过渡节拍）
+### 选项加载微过渡（历史节拍参考）
 
-管理后台设置类区块的按需读取过渡参考现有文件删除离场（[design-system.css](assets/css/design-system.css) 的 `vaultRowOut` / `.is-trashing` / `.is-deleting` 及 [admin.html](admin.html) 的 `TRASH_PENDING_DELAY_MS` / `DELETE_ANIM_MS`）的短促、平滑节拍，仅取其中性载入语义与反向微位移，不借用危险色或删除语义。
+以下 80ms 门控和类名、常量、旧加载状态来自[历史后台样本](scripts/fixtures/legacy-workspace/README.md)；共享关键帧仍见 [design-system.css](assets/css/design-system.css)。它们是中性载入、快速返回避免闪烁及反向微位移的设计参考，不是当前工作台已实现这些状态机的声明。当前设置以 [settings.mjs](assets/js/native-workspace/settings.mjs) 与 [settings-model.mjs](assets/js/native-workspace/settings-model.mjs) 的分组读取、状态提示和保存为准。不要加载旧文档或移植旧状态机来获得同样节拍。
 
-- **适用范围**：仅限 [admin.html](admin.html) 底部板块中按需读取的设置/统计区块——状态提示 `.settings-loading` / `.settings-loading__text`（`settingsLoading`、`thumbLoading`、`airdropLoading`、`airdropStatsLoading`）及首次慢载入后真正新挂载的内容块（`.cfg-group`、防盗链分组、隔空投送统计区与条件出现的双写行）。不用于常驻 DOM 的静态卡片、整页切换或长列表逐行入场；严禁扩散到 [promo.html](promo.html) 或其共享基类。
+- **适用范围**：仅参考历史后台底部板块中按需读取的设置/统计区块——状态提示 `.settings-loading` / `.settings-loading__text`（`settingsLoading`、`thumbLoading`、`airdropLoading`、`airdropStatsLoading`）及首次慢载入后真正新挂载的内容块（`.cfg-group`、防盗链分组、隔空投送统计区与条件出现的双写行）。不用于常驻 DOM 的静态卡片、整页切换或长列表逐行入场；严禁扩散到 [promo.html](promo.html) 或其共享基类。
 - **参数与令牌**：
   - 防闪屏门控延迟：`SETTINGS_HINT_DELAY_MS = TRASH_PENDING_DELAY_MS`（`80ms`）。接口在 `80ms` 内返回时，不渲染提示文案、不触发内容入场动画，避免快载入闪屏。
   - 状态提示入场（`.settings-loading__text`）：关键帧 `settingsLoadIn`（`opacity: 0 → 1`、`transform: translate3d(0, 4px, 0) → translate3d(0, 0, 0)`，与 `vaultRowOut` 的 `-4px` 反向），时长 `var(--dur-fast)`（`0.16s`），缓动 `var(--ease-fluid)`，`backwards` 填充；容器 `.settings-loading` 固定 `min-height: 36px` 与中性色 `--text-muted`。
@@ -119,34 +119,34 @@ rg -n 'Design Tokens|focus-visible|prefers-reduced-motion' assets/css/design-sys
 
 | 用户意图 | 应找的现有组件与源码 | 不要混用 |
 | --- | --- | --- |
-| 设置页显示状态、改配置 | [admin.html](admin.html)：`.cfg-section`、`.cfg-group-head`、`.cfg-group`、`.cfg-row`、`.cfg-row__meta`、`.cfg-row__ctrl`；文本输入用 `.cfg-input`；首次慢载入提示与新出现内容复用 `.settings-loading` / `.settings-loading__text` 与 `.is-settings-entering`。 | 不为同组新增一张高对比表单卡或第二套分隔线；重进或刷新时不以加载占位卸载已有表单。 |
-| 从若干选项中选一个设置值 | [admin.html](admin.html)：**Show 展示样式**与后台上传存储位置，搜 `picker:showStyle`、`picker:adminUploadStorage`、`toggleCfgPicker`。 | 不用原生 `<select>`、纯操作菜单或仅样式相似的自制下拉替换。 |
-| 并列视图、标签或短过滤项 | [admin.html](admin.html) 的分享子标签及 `.seg`、`.seg__opt`；其他页面找对应现有组件。 | 不把视图导航做成持久设置，或用表单下拉替代页签。 |
-| 开或关，且表示持续状态 | [assets/css/design-system.css](assets/css/design-system.css) 的 `.switch`，参考 [admin.html](admin.html) 的 `.cfg-row--switch`。 | 不用开关执行一次性删除、刷新或下载。 |
-| 提交、取消、文件工具栏 | [assets/css/design-system.css](assets/css/design-system.css)：`.btn`、`.btn--primary`、`.btn--ghost`；[admin.html](admin.html) 文件工具栏用 `.tool-btn`。 | 不为同一工具栏加第三种按钮材质；跳转用链接，原地执行用按钮。 |
-| 文件命令、确认或模态编辑 | [admin.html](admin.html)：`fileActionDialog`、`.file-action-dialog`、`askConfirm`；后台原地上传用原生 `<dialog>`。 | 命令列表不是设置选项；危险操作不能只靠菜单文字变红来确认。 |
-| 非关键补充说明 | [admin.html](admin.html)：`<q-tip>` / `qTipComponent`，例如版本更新用 `glyph="?"`。 | 不把确认、错误、重试入口藏在悬停提示里。 |
-| 文件、队列、拖放、进度 | [admin.html](admin.html) 的文件页与 `adminUploadDialog`；[assets/css/transfer-console.css](assets/css/transfer-console.css) 的 `.kv-transfer-*`。 | 不为上传、收文件、下载分别发明进度条；视觉复用不意味着放宽鉴权。 |
+| 设置页显示状态、改配置 | [settings.mjs](assets/js/native-workspace/settings.mjs)：`.ns-groups`、`.ns-group`、`.ns-card`、`.ns-row`、`.ns-row-title`；输入与状态提示复用对应编辑器、`.ns-note` 和 `.ns-hint`。 | 不为同组新增一张高对比表单卡或第二套分隔线；重进或刷新时不以加载占位卸载已有表单。 |
+| 从若干选项中选一个设置值 | [settings-model.mjs](assets/js/native-workspace/settings-model.mjs) 的 **Show 展示样式**，及 [transfer.mjs](assets/js/native-workspace/transfer.mjs) 的 `ntx-node`；两者使用 [product-controls.js](assets/js/product-controls.js) 的 `product-choice`。 | 支持增强时不用裸 `<select>`、纯操作菜单或仅样式相似的自制下拉替换；保留原生回退。 |
+| 并列视图、标签或短过滤项 | [shares.mjs](assets/js/native-workspace/shares.mjs) 的分享子标签及 `.kv-segment`、`.kv-segment__item`；其他页面找对应现有组件。 | 不把视图导航做成持久设置，或用表单下拉替代页签。 |
+| 开或关，且表示持续状态 | [assets/css/design-system.css](assets/css/design-system.css) 的 `.switch`，参考 [settings.mjs](assets/js/native-workspace/settings.mjs) 的 `.ns-toggle-row`。 | 不用开关执行一次性删除、刷新或下载。 |
+| 提交、取消、文件工具栏 | [assets/css/design-system.css](assets/css/design-system.css)：`.btn`、`.btn--primary`、`.btn--ghost`；[files.mjs](assets/js/native-workspace/files.mjs) 的 `.nf-classic-toolbar`。 | 不为同一工具栏加第三种按钮材质；跳转用链接，原地执行用按钮。 |
+| 文件命令、确认或模态编辑 | [file-command-menu.mjs](assets/js/native-workspace/file-command-menu.mjs) 的文件命令菜单、[file-dialog.mjs](assets/js/native-workspace/file-dialog.mjs) 的 `fileDialog` / `dialogActions`；原地上传见 [transfer.mjs](assets/js/native-workspace/transfer.mjs) 的原生 `<dialog>`。 | 命令列表不是设置选项；危险操作不能只靠菜单文字变红来确认。 |
+| 非关键补充说明 | [settings.mjs](assets/js/native-workspace/settings.mjs) 的 `.ns-hint` 与带 `aria-describedby` 的行内说明；旧 `<q-tip>` 是[历史样本](scripts/fixtures/legacy-workspace/README.md)中的参考。 | 不把确认、错误、重试入口藏在悬停提示里。 |
+| 文件、队列、拖放、进度 | [files.mjs](assets/js/native-workspace/files.mjs) 的文件页与 [transfer.mjs](assets/js/native-workspace/transfer.mjs) 的共享上传入口、队列；[assets/css/transfer-console.css](assets/css/transfer-console.css) 的 `.kv-transfer-*`。 | 不为上传、收文件、下载分别发明进度条；视觉复用不意味着放宽鉴权。 |
 | 文件预览、下载与操作反馈 | [assets/js/quick-look.js](assets/js/quick-look.js)、[assets/js/download-engine.js](assets/js/download-engine.js)、[assets/js/app-core.js](assets/js/app-core.js)：`KVaultQuickLook`、`KVault.scheduleDownload`、`KVault.showToast`。 | 不用自制 iframe、Toast 或伪进度替代现有预览、待办错误与控制流程。 |
 
 这不是禁止原生控件：文件选择继续用 `<input type="file">`，模态可用原生 `<dialog>`；文件页排序和设置项优先用共享单选浮层，旧浏览器保留可用的原生回退。
 
 ## 4. 必看示例：Show 展示样式与上传存储位置
 
-**反例：** 后台文件页原地上传把「存储位置」做成系统原生 `<select>`。值能改，不等于与「设置 → Show → 展示样式」相同：触发器、浮层、选中标记、主题和操作方式都不同。
+**反例：** 在支持共享增强的浏览器中，把后台原地上传的「存储位置」仅做成裸 `<select>`。值能改，不等于与「设置 → Show → 展示样式」相同：触发器、浮层、选中标记、主题和操作方式都不同。
 
-**正确路径：** 在 [admin.html](admin.html) 搜 `picker:showStyle` 看样板，再搜 `picker:adminUploadStorage` 看弹窗内复用。验收逐项对照：
+**正确路径：** 在 [settings-model.mjs](assets/js/native-workspace/settings-model.mjs) 搜「展示样式」，由 [settings.mjs](assets/js/native-workspace/settings.mjs) 的 `picker` 渲染；[transfer.mjs](assets/js/native-workspace/transfer.mjs) 搜 `ntx-node` 看上传位置控件。二者共用 [product-controls.js](assets/js/product-controls.js) 的 `mountChoice` / `product-choice`，保留底层 `select` 和原 `change` 契约。验收逐项对照：
 
 | 部位 | 现有实现与验收要求 |
 | --- | --- |
-| 行和触发器 | `.cfg-row.cfg-row--picker` 配 `.cfg-row__meta`、`.cfg-row__ctrl`、`.cfg-picker-val`。行内显示当前值与 `.cfg-picker-arrows`。加载、不可选择时说明原因并禁用，不显示看似能用的空按钮。 |
-| 浮层 | `<transition name="cfg-pop">` 与 `.cfg-popover`。沿用浅色白卡、暗色面、圆角、阴影和向上翻转 `.is-up`，不另写 CSS 近似版。 |
-| 单选 | `.cfg-popover__opt` 中仅当前值有 `.is-selected` 和 `.cfg-popover__check` 蓝色勾。触发器用 `aria-haspopup="listbox"`、`aria-expanded`；浮层和行用 `role="listbox"`、`role="option"`、`aria-selected`，可访问名称指向实际标签。蓝色不是唯一提示。 |
-| 开关与边界 | 用 `openMenu`、`menuUp`、`toggleCfgPicker(key, hostEl, withinDialog)`。普通页面考虑 Dock；原生 dialog 内传入 dialog 边界，限制高度并允许内部滚动，不无限加层级或把浮层移到弹窗顶层之外。 |
-| 焦点与关闭 | 后台上传参考 [assets/js/admin-upload-ui.js](assets/js/admin-upload-ui.js)：`openAdminUploadStorageByKeyboard`、`navigateAdminUploadStorage`、`pickAdminUploadStorage`、`closeAdminUploadStorage`、`cancelAdminUploadDialog`。键盘打开后定位选中项；方向键、Home/End 移动，Enter/Space 确认；Esc 先合 picker、焦点回触发器，再由外层处理。点按选项和点击外部不应触发父行第二次打开。改动自定义单选时必须验证这些行为，不假定所有历史 picker 已有相同的键盘支持。 |
-| 保存边界 | Show 的 `pickShowStyle` 更新设置；上传的 `pickAdminUploadStorage` 只改变本次弹窗选择。选存储不能自动开传，也不能改默认配置。共享的是视觉与交互，不是副作用。 |
+| 行和触发器 | 设置行 `.ns-row` / `.ns-row-title`，上传行 `.ntx-setting`，共用 `.kv-choice` 内的 `.cfg-picker-val` 触发器。行内显示当前值与 `.cfg-picker-arrows`。加载、不可选择时说明原因并禁用，不显示看似能用的空按钮。 |
+| 浮层 | 原生 Popover `.cfg-popover.kv-choice-panel`（不支持时保留原生选择）。沿用浅色白卡、暗色面、圆角、阴影和向上翻转 `.is-up`，不另写 CSS 近似版。 |
+| 单选 | `.kv-choice-row` 中原生 radio 的 `checked` 状态控制 `.cfg-popover__check`；触发器用 `aria-expanded`、`aria-controls`，浮层用有名称的 `role="radiogroup"`，保留原生单选项语义。可访问名称含实际标签，蓝色不是唯一提示。 |
+| 开关与边界 | 共享 `show`、`close` 和 `position` 由 `mountChoice` 管理，按可用视口定位并限制浮层高度。普通页面考虑 Dock；原生 dialog 内也须验收可用区域、向上翻转及内部滚动，不另加任意层级或绕过原生顶层行为。 |
+| 焦点与关闭 | 共享控件参考 [product-controls.js](assets/js/product-controls.js) 的 `show`、`commit`、`close` 及键盘处理。键盘打开后定位选中项；方向键、Home/End 移动，Enter/Space 确认；Esc 先合 picker、焦点回触发器，再由外层处理。点按选项和点击外部不应触发父行第二次打开。改动自定义单选时必须验证这些行为，不假定所有历史 picker 已有相同的键盘支持。 |
+| 保存边界 | Show 通过设置模型编辑并保存对应配置；上传选择通过 `s.selected` / `tx.savePreference('storageMode')` 沿用现有本机偏好契约。选存储不能自动开传，也不能改站点默认配置。共享的是视觉与交互，不是副作用。 |
 
-改这类控件时，**在同一浏览器、主题和尺寸下同时打开样板和目标**，比较未展开、展开、已选、向上翻转和小屏触摸。只测「能选中」不算通过。参考 [WAI-ARIA Listbox Pattern](https://www.w3.org/WAI/ARIA/apg/patterns/listbox/)。
+改这类控件时，**在同一浏览器、主题和尺寸下同时打开样板和目标**，比较未展开、展开、已选、向上翻转和小屏触摸。只测「能选中」不算通过。实际共享控件用原生 radio；若其他场景确需 listbox，再参考 [WAI-ARIA Listbox Pattern](https://www.w3.org/WAI/ARIA/apg/patterns/listbox/)，不能混用两套语义。
 
 ## 5. 页面落地规范
 
@@ -155,8 +155,8 @@ rg -n 'Design Tokens|focus-visible|prefers-reduced-motion' assets/css/design-sys
 | 页面或场景 | 以后台什么作参照 | 保留什么任务差异 |
 | --- | --- | --- |
 | [总控台](index.html) | 参考存储、设置的卡片层级、状态和按钮。 | 先显示常用入口与需要处理的状态；控制台不是宣传首屏，不用大幅营销动效挡住操作。 |
-| [管理后台](admin.html) | 文件、分享、设置是跨页参照本身，内部继续找本分区最接近的交互。 | 文件保留路径、工具栏与选择模式；设置保持分组、标签—当前值—控件易扫描；不同分区不强行套同一种卡片。 |
-| [上传台](upload.html)与后台原地上传 | 文件区的菜单、选项和按钮，加上现有共享传输组件。 | 上传台承载全流程；后台保留当前目录内操作，不跳页。拖放、队列、回执、失败恢复的词和状态一致。 |
+| [工作台管理区（文件、分享、设置）](index.html) | 文件、分享、设置是跨页参照本身，内部继续找本分区最接近的交互。 | 文件保留路径、工具栏与选择模式；设置保持分组、标签—当前值—控件易扫描；不同分区不强行套同一种卡片。 |
+| [共享传输区与原地上传](assets/js/native-workspace/transfer.mjs) | 文件区的菜单、选项和按钮，加上现有共享传输组件。 | 上传台承载全流程；后台保留当前目录内操作，不跳页。拖放、队列、回执、失败恢复的词和状态一致。 |
 | [分享页](share.html)与[收文件页](collect.html) | 参考后台分享区、上传弹窗、表单与状态反馈。 | 面向访客用简化导航，清楚展示可访问或可提交的内容、限制和下一步；不暴露管理入口、凭据或不必要的内部信息。 |
 | [文件预览](preview.html)与 [Show](show.html) | 产品导航、菜单、按钮、空态与错误反馈沿用后台语言。 | 图片、画布、排版可以以内容为主；Show 的「展示样式」是内容展陈预设，不是新的产品控件系统或第二个页面级例外。预览不遮挡关闭、切换和下载。 |
 | [登录](login.html)、[密码库](vault.html) | 参考后台设置表单、确认与会话提示。 | 登录/解锁的主操作明确，不展示无权限导航或敏感记录；安全流程不为界面统一删减。 |
@@ -197,7 +197,7 @@ rg -n 'Design Tokens|focus-visible|prefers-reduced-motion' assets/css/design-sys
 
 ### 上传、下载与拖放
 
-- 新上传入口复用 [assets/js/upload-engine.js](assets/js/upload-engine.js) 的超时、取消、分片、并发、重试与文件上传协议。后台交互适配见 [assets/js/admin-upload-ui.js](assets/js/admin-upload-ui.js)，上传台页面队列与转存见 [assets/js/index.js](assets/js/index.js)。不复制 R2、Telegram 协议，不以减弱授权换取复用。后台上传只走 `/api/manage/upload/*`，会话过期停止并引导登录，不降级为访客上传。收文件的独立凭证、审核和隔离见[收文件链接指南](docs/guides/file-requests.md)。
+- 新上传入口复用 [assets/js/upload-engine.js](assets/js/upload-engine.js) 的超时、取消、分片、并发、重试与文件上传协议。当前共享上传入口与队列见 [transfer.mjs](assets/js/native-workspace/transfer.mjs)、[transfer-state.mjs](assets/js/native-workspace/transfer-state.mjs)，URL 转存适配见 [transfer-url.mjs](assets/js/native-workspace/transfer-url.mjs)。不复制 R2、Telegram 协议，不以减弱授权换取复用。后台上传只走 `/api/manage/upload/*`，会话过期停止并引导登录，不降级为访客上传。收文件的独立凭证、审核和隔离见[收文件链接指南](docs/guides/file-requests.md)。
 - 目标目录在打开上传或外部文件拖入时确定并清楚展示，开传后不跟随浏览位置和节点操作漂移。拖入先预览，再确认开始；区分系统文件拖放和站内移动，在其他标签页或不相关弹窗不接管拖放。
 - 已发送不等于已确认。拿到服务端回执才到 100%；续传先校验既有分片，统计按实际字节，不能超过总量或重复计算；暂停、继续、取消和重试要与底层实际能力一致。
 - 超时不等于写入失败。直传结果不明时让用户先核对文件列表，不自动再发一次；有回执、幂等或经校验的断点才重试。遵守 Telegram 许可、冷却等规则。下载、暂停和浏览器保存限制参考[上传下载优化说明](docs/reference/upload-download-optimization.md)。
@@ -224,9 +224,9 @@ rg -n 'Design Tokens|focus-visible|prefers-reduced-motion' assets/css/design-sys
 | 互斥的模式、布局、标签页 | `.kv-segment` + 直接子元素 `.kv-segment__item`。真实面板用 `tablist/tab/tabpanel` 与 `aria-selected`；仅改同一列表视图时用按钮 + `aria-pressed`。计数用 `.kv-segment__count`；按空间选 `--fill`、`--wrap` 或容器内 `--scroll`，不用固定宽度硬撑。 | 首页隔空投送、后台分享视图、上传历史/模式、Show 筛选与 WebDAV 的切换。已自带键盘逻辑的不重复绑定；静态真实标签可单独加 `data-kv-tabkeys`。筛选与只读徽章不是标签页。 |
 | 设置级单选 | 后台既有 `.cfg-picker-val`、`.cfg-popover` 和选中勾是白卡基准。原表单已有 `select` 时用 `.kv-choice` 包住有名称的原控件，再由 `KVaultControls.mountChoice(select)` 或 Vue `v-product-choice` 增强。选项的实际值仍由原表单持有；方向键只移动焦点，Enter/空格或点击才确认，Esc 关闭并归还焦点；值未变化不重复保存。 | 后台文件排序、上传历史排序、后台 WebDAV 存储、Vault 自动锁与剪贴板设置复用白卡。浏览器不支持 Popover 时保留可用的原生选择；自由输入、多选及开关各保留自身语义。 |
 | 三点命令菜单 | `.kv-command-surface` + `.kv-command-item`，共用实心白卡、暗色、焦点、分组线。定位、是否原生 `dialog` 以及关闭后的焦点交给入口。保持命令名称、危险项和二次确认，不把动作写成选项勾选。 | 后台文件菜单和上传结果菜单共用表面与命令项。嵌在其他浮层里的文件夹操作、全屏预览和需要额外确认的流程不强行改成同一个实现。 |
-| 目录名称与移动目标 | 新建和重命名复用后台同一个原生目录名称弹窗，单名称编辑沿用设置「站点名称」的标签—值行（`.cfg-row` / `.cfg-input`），唯一的编辑边界是输入自身，取文件区搜索框的细边线、圆角和底色，聚焦只增强这条边线。不在单个输入外另套灰色分组卡；移动时就地新建同样适用。移动窗口沿用相同表面与文件区面包屑，逐层呈现当前目录的直接子目录，深路径避免挤出窄屏。 | 点击行只进入该目录；返回上级、就地筛选、创建子目录都不移动源项目。目标有效且用户明确点击「移动到此处」才提交。禁止把整棵树平铺或让用户输入任意目标路径。 |
+| 目录名称与移动目标 | 新建和重命名复用后台同一个原生目录名称弹窗，单名称编辑沿用设置「站点名称」的标签—值行语言（实际目录弹窗见 [files4-organize.mjs](assets/js/native-workspace/files4-organize.mjs)，当前设置行见 [settings.mjs](assets/js/native-workspace/settings.mjs)），唯一的编辑边界是输入自身，取文件区搜索框的细边线、圆角和底色，聚焦只增强这条边线。不在单个输入外另套灰色分组卡；移动时就地新建同样适用。移动窗口沿用相同表面与文件区面包屑，逐层呈现当前目录的直接子目录，深路径避免挤出窄屏。 | 点击行只进入该目录；返回上级、就地筛选、创建子目录都不移动源项目。目标有效且用户明确点击「移动到此处」才提交。禁止把整棵树平铺或让用户输入任意目标路径。 |
 | 按钮、表单与短反馈 | `.btn` / `.btn--primary` / `.btn--danger-solid` 分清主次和确认；普通表单用共享输入及焦点样式。轻量操作提示统一 `KVault.showToast(text, type)`；错误、权限阻断及可重试状态留在操作附近。 | 后台/WebDAV 接入按钮、登录与收件页相关控件、备用首页 Toast 已归并。原生危险确认仍保留原有阻断和后续验证，本轮不改成异步。 |
-| 传输面板、页尾与底部导航 | 传输卡、拖放、进度优先复用 `.kv-transfer-*`，总量未知时保留不定态。产品文档流页尾用 `.kv-site-footer`。后台与上传台的底部导航共享 `.kv-bottom-dock` 的实底、指示器、窄屏留白及键盘焦点，页面各自保留入口与权限。 | 本轮不合并上传/下载实现、暂停续传或认证状态机；全屏媒体控制、后台和上传台的 Dock、宣传页页尾独立。 |
+| 传输面板、页尾与底部导航 | 传输卡、拖放、进度优先复用 `.kv-transfer-*`，总量未知时保留不定态。产品文档流页尾用 `.kv-site-footer`。当前五区工作台由 [index.html](index.html) 的唯一 `.nv-dock` 导航承载桌面与移动布局，保留实底、指示器、窄屏留白及键盘焦点，各分区仍保留权限边界。 | 控件复用不等于改动上传/下载实现、暂停续传或认证状态机；全屏媒体控制、工作台导航与宣传页页尾各守边界。 |
 
 后台目录名称、移动目标和就地上传这三个原生弹窗统一复用通用弹窗的淡入、微位移和收束退场节奏。面板与遮罩分别过渡；退出完成前保持原生模态并锁住内部操作，之后再归还焦点。有存储选择浮层时，第一次 Esc 只收起它；减弱动效或不支持动画时立即关闭。
 
@@ -266,16 +266,22 @@ rg -n 'Design Tokens|focus-visible|prefers-reduced-motion' assets/css/design-sys
 - [ ] **写操作**：传输覆盖根目录、嵌套目录、中文及 `#?%&+`、直传、分片、离线、取消、续传、鉴权和回执不明；危险操作覆盖取消不写、恢复、部分失败与权限边界。
 - [ ] **工程**：运行 `npm run check`。改动共享组件、传输或接口时运行 `npm test` 和命中的专项；用浏览器或真实入口验收关键交互，区分模板编译、DOM 模拟、本地 Pages 与真实设备/服务。
 
-常用命令（本地 Pages 启动见[贡献指南](docs/development.md)）：
+常用命令（本地 Pages 启动见[贡献指南](docs/development.md)，Chromium 与 playwright-core 准备见 [CI](.github/workflows/ci.yml)；独立工具目录可用 `KVAULT_PLAYWRIGHT_MODULE` 指向模块入口，自选 Chromium 可用 `CHROME_PATH` 指向可执行文件。浏览器用例跳过不算验收通过）：
 
 ```bash
 npm run check
 npm test
 
-# 后台上传弹窗、共享传输与鉴权
-node --test scripts/test-admin-inline-upload-ui.mjs scripts/test-admin-inline-upload-transport.mjs scripts/test-admin-upload-routes.mjs
+# 当前工作台上传与共享传输；按改动选择
+node --test scripts/test-native-workspace-transfer.mjs
+# 已准备 Chromium 和 playwright-core 后，显式启用真实浏览器用例
+KVAULT_FIRST_PAINT_BROWSER=1 node --test scripts/test-native-home-browser.mjs
 
-# 文件夹对话框、文件项操作与自动保存；按改动选择
+# 当前工作台文件夹、文件项操作与设置；按改动选择
+node --test scripts/test-native-workspace-files2.mjs scripts/test-native-files3-actions.mjs scripts/test-native-settings.mjs
+
+# 历史上传和后台接口契约仍有专项回归，不代替当前 UI 验收
+node --test scripts/test-admin-inline-upload-ui.mjs scripts/test-admin-inline-upload-transport.mjs scripts/test-admin-upload-routes.mjs
 node --test scripts/test-admin-folder-create.mjs scripts/test-admin-entry-click.mjs scripts/test-admin-autosave.mjs
 ```
 
