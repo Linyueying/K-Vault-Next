@@ -389,6 +389,12 @@ function transferSurface(inline){
     }
     const mayPause=r=>r.status==='queued' || (r.status==='running' && r.pauseable && (r.kind!=='url' || r.driver?.rangeChunked && !r.driver.pendingUrlComplete));
     const mayRetry=r=>r.status!=='unknown' && (r.status==='paused' || r.retryable) && r.cooldownUntil <= cooldownNow.value;
+    function mayInspect(r){
+      // Subscribe only during a real cooldown. The existing queue clock redraws
+      // the control; the action still checks eligibility and never runs on a tick.
+      if(r.cooldownUntil>Date.now() && cooldownNow.value<r.cooldownUntil)return false;
+      return tx.canInspect(r);
+    }
     async function copy(url){
       const epoch=ws.auth.epoch;let ok=false;
       try{await navigator.clipboard.writeText(new URL(url,location.origin).href);ok=true;}catch{}
@@ -561,7 +567,7 @@ function transferSurface(inline){
     },{flush:'sync'});
     onBeforeUnmount(()=>closeFolderPicker(false));
 
-    const bindings={tx,s,ws,inline,tabTrack,isAdmin,node,pendingCount,cards,taskList,observed,urlActions,dragging,drag,leave,dropClick,invalid,icon,family,tone,batch,bulk,doBatch,pasteUrls,exclusive,chooseOriginal,chooseFolder,tabFirst,phases,bytes,mayPause,mayRetry,copy,limit,observedLimit,pageSize,
+    const bindings={tx,s,ws,inline,tabTrack,isAdmin,node,pendingCount,cards,taskList,observed,urlActions,dragging,drag,leave,dropClick,invalid,icon,family,tone,batch,bulk,doBatch,pasteUrls,exclusive,chooseOriginal,chooseFolder,tabFirst,phases,bytes,mayPause,mayRetry,mayInspect,copy,limit,observedLimit,pageSize,
       queueTitle,clearButton,keepButton,downloadDisclosure,clearable,clearing,clearNotice,reviewClear,closeClear,openFolderPicker,renderFolderDialog,tab:name=>tx.selectSurfaceTab(name)};
     return {bindings,tx,s,dialog,picker,picked};
   },
@@ -696,7 +702,7 @@ function transferContent(inline){
                   <button class="ntx-card__action" v-if="mayPause(r)" type="button" :aria-describedby="nameId" @click="tx.pause(r)">暂停</button>
                   <button class="ntx-card__action" v-if="mayRetry(r)" type="button" :aria-describedby="nameId" @click="tx.retry(r)">{{r.status==='paused'?'继续':'重试'}}</button>
                   <button class="ntx-card__action" v-if="['queued','running','paused'].includes(r.status)" type="button" :aria-describedby="nameId" @click="tx.cancel(r)">取消</button>
-                  <button class="ntx-card__action" v-if="r.status==='unknown' && (r.checking || tx.canInspect(r))" :disabled="r.checking" type="button" @click="tx.inspect(r)">{{r.checking?'正在核对…':'向服务器核对原任务'}}</button>
+                  <button class="ntx-card__action" v-if="r.status==='unknown' && (r.checking || mayInspect(r))" :disabled="r.checking" type="button" @click="tx.inspect(r)">{{r.checking?'正在核对…':'向服务器核对原任务'}}</button>
                   <button class="ntx-card__action" v-if="r.status==='unknown' && isAdmin" type="button" @click="tx.close();ws.navigate('files',{path:r.path,scope:'folder',q:'',category:''})">核对目标目录</button>
                 </div>
               </div>
