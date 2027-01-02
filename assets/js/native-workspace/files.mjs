@@ -1273,7 +1273,12 @@ export const FilesView = {
             h('form',{class:'nf-search',onSubmit:submit},[
               button(glyph('search'),null,{type:'submit',class:'nf-search-submit','aria-label':'搜索',title:'搜索'}),
               h('input',{ref:searchInput,type:'search',value:draft.value,maxlength:240,placeholder:category?'搜索此分类':scope.value==='all'?'搜索全库':'搜索当前目录','aria-label':'搜索文件名',
-                onInput:e=>{draft.value=e.target.value;},onKeydown:e=>{if(e.key==='Escape'){e.preventDefault();if(props.compact)toggleSearch();else clearSearch();}}}),
+                onInput:e=>{draft.value=e.target.value;},onKeydown:e=>{
+                  if(e.key!=='Escape')return;
+                  // A search input's native Escape clears the entire draft, including text before the IME candidate.
+                  e.preventDefault();if(e.isComposing)return;
+                  if(props.compact)toggleSearch();else clearSearch();
+                }}),
               draft.value&&!category&&button(scope.value==='all'?'全库':'本目录',()=>{scope.value=scope.value==='all'?'folder':'all';},{'aria-label':'搜索范围：'+(scope.value==='all'?'全库':'本目录')}),
               q&&button('清除',()=>clearSearch())]),
             !props.compact&&refreshButton(false)]),

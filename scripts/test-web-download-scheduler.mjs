@@ -249,6 +249,34 @@ test('unknown storage probes once and saves Telegram bytes using the manifest bo
   assert.deepEqual([...new Uint8Array(await blob.arrayBuffer())], [0, 1, 2, 3, 4, 5, 6, 7, 8]);
 });
 
+test('batch downloads of unclassified history files release payloads but retain their receipts', async () => {
+  const page = testPage({ path: '/?view=transfers', respond: ({ url, method }) => {
+    const body = url.pathname.endsWith('/a') ? 'first' : 'second';
+    return new Response(method === 'HEAD' ? null : body, { headers: {
+      'X-KVault-Storage': 'r2', 'Content-Length': String(body.length),
+    } });
+  } });
+  const files = ['a', 'b'].map(name => ({
+    url: '/file/' + name, fileName: name, file: { storageMode: '' }, source: 'home',
+  }));
+  const batch = await page.run(files);
+  assert.equal(batch.kind, 'batch');
+  assert.equal(batch.notStarted, 0);
+  assert.deepEqual(page.anchors.map(a => a.download), ['a', 'b']);
+  assert.deepEqual(page.calls.map(c => c.method), ['HEAD', 'GET', 'HEAD', 'GET']);
+  for (const [i, expected] of ['first', 'second'].entries()) {
+    const receipt = batch.outcomes[i];
+    assert.equal(receipt.kind, 'saved');
+    assert.equal(receipt.size, expected.length);
+    assert.equal(receipt.details.metrics.receivedBytes, expected.length);
+    assert.equal(await page.objects.get(page.anchors[i].href).text(), expected);
+    assert.equal(receipt.details.blob, null, 'the batch receipt must not pin its saved payload');
+  }
+  const single = await page.run(files[0]);
+  assert.equal(single.kind, 'saved');
+  assert.equal(await single.details.blob.text(), 'first', 'single downloads keep their existing result');
+});
+
 test('authorization failures during HEAD or Range GET never fall back to a native GET', async () => {
   for (const deniedMethod of ['HEAD', 'GET']) {
     const status = deniedMethod === 'HEAD' ? 401 : 403;
