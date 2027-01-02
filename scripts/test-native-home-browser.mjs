@@ -369,6 +369,51 @@ test('browser: recycle list keeps ordinary directory and file size metadata visi
   } finally {await browser.close();}
 });
 
+test('browser: recycle confirmation identifies same-name entries by their original location',
+  {skip:!enabled,timeout:45_000},async()=>{
+  const browser=await createBrowser(),name='讲义 & 例题.pdf';
+  const dir='学习资料/原稿_<b>_复核/'+ 'StudyFlowRevisionArchive'.repeat(4);
+  const entries=[
+    {kind:'file',id:'root-copy',name,folderPath:'',trashedAt:1700000000000},
+    {kind:'file',id:'folder-copy',name,folderPath:dir,trashedAt:1700000000001},
+    {kind:'folder',id:'tree:00f00000-aaaa-aaaa-aaaa-000000000002',name:'历年',folderPath:'物理/历年',trashedAt:1700000000002}
+  ];
+  try {
+    for(const width of [320,1280]){
+      const compact=width<960,{page,ctx,errors}=await pageFixture(browser,{width,hasTouch:compact});
+      try {
+        page.setDefaultTimeout(5000);
+        let writes=0;
+        await page.route('**/api/manage/trash*',route=>{
+          if(route.request().method()!=='GET'){writes++;return route.abort();}
+          return route.fulfill({json:{success:true,entries,next:null}});
+        });
+        await page.goto(origin+'/?view=files');
+        const files=page.locator('.nf-browser');await files.waitFor();
+        await openFileTools(page);
+        await files.getByRole(compact?'button':'link',{name:'回收站',exact:true}).click();
+        const panel=page.locator('.nf-bin-panel'),rows=panel.locator('.nf-bin-row'),review=panel.locator('.nf3-confirm');
+        for(const [i,action,location] of [[0,'永久删除','/'+name],[1,'永久删除','/'+dir+'/'+name],[2,'恢复','/物理/历年']]){
+          await rows.nth(i).getByRole('button',{name:action,exact:true}).click();
+          await review.getByRole('heading',{name:action,exact:true}).waitFor();
+          assert.equal(await review.locator('strong').textContent(),entries[i].name);
+          const note=review.locator('.nf-note');
+          assert.ok((await note.textContent()).endsWith('原位置：'+location),await note.textContent());
+          assert.equal(await note.locator('b').count(),0,'path is plain text');
+          assert.ok(await note.evaluate(el=>{const b=el.getBoundingClientRect(),r=document.createRange();r.selectNodeContents(el);
+            return [...r.getClientRects()].every(x=>x.left>=b.left-1&&x.right<=b.right+1)&&b.left>=0&&b.right<=innerWidth+1;}));
+          const cancel=review.getByRole('button',{name:'取消',exact:true});
+          await cancel.focus();await page.keyboard.press('Tab');
+          assert.ok(await review.getByRole('button',{name:'确认：'+action,exact:true}).evaluate(el=>el===document.activeElement));
+          await page.keyboard.press('Shift+Tab');await page.keyboard.press('Enter');
+          await review.waitFor({state:'detached'});assert.equal(await rows.count(),3);
+        }
+        assert.equal(writes,0);assert.deepEqual(errors,[]);
+      } finally {await ctx.close();}
+    }
+  } finally {await browser.close();}
+});
+
 test('browser: share directory chooser reveals the new folders in forward keyboard order',
   {skip:!enabled,timeout:35_000},async()=>{
   const browser=await createBrowser(),name=i=>'普通学习目录 '+String(i).padStart(2,'0');
