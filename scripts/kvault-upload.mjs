@@ -596,16 +596,23 @@ export function expandInputs(inputs = [], { cwd = process.cwd(), glob = defaultG
       } catch (error) {
         return { ok: false, error: `glob 展开失败（${input}）：${error?.message || error}` };
       }
-      if (matched.length === 0) {
-        missing.push(input);
-        continue;
-      }
+      let hasFileCandidate = false;
       for (const hit of matched) {
         const resolved = path.resolve(cwd, hit);
+        let stat;
+        try {
+          stat = fs.statSync(resolved);
+        } catch {
+          // 仍让读文件阶段报告 stat 不明（如无权限或匹配后消失）的错误。
+        }
+        // fs.globSync('**/*') 也返回目录；只有文件是上传候选。
+        if (stat?.isDirectory()) continue;
+        hasFileCandidate = true;
         if (seen.has(resolved)) continue;
         seen.add(resolved);
-        files.push({ kind: 'file', path: resolved, name: path.basename(resolved), size: safeSize(resolved) });
+        files.push({ kind: 'file', path: resolved, name: path.basename(resolved), size: stat?.size ?? 0 });
       }
+      if (!hasFileCandidate) missing.push(input);
       continue;
     }
 

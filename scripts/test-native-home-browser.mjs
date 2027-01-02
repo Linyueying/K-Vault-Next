@@ -3562,6 +3562,63 @@ test('browser: URL queue shows the live filename and confirmed parts before comp
   } finally {release.resolve();await browser.close();}
 });
 
+test('browser: receipt check becomes available after its own cooldown without resending the upload',
+  {skip:!enabled,timeout:35_000},async()=>{
+  const browser=await createBrowser();
+  try {
+    const {page,errors,requests}=await pageFixture(browser,{width:390});
+    await page.clock.install();
+    page.setDefaultTimeout(4000);
+    const sessions={a:'a'.repeat(32),b:'b'.repeat(32)},checks={a:0,b:0},starts=[],completes=[];
+    await page.route('**/api/manage/upload/options',r=>r.fulfill({json:{options:[{
+      id:'r2',label:'R2',maxBytes:1048576,directThreshold:65536,supportsChunkUpload:true}]}}));
+    await page.route('**/api/manage/upload/url',r=>{
+      const {url}=r.request().postDataJSON();
+      return r.fulfill({json:{ok:true,rangeChunked:true,storage:'r2',fileName:new URL(url).pathname.slice(1),
+        finalUrl:url,size:3,chunkSize:3,totalChunks:1,validator:'v1',acceptRanges:true}});
+    });
+    await page.route('**/api/manage/upload/init',r=>{
+      const body=r.request().postDataJSON(),key=body.fileName,id=sessions[key];
+      if(!body.resumeOnly){starts.push(id);return r.fulfill({json:{uploadId:id,parts:[{partNumber:1,etag:'e',size:3}]}});}
+      assert.equal(body.uploadId,id);assert.equal(body.recoverCompleted,true);
+      if(++checks[key]===1)return r.fulfill({status:429,headers:{'Retry-After':key==='a'?'20':'90'},json:{}});
+      return r.fulfill({json:{completed:true,uploadId:id,result:{src:'/file/'+key,fileName:key,size:3}}});
+    });
+    await page.route('**/api/manage/upload/complete',r=>{
+      completes.push(r.request().postDataJSON().uploadId);return r.fulfill({json:{unknown:true}});
+    });
+    await page.goto(origin+'/?view=transfers');
+    const view=page.locator('[data-native-transfer-view]');
+    await view.getByRole('tab',{name:'URL 转存',exact:true}).click();
+    await view.getByLabel('文件直链').fill('https://cdn.test/a\nhttps://cdn.test/b');
+    await view.getByRole('button',{name:'加入转存队列'}).click();
+    const card=key=>view.locator('.kv-transfer-card').filter({has:page.getByText(key,{exact:true})});
+    const inspect=key=>card(key).getByRole('button',{name:'向服务器核对原任务',exact:true});
+    for(const key of ['a','b'])await inspect(key).waitFor();
+    await page.clock.pauseAt(new Date(await page.evaluate(()=>Date.now()+2000)));
+    for(const key of ['a','b']){
+      await inspect(key).click();
+      await card(key).getByText(/还没有核实原任务的完成回执/).waitFor();
+    }
+    await page.clock.fastForward(19999);
+    assert.equal(await inspect('a').count(),0);assert.equal(await inspect('b').count(),0);
+    await page.clock.fastForward(1001);
+    await inspect('a').waitFor();assert.equal(await inspect('b').count(),0);
+    assert.deepEqual(checks,{a:1,b:1},'expiration does not perform a lookup');
+    await inspect('a').click();await card('a').getByText('上传完成',{exact:true}).first().waitFor();
+    await view.getByRole('button',{name:/清理已结束/}).click();
+    await view.getByRole('button',{name:'确认清理'}).click();await card('a').waitFor({state:'detached'});
+    await page.locator(layout+' a[data-section="home"]').click();
+    await page.clock.fastForward(75000);assert.deepEqual(checks,{a:2,b:1});
+    await page.locator(layout+' a[data-section="transfers"]').click();await inspect('b').waitFor();
+    assert.equal(await card('a').count(),0,'a cleared row does not reappear');
+    assert.deepEqual(starts.sort(),Object.values(sessions));
+    assert.deepEqual(completes.sort(),Object.values(sessions));
+    assert.equal(requests.filter(p=>p.endsWith('/url-chunk')).length,0);
+    assert.deepEqual(errors,[]);
+  } finally {await browser.close();}
+});
+
 test('browser: desktop transfer surfaces align with the workspace without stretching URL fields',
   {skip:!enabled,timeout:35_000},async()=>{
   const browser=await createBrowser();
