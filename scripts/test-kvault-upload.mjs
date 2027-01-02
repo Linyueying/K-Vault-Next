@@ -825,6 +825,46 @@ console.log('\n[12] main 端到端');
     eq('json 输出 directLink', parsed.directLink, 'https://kv.example.com/file/r2%3Aabc.png');
   }
 
+  // glob 递归匹配目录树时，只上传命中的文件；直接传目录仍然递归。
+  {
+    fs.mkdirSync(path.join(dir, '子目录', 'empty'), { recursive: true });
+    fs.writeFileSync(path.join(dir, '子目录', 'nested.txt'), 'nested');
+
+    const io = makeIo();
+    const f = makeFetch(jsonResponse(200, okPayload()));
+    const code = await main(['upload', 'a.txt', '**/*'], {
+      ...io, env, fetchImpl: f, expandOptions: { cwd: dir },
+    });
+    eq('递归 glob 不把目录当成失败文件', code, EXIT_OK);
+    eq('递归 glob 只上传三个文件且去重', f.calls.map(call => call.options.body.get('file').name).sort().join(','), 'a.txt,b.txt,nested.txt');
+    check('递归 glob 不报告读目录错误', !io.outText().includes('读取文件失败'));
+
+    const emptyIo = makeIo();
+    const emptyFetch = makeFetch(jsonResponse(200, okPayload()));
+    const emptyCode = await main(['upload', '子目录/empty*'], {
+      ...emptyIo, env, fetchImpl: emptyFetch, expandOptions: { cwd: dir },
+    });
+    eq('glob 只匹配空目录时报用法错误', emptyCode, EXIT_USAGE);
+    eq('glob 无文件时不发请求', emptyFetch.calls.length, 0);
+
+    const directIo = makeIo();
+    const directFetch = makeFetch(jsonResponse(200, okPayload()));
+    const directCode = await main(['upload', '子目录'], {
+      ...directIo, env, fetchImpl: directFetch, expandOptions: { cwd: dir },
+    });
+    eq('直接传目录仍递归成功', directCode, EXIT_OK);
+    eq('直接传目录仍只上传实际文件', directFetch.calls.map(call => call.options.body.get('file').name).join(','), 'nested.txt');
+
+    const goneIo = makeIo();
+    const goneFetch = makeFetch(jsonResponse(200, okPayload()));
+    const goneCode = await main(['upload', '*.txt'], {
+      ...goneIo, env, fetchImpl: goneFetch,
+      expandOptions: { cwd: dir, glob: () => ['a.txt', 'gone.txt'] },
+    });
+    eq('匹配后消失的文件仍报告上传失败', goneCode, EXIT_UPLOAD_FAILED);
+    check('其他文件仍上传且保留读文件错误', goneFetch.calls.length === 1 && goneIo.outText().includes('读取文件失败'));
+  }
+
   // 上传失败：退出码 1
   {
     const io = makeIo();
