@@ -358,7 +358,11 @@
         if (offerLive) setText(live, "重新流式下载（实验）");
         return;
       }
-      if (outcome.kind === "handed-off") {
+      if (outcome.kind === "duplicate") {
+        showStatus("已有下载任务，未重复启动", "请查看浏览器下载记录或稍后重试。");
+        feedback.hidden = true;
+        setText(startLabel, startText);
+      } else if (outcome.kind === "handed-off") {
         showStatus("已交给浏览器下载");
         showFeedback("notice", "文件已不在 Telegram", "已切换浏览器原生下载，请查看浏览器的下载记录。");
         setText(startLabel, "重新下载");

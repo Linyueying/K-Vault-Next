@@ -2101,6 +2101,38 @@ test('the manual automatic-download page names its available browser-save action
     ['由浏览器保存', '未自动启动，请点击由浏览器保存。']);
 });
 
+test('ordinary direct download after storage move suppresses only rapid repeated browser handoffs', async () => {
+  let now = 123456;
+  const heads = [], handoffs = [];
+  const KVault = schedulerPage(async (url, req) => {
+    assert.equal(req.method, 'HEAD');
+    heads.push(new URL(url));
+    return new Response(null, { headers: { 'X-KVault-Storage': 'r2', 'Content-Length': '9' } });
+  }, { globals: { Date: class extends Date { static now() { return now; } } },
+    onHandoff: (url, name) => handoffs.push([new URL(url), name]) });
+  const ui = mountDirectDownload(KVault, 9);
+  await ui('start').click();
+  assert.equal(handoffs.length, 1);
+  await ui('start').click();
+  assert.equal(heads.length, 2, 'the normal probe still verifies the second request');
+  assert.equal(handoffs.length, 1, 'a rapid repeat must not start a second native attachment');
+  assert.match(ui('status').textContent, /未重复启动/);
+  assert.equal(ui('start').disabled, false);
+  now += 1501;
+  await ui('start').click();
+  assert.equal(heads.length, 3);
+  assert.equal(handoffs.length, 2, 'a later explicit retry can download again');
+  assert.equal(handoffs[0][0].href, handoffs[1][0].href);
+  for (const [url, name] of handoffs) {
+    assert.equal(url.searchParams.get('password'), 'secret');
+    assert.equal(url.searchParams.get('b'), 'fixture');
+    assert.equal(url.searchParams.get('dl'), '1');
+    assert.equal(url.searchParams.get('downloadSource'), 'direct');
+    assert.equal(url.searchParams.has('preview'), false);
+    assert.equal(name, 'video.mp4');
+  }
+});
+
 test('direct page preserves authentication on native handoff after a storage move', async () => {
   const requests = [], handoffs = [];
   const KVault = schedulerPage(async (url, options) => {
