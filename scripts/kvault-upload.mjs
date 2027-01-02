@@ -63,6 +63,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
+import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
 /* ==========================================================================
@@ -1141,7 +1142,7 @@ const isDirectRun = (() => {
   const entry = process.argv[1];
   if (!entry) return false;
   try {
-    return path.resolve(entry) === path.resolve(new URL(import.meta.url).pathname);
+    return path.resolve(entry) === fileURLToPath(import.meta.url);
   } catch {
     return false;
   }
