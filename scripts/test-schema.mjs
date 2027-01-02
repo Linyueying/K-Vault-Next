@@ -19,8 +19,10 @@
 import { DatabaseSync } from 'node:sqlite';
 import { migrationFiles, wrapAsD1 } from './test-utils.mjs';
 import { isDeepStrictEqual } from 'node:util';
-import { readFileSync, readdirSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
+import { readFileSync, readdirSync, copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { basename, dirname, join } from 'node:path';
 
 import {
@@ -608,6 +610,90 @@ async function main() {
     });
     check('[15b] 每份 SQL 的语句及顺序与运行时一致', !stale.length,
       `请运行 npm run d1:migrations 并核对：${stale.map(file => basename(file)).join(', ')}`);
+  }
+
+  console.log('[16] 本地 SQL 生成器预检失败时不写任何迁移文件');
+  {
+    const fixture = mkdtempSync(join(tmpdir(), 'kvault-migration-generator-'));
+    try {
+      mkdirSync(join(fixture, 'scripts'));
+      mkdirSync(join(fixture, 'functions', 'utils'), { recursive: true });
+      const generator = join(fixture, 'scripts', 'gen-migrations.py');
+      copyFileSync(join(ROOT, 'scripts', 'gen-migrations.py'), generator);
+      const schema = join(fixture, 'functions', 'utils', 'schema.js');
+      const target = join(fixture, 'migrations');
+      const fixtureSource = (first, second, secondId = '0002_fixture') => [
+        'const M0001_FIXTURE = [', first, '];',
+        'const M0002_FIXTURE = [', second, '];',
+        'export const MIGRATIONS = [',
+        "  { id: '0001_fixture', statements: M0001_FIXTURE },",
+        `  { id: '${secondId}', statements: M0002_FIXTURE },`,
+        '];', '',
+      ].join('\n');
+      const runGenerator = () => spawnSync('python3', [generator], { cwd: fixture, encoding: 'utf8' });
+      const snapshot = () => Object.fromEntries(readdirSync(target).sort()
+        .map(name => [name, readFileSync(join(target, name), 'utf8')]));
+      writeFileSync(schema, fixtureSource('  `CREATE TABLE old_first(id INTEGER)`,',
+        '  `CREATE TABLE old_second(id INTEGER)`,'));
+      const valid = runGenerator();
+      check('[16a] 正常生成两份 SQL', valid.status === 0 &&
+        readdirSync(target).sort().join(',') === '0001_fixture.sql,0002_fixture.sql');
+      const before = snapshot();
+      check('[16b] 正常生成保留实际 SQL', before['0001_fixture.sql'].includes('CREATE TABLE old_first(id INTEGER);') &&
+        before['0002_fixture.sql'].includes('CREATE TABLE old_second(id INTEGER);'));
+
+      // JS 运行时接受普通字符串，但生成器约定 SQL 模板字符串。不能跳过并报告成功。
+      writeFileSync(schema, fixtureSource('  `CREATE TABLE changed_first(id INTEGER)`,',
+        "  'CREATE TABLE changed_second(id INTEGER)',"));
+      const fixtureRuntime = await import(pathToFileURL(schema).href);
+      check('[16c] 不支持的生成格式仍是有效运行时迁移',
+        fixtureRuntime.MIGRATIONS.length === 2 && fixtureRuntime.MIGRATIONS[1].statements[0] === 'CREATE TABLE changed_second(id INTEGER)');
+      const invalid = runGenerator();
+      check('[16d] 生成器明确报未解析的迁移和常量', invalid.status === 1 &&
+        invalid.stderr.includes('0002_fixture') && invalid.stderr.includes('M0002_FIXTURE'),
+        `退出码 ${invalid.status}；${(invalid.stderr || invalid.stdout).trim()}`);
+      check('[16e] 生成失败前未改任何文件', isDeepStrictEqual(snapshot(), before));
+
+      writeFileSync(schema, fixtureSource('  `CREATE TABLE changed_first(id INTEGER)`,',
+        '  `CREATE TABLE changed_second(id INTEGER)`,', '0001_fixture'));
+      const duplicate = runGenerator();
+      check('[16f] 重复迁移 ID 不允许覆盖同一输出文件', duplicate.status === 1 &&
+        duplicate.stderr.includes('0001_fixture') && isDeepStrictEqual(snapshot(), before));
+
+      writeFileSync(schema, fixtureSource('  `CREATE TABLE changed_first(id INTEGER)`,',
+        '  `CREATE TABLE changed_second(id INTEGER)`,').replace("id: '0002_fixture'", 'id: "0002_fixture"'));
+      const unmapped = runGenerator();
+      check('[16g] 未解析的 ID 映射不允许静默遗漏', unmapped.status === 1 &&
+        unmapped.stderr.includes('0002_fixture') && isDeepStrictEqual(snapshot(), before));
+
+      // 同一 statements 数组里混用模板字符串和普通字符串时，不能只留下模板那条。
+      writeFileSync(schema, fixtureSource('  `CREATE TABLE changed_first(id INTEGER)`,',
+        "  `CREATE TABLE kept_second(id INTEGER)`,\n  'CREATE TABLE dropped_second(id INTEGER)',"));
+      const mixed = runGenerator();
+      check('[16h] statements 数组混用普通字符串明确报错且不改文件', mixed.status === 1 &&
+        mixed.stderr.includes('0002_fixture') && mixed.stderr.includes('M0002_FIXTURE') &&
+        isDeepStrictEqual(snapshot(), before),
+        `退出码 ${mixed.status}；${(mixed.stderr || mixed.stdout).trim()}`);
+
+      writeFileSync(schema, fixtureSource('  `CREATE TABLE changed_first(id INTEGER)`,',
+        '  `CREATE TABLE changed_second(id INTEGER)`,').replace("id: '0002_fixture'", 'id: `0002_fixture`'));
+      const templateId = runGenerator();
+      check('[16i] 模板字符串迁移 ID 不允许静默遗漏', templateId.status === 1 &&
+        templateId.stderr.includes('0002_fixture') && isDeepStrictEqual(snapshot(), before),
+        `退出码 ${templateId.status}；${(templateId.stderr || templateId.stdout).trim()}`);
+
+      writeFileSync(schema, fixtureSource('  `CREATE TABLE order_first(id INTEGER)`,',
+        '  `CREATE TABLE order_second(id INTEGER)`,')
+        .replace("{ id: '0002_fixture', statements: M0002_FIXTURE },",
+          '{ statements: M0002_FIXTURE, id: \'0002_fixture\' },'));
+      const reordered = runGenerator();
+      check('[16j] statements 写在 id 前仍完整生成两条迁移', reordered.status === 0 &&
+        readFileSync(join(target, '0001_fixture.sql'), 'utf8').includes('CREATE TABLE order_first(id INTEGER);') &&
+        readFileSync(join(target, '0002_fixture.sql'), 'utf8').includes('CREATE TABLE order_second(id INTEGER);'),
+        `退出码 ${reordered.status}；${(reordered.stderr || reordered.stdout).trim()}`);
+    } finally {
+      rmSync(fixture, { recursive: true, force: true });
+    }
   }
 
   console.log(`\n===== 结果: ${pass} 通过 / ${fail} 失败 =====`);
