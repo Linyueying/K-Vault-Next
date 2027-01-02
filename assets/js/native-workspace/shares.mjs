@@ -23,6 +23,7 @@ const strokes={
 const filters={all:'全部',active:'生效中',expired:'已过期',password:'密码保护'};
 const providers={r2:'R2',telegram:'Telegram',s3:'S3',webdav:'WebDAV',github:'GitHub',discord:'Discord',huggingface:'Hugging Face'};
 const iconLabel={'编辑':'edit','复制链接':'copy','查看分享二维码':'qr','查看分享':'open','撤销分享':'revoke'};
+const secondaryGlyphs=new Set(['open','qr','revoke']);
 const shortAction={copy:'复制',edit:'编辑',qr:'二维码',open:'查看',revoke:'撤销'};
 const nonnegative=n=>Number.isSafeInteger(n)&&n>=0;
 const expiry=n=>{if(n===0)return '永久有效';if(!nonnegative(n))return '';const d=new Date(n);return Number.isFinite(d.getTime())?'有效至 '+d.toLocaleDateString('zh-CN'):'';};
@@ -45,9 +46,29 @@ export const SharesView={name:'SharesView',props:{workspace:{type:Object,require
   const search=ref(''),filter=ref('all'),searchInput=ref(null),searchFocused=ref(false),folderToggle=ref(null),folderList=ref(null);
   const retainTools=ref(false);
   const compact=globalThis.matchMedia('(max-width:680px)'),narrow=ref(compact.matches),expanded=shallowRef(null);
-  const resize=()=>{narrow.value=compact.matches;expanded.value=null;};
+  let resizeRevision=0;
+  const resize=()=>{
+    const revision=++resizeRevision,control=document.activeElement,next=compact.matches;
+    const row=control?.matches('.nshare .ns-row-actions .ns-iconbtn')?control.closest('.ns-row'):null;
+    const name=row&&control.getAttribute('aria-label'),epoch=ws.auth.epoch,shareTab=tab(),path=folder();
+    narrow.value=next;expanded.value=null;
+    if(!row||!name||!active())return;
+    // An action that moved into More has no visible equivalent until disclosed.
+    // When the More trigger itself disappears, the first revealed action is its replacement.
+    const targetName=next&&secondaryGlyphs.has(iconLabel[name])?'更多操作':
+      !next&&name==='更多操作'?'查看分享':name;
+    void nextTick(()=>{
+      if(revision!==resizeRevision||!active()||narrow.value!==next||ws.auth.epoch!==epoch||tab()!==shareTab||folder()!==path||
+        !row.isConnected||row.closest('[hidden],[inert]')||
+        (document.activeElement!==control&&document.activeElement!==document.body))return;
+      const target=Array.from(row.querySelectorAll('.ns-row-actions .ns-iconbtn')).find(el=>
+        el.getAttribute('aria-label')===targetName&&!el.matches(':disabled')&&
+        !el.closest('[hidden],[inert]')&&el.getClientRects().length);
+      if(target instanceof HTMLElement&&target!==document.activeElement)target.focus({preventScroll:true});
+    });
+  };
   compact.addEventListener('change',resize);
-  onBeforeUnmount(()=>compact.removeEventListener('change',resize));
+  onBeforeUnmount(()=>{resizeRevision++;compact.removeEventListener('change',resize);});
   watch(()=>[active(),tab(),folder(),search.value,filter.value,ws.auth.epoch],()=>{expanded.value=null;},{flush:'sync'});
   const tabTrack=ref(null);
   watchTabs(watch,tabTrack,()=>active()?tab():null);
@@ -96,15 +117,15 @@ export const SharesView={name:'SharesView',props:{workspace:{type:Object,require
     for(const node of controls.filter(Boolean)){
       const action=node.children,glyph=iconLabel[action];
       if(!glyph){rendered.push(node);continue;}
-      const group=compactActions&&['open','qr','revoke'].includes(glyph)?secondary:rendered;
-      group.push(h(node.type,{...node.props,class:['ns-iconbtn',glyph==='revoke'&&'is-danger',glyph==='copy'&&'ns-copy'],
+      const group=compactActions&&secondaryGlyphs.has(glyph)?secondary:rendered;
+      group.push(h(node.type,{...node.props,key:glyph,class:['ns-iconbtn',glyph==='revoke'&&'is-danger',glyph==='copy'&&'ns-copy'],
         'aria-label':action,title:action},[ico(glyph),compactActions&&shortAction[glyph]]));
     }
     if(compactActions){
-      rendered.push(h('button',{type:'button',class:'ns-iconbtn ns-more','aria-label':'更多操作','aria-expanded':open,
+      rendered.push(h('button',{key:'more',type:'button',class:'ns-iconbtn ns-more','aria-label':'更多操作','aria-expanded':open,
         onClick:()=>{expanded.value=open?null:r;}},[ico('more'),'更多']));
       // Reuse the picker’s reversible disclosure; a closing row goes inert immediately.
-      rendered.push(h('div',{class:'collapse ns-picker-fold',inert:!open||undefined},[
+      rendered.push(h('div',{key:'secondary',class:'collapse ns-picker-fold',inert:!open||undefined},[
         h(Transition,{name:'ns-picker'},()=>open?h('div',{class:'collapse__inner ns-secondary'},secondary):null)
       ]));
     }

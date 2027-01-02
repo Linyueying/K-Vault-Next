@@ -414,6 +414,70 @@ test('browser: recycle confirmation identifies same-name entries by their origin
   } finally {await browser.close();}
 });
 
+test('browser: resizing share rows keeps keyboard focus on the intended action and record',
+  {skip:!enabled,timeout:45_000},async t=>{
+  const browser=await createBrowser();
+  try {
+    for(const bundle of [false,true])await t.test(bundle?'collections':'files',async()=>{
+      const {page,ctx,errors}=await pageFixture(browser,{width:1200,hasTouch:true});
+      try {
+        page.setDefaultTimeout(5000);
+        const path=bundle?'**/api/manage/share-bundles*':'**/api/manage/shares*';
+        const rows=['first','second'].map(name=>bundle?{slug:name,title:name,fileCount:3,active:true}:
+          {kvKey:name+'.txt',fileName:name,shareSlug:name,active:true});
+        const requests=[],writes=[];
+        page.on('request',r=>{if(r.method()!=='GET')writes.push(r.method());});
+        await page.route(path,r=>{
+          requests.push(r.request().method());return r.fulfill({json:{success:true,[bundle?'bundles':'shares']:rows}});
+        });
+        await page.goto(origin+'/?view=shares&tab='+(bundle?'bundles':'files'));
+        const app=page.locator('.nshare'),row=app.locator('.ns-row').nth(1),layout=row.locator('.ns-row-actions');
+        const action=name=>layout.locator('[aria-label="'+name+'"]');
+        const resize=async compact=>{
+          await page.setViewportSize({width:compact?390:1200,height:800});
+          await row.locator(compact?'.ns-compact':'.ns-row-actions:not(.ns-compact)').waitFor();
+          await page.evaluate(()=>window.Vue.nextTick());
+        };
+        const focused=()=>page.evaluate(()=>({name:document.activeElement.closest('.ns-row')?.querySelector('.ns-name')?.textContent,
+          action:document.activeElement.getAttribute('aria-label')}));
+        const primary=['复制链接','编辑'],secondary=['查看分享','查看分享二维码','撤销分享'];
+        for(const name of [...primary,...secondary]){
+          await action(name).focus();await resize(true);
+          assert.deepEqual(await focused(),{name:'second',action:primary.includes(name)?name:'更多操作'});
+          // Open disclosure with the keyboard, and exercise widening while focus is on a secondary action.
+          if(secondary.includes(name)){
+            await page.keyboard.press('Enter');await action(name).waitFor();await action(name).focus();
+          }
+          await resize(false);
+          assert.deepEqual(await focused(),{name:'second',action:name});
+        }
+        await resize(true);
+        const more=action('更多操作');await more.focus();await resize(false);
+        assert.deepEqual(await focused(),{name:'second',action:'查看分享'});
+        // Closing a different row's disclosure must not move this row's focus.
+        await resize(true);
+        await app.locator('.ns-row').first().getByRole('button',{name:'更多操作'}).press('Enter');
+        await action('复制链接').focus();await resize(false);
+        assert.deepEqual(await focused(),{name:'second',action:'复制链接'});
+        // Filtering away the previously expanded row must not steal search focus.
+        await resize(true);await more.press('Enter');
+        const search=app.locator('.ns-search input');await search.fill('first');
+        await row.waitFor({state:'detached'});assert.equal(await app.locator('.ns-row').count(),1);
+        await page.setViewportSize({width:1200,height:800});
+        await app.locator('.ns-row-actions:not(.ns-compact)').waitFor();
+        assert.ok(await search.evaluate(el=>el===document.activeElement));
+        // A share editor can be open without its originating row in the live UI.
+        await app.getByRole('button',{name:'编辑',exact:true}).click();
+        const title=app.getByLabel('分享标题',{exact:true});await title.focus();
+        await page.setViewportSize({width:390,height:800});
+        await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+        assert.ok(await title.evaluate(el=>el===document.activeElement));
+        assert.deepEqual(requests,['GET']);assert.deepEqual(writes,[]);assert.deepEqual(errors,[]);
+      } finally {await ctx.close();}
+    });
+  } finally {await browser.close();}
+});
+
 test('browser: share directory chooser reveals the new folders in forward keyboard order',
   {skip:!enabled,timeout:35_000},async()=>{
   const browser=await createBrowser(),name=i=>'普通学习目录 '+String(i).padStart(2,'0');
