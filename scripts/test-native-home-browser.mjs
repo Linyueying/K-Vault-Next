@@ -2730,6 +2730,66 @@ test('browser: Files commands float above list and grid, restore focus and retir
   } finally {await browser.close();}
 });
 
+test('browser: global-search move chooser reports directory loading and errors before explicit retry',
+  {skip:!enabled,timeout:40_000},async t=>{
+  const browser=await createBrowser(),file={name:'item-1',metadata:{
+    fileName:'学习资料.pdf',folderPath:'学科',TimeStamp:1700000000000,fileSize:4,storageType:'r2'}};
+  try{
+    for(const width of [390,1440])await t.test(String(width),async()=>{
+      const {page,ctx,errors}=await pageFixture(browser,{width,hasTouch:width===390});
+      const pending=Promise.withResolvers(),started=Promise.withResolvers();
+      try{
+        page.setDefaultTimeout(5000);let folderReads=0,listReads=0;const writes=[];
+        page.on('request',r=>{if(!['GET','HEAD'].includes(r.method()))writes.push(new URL(r.url()).pathname);});
+        await page.route('**/api/manage/list?*',r=>{
+          const query=new URL(r.request().url()).searchParams;
+          assert.equal(query.get('scope'),'all');assert.equal(query.get('q'),'资料');
+          listReads++;return r.fulfill({json:{keys:[file],after:null}});
+        });
+        await page.route('**/api/manage/folders*',async r=>{
+          folderReads++;
+          if(folderReads===1){started.resolve();await pending.promise;return r.fulfill({status:503,json:{success:false}});}
+          return r.fulfill({json:{folders:[{path:'学科',fileCount:1},{path:'归档',fileCount:0}]}});
+        });
+        await page.goto(origin+'/?view=files&scope=all&q='+encodeURIComponent('资料'));
+        const opener=page.locator('.nf-entry[data-file-origin=index] .nf-more');
+        await opener.waitFor();assert.equal(folderReads,0);
+        const url=page.url();
+        await opener.click();
+        const menu=page.locator('dialog.file-action-dialog[open]');
+        await menu.getByRole('button',{name:'移动到…',exact:true}).click();
+        const dialog=page.getByRole('dialog',{name:'移动文件',exact:true});
+        await dialog.waitFor();await started.promise;
+        const waiting=dialog.getByRole('button',{name:'正在读取…',exact:true});
+        const retry=dialog.getByRole('button',{name:'重新读取目录',exact:true});
+        const loading=await dialog.getByText('正在读取目录…',{exact:true}).count();
+        const loadingDisabled=await waiting.and(page.locator(':disabled')).count(),retryWhilePending=await retry.count();
+        assert.equal(folderReads,1);
+        const failed=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/manage/folders'&&r.status()===503);
+        pending.resolve();await failed;
+        await retry.and(page.locator(':enabled')).waitFor();
+        const error=await dialog.getByRole('alert').filter({hasText:'目录树未能读取，请重试。'}).count();
+        assert.deepEqual({loading,loadingDisabled,retryWhilePending,error},{loading:1,loadingDisabled:1,retryWhilePending:0,error:1},
+          'the move chooser must distinguish in-flight directory reads from explicit retry after a failure');
+        assert.equal(folderReads,1);
+        await retry.click();
+        const confirm=dialog.getByRole('button',{name:'移动到此处',exact:true});
+        await confirm.waitFor();assert.ok(await confirm.isDisabled());
+        await dialog.getByRole('button',{name:'返回上级',exact:true}).click();
+        await dialog.getByRole('group',{name:'选择目标目录'}).getByRole('button',{name:'归档',exact:true}).click();
+        await dialog.locator('[aria-current=location]').getByText('归档',{exact:true}).waitFor();
+        assert.ok(await confirm.isEnabled());
+        await dialog.getByRole('button',{name:'取消',exact:true}).click();
+        await dialog.waitFor({state:'detached'});
+        await page.getByText('学习资料.pdf',{exact:true}).waitFor();
+        assert.equal(await page.locator('.nf-entry[data-ql-key=item-1]').count(),1);
+        assert.equal(page.url(),url);assert.equal(folderReads,2);assert.equal(listReads,1);
+        assert.deepEqual(writes,[]);assert.deepEqual(errors,[]);
+      }finally{pending.resolve();await ctx.close();}
+    });
+  }finally{await browser.close();}
+});
+
 test('browser: move destination directory pagination keeps keyboard focus in the new folders',
   {skip:!enabled,timeout:45_000},async t=>{
   const browser=await createBrowser(),name=i=>'学习目录 '+String(i).padStart(2,'0');
