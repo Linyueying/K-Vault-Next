@@ -1096,6 +1096,181 @@ test('ordinary single-file share keeps the browser download and an in-page optio
   });
 });
 
+
+test('ordinary in-page share download shows offline waits and resumes the selected file', {
+  skip: !enabled && 'Set KVAULT_PREVIEW_BROWSER=1 or KVAULT_PLAYWRIGHT_MODULE to run Chromium',
+}, async t => {
+  const { chromium } = await import(process.env.KVAULT_PLAYWRIGHT_MODULE || 'playwright-core');
+  const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH,
+    args: ['--no-sandbox', '--disable-dev-shm-usage'] });
+  t.after(() => browser.close());
+  const bytes = Buffer.alloc(8 * 1024 * 1024, 0x31);
+  const { server, origin, requests } = await serveFixtures(bytes);
+  t.after(() => { server.closeAllConnections(); return new Promise(resolve => server.close(resolve)); });
+  const page = await browser.newPage({ viewport: { width: 390, height: 800 }, hasTouch: true });
+  t.after(() => page.close());
+  page.setDefaultTimeout(7000);
+  await page.addInitScript(() => {
+    window.fixtureOnline = true;
+    Object.defineProperty(navigator, 'onLine', { configurable: true, get: () => window.fixtureOnline });
+  });
+  await page.route('**/*', route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
+  await page.goto(origin + '/share.html?s=ordinary-menu');
+  await page.getByRole('button', { name: '下载文件', exact: true }).waitFor();
+  const connection = online => page.evaluate(value => {
+    window.fixtureOnline = value;
+    window.dispatchEvent(new Event(value ? 'online' : 'offline'));
+  }, online);
+  const start = async () => {
+    await page.getByRole('button', { name: '更多选项' }).tap();
+    await page.getByRole('menuitem', { name: '在网页中下载' }).tap();
+  };
+  const card = page.locator('.share-transfer-wrap'), detail = card.locator('.kv-transfer-card__detail');
+  await connection(false);
+  await start();
+  await detail.waitFor();
+  assert.match(await detail.innerText(), /等待网络恢复.*0%/);
+  assert.deepEqual(requests, []);
+  await card.getByRole('button', { name: '暂停', exact: true }).tap();
+  assert.match(await detail.innerText(), /已暂停/);
+  await card.getByRole('button', { name: '继续', exact: true }).tap();
+  assert.match(await detail.innerText(), /等待网络恢复/);
+  await card.getByRole('button', { name: '取消', exact: true }).tap();
+  await card.waitFor({ state: 'detached' });
+  assert.deepEqual(requests, []);
+  await start();
+  await detail.waitFor();
+  assert.match(await detail.innerText(), /等待网络恢复/);
+
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  await page.route('**/file/ordinary.bin*', async route => {
+    if (route.request().method() === 'HEAD') await held;
+    await route.continue();
+  });
+  try {
+    await connection(true);
+    await page.getByText(/正在准备下载.*0%/).waitFor();
+    const download = page.waitForEvent('download');
+    release();
+    const file = await download;
+    assert.equal(file.suggestedFilename(), 'ordinary.bin');
+    assert.ok((await readFile(await file.path())).equals(bytes));
+    await card.waitFor({ state: 'detached' });
+    assert.deepEqual(requests.map(req => req.method), ['HEAD', 'GET']);
+  } finally { release(); }
+});
+
+
+test('share download controls respect the existing saving and cancellation contract', {
+  skip: !enabled && 'Set KVAULT_PREVIEW_BROWSER=1 or KVAULT_PLAYWRIGHT_MODULE to run Chromium',
+}, async t => {
+  const { chromium } = await import(process.env.KVAULT_PLAYWRIGHT_MODULE || 'playwright-core');
+  const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH,
+    args: ['--no-sandbox', '--disable-dev-shm-usage'] });
+  t.after(() => browser.close());
+  const bytes = Buffer.alloc(8 * 1024 * 1024, 0x31);
+  bytes[bytes.length - 1] = 0x42;
+  const { server, origin, requests } = await serveFixtures(bytes);
+  t.after(() => { server.closeAllConnections(); return new Promise(resolve => server.close(resolve)); });
+
+  for (const mode of ['native-close-success', 'native-close-failure', 'cancellable-saving-progress']) await t.test(mode, async t => {
+    const page = await browser.newPage({ viewport: { width: 390, height: 800 }, hasTouch: true });
+    t.after(() => page.close());
+    page.setDefaultTimeout(7000);
+    await page.route('**/*', route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
+    // Exercise the real picker path using a stale large listing and an 8 MiB
+    // confirmed HEAD/GET to keep this fixture bounded. No actual user file is written.
+    await page.route('**/api/share-info?*', route => route.fulfill({ json: {
+      fileName: 'ordinary.bin', fileUrl: '/file/ordinary.bin', fileSize: 300 * 1024 * 1024,
+      telegramChunked: false,
+    } }));
+    await page.addInitScript(size => {
+      const bytes = new Uint8Array(size);
+      const stats = window.fixtureWriter = { picked: 0, written: 0, truncated: null, closed: 0, aborted: 0 };
+      window.fixtureBytesMatch = () => bytes.every((value, i) => value === (i === bytes.length - 1 ? 0x42 : 0x31));
+      Object.defineProperty(window, 'showSaveFilePicker', { configurable: true, value: async () => {
+        stats.picked++;
+        return { async createWritable() { return {
+          async write({ position, data }) {
+            const part = data instanceof Blob ? new Uint8Array(await data.arrayBuffer()) : data;
+            bytes.set(part, position); stats.written += part.byteLength;
+          },
+          async truncate(size) { stats.truncated = size; },
+          close() {
+            stats.closed++;
+            return new Promise((resolve, reject) => { window.fixtureClose = fail => fail ? reject(Error('synthetic close failure')) : resolve(); });
+          },
+          async abort() { stats.aborted++; },
+        }; } };
+      } });
+    }, bytes.length);
+    const downloads = [];
+    page.on('download', file => downloads.push(file));
+    await page.goto(origin + '/share.html?s=ordinary-menu');
+    await page.getByRole('button', { name: '下载文件', exact: true }).waitFor();
+
+    if (mode === 'cancellable-saving-progress') {
+      // UI-only contract fixture for the engine's existing OPFS saving
+      // progress. The native-close modes above/below use the real downloader.
+      await page.evaluate(size => {
+        window.fixtureControls = { paused: 0, cancelled: 0 };
+        window.KVault.scheduleDownload = input => {
+          input.onPrepare(size);
+          return new Promise(resolve => {
+            input.onJob({
+              pause() { window.fixtureControls.paused++; },
+              resume() { window.fixtureControls.paused++; },
+              cancel() { window.fixtureControls.cancelled++; input.onSettled(); resolve({ kind: 'cancelled' }); },
+            });
+            input.onProgress({ status: 'saving', loaded: size, total: size, percent: 99, canCancel: true });
+          });
+        };
+      }, bytes.length);
+    }
+
+    const before = requests.length;
+    await page.getByRole('button', { name: '更多选项' }).tap();
+    await page.getByRole('menuitem', { name: '在网页中下载' }).tap();
+    if (mode !== 'cancellable-saving-progress') await page.waitForFunction(() => typeof window.fixtureClose === 'function');
+    const card = page.locator('.share-transfer-wrap'), detail = card.locator('.kv-transfer-card__detail');
+    const pause = card.getByRole('button', { name: '暂停', exact: true });
+    const cancel = card.getByRole('button', { name: '取消', exact: true });
+    await detail.waitFor();
+    assert.match(await detail.innerText(), /正在保存/);
+    assert.equal(await card.getByRole('progressbar').getAttribute('aria-valuenow'), '99');
+    assert.equal(await pause.isDisabled(), true, 'saving cannot be paused');
+    const cancellable = mode === 'cancellable-saving-progress';
+    assert.equal(await cancel.isEnabled(), cancellable);
+    // Programmatically dispatched old control events must also respect the guard.
+    await pause.dispatchEvent('click');
+    assert.equal(await pause.count(), 1);
+    assert.match(await detail.innerText(), /正在保存/);
+    if (cancellable) {
+      await cancel.tap();
+      await card.waitFor({ state: 'detached' });
+      assert.deepEqual(await page.evaluate(() => window.fixtureControls), { paused: 0, cancelled: 1 });
+      assert.deepEqual(requests.slice(before), []);
+    } else {
+      await cancel.dispatchEvent('click');
+      assert.equal(await page.evaluate(() => window.fixtureWriter.aborted), 0);
+      assert.deepEqual(await page.evaluate(() => window.fixtureWriter),
+        { picked: 1, written: bytes.length, truncated: bytes.length, closed: 1, aborted: 0 });
+      assert.equal(await page.evaluate(() => window.fixtureBytesMatch()), true);
+      assert.deepEqual(requests.slice(before).map(req => req.method), ['HEAD', 'GET']);
+      assert.equal(await card.count(), 1, 'keep the task active until the writer reports closure');
+      assert.equal(await page.getByText('下载完成', { exact: true }).count(), 0, 'no completion notice before close');
+      const failed = mode === 'native-close-failure';
+      await page.evaluate(fail => window.fixtureClose(fail), failed);
+      await card.waitFor({ state: 'detached' });
+      assert.equal(await page.evaluate(() => window.fixtureWriter.aborted), failed ? 1 : 0);
+      await page.getByText(failed ? 'synthetic close failure' : '下载完成', { exact: true }).waitFor();
+      assert.deepEqual(requests.slice(before).map(req => req.method), ['HEAD', 'GET']);
+      assert.equal(downloads.length, 0, 'native writing does not start a second browser attachment');
+    }
+  });
+});
+
 test('public file glyphs are distinct in share lists, previews and failed Show media', {
   skip: !enabled && 'Set KVAULT_PREVIEW_BROWSER=1 or KVAULT_PLAYWRIGHT_MODULE to run Chromium',
 }, async t => {

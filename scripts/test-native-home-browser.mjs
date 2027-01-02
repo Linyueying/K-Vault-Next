@@ -2730,6 +2730,66 @@ test('browser: Files commands float above list and grid, restore focus and retir
   } finally {await browser.close();}
 });
 
+test('browser: global-search move chooser reports directory loading and errors before explicit retry',
+  {skip:!enabled,timeout:40_000},async t=>{
+  const browser=await createBrowser(),file={name:'item-1',metadata:{
+    fileName:'学习资料.pdf',folderPath:'学科',TimeStamp:1700000000000,fileSize:4,storageType:'r2'}};
+  try{
+    for(const width of [390,1440])await t.test(String(width),async()=>{
+      const {page,ctx,errors}=await pageFixture(browser,{width,hasTouch:width===390});
+      const pending=Promise.withResolvers(),started=Promise.withResolvers();
+      try{
+        page.setDefaultTimeout(5000);let folderReads=0,listReads=0;const writes=[];
+        page.on('request',r=>{if(!['GET','HEAD'].includes(r.method()))writes.push(new URL(r.url()).pathname);});
+        await page.route('**/api/manage/list?*',r=>{
+          const query=new URL(r.request().url()).searchParams;
+          assert.equal(query.get('scope'),'all');assert.equal(query.get('q'),'资料');
+          listReads++;return r.fulfill({json:{keys:[file],after:null}});
+        });
+        await page.route('**/api/manage/folders*',async r=>{
+          folderReads++;
+          if(folderReads===1){started.resolve();await pending.promise;return r.fulfill({status:503,json:{success:false}});}
+          return r.fulfill({json:{folders:[{path:'学科',fileCount:1},{path:'归档',fileCount:0}]}});
+        });
+        await page.goto(origin+'/?view=files&scope=all&q='+encodeURIComponent('资料'));
+        const opener=page.locator('.nf-entry[data-file-origin=index] .nf-more');
+        await opener.waitFor();assert.equal(folderReads,0);
+        const url=page.url();
+        await opener.click();
+        const menu=page.locator('dialog.file-action-dialog[open]');
+        await menu.getByRole('button',{name:'移动到…',exact:true}).click();
+        const dialog=page.getByRole('dialog',{name:'移动文件',exact:true});
+        await dialog.waitFor();await started.promise;
+        const waiting=dialog.getByRole('button',{name:'正在读取…',exact:true});
+        const retry=dialog.getByRole('button',{name:'重新读取目录',exact:true});
+        const loading=await dialog.getByText('正在读取目录…',{exact:true}).count();
+        const loadingDisabled=await waiting.and(page.locator(':disabled')).count(),retryWhilePending=await retry.count();
+        assert.equal(folderReads,1);
+        const failed=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/manage/folders'&&r.status()===503);
+        pending.resolve();await failed;
+        await retry.and(page.locator(':enabled')).waitFor();
+        const error=await dialog.getByRole('alert').filter({hasText:'目录树未能读取，请重试。'}).count();
+        assert.deepEqual({loading,loadingDisabled,retryWhilePending,error},{loading:1,loadingDisabled:1,retryWhilePending:0,error:1},
+          'the move chooser must distinguish in-flight directory reads from explicit retry after a failure');
+        assert.equal(folderReads,1);
+        await retry.click();
+        const confirm=dialog.getByRole('button',{name:'移动到此处',exact:true});
+        await confirm.waitFor();assert.ok(await confirm.isDisabled());
+        await dialog.getByRole('button',{name:'返回上级',exact:true}).click();
+        await dialog.getByRole('group',{name:'选择目标目录'}).getByRole('button',{name:'归档',exact:true}).click();
+        await dialog.locator('[aria-current=location]').getByText('归档',{exact:true}).waitFor();
+        assert.ok(await confirm.isEnabled());
+        await dialog.getByRole('button',{name:'取消',exact:true}).click();
+        await dialog.waitFor({state:'detached'});
+        await page.getByText('学习资料.pdf',{exact:true}).waitFor();
+        assert.equal(await page.locator('.nf-entry[data-ql-key=item-1]').count(),1);
+        assert.equal(page.url(),url);assert.equal(folderReads,2);assert.equal(listReads,1);
+        assert.deepEqual(writes,[]);assert.deepEqual(errors,[]);
+      }finally{pending.resolve();await ctx.close();}
+    });
+  }finally{await browser.close();}
+});
+
 test('browser: move destination directory pagination keeps keyboard focus in the new folders',
   {skip:!enabled,timeout:45_000},async t=>{
   const browser=await createBrowser(),name=i=>'学习目录 '+String(i).padStart(2,'0');
@@ -3623,6 +3683,103 @@ test('browser: download queue shows live speed and ETA only while receiving byte
     assert.doesNotMatch(await card.innerText(),/剩余约|%/);
     assert.deepEqual(errors,[]);
   } finally {await browser.close();}
+});
+
+test('browser: Telegram file rate waits for a new progress sample after channel cooldown',
+  {skip:!enabled,timeout:35_000},async()=>{
+  const browser=await createBrowser();
+  const {page,ctx,errors}=await pageFixture(browser,{width:390,theme:'light'});
+  try {
+    page.setDefaultTimeout(5000);
+    await page.clock.install();
+    const partSize=1024**2,size=2*partSize,id='a'.repeat(32);
+    const parts=[],permits=[],completes=[];
+    await page.route('**/api/manage/upload/options',r=>r.fulfill({json:{options:[{
+      id:'telegram',label:'Telegram',maxBytes:4*size,directThreshold:partSize,supportsChunkUpload:true},{
+        id:'r2',label:'R2',maxBytes:size,directThreshold:size,supportsChunkUpload:true}]}}));
+    await page.route('**/api/manage/upload/init',r=>r.fulfill({json:{
+      uploadId:id,storageMode:'telegram',chunkSize:partSize,totalChunks:2,resumed:false}}));
+    await page.route('**/api/manage/upload/prepare',r=>{
+      const {chunkIndex}=r.request().postDataJSON();
+      const wait=chunkIndex===1&&!permits.includes(1);
+      permits.push(chunkIndex);
+      return r.fulfill({json:wait?{state:'wait',reason:'cooldown',retryAfterMs:6000}:
+        {state:'send',ticket:'fixture-'+chunkIndex,validForMs:15000}});
+    });
+    await page.route('**/api/manage/upload/chunk?*',r=>{
+      const index=Number(new URL(r.request().url()).searchParams.get('chunkIndex'));
+      parts.push(index);
+      return r.fulfill({json:{success:true,partNumber:index+1,etag:'part-'+index,chunkIndex:index,size:partSize,
+        sha256:r.request().headers()['x-chunk-sha256']}});
+    });
+    const direct=[];
+    await page.route('**/api/manage/upload/direct',r=>{
+      direct.push(r.request().method());return r.fulfill({json:[{src:'/file/unrelated',fileName:'unrelated.bin',size:65536}]});
+    });
+    await page.route('**/api/manage/upload/complete',r=>{
+      completes.push(r.request().postDataJSON());return r.fulfill({json:{src:'/file/paced',fileName:'paced.bin',size}});
+    });
+    await page.goto(origin+'/?view=transfers');
+    await page.evaluate(()=>{
+      window.partSends={};
+      const open=XMLHttpRequest.prototype.open,send=XMLHttpRequest.prototype.send;
+      XMLHttpRequest.prototype.open=function(method,url,...args){
+        const target=new URL(url,location.href);
+        this.fixturePart=target.pathname.endsWith('/upload/direct')?'direct':target.searchParams.get('chunkIndex');
+        return open.call(this,method,url,...args);
+      };
+      XMLHttpRequest.prototype.send=function(body){
+        if(this.fixturePart===null)return send.call(this,body);
+        const bytes=this.fixturePart==='direct'?65536:body.size;
+        window.partSends[this.fixturePart]={
+          progress:()=>this.upload.dispatchEvent(new ProgressEvent('progress',{lengthComputable:true,loaded:bytes/2,total:bytes})),
+          release:()=>send.call(this,body)
+        };
+      };
+    });
+    const chooser=page.waitForEvent('filechooser');
+    await page.getByRole('button',{name:'选择文件',exact:true}).click();
+    await (await chooser).setFiles({name:'paced.bin',mimeType:'application/octet-stream',buffer:Buffer.alloc(size)});
+    const card=page.locator('.kv-transfer-card').filter({hasText:'paced.bin'});
+    const detail=card.locator('.ntx-card__foot>.kv-transfer-card__detail');
+    async function sample(index,where=detail){
+      await page.waitForFunction(i=>window.partSends[i],index);
+      await page.clock.fastForward(500);
+      await page.evaluate(i=>window.partSends[i].progress(),index);
+      await where.getByText(/iB\/s.*剩余约/).waitFor();
+    }
+    await sample(0);
+    // A different provider can send while the Telegram file awaits its channel.
+    await page.locator('.ntx-options summary').filter({hasText:'传输选项'}).click();
+    await page.locator('#ntx-node').selectOption('r2',{force:true});
+    const anotherChoice=page.waitForEvent('filechooser');
+    await page.getByRole('button',{name:'选择文件',exact:true}).click();
+    await (await anotherChoice).setFiles({name:'unrelated.bin',mimeType:'application/octet-stream',buffer:Buffer.alloc(65536)});
+    const otherCard=page.locator('.kv-transfer-card').filter({hasText:'unrelated.bin'});
+    const otherDetail=otherCard.locator('.ntx-card__foot>.kv-transfer-card__detail');
+    await sample('direct',otherDetail);
+    const otherRate=await otherDetail.innerText();
+    await page.evaluate(()=>window.partSends[0].release());
+    await detail.getByText(/等待频道可用 .*已确认 1\/2 片/).waitFor();
+    assert.match(await card.innerText(),/已发送 1\.0 MiB \/ 2\.0 MiB/);
+    assert.doesNotMatch(await detail.innerText(),/iB\/s|剩余约/,'the previous part speed is not a current transfer rate during a wait');
+    assert.deepEqual(parts,[0]);assert.deepEqual(completes,[]);
+    assert.equal(await otherDetail.innerText(),otherRate,'the other task retains its own progress rate');
+    await page.evaluate(()=>window.partSends.direct.release());
+    await otherCard.getByText('上传完成',{exact:true}).first().waitFor();
+    assert.deepEqual(direct,['POST']);
+    await page.clock.fastForward(7000);
+    await page.waitForFunction(()=>window.partSends[1]);
+    assert.doesNotMatch(await detail.innerText(),/iB\/s|剩余约/,'wait for a new send sample');
+    await sample(1);
+    await page.evaluate(()=>window.partSends[1].release());
+    await card.getByText('上传完成',{exact:true}).first().waitFor();
+    assert.equal(await card.locator('progress').getAttribute('value'),'100');
+    assert.deepEqual(parts,[0,1]);assert.deepEqual(permits,[0,1,1]);
+    assert.equal(completes.length,1);
+    assert.deepEqual(completes[0].parts.map(p=>p.partNumber),[1,2]);
+    assert.deepEqual(errors,[]);
+  }finally{await ctx.close();await browser.close();}
 });
 
 test('browser: URL queue shows the live filename and confirmed parts before completion',

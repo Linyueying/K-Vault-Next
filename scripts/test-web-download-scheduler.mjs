@@ -756,6 +756,72 @@ test('ordinary download reports a confirmed version change instead of an unrelat
   assert.match(center.rows[0].detail, /文件版本已改变.*刷新.*下载/);
 });
 
+test('managed ordinary downloads show offline waits and recover without changing their GET', { timeout: 5000 }, async () => {
+  const center = downloadHistory(), navigator = { onLine: false }, listeners = new Map();
+  const head = Promise.withResolvers(), reading = Promise.withResolvers();
+  const data = Uint8Array.of(1, 2, 3, 4);
+  const page = testPage({ path: '/admin/files', center, navigator, respond: async req => {
+    const headers = { 'X-KVault-Storage': 'r2', 'Content-Length': String(data.length) };
+    if (req.method === 'HEAD') { await head.promise; return new Response(null, { headers }); }
+    return new Response(new ReadableStream({ start(controller) { reading.resolve(controller); } }), { headers });
+  } });
+  page.window.addEventListener = (name, fn) => { (listeners.get(name) || listeners.set(name, new Set()).get(name)).add(fn); };
+  page.window.removeEventListener = (name, fn) => listeners.get(name)?.delete(fn);
+  const connection = online => {
+    navigator.onLine = online;
+    for (const fn of listeners.get(online ? 'online' : 'offline') || []) fn();
+  };
+  const request = { url: fileUrl(), fileName: 'fixture.bin', size: 4, accelerated: true,
+    file: { metadata: { storageType: 'r2', fileSize: 4 } } };
+  const tick = () => new Promise(setImmediate);
+  const first = page.run(request);
+  try {
+    await tick();
+    const row = center.rows[0];
+    assert.match(row.detail, /网络已断开/);
+    assert.deepEqual(page.calls, []);
+    row.onPause();
+    assert.equal(row.status, 'paused');
+    row.onResume();
+    assert.match(row.detail, /网络已断开/);
+    assert.deepEqual(page.calls, []);
+  } finally { center.rows[0].onCancel(); await first; }
+  assert.equal(center.rows[0].status, 'cancelled');
+  assert.ok([...listeners.values()].every(set => set.size === 0));
+
+  const second = page.run(request);
+  try {
+    await tick();
+    const row = center.rows[1];
+    assert.match(row.detail, /网络已断开/);
+    connection(true);
+    await tick();
+    assert.match(row.detail, /正在准备下载/);
+    assert.deepEqual(page.calls.map(c => c.method), ['HEAD']);
+    head.resolve();
+    const reader = await reading.promise;
+    reader.enqueue(data.subarray(0, 2)); await tick();
+    assert.equal(row.bytes, 2);
+    connection(false);
+    assert.match(row.detail, /网络已断开/);
+    assert.equal(row.bytes, 2);
+    assert.equal(row.speedBps, null);
+    assert.equal(row.etaSeconds, null);
+    assert.equal(page.calls.at(-1).signal.aborted, false, 'ordinary requests keep their existing transport lifecycle');
+    connection(true);
+    assert.match(row.detail, /正在准备下载/);
+    assert.deepEqual([row.bytes, row.total, row.progress, row.speedBps, row.etaSeconds], [2, 4, 50, null, null]);
+    reader.enqueue(data.subarray(2)); reader.close();
+    const result = await second;
+    assert.equal(result.kind, 'saved');
+    assert.deepEqual([...new Uint8Array(await result.details.blob.arrayBuffer())], [...data]);
+    assert.deepEqual(page.calls.map(c => c.method), ['HEAD', 'GET']);
+    assert.equal(center.rows[0].status, 'cancelled');
+    assert.equal(row.status, 'done');
+    assert.ok([...listeners.values()].every(set => set.size === 0));
+  } finally { head.resolve(); center.rows[1]?.onCancel?.(); await second; }
+});
+
 test('an unknown length shows received bytes but never an invented total or completed progress', async () => {
   const center = downloadHistory();
   let accept;

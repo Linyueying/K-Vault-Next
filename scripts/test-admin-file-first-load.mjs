@@ -1031,6 +1031,7 @@ test('browser: Unicode file names keep their full label in list, Quick Look and 
       assert.equal(await overlayTitle.textContent(),longName);
       assert.equal(await overlayTitle.getAttribute('title'),longName);
       const frame=page.frameLocator('.ql-frame');
+      await frame.locator('pre.text-view').waitFor();
       assert.equal(await frame.locator('#fileName').textContent(),longName);
       assert.equal(await frame.locator('pre.text-view').textContent(),body.toString());
       await page.getByRole('button',{name:'关闭预览',exact:true}).click();

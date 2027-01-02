@@ -287,6 +287,10 @@ export function d1FileToKey(row) {
   if (row.share_password_hash) metadata.sharePasswordHash = row.share_password_hash;
   if (row.share_expires_at) metadata.shareExpiresAt = row.share_expires_at;
   if (row.share_max_downloads) metadata.shareMaxDownloads = row.share_max_downloads;
+  // Keep list display aligned with rowToRecord; persisted text takes
+  // precedence over legacy storage_extra, with its existing empty fallback.
+  if (row.share_title) metadata.shareTitle = row.share_title;
+  if (row.share_description) metadata.shareDescription = row.share_description;
 
   // `name` 必须是 kvKey：下游 buildShareRecord / 下载定位都依赖它，
   // 回退到裸 ID 会让分享链接指不到文件。

@@ -1429,11 +1429,11 @@
               </div>
               <p class="kv-transfer-card__detail" v-text="fastDlSummary"></p>
               <div class="kv-transfer-card__actions">
-                <button class="btn btn--sm" type="button" @click="toggleFastDownloadPause">
+                <button class="btn btn--sm" type="button" :disabled="!fastDl.canPause" @click="toggleFastDownloadPause">
                   <i class="fas" :class="fastDl.paused ? 'fa-play' : 'fa-pause'" aria-hidden="true"></i>
                   <span v-text="fastDl.paused ? '继续' : '暂停'"></span>
                 </button>
-                <button class="btn btn--sm btn--ghost" type="button" @click="cancelFastDownload">
+                <button class="btn btn--sm btn--ghost" type="button" :disabled="!fastDl.canCancel" @click="cancelFastDownload">
                   <i class="fas fa-xmark" aria-hidden="true"></i> 取消
                 </button>
               </div>
@@ -1730,6 +1730,9 @@ setTimeout(function () {
           preparing: false,
           active: false,
           paused: false,
+          status: '',
+          canPause: false,
+          canCancel: false,
           percent: 0,
           loaded: 0,
           total: 0,
@@ -1913,6 +1916,10 @@ setTimeout(function () {
       },
       fastDlSummary: function () {
         if (this.fastDl.paused) return '已暂停 · ' + this.fastDl.percent + '%';
+        if (this.fastDl.status === 'offline') return '等待网络恢复 · ' + this.fastDl.percent + '%';
+        if (this.fastDl.status === 'preparing') return '正在准备下载 · ' + this.fastDl.percent + '%';
+        if (this.fastDl.status === 'saving') return '正在保存文件 · ' + this.fastDl.percent + '%';
+        if (this.fastDl.status === 'done') return '正在处理保存结果';
         if (this.fastDl.cooldownSec > 0) {
           return '频控等待 ' + this.fastDl.cooldownSec + 's · ' + this.fastDl.percent + '%';
         }
@@ -2418,7 +2425,7 @@ setTimeout(function () {
           guideUrl: guide.href, source: 'share', accelerated,
           notify: (message, type, options) => self.toast(message, type, options),
           onPrepare: function (size) {
-            Object.assign(self.fastDl, { preparing: true, paused: false, percent: 0,
+            Object.assign(self.fastDl, { preparing: true, paused: false, status: 'preparing', canPause: true, canCancel: true, percent: 0,
               loaded: 0, total: size, speedBps: 0, etaSeconds: 0, cooldownSec: 0, lanes: 0 });
           },
           onJob: function (job) {
@@ -2430,10 +2437,12 @@ setTimeout(function () {
             Object.assign(self.fastDl, { loaded: p.loaded || 0, total: p.total || self.fastDl.total || 0,
               percent: p.percent || 0, speedBps: p.speedBps || 0, etaSeconds: p.etaSeconds || 0,
               cooldownSec: p.status === 'cooldown' ? (p.cooldownSec || 0) : 0,
-              lanes: p.activeLanes || 0, paused: p.status === 'paused' });
+              lanes: p.activeLanes || 0, paused: p.status === 'paused', status: p.status,
+              canPause: p.status !== 'saving' && p.status !== 'done',
+              canCancel: p.status !== 'done' && (p.status !== 'saving' || p.canCancel === true) });
           },
           onSettled: function () {
-            Object.assign(self.fastDl, { preparing: false, active: false, paused: false, controller: null });
+            Object.assign(self.fastDl, { preparing: false, active: false, paused: false, status: '', canPause: false, canCancel: false, controller: null });
           },
         };
       },
@@ -2453,7 +2462,7 @@ setTimeout(function () {
 
       toggleFastDownloadPause: function () {
         var ctrl = this.fastDl.controller;
-        if (!ctrl) return;
+        if (!ctrl || !this.fastDl.canPause) return;
         if (this.fastDl.paused) {
           this.fastDl.paused = false;
           ctrl.resume();
@@ -2465,7 +2474,7 @@ setTimeout(function () {
 
       cancelFastDownload: function () {
         var ctrl = this.fastDl.controller;
-        if (ctrl) ctrl.cancel();
+        if (ctrl && this.fastDl.canCancel) ctrl.cancel();
         // Keep the task guarded until its promise finishes cleaning up.
       },
 
