@@ -573,10 +573,17 @@ export const FilesView = {
     const finishSelection=()=>{longPress.reset();selecting.value=false;clearBatch();};
     const productChoice=browser.KVaultControls ? resolveDirective('product-choice') : null;
     const selected = shallowRef(new Map());
+    // Reuse one precise current-list membership set; replaced index rows are not selections.
+    const renderedRows=computed(()=>state.listReady&&io.current()?new Set(state.rows):null);
+    const selectedFiles=computed(()=>{
+      const rows=renderedRows.value;
+      return [...selected.value.values()].filter(row=>rows?.has(row));
+    });
     const mayFile=row => io.mayOpen(row) || (io.current() && Number.isFinite(row.metadata.TimeStamp) && state.rows.some(hit=>
       hit.name===row.name && hit.metadata.TimeStamp===row.metadata.TimeStamp && hit.metadata.folderPath===row.metadata.folderPath && hit.metadata.fileSize===row.metadata.fileSize && hit.metadata.storageType===row.metadata.storageType));
     const toggleSelected = row => {
-      if(!io.mayOpen(row))return;const set=new Map(selected.value);
+      if(!io.mayOpen(row))return;
+      const set=new Map(selectedFiles.value.map(row=>[row.name,row]));
       if(set.has(row.name))set.delete(row.name);else if(set.size<100)set.set(row.name,row);else {kv?.showToast?.('单个合集最多 100 个文件','info');return;}
       selected.value=set;
     };
@@ -598,7 +605,7 @@ export const FilesView = {
     }
     const tools = useNativeFileTools(workspace,{mayFile,mayFolder:path=>path===workspace.route.path && io.mayUpload(),
       mayRecycle:io.mayOpen,previewRecycle,focusSelection,
-      folder:()=>workspace.route.path,selected:()=>[...selected.value.values()],refresh:reload,committed:(command,result)=>{
+      folder:()=>workspace.route.path,selected:()=>selectedFiles.value,refresh:reload,committed:(command,result)=>{
         presentation.invalidate();
         if(command.kind!=='trash-file'||result.pending)return;
         const source=trashSources.get(command),current=state.rows.find(row=>row.name===command.target);
@@ -624,11 +631,11 @@ export const FilesView = {
       mayFile:io.mayOpen,mayFolder:path=>directoryReady()&&io.hasFolder(path),
       refresh:reload,readReady:()=>io.current()&&state.listReady&&!state.listError&&!state.busy,
       mayWrite:tools.canCopy,showFavoriteToggle:false,openTrash:e=>tools.visit('trash',e),
-      fileSelected:()=>[...selected.value.values()],toggleFile:toggleSelected,clearFiles:()=>{selected.value=new Map();},
+      fileSelected:()=>selectedFiles.value,toggleFile:toggleSelected,clearFiles:()=>{selected.value=new Map();},
       focusSelection,
       moveSelected:(items,event)=>organizer.moveSelected(items,event),
       copySelected:rows=>copyFiles(rows),downloadSelected:rows=>downloadFiles(rows),
-      shareSelected:e=>tools.shareSelected(e),shareCount:()=>selected.value.size,
+      shareSelected:e=>tools.shareSelected(e),shareCount:()=>selectedFiles.value.length,
     });
     let ownsPreview = false;
     const closePreview = () => { if (ownsPreview) { browser.KVaultQuickLook?.close(); ownsPreview = false; } };
@@ -1070,9 +1077,6 @@ export const FilesView = {
     };
     let focused='';
     watch(()=>[workspace.auth.epoch,workspace.route.section,workspace.route.locate],()=>{focused='';});
-    // Rendering can reuse one membership check per list snapshot. Commands
-    // still check the live route and row identity at the moment of action.
-    const renderedRows=computed(()=>state.listReady&&io.current()?new Set(state.rows):null);
     const fileRow = (row) => {
       const isReceipt = receipts.matches(row,route.value);
       const name = displayName(row); const meta = row.metadata; const size = sizeLabel(row,meta.fileSize);
