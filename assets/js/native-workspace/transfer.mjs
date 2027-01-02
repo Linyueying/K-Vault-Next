@@ -326,7 +326,14 @@ function transferSurface(inline){
         if(!valid())return;
         const ok=await tx.drop(result.files,path,result.directories?result:null);
         if(valid()&&ok&&result.truncated)s.message='文件夹较大，本次只处理了上限以内的内容。';
-      }).catch(()=>{if(valid())s.message='读取拖入的文件夹失败，请直接选择文件。';});
+      }).catch(()=>{
+        if(!valid())return;
+        const message='读取拖入的文件夹失败，请直接选择文件。';
+        // A read failure occurs before opening Transfers. Use the existing
+        // inline feedback only when visible; otherwise notify the current view.
+        const visible=s.open&&!s.entry&&(!inline||ws.route.section==='transfers');
+        s.message=visible?message:feedback(message,'error');
+      });
     }
     function over(e) {
       if(Array.from(e.dataTransfer?.types || []).includes('Files'))e.preventDefault();

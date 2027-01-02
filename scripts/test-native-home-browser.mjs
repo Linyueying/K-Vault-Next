@@ -1139,6 +1139,59 @@ test('browser: desktop folder drop inside Files preserves nested uploads, empty 
   } finally {await ctx.close();await browser.close();}
 });
 
+test('browser: unreadable folder drop shows one error on the current surface and allows a later file drop',
+  {skip:!enabled,timeout:45_000},async t=>{
+  const browser=await createBrowser();
+  try {
+    for(const [section,width] of [['home',1280],['files',1280],['transfers',390]])await t.test(section,async()=>{
+      const {page,ctx,errors}=await pageFixture(browser,{width});
+      try {
+        page.setDefaultTimeout(4000);
+        const writes=[];
+        page.on('request',r=>{if(r.method()==='POST')writes.push(new URL(r.url()).pathname);});
+        await page.route('**/api/manage/folders',r=>r.fulfill({json:{success:true,folders:[{path:'已有目录'}]}}));
+        await page.route('**/api/manage/upload/options',r=>r.fulfill({json:{options:[{
+          id:'r2',label:'R2',maxBytes:1048576,directThreshold:65536,supportsChunkUpload:true}]}}));
+        let destination;
+        await page.route('**/api/manage/upload/direct',r=>{
+          destination=r.request().postDataBuffer().toString().match(/name="folderPath"\r\n\r\n([^\r]*)/)[1];
+          return r.fulfill({json:[{src:'/file/after',fileName:'after.txt',size:7}]});
+        });
+        await page.goto(origin+'/?view='+section+(section==='files'?'&folder='+encodeURIComponent('已有目录'):''));
+        const ready=page.locator({home:'[data-native-upload-ready]',files:'.nf-tree button:enabled',transfers:'.ntx-drop'}[section]);
+        await ready.first().waitFor();
+        const surface=page.locator('[data-native-view='+section+']');
+        const view=page.locator('[data-native-transfer-view]');
+        const message='读取拖入的文件夹失败，请直接选择文件';
+        const toast=page.locator('.toast-stack .toast.error').getByText(message,{exact:true});
+        const inline=view.getByText(message+'。',{exact:true});
+        await surface.evaluate(el=>{
+          const data=new DataTransfer();data.items.add(new File(['partial'],'folder-marker.txt'));
+          const directory={isDirectory:true,name:'测试目录',createReader(){return {readEntries(_resolve,reject){
+            queueMicrotask(()=>reject(new DOMException('private local path','NotReadableError')));
+          }}}};
+          Object.defineProperty(data,'items',{value:[{kind:'file',webkitGetAsEntry:()=>directory}]});
+          el.dispatchEvent(new DragEvent('drop',{bubbles:true,cancelable:true,dataTransfer:data}));
+        });
+        await (section==='transfers'?inline:toast).waitFor();
+        assert.equal(await (section==='transfers'?toast:inline).filter({visible:true}).count(),0,'show feedback only once');
+        assert.equal(await surface.isVisible(),true,'a failed read must not send the user to Transfers');
+        assert.equal(await view.locator('.kv-transfer-card').count(),0);
+        assert.deepEqual(writes,[]);
+        assert.doesNotMatch(await page.locator('body').innerText(),/private local path/);
+        await surface.evaluate(el=>{
+          const data=new DataTransfer();data.items.add(new File(['fixture'],'after.txt',{type:'text/plain'}));
+          el.dispatchEvent(new DragEvent('drop',{bubbles:true,cancelable:true,dataTransfer:data}));
+        });
+        await view.locator('.kv-transfer-card').filter({hasText:'after.txt'}).getByText('上传完成',{exact:true}).first().waitFor();
+        assert.deepEqual(writes.filter(p=>p!=='/api/upload-metrics'),['/api/manage/upload/direct']);
+        assert.equal(destination,section==='files'?'已有目录':'');
+        assert.deepEqual(errors,[]);
+      }finally{await ctx.close();}
+    });
+  }finally{await browser.close();}
+});
+
 test('browser: Telegram batch keeps the first receipt while retrying a refused direct file',
   {skip:!enabled,timeout:30_000},async()=>{
   const browser=await createBrowser();
