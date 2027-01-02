@@ -12,7 +12,7 @@ const totalBytes = 9;
 const largeFile = 300 * 1024 * 1024;
 const etag = '"synthetic-v1"';
 
-function testPage({ respond, picker, path = '/share.html', center, navigator = {}, clock = Date, beforeHandoff = () => {} } = {}) {
+function testPage({ respond, picker, path = '/share.html', center, navigator = {}, clock = Date, beforeHandoff = () => {}, keepBatchDelayReferenced = false } = {}) {
   const anchors = [], calls = [], objects = new Map();
   class BrowserURL extends URL {
     static createObjectURL(blob) {
@@ -35,7 +35,11 @@ function testPage({ respond, picker, path = '/share.html', center, navigator = {
   };
   const ctx = vm.createContext({
     window, document, navigator, crypto, URL: BrowserURL, Blob, DOMException, AbortController, ReadableStream, Date: clock,
-    setTimeout(fn, delay) { return setTimeout(fn, delay).unref(); }, clearTimeout,
+    setTimeout(fn, delay) {
+      const timer = setTimeout(fn, delay);
+      // Opt in when the test awaits the real native handoff pacing timer.
+      return keepBatchDelayReferenced && delay === 500 ? timer : timer.unref();
+    }, clearTimeout,
     fetch(url, options) {
       calls.push({ url: new URL(url), ...options });
       return respond ? respond(calls.at(-1)) : assert.fail('download must not use fetch');
@@ -669,6 +673,7 @@ test('fallback handoff limit remembers only successful identical browser URLs an
   let fail = true;
   const page = testPage({
     path: '/admin/files', center, clock: class extends Date { static now() { return 123456; } },
+    keepBatchDelayReferenced: true,
     beforeHandoff() { if (fail) throw new Error('browser refused dispatch'); },
     respond: req => {
       assert.equal(req.method, 'HEAD');
