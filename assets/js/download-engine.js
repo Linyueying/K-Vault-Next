@@ -3055,9 +3055,9 @@
             answer.reason === "exceeds-blob-budget" ? answer.totalBytes : undefined);
         }
         note("下载完成", "success", undefined, true);
-        // The browser already owns the object URL. Retaining every Blob in
-        // outcomes would keep the whole selection alive after URL revocation.
-        var details = useBatch && answer.blob ? Object.assign({}, answer, { blob: null }) : answer;
+        // The built-in engine has already handed the Blob to the browser.
+        // No batch receipt should keep it alive after its save URL is revoked.
+        var details = batch && engine === downloadResumable && answer.blob ? Object.assign({}, answer, { blob: null }) : answer;
         return result("saved", { size: answer.size, details: details });
       } catch (error) {
         if (job) {
