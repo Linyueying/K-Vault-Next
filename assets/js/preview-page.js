@@ -113,7 +113,7 @@
             /** @type {Element|null} */ (event.target).closest?.("input, textarea, select, [contenteditable], video, audio")) return;
         const action = { Escape: "close", ArrowLeft: "previous", ArrowRight: "next" }[event.key];
         if (inQuickLook && action) {
-          if (action !== "close" && /** @type {Element|null} */ (event.target).closest?.(".table-scroll, .text-view, .data-code")) return;
+          if (action !== "close" && /** @type {Element|null} */ (event.target).closest?.(".table-scroll, .sheet-scroll, .text-view, .data-code")) return;
           event.preventDefault();
           requestQuickLookAction(action);
         }

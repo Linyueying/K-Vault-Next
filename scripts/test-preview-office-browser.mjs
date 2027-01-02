@@ -59,6 +59,13 @@ test('local Office preview: real entry, bounded readers, inert slides and tables
   assert.match(csp, /script-src 'self';/);
   const server = createServer(async (req, res) => {
     const { pathname, searchParams } = new URL(req.url, 'http://localhost');
+    if (pathname === '/api/share-info') {
+      const names = ['a-note.txt', 'b-wide.xlsx', 'c-note.txt'];
+      return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
+        bundle: true, title: '普通资料合集', expectedCount: names.length,
+        files: names.map(fileName => ({ fileName, fileSize: files.get(fileName).length, fileUrl: '/file/' + fileName, fileType: 'document' })),
+      }));
+    }
     if (pathname.startsWith('/file/')) {
       if (pathname === '/file/private.docx' && !searchParams.has('password')) return res.writeHead(401).end();
       if (pathname === '/file/large.docx') return res.writeHead(200, { 'Content-Length': 40 * 1024 ** 2 }).end();
@@ -66,7 +73,7 @@ test('local Office preview: real entry, bounded readers, inert slides and tables
       if (!bytes) return res.writeHead(404).end();
       return res.writeHead(200, { 'Content-Length': bytes.length }).end(bytes);
     }
-    if (pathname !== '/preview.html' && !pathname.startsWith('/assets/')) return res.writeHead(404).end();
+    if (!['/preview.html','/share.html'].includes(pathname) && !pathname.startsWith('/assets/')) return res.writeHead(404).end();
     const mime = { '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.html': 'text/html' };
     try {
       if (pathname === workerPath) res.setHeader('Content-Security-Policy', csp);
@@ -118,6 +125,58 @@ test('local Office preview: real entry, bounded readers, inert slides and tables
     }
     assert.equal(await page.locator('.doc-page script,.doc-page a,.doc-page iframe,.doc-page svg').count(), 0);
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  });
+  const wide = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wide, XLSX.utils.aoa_to_sheet([
+    Array.from({length:24}, (_,i)=>'课程作业编号 '+(i+1)),
+  ]), '宽表格');
+  files.set('b-wide.xlsx', XLSX.write(wide,{bookType:'xlsx',type:'buffer'}));
+  for(const name of ['a-note.txt','c-note.txt'])files.set(name,Buffer.from('普通合成资料'));
+  for(const width of [390,1280])await t.test('public collection keyboard scroll in Office table '+width,async()=>{
+    await page.setViewportSize({width,height:800});
+    await page.goto(origin+'/share.html?b=office-fixture');
+    await page.getByRole('button',{name:'预览 b-wide.xlsx',exact:true}).press('Enter');
+    const dialog=page.locator('dialog.ql-dialog'),title=dialog.locator('.ql-title');
+    const frame=page.frameLocator('dialog.ql-dialog iframe'),table=frame.getByRole('region',{name:'宽表格'});
+    const close=dialog.getByRole('button',{name:'关闭预览'});
+    await table.waitFor();assert.equal(await title.textContent(),'b-wide.xlsx');
+    const max=await table.evaluate(el=>el.scrollWidth-el.clientWidth);
+    assert.ok(max>100,'the workbook must actually overflow horizontally');
+    const watchKey=()=>table.evaluate(el=>{
+      delete el.dataset.keyboardDefault;
+      el.ownerDocument.defaultView.addEventListener('keydown',e=>{el.dataset.keyboardDefault=String(!e.defaultPrevented);},{once:true});
+    });
+    await watchKey();
+    await table.press('ArrowRight');
+    await page.waitForFunction(()=>{
+      const title=document.querySelector('.ql-title'),sheet=document.querySelector('.ql-frame')?.contentDocument?.querySelector('.sheet-scroll');
+      return title?.textContent!=='b-wide.xlsx'||sheet?.scrollLeft>0;
+    });
+    assert.equal(await title.textContent(),'b-wide.xlsx','horizontal scrolling must not open the next file');
+    assert.equal(await table.getAttribute('data-keyboard-default'),'true');
+    assert.ok(await table.evaluate(el=>el.scrollLeft)>0);
+    const middle=await table.evaluate(el=>{el.scrollLeft=Math.floor((el.scrollWidth-el.clientWidth)/2);return el.scrollLeft;});
+    await watchKey();await table.press('ArrowLeft');
+    await page.waitForFunction(offset=>document.querySelector('.ql-frame')?.contentDocument?.querySelector('.sheet-scroll')?.scrollLeft<offset,middle);
+    assert.equal(await title.textContent(),'b-wide.xlsx');
+    assert.equal(await table.getAttribute('data-keyboard-default'),'true');
+    // Horizontal arrows remain native even at either edge of the focused table.
+    for(const [key,end] of [['ArrowLeft',false],['ArrowRight',true]]){
+      await table.evaluate((el,last)=>{el.scrollLeft=last?el.scrollWidth:0;},end);
+      await watchKey();await table.press(key);
+      assert.equal(await table.getAttribute('data-keyboard-default'),'true');
+      await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+      assert.equal(await title.textContent(),'b-wide.xlsx');
+    }
+    // Move keyboard focus outside the sheet: normal file navigation must still work.
+    await close.press('ArrowRight');
+    await page.waitForFunction(()=>document.querySelector('.ql-title')?.textContent==='c-note.txt');
+    await close.press('ArrowLeft');
+    await table.waitFor();assert.equal(await title.textContent(),'b-wide.xlsx');
+    await close.press('ArrowLeft');
+    await page.waitForFunction(()=>document.querySelector('.ql-title')?.textContent==='a-note.txt');
+    await close.press('ArrowRight');await table.waitFor();
+    await table.press('Escape');await dialog.waitFor({state:'detached'});
   });
   assert.deepEqual(errors, []);
 });
