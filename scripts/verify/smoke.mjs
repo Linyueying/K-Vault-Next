@@ -1,7 +1,7 @@
-// 全站活跃页面冒烟测试 —— 每次改完前端都该跑一遍
+// 当前静态活跃文档冒烟测试；旧工作台 HTTP 入口另见 phase4-route-compatibility.mjs
 //
 // 检查：每页在桌面/移动两种视口下
-//   1. 有没有 JS 报错（pageerror）
+//   1. 主文档是否返回成功的 HTTP 状态，有没有 JS 报错（pageerror）
 //   2. 有没有出现「已确认删除的死选择器」对应的 DOM 节点
 //   3. 主题切换是否可用（show.html 使用独立预设样式，不加载 ThemeManager）
 //
@@ -20,8 +20,9 @@ const BASE = process.env.BASE || 'http://127.0.0.1:8788';
 
 const { chromium } = await loadPlaywright();
 
-// 覆盖全部 10 个活跃页面（gallery.html / paste.html 已退化为纯跳转桩，不在此列）
-const PAGES = ['index', 'upload', 'admin', 'show', 'vault', 'share', 'preview', 'webdav', 'login', 'promo'];
+// 当前 10 个实际静态活跃页面。gallery/paste/collect-admin 是兼容跳转；
+// /admin 与 /upload 是 Pages Functions 路由，不是第二套磁盘文档。
+const PAGES = ['index', 'index2', 'collect', 'show', 'vault', 'share', 'preview', 'webdav', 'login', 'promo'];
 const NO_THEME_MANAGER = new Set(['show']);
 const VIEWPORTS = [
   { name: 'desktop', width: 1440, height: 900 },
@@ -48,7 +49,8 @@ for (const vp of VIEWPORTS) {
     const errors = [];
     page.on('pageerror', (e) => errors.push(String(e.message).split('\n')[0]));
     try {
-      await page.goto(`${BASE}/${p}.html`, { waitUntil: 'load', timeout: 15000 });
+      const response = await page.goto(`${BASE}/${p}.html`, { waitUntil: 'load', timeout: 15000 });
+      if (!response?.ok()) errors.push('HTTP:' + (response?.status() ?? '未收到主文档响应'));
     } catch (e) {
       errors.push('NAV:' + String(e.message).split('\n')[0]);
     }

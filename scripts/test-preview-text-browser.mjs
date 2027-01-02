@@ -1096,6 +1096,71 @@ test('ordinary single-file share keeps the browser download and an in-page optio
   });
 });
 
+
+test('ordinary in-page share download shows offline waits and resumes the selected file', {
+  skip: !enabled && 'Set KVAULT_PREVIEW_BROWSER=1 or KVAULT_PLAYWRIGHT_MODULE to run Chromium',
+}, async t => {
+  const { chromium } = await import(process.env.KVAULT_PLAYWRIGHT_MODULE || 'playwright-core');
+  const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH,
+    args: ['--no-sandbox', '--disable-dev-shm-usage'] });
+  t.after(() => browser.close());
+  const bytes = Buffer.alloc(8 * 1024 * 1024, 0x31);
+  const { server, origin, requests } = await serveFixtures(bytes);
+  t.after(() => { server.closeAllConnections(); return new Promise(resolve => server.close(resolve)); });
+  const page = await browser.newPage({ viewport: { width: 390, height: 800 }, hasTouch: true });
+  t.after(() => page.close());
+  page.setDefaultTimeout(7000);
+  await page.addInitScript(() => {
+    window.fixtureOnline = true;
+    Object.defineProperty(navigator, 'onLine', { configurable: true, get: () => window.fixtureOnline });
+  });
+  await page.route('**/*', route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
+  await page.goto(origin + '/share.html?s=ordinary-menu');
+  await page.getByRole('button', { name: '下载文件', exact: true }).waitFor();
+  const connection = online => page.evaluate(value => {
+    window.fixtureOnline = value;
+    window.dispatchEvent(new Event(value ? 'online' : 'offline'));
+  }, online);
+  const start = async () => {
+    await page.getByRole('button', { name: '更多选项' }).tap();
+    await page.getByRole('menuitem', { name: '在网页中下载' }).tap();
+  };
+  const card = page.locator('.share-transfer-wrap'), detail = card.locator('.kv-transfer-card__detail');
+  await connection(false);
+  await start();
+  await detail.waitFor();
+  assert.match(await detail.innerText(), /等待网络恢复.*0%/);
+  assert.deepEqual(requests, []);
+  await card.getByRole('button', { name: '暂停', exact: true }).tap();
+  assert.match(await detail.innerText(), /已暂停/);
+  await card.getByRole('button', { name: '继续', exact: true }).tap();
+  assert.match(await detail.innerText(), /等待网络恢复/);
+  await card.getByRole('button', { name: '取消', exact: true }).tap();
+  await card.waitFor({ state: 'detached' });
+  assert.deepEqual(requests, []);
+  await start();
+  await detail.waitFor();
+  assert.match(await detail.innerText(), /等待网络恢复/);
+
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  await page.route('**/file/ordinary.bin*', async route => {
+    if (route.request().method() === 'HEAD') await held;
+    await route.continue();
+  });
+  try {
+    await connection(true);
+    await page.getByText(/正在准备下载.*0%/).waitFor();
+    const download = page.waitForEvent('download');
+    release();
+    const file = await download;
+    assert.equal(file.suggestedFilename(), 'ordinary.bin');
+    assert.ok((await readFile(await file.path())).equals(bytes));
+    await card.waitFor({ state: 'detached' });
+    assert.deepEqual(requests.map(req => req.method), ['HEAD', 'GET']);
+  } finally { release(); }
+});
+
 test('public file glyphs are distinct in share lists, previews and failed Show media', {
   skip: !enabled && 'Set KVAULT_PREVIEW_BROWSER=1 or KVAULT_PLAYWRIGHT_MODULE to run Chromium',
 }, async t => {

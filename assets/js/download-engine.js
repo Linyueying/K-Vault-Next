@@ -1010,7 +1010,7 @@
       var onProgress = state.opts.onProgress;
       if (typeof onProgress !== "function" || state.cancelled || state.liveError) return;
       if (state.paused) status = "paused";
-      else if (status === "downloading" && state.telegram && state.offline()) status = "offline";
+      else if (status === "downloading" && state.offline()) status = "offline";
       var now = Date.now();
       // Speed counts network traffic; progress counts only bytes still retained by this job.
       // Publish discarded read-ahead even inside the throttle window.
@@ -1081,6 +1081,10 @@
     return {
       clearTimer: clearTimer,
       report: report,
+      reportOnline: function () {
+        // Do not revive an old speed/ETA before fresh bytes arrive.
+        if (lastStatus === "offline" && !state.offline()) report("preparing", null, true);
+      },
       recordReceived: recordReceived,
       resetSample: resetSample,
       resetForAttempt: resetForAttempt,
@@ -1392,7 +1396,7 @@
     ctx.blockedFor = function (now) {
       if (ctx.paused) return Infinity;
       if (ctx.offline()) {
-        if (ctx.liveMode || ctx.telegram) ctx.tracker.report("offline");
+        ctx.tracker.report("offline");
         return 30000; // Also recheck if a browser missed the online event.
       }
       var remaining = ctx.cooldownUntil() - now;
@@ -1400,6 +1404,7 @@
         ctx.tracker.report("cooldown");
         return Math.min(1000, remaining);
       }
+      if (!ctx.liveMode && !ctx.telegram) ctx.tracker.reportOnline();
       return 0;
     };
 
@@ -2389,8 +2394,19 @@
       }
     }
 
+    function onOnline() {
+      ctx.notify();
+      if (!ctx.liveMode && !ctx.telegram && !ctx.settled && !ctx.cancelled && !ctx.committing) {
+        ctx.tracker.reportOnline();
+      }
+    }
     function onOffline() {
-      if ((!ctx.liveMode && !ctx.telegram) || ctx.settled || ctx.cancelled || ctx.committing) return;
+      if (ctx.settled || ctx.cancelled || ctx.committing) return;
+      if (!ctx.liveMode && !ctx.telegram) {
+        // Ordinary streams keep their original fetch/cancellation semantics.
+        ctx.tracker.report("offline", null, true);
+        return;
+      }
       ctx.lostConnection = true;
       ctx.pauseEpoch++;
       ctx.abortRequests();
@@ -2398,7 +2414,7 @@
       ctx.notify();
     }
     if (window.addEventListener) {
-      window.addEventListener("online", ctx.notify);
+      window.addEventListener("online", onOnline);
       window.addEventListener("offline", onOffline);
     }
     var promise = Promise.resolve().then(run).catch(function (err) {
@@ -2409,7 +2425,7 @@
       ctx.batch = null;
       ctx.tracker.clearTimer();
       if (window.removeEventListener) {
-        window.removeEventListener("online", ctx.notify);
+        window.removeEventListener("online", onOnline);
         window.removeEventListener("offline", onOffline);
       }
       await ctx.abortWriter();
