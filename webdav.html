@@ -526,6 +526,9 @@ bearer_token_env_var = "KVAULT_API_TOKEN"</code></pre>
 
         var base = location.origin;
         var davUserValue = "";
+        // This status probe has a fixed same-origin endpoint and no credentials.
+        // Coalesce only requests in flight in this document, never another page/session.
+        var mcpStatusProbe = null;
         var backendLabels = {
           telegram: "Telegram",
           r2: "Cloudflare R2",
@@ -826,9 +829,10 @@ bearer_token_env_var = "KVAULT_API_TOKEN"</code></pre>
         }
 
         function probeMcp() {
+          if (mcpStatusProbe) return mcpStatusProbe;
           $("mcpStatusRetry").hidden = true;
           setBadge($("mcpBadge"), null, "检测中");
-          return fetch("/mcp", {
+          mcpStatusProbe = fetch("/mcp", {
             method: "POST",
             credentials: "omit",
             headers: { "Content-Type": "application/json", "Accept": "application/json, text/event-stream" },
@@ -854,7 +858,9 @@ bearer_token_env_var = "KVAULT_API_TOKEN"</code></pre>
             .catch(function () {
               setBadge($("mcpBadge"), null, "状态未知");
               $("mcpStatusRetry").hidden = false;
-            });
+            })
+            .finally(function () { mcpStatusProbe = null; });
+          return mcpStatusProbe;
         }
 
         $("davStatusRetry").addEventListener("click", loadSettings);
@@ -936,7 +942,6 @@ bearer_token_env_var = "KVAULT_API_TOKEN"</code></pre>
         });
 
         loadSettings();
-        if (initial === "mcp") probeMcp();
       })();
     </script>
   </body>
