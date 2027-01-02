@@ -1781,10 +1781,18 @@
                       ...(abortedAttempt ? { abortedAttempt } : {}),
                     };
                     ctx.onStatus?.("正在申请发送第 " + number + " 片");
+                    let waitingForPermit = false;
                     const permit = await prepareTelegramSend(part, {
                       endpoint: ctx.endpoint("prepare"),
                       signal,
                       onWait: sec => {
+                        // Any predecessor has settled before this permit request.
+                        // This turn has not sent data or released a successor.
+                        // Discard the old sample once, not on each countdown tick.
+                        if (sec > 0 && !waitingForPermit) {
+                          waitingForPermit = true;
+                          ctx.onClearSpeed?.();
+                        }
                         ctx.onStatus?.("等待频道可用 (" + sec + "s) · 已确认 " + doneSet.size + "/" + totalChunks + " 片");
                       },
                       task: item,

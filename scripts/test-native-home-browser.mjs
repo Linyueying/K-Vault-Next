@@ -3625,6 +3625,103 @@ test('browser: download queue shows live speed and ETA only while receiving byte
   } finally {await browser.close();}
 });
 
+test('browser: Telegram file rate waits for a new progress sample after channel cooldown',
+  {skip:!enabled,timeout:35_000},async()=>{
+  const browser=await createBrowser();
+  const {page,ctx,errors}=await pageFixture(browser,{width:390,theme:'light'});
+  try {
+    page.setDefaultTimeout(5000);
+    await page.clock.install();
+    const partSize=1024**2,size=2*partSize,id='a'.repeat(32);
+    const parts=[],permits=[],completes=[];
+    await page.route('**/api/manage/upload/options',r=>r.fulfill({json:{options:[{
+      id:'telegram',label:'Telegram',maxBytes:4*size,directThreshold:partSize,supportsChunkUpload:true},{
+        id:'r2',label:'R2',maxBytes:size,directThreshold:size,supportsChunkUpload:true}]}}));
+    await page.route('**/api/manage/upload/init',r=>r.fulfill({json:{
+      uploadId:id,storageMode:'telegram',chunkSize:partSize,totalChunks:2,resumed:false}}));
+    await page.route('**/api/manage/upload/prepare',r=>{
+      const {chunkIndex}=r.request().postDataJSON();
+      const wait=chunkIndex===1&&!permits.includes(1);
+      permits.push(chunkIndex);
+      return r.fulfill({json:wait?{state:'wait',reason:'cooldown',retryAfterMs:6000}:
+        {state:'send',ticket:'fixture-'+chunkIndex,validForMs:15000}});
+    });
+    await page.route('**/api/manage/upload/chunk?*',r=>{
+      const index=Number(new URL(r.request().url()).searchParams.get('chunkIndex'));
+      parts.push(index);
+      return r.fulfill({json:{success:true,partNumber:index+1,etag:'part-'+index,chunkIndex:index,size:partSize,
+        sha256:r.request().headers()['x-chunk-sha256']}});
+    });
+    const direct=[];
+    await page.route('**/api/manage/upload/direct',r=>{
+      direct.push(r.request().method());return r.fulfill({json:[{src:'/file/unrelated',fileName:'unrelated.bin',size:65536}]});
+    });
+    await page.route('**/api/manage/upload/complete',r=>{
+      completes.push(r.request().postDataJSON());return r.fulfill({json:{src:'/file/paced',fileName:'paced.bin',size}});
+    });
+    await page.goto(origin+'/?view=transfers');
+    await page.evaluate(()=>{
+      window.partSends={};
+      const open=XMLHttpRequest.prototype.open,send=XMLHttpRequest.prototype.send;
+      XMLHttpRequest.prototype.open=function(method,url,...args){
+        const target=new URL(url,location.href);
+        this.fixturePart=target.pathname.endsWith('/upload/direct')?'direct':target.searchParams.get('chunkIndex');
+        return open.call(this,method,url,...args);
+      };
+      XMLHttpRequest.prototype.send=function(body){
+        if(this.fixturePart===null)return send.call(this,body);
+        const bytes=this.fixturePart==='direct'?65536:body.size;
+        window.partSends[this.fixturePart]={
+          progress:()=>this.upload.dispatchEvent(new ProgressEvent('progress',{lengthComputable:true,loaded:bytes/2,total:bytes})),
+          release:()=>send.call(this,body)
+        };
+      };
+    });
+    const chooser=page.waitForEvent('filechooser');
+    await page.getByRole('button',{name:'选择文件',exact:true}).click();
+    await (await chooser).setFiles({name:'paced.bin',mimeType:'application/octet-stream',buffer:Buffer.alloc(size)});
+    const card=page.locator('.kv-transfer-card').filter({hasText:'paced.bin'});
+    const detail=card.locator('.ntx-card__foot>.kv-transfer-card__detail');
+    async function sample(index,where=detail){
+      await page.waitForFunction(i=>window.partSends[i],index);
+      await page.clock.fastForward(500);
+      await page.evaluate(i=>window.partSends[i].progress(),index);
+      await where.getByText(/iB\/s.*剩余约/).waitFor();
+    }
+    await sample(0);
+    // A different provider can send while the Telegram file awaits its channel.
+    await page.locator('.ntx-options summary').filter({hasText:'传输选项'}).click();
+    await page.locator('#ntx-node').selectOption('r2',{force:true});
+    const anotherChoice=page.waitForEvent('filechooser');
+    await page.getByRole('button',{name:'选择文件',exact:true}).click();
+    await (await anotherChoice).setFiles({name:'unrelated.bin',mimeType:'application/octet-stream',buffer:Buffer.alloc(65536)});
+    const otherCard=page.locator('.kv-transfer-card').filter({hasText:'unrelated.bin'});
+    const otherDetail=otherCard.locator('.ntx-card__foot>.kv-transfer-card__detail');
+    await sample('direct',otherDetail);
+    const otherRate=await otherDetail.innerText();
+    await page.evaluate(()=>window.partSends[0].release());
+    await detail.getByText(/等待频道可用 .*已确认 1\/2 片/).waitFor();
+    assert.match(await card.innerText(),/已发送 1\.0 MiB \/ 2\.0 MiB/);
+    assert.doesNotMatch(await detail.innerText(),/iB\/s|剩余约/,'the previous part speed is not a current transfer rate during a wait');
+    assert.deepEqual(parts,[0]);assert.deepEqual(completes,[]);
+    assert.equal(await otherDetail.innerText(),otherRate,'the other task retains its own progress rate');
+    await page.evaluate(()=>window.partSends.direct.release());
+    await otherCard.getByText('上传完成',{exact:true}).first().waitFor();
+    assert.deepEqual(direct,['POST']);
+    await page.clock.fastForward(7000);
+    await page.waitForFunction(()=>window.partSends[1]);
+    assert.doesNotMatch(await detail.innerText(),/iB\/s|剩余约/,'wait for a new send sample');
+    await sample(1);
+    await page.evaluate(()=>window.partSends[1].release());
+    await card.getByText('上传完成',{exact:true}).first().waitFor();
+    assert.equal(await card.locator('progress').getAttribute('value'),'100');
+    assert.deepEqual(parts,[0,1]);assert.deepEqual(permits,[0,1,1]);
+    assert.equal(completes.length,1);
+    assert.deepEqual(completes[0].parts.map(p=>p.partNumber),[1,2]);
+    assert.deepEqual(errors,[]);
+  }finally{await ctx.close();await browser.close();}
+});
+
 test('browser: URL queue shows the live filename and confirmed parts before completion',
   {skip:!enabled,timeout:30_000},async()=>{
   const browser=await createBrowser();
@@ -4613,6 +4710,70 @@ test('browser: lightweight batch bar replaces only the mobile dock and preserves
         assert.deepEqual(errors,[]);
       }finally{await ctx.close();}
     }
+  }finally{await browser.close();}
+});
+
+test('browser: refreshed file rows can be selected on the first click without losing paged selections',
+  {skip:!enabled,timeout:45_000},async t=>{
+  const browser=await createBrowser();
+  const head=Array.from({length:15},(_,i)=>({name:'item-'+i,metadata:{
+    fileName:'学习资料 '+i+'.txt',folderPath:'',TimeStamp:100-i,fileSize:10,storageType:'r2'}}));
+  const tail={name:'tail',metadata:{fileName:'后一批.txt',folderPath:'',TimeStamp:2,fileSize:10,storageType:'r2'}};
+  try{
+    for(const width of [390,1440])await t.test(String(width),async()=>{
+      const {page,ctx,errors}=await pageFixture(browser,{width,hasTouch:width===390});
+      try{
+        page.setDefaultTimeout(5000);
+        const writes=[];
+        page.on('request',r=>{if(!['GET','HEAD'].includes(r.method()))writes.push(new URL(r.url()).pathname);});
+        let heads=0,pages=0,failNext=true;
+        await page.route('**/api/manage/list?*',r=>{
+          if(new URL(r.request().url()).searchParams.has('after')){
+            pages++;
+            if(failNext){failNext=false;return r.fulfill({status:503,json:{success:false}});}
+            return r.fulfill({json:{keys:[tail],after:null}});
+          }
+          heads++;return r.fulfill({json:{keys:head,after:'d:more'}});
+        });
+        await page.goto(origin+'/?view=files');
+        const shell=page.locator('.nf-browser'),sheet=shell.locator('.nf-sheet');
+        const row=i=>shell.getByRole('checkbox',{name:'批量选择：学习资料 '+i+'.txt',exact:true});
+        const total=()=>shell.locator('.nf-selection-header [role=status] > span').first().innerText();
+        const next=shell.getByRole('button',{name:'读取下一批',exact:true});
+        const bar=shell.getByRole('group',{name:'批量操作',exact:true});
+        await shell.locator('.nf-entry[data-file-origin=index]').first().waitFor();
+        await startFileSelection(page);
+        await row(0).check();await row(1).check();
+        assert.equal(await total(),'已选 2 项');
+        await next.click();await shell.getByText('下一批文件未能读取，已显示的文件不受影响。',{exact:true}).waitFor();
+        assert.ok(await row(0).isChecked()&&await row(1).isChecked());
+        await shell.getByRole('button',{name:'重试',exact:true}).click();
+        await shell.getByText('后一批.txt',{exact:true}).waitFor();await next.waitFor({state:'detached'});
+        assert.ok(await row(0).isChecked()&&await row(1).isChecked());
+        assert.equal(await total(),'已选 2 项');
+        await shell.getByRole('button',{name:'刷新文件列表',exact:true}).click();
+        await next.and(page.locator(':enabled')).waitFor();
+        await sheet.and(page.locator('[aria-busy=false]')).waitFor();
+        await shell.locator('.nf-content:not([inert])').waitFor();
+        assert.equal(await total(),'选择文件或文件夹');
+        assert.ok(!(await row(0).isChecked())&&!(await row(1).isChecked()));
+        assert.ok(await bar.getByRole('button',{name:'更多批量操作',exact:true}).isDisabled());
+        await row(1).click();
+        assert.ok(await row(1).isChecked(),'a fresh row must be selected on the first click');
+        assert.equal(await total(),'已选 1 项');
+        await bar.getByRole('button',{name:'更多批量操作',exact:true}).click();
+        const menu=page.getByRole('dialog',{name:'更多批量操作'});
+        assert.ok(await menu.getByRole('button',{name:'分享所选（1）',exact:true}).isDisabled());
+        await page.keyboard.press('Escape');
+        await menu.waitFor({state:'detached'});
+        await row(0).click();assert.equal(await total(),'已选 2 项');
+        await bar.getByRole('button',{name:'更多批量操作',exact:true}).click();
+        assert.ok(await menu.getByRole('button',{name:'分享所选（2）',exact:true}).isEnabled());
+        await page.keyboard.press('Escape');
+        assert.equal(heads,2);assert.equal(pages,2);
+        assert.deepEqual(writes,[]);assert.deepEqual(errors,[]);
+      }finally{await ctx.close();}
+    });
   }finally{await browser.close();}
 });
 
