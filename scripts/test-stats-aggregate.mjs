@@ -265,6 +265,69 @@ console.log('[10] 管理列表：统计跟随目录和存储范围，不跟随�
     String(unavailable.status));
 }
 
+console.log('[10b] 普通根目录分页及统计接受两种历史根目录编码');
+{
+  const env = { ...makeEnv(), BASIC_USER: 'fixture-admin', BASIC_PASS: 'fixture-pass', DISABLE_RATE_LIMIT: 'true' };
+  const kv = new Map();
+  let scans = 0;
+  env.img_url = {
+    async get(key, type) {
+      const value = kv.get(key) ?? null;
+      return value !== null && (type === 'json' || type?.type === 'json') ? JSON.parse(value) : value;
+    },
+    async put(key, value) { kv.set(key, value); },
+    async delete(key) { kv.delete(key); },
+    async getWithMetadata(key) { return { value: kv.get(key) ?? null, metadata: null }; },
+    async list() { scans++; throw Error('unexpected KV scan'); },
+  };
+  if (!(await ensureSchema(env)).ok) throw Error('fixture schema unavailable');
+  env._db.prepare("INSERT INTO deployment_d1_upgrade(singleton,database_id,state,ready_at) VALUES(1,'fixture-root-scope','{}',1)").run();
+  await env.img_url.put('config:d1-migration', 'fixture-root-scope');
+  await recordD1Authority(env, 'fixture-root-scope');
+  await env.img_url.delete('config:d1-migration');
+  for (const row of [
+    { id: 'root-null', kv_key: 'r2:root-null', file_name: 'a.png', folder_path: null, file_type: 'image', uploaded_at: 40 },
+    { id: 'root-empty', kv_key: 'r2:root-empty', file_name: 'b.mp4', folder_path: '', file_type: 'video', uploaded_at: 30 },
+    { id: 'child', kv_key: 'r2:child', file_name: 'c.png', folder_path: 'photos', file_type: 'image', uploaded_at: 50 },
+    { id: 'other-storage', kv_key: 's3:other', file_name: 'd.wav', storage: 's3', folder_path: '', file_type: 'audio', uploaded_at: 20 },
+    { id: 'archived', kv_key: 'r2:archived', file_name: 'deleted.txt', folder_path: '', file_type: 'document', uploaded_at: 90 },
+    { id: 'folder:marked', kv_key: 'folder:marked', file_name: 'marked', is_folder: 1, storage: 'folder', folder_path: 'marked', file_type: 'document' },
+  ]) rawInsert(env, row);
+  env._db.prepare("UPDATE files SET trashed_at=99 WHERE id='archived'").run();
+  const originalRows = JSON.stringify(env._db.prepare('SELECT * FROM files ORDER BY id').all());
+  const request = async (query, authenticated = true) => {
+    const ctx = { env, data: {}, request: new Request('https://kvault.test/api/manage/list?includeStats=1&' + query,
+      { headers: authenticated ? { Authorization: 'Basic ' + btoa('fixture-admin:fixture-pass') } : {} }) };
+    ctx.next = () => onRequest(ctx);
+    return rootMiddleware({ ...ctx, next: () => manageMiddleware[0]({ ...ctx, next: () => manageMiddleware[1](ctx) }) });
+  };
+  const get = async query => {
+    const response = await request(query);
+    return { status: response.status, ...await response.json() };
+  };
+  const first = await get('folderPath=&storage=r2&limit=1');
+  const next = await get('folder=&storage=r2&limit=1&cursor=1');
+  const prefix = await get('prefix=r2:&folderPath=&storage=r2&limit=2');
+  const all = await get('storage=r2&limit=10');
+  check('普通根目录分页不漏空字符串根记录，也不包含子目录或其他存储',
+    first.status === 200 && first.total === 2 && first.cursor === '1' && !first.list_complete &&
+    first.keys[0]?.name === 'r2:root-null' && next.status === 200 && next.total === 2 &&
+    next.list_complete && next.cursor === null && next.keys[0]?.name === 'r2:root-empty',
+    JSON.stringify([first.total, first.cursor, next.total, next.keys]));
+  check('普通根目录统计与已有 prefix 根目录口径一致，不指定目录仍包含子目录',
+    first.stats?.total === 2 && first.stats?.byType.image === 1 && first.stats?.byType.video === 1 &&
+    JSON.stringify(first.stats) === JSON.stringify(next.stats) && JSON.stringify(first.stats) === JSON.stringify(prefix.stats) &&
+    all.status === 200 && all.total === 3 && all.stats?.total === 3,
+    JSON.stringify({ first: first.stats, prefix: prefix.stats, all: all.stats }));
+  const allRoot = await get('folderPath=&limit=10');
+  const denied = await request('folderPath=&limit=10', false);
+  check('普通根目录排除回收记录和目录标记，不绕过管理鉴权，不改写 D1 或扫描 KV',
+    allRoot.status === 200 && allRoot.total === 3 && allRoot.stats?.total === 3 && allRoot.keys?.length === 3 &&
+    denied.status === 401 && scans === 0 &&
+    JSON.stringify(env._db.prepare('SELECT * FROM files ORDER BY id').all()) === originalRows);
+  env._db.close();
+}
+
 console.log('[11] 权威 D1 管理列表：字面 key 前缀与合法分页');
 {
   const env = makeEnv(), prefix = 'r2:资料Mix%_';
