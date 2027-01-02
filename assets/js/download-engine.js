@@ -621,8 +621,9 @@
     } catch (err) { /* Unsupported storage, or no download directory yet. */ }
   }
 
-  async function telegramDownloadWorker() {
+  async function telegramDownloadWorker(signal) {
     var registration = await navigator.serviceWorker.register(SPOOL_WORKER_URL);
+    if (signal.aborted) throw new Error("__CANCELLED__");
     var worker = registration.active || registration.installing || registration.waiting;
     if (worker && worker.state !== "activated") {
       await new Promise(function (resolve, reject) {
@@ -630,6 +631,7 @@
         function done(error) {
           clearTimeout(timer);
           worker.removeEventListener("statechange", onState);
+          signal.removeEventListener("abort", onAbort);
           if (error) reject(error);
           else resolve();
         }
@@ -637,8 +639,11 @@
           if (worker.state === "activated") done();
           else if (worker.state === "redundant") done(new Error("下载组件无法启动"));
         }
+        function onAbort() { done(new Error("__CANCELLED__")); }
         worker.addEventListener("statechange", onState);
-        onState();
+        signal.addEventListener("abort", onAbort, { once: true });
+        if (signal.aborted) onAbort();
+        else onState();
       });
     }
     if (!worker) throw new Error("下载组件不可用");
@@ -709,8 +714,9 @@
     };
   }
 
-  async function openTelegramDownloadSpool(totalBytes) {
-    if (!canStageTelegramDownload()) return null;
+  async function openTelegramDownloadSpool(totalBytes, signal) {
+    if (!canStageTelegramDownload() || signal.aborted) return null;
+    function cancelled() { return new Error("__CANCELLED__"); }
     var storage = navigator.storage;
     var folder;
     var name;
@@ -718,16 +724,24 @@
     try {
       if (typeof storage.estimate === "function") {
         /** @type {StorageEstimate} */
-        var estimate = await storage.estimate().catch(function () { return {}; });
+        var estimate = await untilDownloadAbort(storage.estimate().catch(function () { return {}; }), signal, cancelled);
         if (estimate.quota > 0 && estimate.quota - estimate.usage < totalBytes) return null;
       }
       // Opening OPFS needn't wait for worker activation. Don't create a
       // temporary file until both are ready and the quota check has passed.
+      // The browser may leave permission/storage preparation pending. At this
+      // stage no file exists: cancellation can release the waiting job and
+      // stop its dedicated worker without waiting for the browser.
+      if (signal.aborted) throw cancelled();
       dedicated = startTelegramSpoolWriter();
-      var [worker, directory] = await Promise.all([
-        telegramDownloadWorker(),
-        storage.getDirectory().then(root => root.getDirectoryHandle(SPOOL_DIR_NAME, { create: true })),
-      ]);
+      var [worker, directory] = await untilDownloadAbort(Promise.all([
+        telegramDownloadWorker(signal),
+        storage.getDirectory().then(function (root) {
+          if (signal.aborted) throw cancelled();
+          return root.getDirectoryHandle(SPOOL_DIR_NAME, { create: true });
+        }),
+      ]), signal, cancelled);
+      if (signal.aborted) throw cancelled();
       folder = directory;
       name = Date.now() + "-" + crypto.randomUUID();
       var handle = await folder.getFileHandle(name, { create: true });
@@ -2310,6 +2324,7 @@
     var ctx = opening ? opening.owner : createTransferContext(url, opts);
     ctx.batch = batch;
     ctx.openingLimit = opening?.limit || 0;
+    var spoolOpening = new AbortController();
 
     function fallback(reason, meta) {
       return { fallbackNative: true, reason: reason, totalBytes: ctx.total, storageHint: meta.storageHint };
@@ -2339,14 +2354,15 @@
           : { lengths: null, chunkSize: resolveDownloadSegmentSize(ctx.total) };
         if (!ctx.writable && ctx.total > ctx.maxBlobBytes) {
           if (!telegram) return fallback("exceeds-blob-budget", meta);
-          if (opts.autoSave !== false) ctx.spool = await openTelegramDownloadSpool(ctx.total);
+          if (opts.autoSave !== false) ctx.spool = await openTelegramDownloadSpool(ctx.total, spoolOpening.signal);
           if (!ctx.spool && ctx.openingLimit) {
             // A competing spool can make preparation fail despite an earlier
             // quota estimate. No bytes have started. Check again after cleanup.
             await waitForForeground();
-            ctx.spool = await openTelegramDownloadSpool(ctx.total);
+            ctx.spool = await openTelegramDownloadSpool(ctx.total, spoolOpening.signal);
           }
           if (!ctx.spool) {
+            ctx.checkCancelled();
             if (opts.offerSaveLocation) return { requiresSaveLocation: true, totalBytes: ctx.total };
             throw new Error("设备无法暂存此 Telegram 大文件，请使用支持文件写入的浏览器或分段 Range 下载。");
           }
@@ -2423,6 +2439,7 @@
         if (ctx.settled || ctx.cancelled || (ctx.committing && !ctx.spool && !ctx.liveMode)) return;
         ctx.cancelled = true;
         ctx.paused = false;
+        spoolOpening.abort();
         if (ctx.stopLive) ctx.stopLive(new Error("__CANCELLED__"));
         ctx.tracker.clearTimer();
         ctx.abortRequests();
