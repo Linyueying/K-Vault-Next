@@ -1508,6 +1508,16 @@ test('browser: clearing an empty local search preserves the directory and a usab
         await missing.waitFor();
         const active=()=>page.evaluate(()=>({tag:document.activeElement?.tagName,label:document.activeElement?.getAttribute('aria-label')}));
         const snapshots=[];
+        await field.focus();await field.evaluate(el=>el.setSelectionRange(el.value.length,el.value.length));
+        const ime=await ctx.newCDPSession(page);
+        await ime.send('Input.imeSetComposition',{text:'拼',selectionStart:1,selectionEnd:1});
+        await field.press('Escape');
+        assert.equal(new URL(page.url()).searchParams.get('q'),term,'IME Escape must not clear the submitted search');
+        assert.equal(await field.inputValue(),term+'拼','native search Escape must not erase the entire draft');
+        // Complete the candidate cancellation that would be delivered by the operating system.
+        await ime.send('Input.imeSetComposition',{text:'',selectionStart:0,selectionEnd:0});
+        assert.equal(await field.inputValue(),term);
+        assert.equal(await field.evaluate(el=>el===document.activeElement),true);
         await files.getByRole('button',{name:'清除',exact:true}).press('Enter');
         await row.waitFor();
         snapshots.push(await active());
@@ -1527,6 +1537,12 @@ test('browser: clearing an empty local search preserves the directory and a usab
         assert.deepEqual(reads,[[path,'folder',term],[path,'folder',null],[path,'folder',term],[path,'folder',null]]);
         const expected=width<960?{tag:'BUTTON',label:'展开搜索'}:{tag:'INPUT',label:'搜索文件名'};
         assert.deepEqual(snapshots,[expected,expected]);
+        // Outside composition, plain Escape still dismisses an unsubmitted draft.
+        if(width<960)await toggle.press('Enter');
+        await field.fill('未提交');await field.press('Escape');
+        await page.evaluate(()=>window.Vue.nextTick());
+        assert.equal(await files.locator('.nf-search input').inputValue(),'');
+        assert.deepEqual(await active(),expected);
         assert.deepEqual(errors,[]);
       }finally{await ctx.close();}
     });
