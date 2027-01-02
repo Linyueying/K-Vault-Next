@@ -116,6 +116,102 @@ test('Show counts and mount choice do not announce empty or root prior to a firs
   assert.match(read('webdav.html'), /id="davRoot"[^>]*disabled>[\s\S]*?正在读取挂载目录/);
   assert.match(read('vault.html'), /phase==='read-error'[\s\S]*?@click="init"/);
 });
+test('browser: access page coalesces pending MCP status checks and preserves explicit retry',
+  {skip:!process.env.KVAULT_FIRST_PAINT_BROWSER,timeout:35_000},async t=>{
+  const {chromium}=await import(process.env.KVAULT_PLAYWRIGHT_MODULE||'playwright-core');
+  const browser=await chromium.launch({executablePath:process.env.CHROME_PATH,args:['--no-sandbox','--disable-dev-shm-usage']});
+  const origin='http://127.0.0.1:49383';
+  const types={'.js':'application/javascript','.mjs':'application/javascript','.css':'text/css','.html':'text/html','.woff2':'font/woff2','.svg':'image/svg+xml','.png':'image/png'};
+  try {
+    for(const [width,entry] of [[390,'?tab=mcp'],[1280,'#mcp']])await t.test(String(width),async()=>{
+      const context=await browser.newContext({viewport:{width,height:800},hasTouch:width===390});
+      const page=await context.newPage(),probes=[],errors=[];
+      page.on('pageerror',e=>errors.push(e.message));
+      try {
+        page.setDefaultTimeout(5000);
+        await page.addInitScript(()=>{
+          // Count actual requests at the call site, before any network scheduling.
+          window.statusProbeCalls=0;
+          const original=window.fetch;
+          window.fetch=function(input,init){
+            if(typeof input==='string'&&new URL(input,location.href).pathname==='/mcp')window.statusProbeCalls++;
+            return original.call(this,input,init);
+          };
+        });
+        await page.route('**/*',async route=>{
+          const u=new URL(route.request().url()),name=u.pathname;
+          if(u.origin!==origin)return route.abort();
+          if(name==='/mcp'){
+            const gate=Promise.withResolvers(),delivered=Promise.withResolvers();
+            const probe={gate,delivered,obsolete:false,method:route.request().method(),payload:route.request().postDataJSON(),authorization:route.request().headers().authorization};
+            probes.push(probe);
+            try {
+              const status=await gate.promise;
+              if(status==='offline')await route.abort('failed');
+              else await route.fulfill({status,json:{}});
+            }
+            catch(e){if(!probe.obsolete)throw e;}
+            finally{delivered.resolve();}
+            return;
+          }
+          if(name==='/api/manage/settings')return route.fulfill({json:{webdav:{enabled:true}}});
+          if(name==='/api/manage/webdav-root')return route.fulfill({json:{status:'library',rootPath:'',folders:[]}});
+          if(name.startsWith('/api/'))return route.fulfill({status:404,json:{}});
+          if(name==='/webdav.html'||name.startsWith('/assets/')){
+            try {return route.fulfill({body:readFileSync(path.join(ROOT,name)),contentType:types[path.extname(name)]||'application/octet-stream'});}catch{}
+          }
+          return route.fulfill({status:404});
+        });
+        await page.goto(origin+'/webdav.html'+entry);
+        const mcp=page.locator('#tab-mcp'),dav=page.locator('#tab-webdav'),badge=page.locator('#mcpBadge'),retry=page.locator('#mcpStatusRetry');
+        assert.equal(await mcp.getAttribute('aria-selected'),'true');
+        await badge.getByText('检测中',{exact:true}).waitFor();
+        const probeCount=()=>page.evaluate(()=>window.statusProbeCalls);
+        const probeReady=async n=>{
+          await new Promise((resolve,reject)=>{
+            const end=Date.now()+5000;
+            const check=()=>probes.length>=n?resolve():Date.now()>=end?reject(Error('MCP probe not observed')):setTimeout(check,15);
+            check();
+          });
+          assert.equal(probes.length,n);
+        };
+        const firstCount=await probeCount();
+        await dav.click();await mcp.click();await mcp.click();
+        assert.deepEqual([firstCount,await probeCount()],[1,1],'direct entry and repeated tab activation share one pending probe');
+        await probeReady(1);
+        probes[0].gate.resolve(width===390?503:'offline');
+        await retry.waitFor();assert.equal(await badge.textContent(),'状态未知');
+        await retry.click();assert.equal(await probeCount(),2);
+        await dav.click();await mcp.click();await mcp.click();
+        assert.equal(await probeCount(),2,'retry remains single-flight');
+        await probeReady(2);
+        probes[1].gate.resolve(200);
+        await badge.getByText('已开启',{exact:true}).waitFor();
+        assert.equal(await retry.isVisible(),false);
+        await dav.click();await mcp.click();
+        assert.equal(await probeCount(),2,'successful status still uses its existing cached result');
+        assert.equal(await badge.textContent(),'已开启');
+        assert.deepEqual(probes.map(p=>[p.method,p.payload.method,p.authorization]),[['POST','initialize',undefined],['POST','initialize',undefined]]);
+        if(width===390){
+          // A reload is a different document, and may see a changed service configuration.
+          await page.reload();assert.equal(await probeCount(),1);
+          await probeReady(3);probes[2].obsolete=true;
+          await page.reload();assert.equal(await probeCount(),1);
+          await probeReady(4);
+          probes[3].gate.resolve(404);await badge.getByText('未开启',{exact:true}).waitFor();
+          probes[2].gate.resolve(200);await probes[2].delivered.promise;
+          assert.equal(await badge.textContent(),'未开启');
+          assert.equal(await retry.isVisible(),false);
+        }
+        assert.deepEqual(errors,[]);
+      } finally {
+        for(const probe of probes){probe.obsolete=true;probe.gate.resolve(503);}
+        await context.close();
+      }
+    });
+  } finally {await browser.close();}
+});
+
 test('browser: private 401; valid auth + unknown storage; retries; collect, Show and WebDAV', {skip:!process.env.KVAULT_FIRST_PAINT_BROWSER}, async () => {
   const {chromium} = await import(process.env.KVAULT_PLAYWRIGHT_MODULE || 'playwright-core');
   const browser = await chromium.launch({executablePath:process.env.CHROME_PATH, args:['--no-sandbox','--disable-dev-shm-usage']});

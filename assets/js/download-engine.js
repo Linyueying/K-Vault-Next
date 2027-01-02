@@ -2612,7 +2612,12 @@
         publish("update", patch);
       },
       finish: function (outcome, writable, reviewRoute, retry, knownTotal) {
-        if (outcome.kind === "duplicate") { discard("已有下载任务，未重复启动"); return; }
+        if (outcome.kind === "duplicate") {
+          var message = "已有下载任务，未重复启动";
+          if (queued) discard(message);
+          else publish("finish", { status: "cancelled", detail: message });
+          return;
+        }
         queued = false;
         if (!handle) return;
         var kind = outcome.kind;
@@ -3063,7 +3068,14 @@
           var nativeUrl = new URL(prepared.url, window.location.href);
           nativeUrl.searchParams.set("dl", "1");
           if (guardDownload(guide)) return result("guided");
+          // A fresh probe still decides whether native fallback is permitted.
+          // Once permitted, use the same short handoff window as a native click.
+          if (nativeDownloadHandoffs.get(nativeUrl.href) > Date.now()) {
+            note("下载已开始，请查看浏览器下载栏", "info");
+            return result("duplicate");
+          }
           handOffDownload(nativeUrl.href, fileName, reviewRoute);
+          rememberHandoff(nativeUrl.href);
           var explanation = answer.reason === "storage-moved"
             ? "文件已不在 Telegram，已切换浏览器原生下载"
             : "已切换浏览器原生下载，请查看浏览器下载记录";

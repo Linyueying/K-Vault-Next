@@ -1203,6 +1203,59 @@ test('browser: desktop folder drop inside Files preserves nested uploads, empty 
   } finally {await ctx.close();await browser.close();}
 });
 
+test('browser: unreadable folder drop shows one error on the current surface and allows a later file drop',
+  {skip:!enabled,timeout:45_000},async t=>{
+  const browser=await createBrowser();
+  try {
+    for(const [section,width] of [['home',1280],['files',1280],['transfers',390]])await t.test(section,async()=>{
+      const {page,ctx,errors}=await pageFixture(browser,{width});
+      try {
+        page.setDefaultTimeout(4000);
+        const writes=[];
+        page.on('request',r=>{if(r.method()==='POST')writes.push(new URL(r.url()).pathname);});
+        await page.route('**/api/manage/folders',r=>r.fulfill({json:{success:true,folders:[{path:'已有目录'}]}}));
+        await page.route('**/api/manage/upload/options',r=>r.fulfill({json:{options:[{
+          id:'r2',label:'R2',maxBytes:1048576,directThreshold:65536,supportsChunkUpload:true}]}}));
+        let destination;
+        await page.route('**/api/manage/upload/direct',r=>{
+          destination=r.request().postDataBuffer().toString().match(/name="folderPath"\r\n\r\n([^\r]*)/)[1];
+          return r.fulfill({json:[{src:'/file/after',fileName:'after.txt',size:7}]});
+        });
+        await page.goto(origin+'/?view='+section+(section==='files'?'&folder='+encodeURIComponent('已有目录'):''));
+        const ready=page.locator({home:'[data-native-upload-ready]',files:'.nf-tree button:enabled',transfers:'.ntx-drop'}[section]);
+        await ready.first().waitFor();
+        const surface=page.locator('[data-native-view='+section+']');
+        const view=page.locator('[data-native-transfer-view]');
+        const message='读取拖入的文件夹失败，请直接选择文件';
+        const toast=page.locator('.toast-stack .toast.error').getByText(message,{exact:true});
+        const inline=view.getByText(message+'。',{exact:true});
+        await surface.evaluate(el=>{
+          const data=new DataTransfer();data.items.add(new File(['partial'],'folder-marker.txt'));
+          const directory={isDirectory:true,name:'测试目录',createReader(){return {readEntries(_resolve,reject){
+            queueMicrotask(()=>reject(new DOMException('private local path','NotReadableError')));
+          }}}};
+          Object.defineProperty(data,'items',{value:[{kind:'file',webkitGetAsEntry:()=>directory}]});
+          el.dispatchEvent(new DragEvent('drop',{bubbles:true,cancelable:true,dataTransfer:data}));
+        });
+        await (section==='transfers'?inline:toast).waitFor();
+        assert.equal(await (section==='transfers'?toast:inline).filter({visible:true}).count(),0,'show feedback only once');
+        assert.equal(await surface.isVisible(),true,'a failed read must not send the user to Transfers');
+        assert.equal(await view.locator('.kv-transfer-card').count(),0);
+        assert.deepEqual(writes,[]);
+        assert.doesNotMatch(await page.locator('body').innerText(),/private local path/);
+        await surface.evaluate(el=>{
+          const data=new DataTransfer();data.items.add(new File(['fixture'],'after.txt',{type:'text/plain'}));
+          el.dispatchEvent(new DragEvent('drop',{bubbles:true,cancelable:true,dataTransfer:data}));
+        });
+        await view.locator('.kv-transfer-card').filter({hasText:'after.txt'}).getByText('上传完成',{exact:true}).first().waitFor();
+        assert.deepEqual(writes.filter(p=>p!=='/api/upload-metrics'),['/api/manage/upload/direct']);
+        assert.equal(destination,section==='files'?'已有目录':'');
+        assert.deepEqual(errors,[]);
+      }finally{await ctx.close();}
+    });
+  }finally{await browser.close();}
+});
+
 test('browser: Telegram batch keeps the first receipt while retrying a refused direct file',
   {skip:!enabled,timeout:30_000},async()=>{
   const browser=await createBrowser();
@@ -4560,6 +4613,70 @@ test('browser: lightweight batch bar replaces only the mobile dock and preserves
         assert.deepEqual(errors,[]);
       }finally{await ctx.close();}
     }
+  }finally{await browser.close();}
+});
+
+test('browser: refreshed file rows can be selected on the first click without losing paged selections',
+  {skip:!enabled,timeout:45_000},async t=>{
+  const browser=await createBrowser();
+  const head=Array.from({length:15},(_,i)=>({name:'item-'+i,metadata:{
+    fileName:'学习资料 '+i+'.txt',folderPath:'',TimeStamp:100-i,fileSize:10,storageType:'r2'}}));
+  const tail={name:'tail',metadata:{fileName:'后一批.txt',folderPath:'',TimeStamp:2,fileSize:10,storageType:'r2'}};
+  try{
+    for(const width of [390,1440])await t.test(String(width),async()=>{
+      const {page,ctx,errors}=await pageFixture(browser,{width,hasTouch:width===390});
+      try{
+        page.setDefaultTimeout(5000);
+        const writes=[];
+        page.on('request',r=>{if(!['GET','HEAD'].includes(r.method()))writes.push(new URL(r.url()).pathname);});
+        let heads=0,pages=0,failNext=true;
+        await page.route('**/api/manage/list?*',r=>{
+          if(new URL(r.request().url()).searchParams.has('after')){
+            pages++;
+            if(failNext){failNext=false;return r.fulfill({status:503,json:{success:false}});}
+            return r.fulfill({json:{keys:[tail],after:null}});
+          }
+          heads++;return r.fulfill({json:{keys:head,after:'d:more'}});
+        });
+        await page.goto(origin+'/?view=files');
+        const shell=page.locator('.nf-browser'),sheet=shell.locator('.nf-sheet');
+        const row=i=>shell.getByRole('checkbox',{name:'批量选择：学习资料 '+i+'.txt',exact:true});
+        const total=()=>shell.locator('.nf-selection-header [role=status] > span').first().innerText();
+        const next=shell.getByRole('button',{name:'读取下一批',exact:true});
+        const bar=shell.getByRole('group',{name:'批量操作',exact:true});
+        await shell.locator('.nf-entry[data-file-origin=index]').first().waitFor();
+        await startFileSelection(page);
+        await row(0).check();await row(1).check();
+        assert.equal(await total(),'已选 2 项');
+        await next.click();await shell.getByText('下一批文件未能读取，已显示的文件不受影响。',{exact:true}).waitFor();
+        assert.ok(await row(0).isChecked()&&await row(1).isChecked());
+        await shell.getByRole('button',{name:'重试',exact:true}).click();
+        await shell.getByText('后一批.txt',{exact:true}).waitFor();await next.waitFor({state:'detached'});
+        assert.ok(await row(0).isChecked()&&await row(1).isChecked());
+        assert.equal(await total(),'已选 2 项');
+        await shell.getByRole('button',{name:'刷新文件列表',exact:true}).click();
+        await next.and(page.locator(':enabled')).waitFor();
+        await sheet.and(page.locator('[aria-busy=false]')).waitFor();
+        await shell.locator('.nf-content:not([inert])').waitFor();
+        assert.equal(await total(),'选择文件或文件夹');
+        assert.ok(!(await row(0).isChecked())&&!(await row(1).isChecked()));
+        assert.ok(await bar.getByRole('button',{name:'更多批量操作',exact:true}).isDisabled());
+        await row(1).click();
+        assert.ok(await row(1).isChecked(),'a fresh row must be selected on the first click');
+        assert.equal(await total(),'已选 1 项');
+        await bar.getByRole('button',{name:'更多批量操作',exact:true}).click();
+        const menu=page.getByRole('dialog',{name:'更多批量操作'});
+        assert.ok(await menu.getByRole('button',{name:'分享所选（1）',exact:true}).isDisabled());
+        await page.keyboard.press('Escape');
+        await menu.waitFor({state:'detached'});
+        await row(0).click();assert.equal(await total(),'已选 2 项');
+        await bar.getByRole('button',{name:'更多批量操作',exact:true}).click();
+        assert.ok(await menu.getByRole('button',{name:'分享所选（2）',exact:true}).isEnabled());
+        await page.keyboard.press('Escape');
+        assert.equal(heads,2);assert.equal(pages,2);
+        assert.deepEqual(writes,[]);assert.deepEqual(errors,[]);
+      }finally{await ctx.close();}
+    });
   }finally{await browser.close();}
 });
 
