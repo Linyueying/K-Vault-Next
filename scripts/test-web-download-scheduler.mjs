@@ -12,7 +12,7 @@ const totalBytes = 9;
 const largeFile = 300 * 1024 * 1024;
 const etag = '"synthetic-v1"';
 
-function testPage({ respond, picker, path = '/share.html', center, navigator = {} } = {}) {
+function testPage({ respond, picker, path = '/share.html', center, navigator = {}, clock = Date, beforeHandoff = () => {} } = {}) {
   const anchors = [], calls = [], objects = new Map();
   class BrowserURL extends URL {
     static createObjectURL(blob) {
@@ -29,12 +29,12 @@ function testPage({ respond, picker, path = '/share.html', center, navigator = {
       assert.equal(tag, 'a');
       return {
         style: {}, setAttribute() {}, remove() {},
-        click() { anchors.push({ href: this.href, download: this.download, target: this.target }); },
+        click() { beforeHandoff(); anchors.push({ href: this.href, download: this.download, target: this.target }); },
       };
     },
   };
   const ctx = vm.createContext({
-    window, document, navigator, crypto, URL: BrowserURL, Blob, DOMException, AbortController, ReadableStream,
+    window, document, navigator, crypto, URL: BrowserURL, Blob, DOMException, AbortController, ReadableStream, Date: clock,
     setTimeout(fn, delay) { return setTimeout(fn, delay).unref(); }, clearTimeout,
     fetch(url, options) {
       calls.push({ url: new URL(url), ...options });
@@ -662,6 +662,35 @@ test('ordinary browser fallback shows the confirmed size instead of stale listin
   assert.deepEqual([row.total, row.status, row.progress], [largeFile, 'handed-off', null]);
   assert.equal(row.bytes, undefined, 'no managed bytes were received');
   assert.match(row.detail, /浏览器下载记录/);
+});
+
+test('fallback handoff limit remembers only successful identical browser URLs and settles queued repeats', async () => {
+  const center = downloadHistory();
+  let fail = true;
+  const page = testPage({
+    path: '/admin/files', center, clock: class extends Date { static now() { return 123456; } },
+    beforeHandoff() { if (fail) throw new Error('browser refused dispatch'); },
+    respond: req => {
+      assert.equal(req.method, 'HEAD');
+      return new Response(null, { headers: { 'X-KVault-Storage': 'r2', 'Content-Length': '9' } });
+    },
+  });
+  const file = { url: fileUrl(), fileName: 'same.bin', source: 'admin', telegram: true };
+  assert.equal((await page.run(file)).kind, 'failed');
+  assert.equal(page.anchors.length, 0);
+  fail = false;
+  const different = new URL(file.url);
+  different.searchParams.set('b', 'other-synthetic-bundle');
+  const result = await page.run([file, file, { ...file, url: different.href, fileName: 'other.bin' }]);
+  assert.deepEqual(Array.from(result.outcomes, item => item.kind), ['handed-off', 'duplicate', 'handed-off']);
+  assert.equal(result.notStarted, 0);
+  assert.deepEqual(page.calls.map(c => c.method), ['HEAD', 'HEAD', 'HEAD', 'HEAD']);
+  assert.deepEqual(page.anchors.map(a => a.download), ['same.bin', 'other.bin']);
+  assert.equal(new URL(page.anchors[0].href).searchParams.get('b'), 'synthetic-bundle');
+  assert.equal(new URL(page.anchors[1].href).searchParams.get('b'), 'other-synthetic-bundle');
+  assert.ok(page.anchors.every(a => new URL(a.href).searchParams.get('password') === password));
+  assert.deepEqual(center.rows.map(r => r.status), ['failed', 'handed-off', 'cancelled', 'handed-off']);
+  assert.match(center.rows[2].detail, /未重复启动/);
 });
 
 test('ordinary local writer failure preserves the known save error in transfer feedback', async () => {
