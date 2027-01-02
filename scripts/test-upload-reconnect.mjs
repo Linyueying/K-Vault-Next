@@ -208,16 +208,27 @@ test('Telegram uses the server wait duration even when the browser clock is behi
     mode: 'telegram', chunked: true,
     prepareWait: { state: 'wait', reason: 'cooldown', retryAt: Date.now() + 600_000, retryAfterMs: 1200 },
   });
+  let speedClears = 0;
+  const makeContext = app.buildFileUploadContext;
+  app.buildFileUploadContext = function (...args) {
+    const context = makeContext.call(this, ...args);
+    const clear = context.onClearSpeed;
+    context.onClearSpeed = () => { speedClears++; clear(); };
+    return context;
+  };
   const upload = app.drainUploadScheduler();
   await flush();
   assert.deepEqual(requests, ['init', 'prepare']);
   assert.match(item.statusText, /等待频道可用/);
+  assert.equal(speedClears, 1);
   t.mock.timers.tick(1000);
   await flush();
+  assert.equal(speedClears, 1, "countdown ticks do not repeatedly clear the rate");
   t.mock.timers.tick(200);
   await upload;
   assert.deepEqual(requests, ['init', 'prepare', 'prepare', 'part', 'complete']);
   assert.equal(item.status, 'success');
+  assert.equal(speedClears, 1, 'the terminal zero tick does not clear another speed sample');
 });
 
 test('Telegram requests the next permit as soon as a short pacing wait expires', async t => {

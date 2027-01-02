@@ -1730,6 +1730,7 @@ setTimeout(function () {
           preparing: false,
           active: false,
           paused: false,
+          status: '',
           percent: 0,
           loaded: 0,
           total: 0,
@@ -1913,6 +1914,8 @@ setTimeout(function () {
       },
       fastDlSummary: function () {
         if (this.fastDl.paused) return '已暂停 · ' + this.fastDl.percent + '%';
+        if (this.fastDl.status === 'offline') return '等待网络恢复 · ' + this.fastDl.percent + '%';
+        if (this.fastDl.status === 'preparing') return '正在准备下载 · ' + this.fastDl.percent + '%';
         if (this.fastDl.cooldownSec > 0) {
           return '频控等待 ' + this.fastDl.cooldownSec + 's · ' + this.fastDl.percent + '%';
         }
@@ -2418,7 +2421,7 @@ setTimeout(function () {
           guideUrl: guide.href, source: 'share', accelerated,
           notify: (message, type, options) => self.toast(message, type, options),
           onPrepare: function (size) {
-            Object.assign(self.fastDl, { preparing: true, paused: false, percent: 0,
+            Object.assign(self.fastDl, { preparing: true, paused: false, status: 'preparing', percent: 0,
               loaded: 0, total: size, speedBps: 0, etaSeconds: 0, cooldownSec: 0, lanes: 0 });
           },
           onJob: function (job) {
@@ -2430,10 +2433,10 @@ setTimeout(function () {
             Object.assign(self.fastDl, { loaded: p.loaded || 0, total: p.total || self.fastDl.total || 0,
               percent: p.percent || 0, speedBps: p.speedBps || 0, etaSeconds: p.etaSeconds || 0,
               cooldownSec: p.status === 'cooldown' ? (p.cooldownSec || 0) : 0,
-              lanes: p.activeLanes || 0, paused: p.status === 'paused' });
+              lanes: p.activeLanes || 0, paused: p.status === 'paused', status: p.status });
           },
           onSettled: function () {
-            Object.assign(self.fastDl, { preparing: false, active: false, paused: false, controller: null });
+            Object.assign(self.fastDl, { preparing: false, active: false, paused: false, status: '', controller: null });
           },
         };
       },
