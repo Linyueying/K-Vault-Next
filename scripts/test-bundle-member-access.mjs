@@ -148,7 +148,11 @@ test('unconfirmed D1 snapshot membership receipt cannot serve removed member byt
 test('live-folder membership is current: recursive scope, root boundary, move out and similarly named sibling',async t=>{
   const {f}=await session(t);
   const listing=async()=> (await (await f.list('live-photos','')).json()).files;
+  f.env._db.prepare('UPDATE files SET share_title=?,share_description=? WHERE kv_key=?')
+    .run('独立文件标题','独立文件说明','r2:'+fixtures[0].id);
   const original=await listing(); assert.equal(original.length,2);
+  assert.ok(original.every(row=>!Object.hasOwn(row,'shareTitle')&&!Object.hasOwn(row,'shareDescription')));
+  assert.ok(!JSON.stringify(original).includes('独立文件标题')&&!JSON.stringify(original).includes('独立文件说明'));
   const child=original.find(e=>e.fileName===fixtures[1].name).fileUrl;
   const direct=original.find(e=>e.fileName===fixtures[0].name).fileUrl;
   privateResult(await f.fetchRoute(child),200);

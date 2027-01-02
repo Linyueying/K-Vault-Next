@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { onRequest } from '../functions/api/manage/list.js';
+import { onRequest as shareList } from '../functions/api/manage/shares.js';
+import { getFileRecord } from '../functions/utils/metadata-d1.js';
 import { makeMigratedEnv } from './test-utils.mjs';
 import { onRequest as rootMiddleware } from '../functions/_middleware.js';
 import { onRequest as manageMiddleware } from '../functions/api/manage/_middleware.js';
@@ -51,6 +53,45 @@ test('workspace folder seeks skip unrelated rows, merge both roots and retain no
   assert.deepEqual(await (await page(env,{scope:'folder',folder})).json(),{keys:[],after:'d:0199'});
   env.DB.prepare=sql=>sql.includes('FROM files')?{bind:()=>({all:async()=>({success:false,results:[]})})}:prepare(sql);
   assert.equal((await read(folder)).status,503);
+});
+
+test('D1 management file and share lists retain the published title and description from point reads',async t=>{
+  const env=makeMigratedEnv();t.after(()=>env._db.close());
+  env.KVAULT_REQUIRE_D1='1';
+  env.img_url={get:async()=>null,list:()=>assert.fail('bound lists must not restart on KV')};
+  await ensureSchema(env);
+  const insert=env._db.prepare(`INSERT INTO files(id,kv_key,storage,file_name,folder_path,uploaded_at,
+    share_slug,share_title,share_description,storage_extra,share_password_hash)
+    VALUES(?,?,'r2','sample.txt','docs',123,?,?,?,?,?)`);
+  const legacy=JSON.stringify({shareTitle:'旧标题',shareDescription:'旧说明'});
+  for(const [id,title,description,extra] of [
+    ['01','分享标题','已保存说明',null],
+    ['02','当前标题','当前说明',legacy],
+    ['03','',null,null],
+    ['04',null,'',legacy],
+  ])insert.run(id,'r2:'+id,'fixture-'+id,title,description,extra,id==='01'?'fixture-hash':null);
+  const snapshot=JSON.stringify(env._db.prepare('SELECT * FROM files ORDER BY id').all());
+  const query=new URLSearchParams({view:'browser',scope:'folder',folder:'docs'});
+  const files=await onRequest({env,request:new Request('https://kvault.test/api/manage/list?'+query,
+    {headers:{'X-KVault-List':'workspace'}})});
+  const shares=await shareList({env,request:new Request('https://kvault.test/api/manage/shares')});
+  assert.equal(files.status,200);assert.equal(shares.status,200);
+  const keys=(await files.json()).keys, rows=(await shares.json()).shares;
+  const values=m=>[m.shareTitle||'',m.shareDescription||''];
+  const expected=[['分享标题','已保存说明'],['当前标题','当前说明'],['',''],['旧标题','旧说明']];
+  // Legacy extras with blank/NULL columns retain the existing point-read
+  // fallback; this change neither clears nor rewrites historical metadata.
+  for(const [i,key] of keys.entries()){
+    const point=await getFileRecord(env,key.id,{strict:true});
+    assert.deepEqual(values(point.record.metadata),expected[i]);
+  }
+  assert.deepEqual(keys.map(k=>k.id),['01','02','03','04']);
+  assert.deepEqual({files:keys.map(k=>values(k.metadata)),shares:keys.map(k=>values(rows.find(r=>r.kvKey===k.name)))},
+    {files:expected,shares:expected});
+  assert.equal(keys[0].metadata.sharePasswordHash,true);
+  assert.ok(rows.find(r=>r.kvKey==='r2:01').passwordProtected);
+  assert.ok(rows.every(r=>!Object.hasOwn(r,'sharePasswordHash')));
+  assert.equal(JSON.stringify(env._db.prepare('SELECT * FROM files ORDER BY id').all()),snapshot);
 });
 
 test('recent workspace summary reads only three active uploads without a total or backend locators',async t=>{
